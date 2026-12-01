@@ -79,8 +79,6 @@ final class TaskService
             if (! $this->canDo($op, $employeeId)) $this->fail('not_worker', '这个人不在这道工序“能做的人”里，请先在工序管理里加上。');
             $old = $this->owner($op, $lane);
             if ($old && (int) $old->employee_legacy_id === $employeeId) $this->fail('no_change', '这道工序已经是他在做。');
-            if (MfgTaskParticipant::query()->where('work_order_operation_id', $op->id)->where('lane', $lane)->where('is_active', true)->whereNotNull('share_percent')->lockForUpdate()->first(['id']))
-                $this->fail('share_confirmation_required', '这道工序已约定固定份额，请先由接单人在协同设置中改为按实际工时分配，再改派并重新确认份额。');
             if ($old) {
                 if ($this->activeSession($op, (int) $old->employee_legacy_id, $lane)) $this->fail('owner_timing', '原接单人 '.$old->employee_name.' 正在计时，请先让他暂停再换人。');
                 $old->update(['is_active' => false, 'share_percent' => null]);
@@ -94,23 +92,24 @@ final class TaskService
     }
 
     /**
-     * 接单人设协同人。份额全不填 = 按实际工时分；填了就要连接单人一起合计 100%。
-     * @param array<int, array{employee_legacy_id:int, share_percent:?float}> $rows
+     * 接单人设协同人，只决定“谁参与”。2026-12-01 用户规则：比例由后台分摊规则统一决定（负责人固定比例、其余平分），
+     * 订单全部发货后由有权限的管理人员调整，工人不能自己定比例；因此这里不再接收也不再保存份额，
+     * 旧数据里残留的 share_percent 一并清空，计算口径见 ProductionShareResolver。
+     * @param array<int, array{employee_legacy_id:int}> $rows
      */
-    public function collaborators(int $opId, array $rows, ?float $ownerShare, object $actor, string $lane = 'normal', bool $updateShares = true): void
+    public function collaborators(int $opId, array $rows, object $actor, string $lane = 'normal'): void
     {
-        DB::transaction(function () use ($opId, $rows, $ownerShare, $actor, $lane, $updateShares) {
+        DB::transaction(function () use ($opId, $rows, $actor, $lane) {
             [$wo, $op] = $this->lockTask($opId);
             $this->assertRunnable($wo, $op);
             $me = (int) $this->actorId($actor);
             $owner = $this->owner($op, $lane);
             if (! $owner || (int) $owner->employee_legacy_id !== $me) $this->fail('not_owner', '只有接单人可以设置协同人。');
-            $shares = [];
+            $ids = [];
             foreach ($rows as $row) {
                 $id = (int) ($row['employee_legacy_id'] ?? 0);
-                if ($id && $id !== $me) $shares[$id] = isset($row['share_percent']) && $row['share_percent'] !== '' ? (float) $row['share_percent'] : null;
+                if ($id && $id !== $me && ! in_array($id, $ids, true)) $ids[] = $id;
             }
-            $ids = array_keys($shares);
             $users = $ids ? DB::table('erp_legacy_admin_users')->whereIn('legacy_id', $ids)->whereNull('deleted_at')
                 ->whereIn(DB::raw('LOWER(TRIM(status))'), ['normal', 'active'])->orderBy('legacy_id')->lockForUpdate()->get() : collect();
             if ($users->count() !== count($ids)) $this->fail('user_invalid', '协同人必须是在职的账号。');
@@ -121,20 +120,6 @@ final class TaskService
             // 已在本工序协同的人保留；新增协同人须是有效的生产工人档案。
             $current = MfgTaskParticipant::query()->where('work_order_operation_id', $op->id)->where('lane', $lane)->where('is_active', true)->pluck('employee_legacy_id')->map(fn ($v) => (int) $v)->all();
             foreach ($users as $user) if (! in_array((int) $user->legacy_id, $current, true)) $this->assertWorkerStaff($user);
-            if (! $updateShares) {
-                $existing = MfgTaskParticipant::query()->where('work_order_operation_id', $op->id)->where('lane', $lane)->where('is_active', true)->lockForUpdate()->get();
-                if ($existing->contains(fn ($person) => $person->share_percent !== null)
-                    && (array_diff($current, array_merge([$me], $ids)) || array_diff(array_merge([$me], $ids), $current))) {
-                    $this->fail('share_confirmation_required', '本任务保留旧固定分摊比例，换人会改变提成归属；请先由管理员处理旧比例，不能在隐藏比例的界面自动重分。');
-                }
-                $ownerShare = $owner->share_percent === null ? null : (float) $owner->share_percent;
-                foreach ($ids as $id) $shares[$id] = $existing->firstWhere('employee_legacy_id', $id)?->share_percent;
-            }
-            $fixed = $ownerShare !== null || in_array(true, array_map(fn ($v) => $v !== null, $shares), true);
-            if ($fixed) {
-                if ($ownerShare === null || in_array(null, $shares, true)) $this->fail('share_invalid', '要固定份额就每个人都填，不填就按实际工时分。');
-                if (abs($ownerShare + array_sum($shares) - 100) > 0.01) $this->fail('share_invalid', '所有人的份额加起来要等于 100%。');
-            }
             $removed = MfgTaskParticipant::query()->where('work_order_operation_id', $op->id)->where('lane', $lane)->where('role', 'collaborator')->where('is_active', true)
                 ->whereNotIn('employee_legacy_id', $ids ?: [0])->lockForUpdate()->get();
             foreach ($removed as $row) {
@@ -142,11 +127,11 @@ final class TaskService
                 $row->update(['is_active' => false]);
             }
             foreach ($users as $user) {
-                $this->setParticipant($op, (int) $user->legacy_id, $this->userName($user), 'collaborator', $actor, $fixed ? $shares[(int) $user->legacy_id] : null, $lane);
+                $this->setParticipant($op, (int) $user->legacy_id, $this->userName($user), 'collaborator', $actor, null, $lane);
             }
-            $owner->update(['share_percent' => $fixed ? $ownerShare : null]);
+            $owner->update(['share_percent' => null]);
             $names = $users->map(fn ($u) => $this->userName($u))->implode('、');
-            $this->workOrders->log($wo, 'task_collaborators', null, null, self::laneTitle($op->operation_name, $lane).' 协同人：'.($names ?: '无').($fixed ? '（固定份额）' : '（按工时分）'), $actor);
+            $this->workOrders->log($wo, 'task_collaborators', null, null, self::laneTitle($op->operation_name, $lane).' 协同人：'.($names ?: '无').'（按分摊规则）', $actor);
         }, 5);
     }
 
@@ -741,9 +726,7 @@ final class TaskService
     private function participantsSnapshot(MfgWorkOrderOperation $op, Collection $sessions, CarbonInterface $reportedAt, string $lane = 'normal', bool $validateShares = true): array
     {
         $participants = MfgTaskParticipant::query()->where('work_order_operation_id', $op->id)->where('lane', $lane)->where('is_active', true)->orderByRaw("FIELD(role, 'owner', 'collaborator')")->lockForUpdate()->get();
-        if ($validateShares && $participants->contains(fn ($p) => $p->share_percent !== null)
-            && ($participants->contains(fn ($p) => $p->share_percent === null) || abs($participants->sum('share_percent') - 100) > 0.01))
-            $this->fail('share_confirmation_required', '固定份额必须每个人都填写且合计为 100%，请由接单人在协同设置中重新确认。');
+        // 份额已改由分摊规则决定（ProductionShareResolver），旧 share_percent 只保留在快照里备查，不再拦截报工。
         // 同批报工和完成计时共用这一时刻，快照包含尚未结束的真实工时段。
         $minutes = $sessions->groupBy('employee_legacy_id')->map(fn ($rows) => $rows->sum(fn ($s) => $s->status === 'active'
             ? round(max(0, $s->started_at->diffInSeconds($reportedAt->lessThan(self::sessionDeadline($s)) ? $reportedAt : self::sessionDeadline($s), false)) / 60, 2) : (float) $s->labor_minutes));

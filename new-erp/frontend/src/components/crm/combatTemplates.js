@@ -19,18 +19,22 @@ export function fillAiBlanks(target, suggestions) {
 export function applyCombatDictionaries(metadata = {}) {
   const dictionary = metadata.dictionaries || metadata
   Vue.set(combatDictionaries, 'stage_catalog', dictionary.stage_catalog || combatDictionaries.stage_catalog || {})
+  Vue.set(combatDictionaries, 'stage_templates', dictionary.stage_templates || [])
+  Vue.set(combatDictionaries, 'default_stage_template', dictionary.default_stage_template || null)
+  Vue.set(combatDictionaries, 'stage_template_departments', dictionary.stage_template_departments || [])
   Vue.set(combatDictionaries, 'pool_catalog', dictionary.pool_catalog || {})
   Vue.set(combatDictionaries, 'all_customer_pools', dictionary.all_customer_pools || dictionary.customer_pools || [])
-  const probabilityOptions = dictionary.probabilities || Object.values(dictionary.stage_catalog || {}).flat().map(item => item.probability).filter(Boolean)
+  const templateStages = (dictionary.stage_templates || []).flatMap(item => item.stages || [])
+  const probabilityOptions = [...templateStages.map(item => item.probability), ...(dictionary.probabilities || Object.values(dictionary.stage_catalog || {}).flat().map(item => item.probability))].filter(Boolean)
   if (probabilityOptions.length) probabilities.splice(0, probabilities.length, ...new Set(probabilityOptions))
-  if (dictionary.stage_catalog) steps.splice(0, steps.length, ...Object.values(dictionary.stage_catalog).flat().map(item => item.label))
+  if (dictionary.stage_catalog || templateStages.length) steps.splice(0, steps.length, ...new Set((templateStages.length ? templateStages : Object.values(dictionary.stage_catalog).flat()).map(item => item.label)))
   if (dictionary.customer_pools || dictionary.pools) pools.splice(0, pools.length, ...poolNames(dictionary))
   if (dictionary.followup_actions) actions.splice(0, actions.length, ...dictionary.followup_actions)
   if (dictionary.blockers) blockers.splice(0, blockers.length, ...dictionary.blockers)
 }
 
 // Sales V2 uses the same choices in the progress table and the next-day plan.
-export const combatDictionaries = Vue.observable({ stage_catalog: {}, pool_catalog: {}, all_customer_pools: [] })
+export const combatDictionaries = Vue.observable({ stage_catalog: {}, stage_templates: [], default_stage_template: null, stage_template_departments: [], pool_catalog: {}, all_customer_pools: [] })
 export const pools = Vue.observable([])
 export const probabilities = Vue.observable([])
 export const steps = Vue.observable([])
@@ -46,11 +50,11 @@ export const progressFields = [
   field('customer_name', '客户名称', { fixed: true }), field('pool', '客户池', { options: pools, strict: true }),
   field('priority', '重点定位', { options: ['primary', 'backup', 'review'], labels: { primary: '主攻', backup: '补位', review: '仅复盘' } }),
   field('expected_amount', '预计金额', { money: true }), field('stage_label', '当前阶段'),
-  field('probability', '成交概率', { options: probabilities }), field('nine_step', '当前九步阶段', { options: steps, strict: true }),
+  field('probability', '成交概率', { options: probabilities }), field('nine_step', '当前推进阶段', { options: steps, strict: true }),
   field('action_type', '动作类型', { options: actions }), field('today_action', '今日具体动作'),
   field('today_result', '今日推进结果'), field('promise', '客户承诺 / 证据'),
   field('max_blocker', '当前最大卡点', { options: blockers }), field('reason', '原因分析', { options: reasons }),
-  field('next_step', '明日目标九步阶段', { options: steps }), field('tmr_must_action', '明日最小下一动作'),
+  field('next_step', '明日目标阶段', { options: steps }), field('tmr_must_action', '明日最小下一动作'),
   field('deadline', '截止时间'), field('contact_time', '明日联系时间')
 ]
 

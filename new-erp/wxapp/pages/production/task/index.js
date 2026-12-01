@@ -24,9 +24,9 @@ Page({
   data: {
     id: 0, lane: '', task: null, loading: true, busy: false, error: '', selected: {}, selectedCount: 0, selectedCompletionCount: 0, clockText: '00:00:00',
     workTab: 'report',
-    shareText: '', panel: '', rejectCurrent: false, runPick: 0, selectedHasStock: false,
+    panel: '', rejectCurrent: false, runPick: 0, selectedHasStock: false,
     reject: { mode: 'return', returnId: 0, tags: {}, reason: '', media: [] }, uploading: false,
-    peopleKeyword: '', peopleRows: [], peoplePage: 1, peopleLast: 1, picked: [], shareMode: 'labor', ownerPercent: '', showCollaborationShares: false, showMaterials: false, showSemiMaterials: false,
+    peopleKeyword: '', peopleRows: [], peoplePage: 1, peopleLast: 1, picked: [], showMaterials: false, showSemiMaterials: false,
     completionLocatorOpen: false,
     repairReturn: null, repairReturnReason: '', repairReturnError: '', repairReturnLocator: {}, repairLocatorOpen: false,
     returnForm: { types: [], type: 'surplus', rows: [], picked: {}, qty: {}, reason: '', hint: '',
@@ -98,9 +98,7 @@ Page({
       start: Boolean(task.allowed.start && task.my?.is_participant),
       delivery_sign: Boolean(task.allowed.delivery_sign && task.my?.is_participant),
     });
-    const shareText = (task.participants || []).length > 1
-      ? task.participants.map(p => p.employee_name + (task.share_mode === 'fixed' ? ` ${view.quantity(p.share_percent)}%` : ` ${minutesText(p.labor_minutes)}`)).join(' · ')
-      : '';
+    const shareText = '';
     wx.setNavigationBarTitle({ title: task.title || task.operation_name || '工序作业' });
     const unitShort = task.unit_short || '台';
     const noun = task.unit_word === '台设备' || !task.unit_word ? '设备' : (task.work_order.item_name || '件');
@@ -903,10 +901,9 @@ Page({
 
   openPeople() {
     const task = this.data.task;
-    const owner = (task.participants || []).find(p => p.role === 'owner');
     const picked = (task.participants || []).filter(p => p.role !== 'owner')
-      .map(p => ({ id: p.employee_legacy_id, name: p.employee_name, percent: p.share_percent === null ? '' : view.quantity(p.share_percent) }));
-    this.setData({ panel: 'people', picked, shareMode: task.share_mode || 'labor', ownerPercent: owner && owner.share_percent !== null ? view.quantity(owner.share_percent) : '', peopleKeyword: '', peopleRows: [] });
+      .map(p => ({ id: p.employee_legacy_id, name: p.employee_name }));
+    this.setData({ panel: 'people', picked, peopleKeyword: '', peopleRows: [] });
     this.searchPeople();
   },
   openAssign() { this.setData({ panel: 'assign', peopleKeyword: '', peopleRows: [] }); this.searchPeople(); },
@@ -935,7 +932,7 @@ Page({
     const name = event.currentTarget.dataset.name;
     const picked = this.data.picked.slice();
     const index = picked.findIndex(p => Number(p.id) === id);
-    if (index >= 0) picked.splice(index, 1); else picked.push({ id, name, percent: '' });
+    if (index >= 0) picked.splice(index, 1); else picked.push({ id, name });
     this.setData({
       picked,
       peopleRows: this.decoratePeopleRows(this.rawPeopleRows || this.data.peopleRows, picked),
@@ -947,32 +944,8 @@ Page({
     this.setData({ peoplePage: page });
     return this.searchPeople(null, true);
   },
-  equalTaskShares() {
-    const n = this.data.picked.length + 1;
-    const each = Math.floor(100 / n);
-    this.setData({
-      shareMode: 'fixed',
-      ownerPercent: String(100 - each * (n - 1)),
-      picked: this.data.picked.map(p => Object.assign({}, p, { percent: String(each) })),
-    });
-  },
-  pickShareMode(event) {
-    const mode = event.currentTarget.dataset.mode;
-    if (mode === 'fixed' && this.data.shareMode !== 'fixed') {
-      this.equalTaskShares();
-    } else this.setData({ shareMode: mode });
-  },
-  ownerPercentInput(event) { this.setData({ ownerPercent: event.detail.value }); },
-  percentInput(event) { this.setData({ [`picked[${Number(event.currentTarget.dataset.index)}].percent`]: event.detail.value }); },
   savePeople() {
-    if (!this.data.showCollaborationShares) return this.run({ action: 'collaborators', collaborators: this.data.picked.map(p => ({ employee_legacy_id: p.id })) }, '协同人员配置已保存');
-    const fixed = this.data.shareMode === 'fixed' && this.data.picked.length > 0;
-    if (fixed) {
-      const total = Number(this.data.ownerPercent || 0) + this.data.picked.reduce((s, p) => s + Number(p.percent || 0), 0);
-      if (Math.abs(total - 100) > 0.01) { wx.showToast({ title: `分摊比例合计须为 100%，当前为 ${view.quantity(total)}%`, icon: 'none' }); return; }
-    }
-    this.run({ action: 'collaborators', collaborators: this.data.picked.map(p => ({ employee_legacy_id: p.id, share_percent: fixed ? Number(p.percent || 0) : null })),
-      owner_share_percent: fixed ? Number(this.data.ownerPercent || 0) : null }, '协同人员配置已保存');
+    return this.run({ action: 'collaborators', collaborators: this.data.picked.map(p => ({ employee_legacy_id: p.id })) }, '协同人员配置已保存');
   },
   assignTo(event) {
     const id = Number(event.currentTarget.dataset.id);

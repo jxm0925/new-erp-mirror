@@ -13,7 +13,8 @@ use Illuminate\Support\Facades\DB;
  *   已结算工时 = 工单工时 × 已出库件数 ÷ 产出件数；没出库的部分一直挂着，叫“未结算”。
  * - 报废单独列：工时按“合格 + 报废”件数平摊，报废那部分在报废审批当月记为“报废工时”，不摊给合格品、不进订单。
  * - 月度滚动：上月结转（月初未结）+ 本月新做 − 本月出库结算 − 本月报废 = 结转下月。没结算的不会重复累加，只是往后结转，等出库那个月再结。
- * - 提成只在出库时产生：订单折后金额 × 出库占比 × 工序提成比例，按工序参与人份额分。
+ * - 提成只在出库时产生：订单折后金额 × 出库占比 × 工序提成比例，按工序参与人份额分（负责人按分摊规则固定比例、其余平分；
+ *   订单可人工调整并确认结算，见 ProductionShareResolver；集中开料仍按实际工时）。
  * - 发货包装作业：随发货单发货结算。
  * - 集中开料记录：一批只开一个 BOM，按实际计时；工单下料「已备料」按件数领走，这批的工时按 领走件数 ÷ 总件数 跟着那张工单的产品出库结算，
  *   没领完的件留在这批里（结余）一直往后结转。提成：那张工单下料工序的提成池按工时占比分给这批开料的人（和在工单上计时的人一起按工时分）。
@@ -52,7 +53,10 @@ final class PerformanceLedgerService
     /** 返工工时：员工 => [[日期, 分钟, 工单ID, 工序名]] */
     private array $rework = [];
 
-    public function __construct(private readonly ProductionPerformanceCalculator $calc) {}
+    /** 份额取数口径：key => opId => [type, id, ids, owner, labor]；未登记的（集中开料）沿用 $shares。 */
+    private array $shareInfo = [];
+
+    public function __construct(private readonly ProductionPerformanceCalculator $calc, private readonly ProductionShareResolver $resolver) {}
 
     /** 月度结算：每人的 上月结转 / 本月新做 / 本月出库结算 / 结转下月 工时，和本月结算提成；可展开到工单。 */
     public function month(string $month, bool $amounts, ?int $employeeId = null): array
@@ -73,21 +77,30 @@ final class PerformanceLedgerService
                     foreach ($events as &$event) $event['rf'] = $this->opRateFor((int) $unit['wo']->id, $op['operation'], $event);
                     unset($event);
                 }
-                $pool = '0';
+                // 提成池按订单分开：同一批产出可能卖进多张订单，每张订单可以有自己调整/结算后的个人份额。
+                $pools = [];
                 foreach ($events as $event) {
                     $amount = $this->lines[$event['line_id']]['amount'] ?? null;
                     // 同批产出可能进入不同整机位置或单独销售，比例按实际销售事件取。
                     $factor = $op['rate'] === 'event' ? ($event['rf'] ?? null) : $op['rate'];
                     if ($amount !== null && $factor !== null && bccomp($factor, '0', 12) > 0) {
-                        $pool = bcadd($pool, bcmul(bcmul($amount, $event['lf'], 12), $factor, 12), 12);
+                        $orderId = (int) ($this->lines[$event['line_id']]['order_id'] ?? 0);
+                        $pools[$orderId] = bcadd($pools[$orderId] ?? '0', bcmul(bcmul($amount, $event['lf'], 12), $factor, 12), 12);
                     }
                 }
-                $allocated = $this->calc->splitCommission($pool, $this->shares[$unit['key']][$opId] ?? []);
-                foreach ($this->labor[$unit['key']][$opId] ?? [] as $emp => $rows) {
+                $allocated = [];
+                foreach ($pools as $orderId => $pool) {
+                    foreach ($this->calc->splitCommission($pool, $this->sharesFor($unit['key'], $opId, $orderId)) as $emp => $amount)
+                        $allocated[$emp] = bcadd($allocated[$emp] ?? '0', $amount, 2);
+                }
+                // 没有计时的协同人也按份额分提成（用户规则不看工时），工时部分为 0。
+                $laborRows = $this->labor[$unit['key']][$opId] ?? [];
+                foreach (array_keys($allocated) as $emp) $laborRows[$emp] ??= [];
+                foreach ($laborRows as $emp => $rows) {
                     if ($employeeId && $emp !== $employeeId) continue;
                     $lb = $this->sumLabor($rows, $start, false);
                     $le = $this->sumLabor($rows, $end, true);
-                    if ($le <= 0) continue;
+                    if ($le <= 0 && bccomp($allocated[$emp] ?? '0', '0', 4) === 0) continue;
                     $opening = $lb * (1 - $fb - $sb);
                     $closing = $le * (1 - $fe - $se);
                     $new = $le - $lb;
@@ -389,7 +402,7 @@ final class PerformanceLedgerService
     private function units(): array
     {
         $units = [];
-        foreach ($this->wos as $wo) if (isset($this->labor['W'.$wo->id])) $units[] = $this->woUnit($wo);
+        foreach ($this->wos as $wo) if (isset($this->labor['W'.$wo->id]) || isset($this->shareInfo['W'.$wo->id])) $units[] = $this->woUnit($wo);
         foreach ($this->packing as $p) $units[] = $p;
         foreach ($this->runs as $r) if (isset($this->labor['C'.$r->id])) $units[] = $this->runUnit($r);
         return $units;
@@ -652,7 +665,7 @@ final class PerformanceLedgerService
             $rate = ! $foreign ? '1' : (bccomp((string) ($o->business_exchange_rate ?? 0), '0', 10) > 0 ? (string) $o->business_exchange_rate : null);
             $q = (float) $l->item_base_required_qty > 0 ? (string) $l->item_base_required_qty : (string) $l->order_qty;
             $this->lines[(int) $l->id] = ['amount' => $rate === null || $l->amount_incl_tax === null ? null : bcmul((string) $l->amount_incl_tax, $rate, 12),
-                'qty' => $q, 'order_no' => $o->sales_order_no, 'item_name' => $l->product_name ?: $l->item_name];
+                'qty' => $q, 'order_no' => $o->sales_order_no, 'order_id' => (int) $o->id, 'item_name' => $l->product_name ?: $l->item_name];
         }
         // 出库（发货）事实
         $shipDates = [];
@@ -732,13 +745,33 @@ final class PerformanceLedgerService
             $this->shares['W'.$s->work_order_id.'#names'][(int) $s->employee_legacy_id] = $s->employee_name;
         }
         $this->loadRuns();
-        $woIds = array_map(fn ($k) => (int) substr($k, 1), array_filter(array_keys($this->labor), fn ($k) => $k[0] === 'W'));
+        $allNormalWoIds = array_values(array_diff(array_keys($this->wos), array_map('intval', $reworkWos)));
+        $fixedAll = DB::table('erp_mfg_task_participants')->whereIn('work_order_id', $allNormalWoIds ?: [0])->where('lane', 'normal')->where('is_active', true)->get();
+        $fixed = $fixedAll->groupBy('work_order_operation_id');
+        $laborWoIds = array_map(fn ($k) => (int) substr($k, 1), array_filter(array_keys($this->labor), fn ($k) => $k[0] === 'W'));
+        $partWoIds = $fixedAll->pluck('work_order_id')->map(fn ($v) => (int) $v)->unique()->all();
+        $woIds = array_values(array_unique(array_merge($laborWoIds, $partWoIds)));
         foreach (DB::table('erp_mfg_work_order_operations')->whereIn('work_order_id', $woIds ?: [0])->get() as $op)
             $this->ops['W'.$op->work_order_id][(int) $op->id] = ['name' => $op->operation_name, 'rate' => 'event', 'operation' => $op];
-        $fixed = DB::table('erp_mfg_task_participants')->whereIn('work_order_id', $woIds ?: [0])->where('lane', 'normal')->where('is_active', true)->get()->groupBy('work_order_operation_id');
-        foreach ($this->labor as $key => $opsLabor) {
-            if ($key[0] !== 'W') continue;
-            foreach ($opsLabor as $opId => $emps) $this->shares[$key][$opId] = $this->opShares($emps, $fixed->get($opId, collect())->all(), $this->runMinutes[(int) substr($key, 1)][$opId] ?? []);
+        foreach ($woIds as $woId) {
+            $key = 'W'.$woId;
+            $opsLabor = $this->labor[$key] ?? [];
+            foreach ($this->ops[$key] ?? [] as $opId => $op) {
+                $emps = $opsLabor[$opId] ?? [];
+                $people = $fixed->get($opId, collect());
+                foreach ($people as $p) $this->shares[$key.'#names'][(int) $p->employee_legacy_id] ??= $p->employee_name;
+                $activeIds = array_values(array_unique($people->pluck('employee_legacy_id')->map(fn ($v) => (int) $v)->all()));
+                $runs = $this->runMinutes[$woId][$opId] ?? [];
+                // 并入集中开料的工序：本道计时的人与开料人一起按工时分（runShare 另算开料人），不套负责人规则。
+                // 普通工序按当前有效参与人（is_active=true）分提成，避免中途被换下/移除的人白分协同比例；若无有效参与人再兜底按有工时的人。
+                $ids = $runs ? array_values(array_unique(array_merge(array_keys($emps), $activeIds))) : ($activeIds ?: array_keys($emps));
+                if ($ids === []) continue;
+                $labor = $runs ? $this->opShares($emps, $runs) : null;
+                if ($labor !== null) $this->shares[$key][$opId] = $labor;
+                $owner = $people->firstWhere('role', 'owner');
+                $this->shareInfo[$key][$opId] = ['type' => ProductionShareResolver::SOURCE_MFG, 'id' => (int) $opId, 'ids' => $ids,
+                    'owner' => $owner ? (int) $owner->employee_legacy_id : null, 'labor' => $labor];
+            }
         }
         // 集中开料在领用工序里的工时占比（这道工序自己计时的人 + 各批开料按领走工时，一起按工时分提成）。
         foreach ($this->runMinutes as $woId => $opsRuns) foreach ($opsRuns as $opId => $runs) {
@@ -747,7 +780,7 @@ final class PerformanceLedgerService
             $all = $own + array_sum($runs);
             foreach ($runs as $runId => $m) $this->runShare[$runId][$woId][$opId] = $all > 0 ? bcdiv(number_format($m, 6, '.', ''), number_format($all, 6, '.', ''), 12) : '0';
         }
-        foreach ($this->runs as $r) if (isset($this->labor['C'.$r->id])) $this->shares['C'.$r->id][0] = $this->opShares($this->labor['C'.$r->id][0], []);
+        foreach ($this->runs as $r) if (isset($this->labor['C'.$r->id])) $this->shares['C'.$r->id][0] = $this->opShares($this->labor['C'.$r->id][0]);
         $this->loadPacking($shipDates);
         foreach (DB::table('erp_inventory_balances')->where('quantity_on_hand', '>', 0)->groupBy('item_id', 'batch_no')->selectRaw('item_id, batch_no, SUM(quantity_on_hand) AS q')->get() as $b) {
             $woId = $this->woByKey[$b->item_id.'|'.$b->batch_no] ?? null;
@@ -836,11 +869,18 @@ final class PerformanceLedgerService
             ->groupBy('operation_id', 'employee_legacy_id', DB::raw('DATE(ended_at)'))->selectRaw('operation_id, employee_legacy_id, DATE(ended_at) AS d, SUM(actual_labor_minutes) AS m')->get()->groupBy('operation_id');
         $names = DB::table('erp_shipment_packing_participants')->whereIn('operation_id', $ops->pluck('id'))->get()->groupBy('operation_id');
         foreach ($ops as $op) {
-            if (! $sessions->has($op->id)) continue;
+            $active = $names->get($op->id, collect())->where('is_active', true);
+            // 没计时但有有效参与人的包装/发货作业也必须进月度结算，否则订单统计有提成而月度台账漏算。
+            if (! $sessions->has($op->id) && $active->isEmpty()) continue;
             $key = 'P'.$op->id;
-            foreach ($sessions[$op->id] as $s) $this->labor[$key][0][(int) $s->employee_legacy_id][] = [$s->d, (float) $s->m];
+            $this->labor[$key][0] = [];
+            foreach ($sessions->get($op->id, collect()) as $s) $this->labor[$key][0][(int) $s->employee_legacy_id][] = [$s->d, (float) $s->m];
             foreach ($names->get($op->id, collect()) as $p) $this->shares[$key.'#names'][(int) $p->employee_legacy_id] = $p->employee_name_snapshot;
-            $this->shares[$key][0] = $this->opShares($this->labor[$key][0], []);
+            $owner = $active->first(fn ($p) => strtoupper((string) $p->role) === 'OWNER');
+            $activeIds = array_values(array_unique($active->pluck('employee_legacy_id')->map(fn ($v) => (int) $v)->all()));
+            $this->shareInfo[$key][0] = ['type' => ProductionShareResolver::SOURCE_PACKING, 'id' => (int) $op->id,
+                'ids' => $activeIds ?: array_keys($this->labor[$key][0]),
+                'owner' => $owner ? (int) $owner->employee_legacy_id : null, 'labor' => null];
             $events = [];
             $date = $shipDates[(int) $op->shipment_id] ?? null;
             if ($date) {
@@ -904,11 +944,19 @@ final class PerformanceLedgerService
         return null;
     }
 
+    /** 该作业在这张订单里的个人份额：负责人规则 / 人工调整 / 结算快照统一走 ProductionShareResolver；集中开料仍按工时。 */
+    private function sharesFor(string $key, int $opId, int $orderId): array
+    {
+        $info = $this->shareInfo[$key][$opId] ?? null;
+        if (! $info) return $this->shares[$key][$opId] ?? [];
+        return $this->resolver->resolve($orderId ?: null, $info['type'], $info['id'], $info['ids'], $info['owner'], $info['labor'])['shares'];
+    }
+
     /**
-     * 份额：每人都填了固定份额且合计 100% 按固定份额，否则按实际工时占比。
-     * 这道工序还用了集中开料（$runs：批次 => 领走工时）时一律按工时分，开料那部分算给开料的人（runShare），这里只返回本道计时的人的份额。
+     * 按实际工时占比的份额，只用于集中开料批次及并入集中开料的下料工序（开料人员没有负责人/协同人身份）。
+     * 这道工序还用了集中开料（$runs：批次 => 领走工时）时，开料那部分算给开料的人（runShare），这里只返回本道计时的人的份额。
      */
-    private function opShares(array $emps, array $participants, array $runs = []): array
+    private function opShares(array $emps, array $runs = []): array
     {
         if ($runs) {
             $own = [];
@@ -916,8 +964,6 @@ final class PerformanceLedgerService
             $all = array_sum($own) + array_sum($runs);
             return array_map(fn ($m) => $all > 0 ? bcdiv(number_format($m, 6, '.', ''), number_format($all, 6, '.', ''), 12) : '0', $own);
         }
-        $fixed = $participants !== [] && collect($participants)->every(fn ($p) => $p->share_percent !== null) && abs(collect($participants)->sum(fn ($p) => (float) $p->share_percent) - 100) < 0.01;
-        if ($fixed) return collect($participants)->mapWithKeys(fn ($p) => [(int) $p->employee_legacy_id => bcdiv((string) $p->share_percent, '100', 8)])->all();
         $rows = [];
         foreach ($emps as $id => $list) $rows[] = ['employee_legacy_id' => $id, 'actual_labor_minutes' => array_sum(array_column($list, 1))];
         return collect($this->calc->laborShares($rows))->mapWithKeys(fn ($s) => [(int) $s['employee_legacy_id'] => $s['share_ratio']])->all();

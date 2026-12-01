@@ -16,9 +16,10 @@ use Illuminate\Support\Facades\DB;
 /** 看板只读取真实阶段和计划事实；工作台的本人待办及正式办理入口保持独立。 */
 final class CrmDashboardPipelineService
 {
-    public const FUNNEL = ['recorded' => '线索录入', 'confirmed' => '有效线索',
-        'requirement' => '第4步｜产品方案', 'solution' => '第5步｜营销产品', 'product' => '第6步｜达成共识',
-        'price' => '第7步｜要求承诺', 'contract' => '第8步｜确认成交', 'won' => '成交'];
+    public const FUNNEL = ['recorded' => '线索录入', 'contacted' => '初步跟进', 'confirmed' => '需求确认',
+        'proposal' => '方案推进', 'negotiation' => '谈判确认', 'won' => '确认成交'];
+    private ?array $funnelCatalog = null;
+    private ?array $salesDepartments = null;
     private const KINDS = ['pipeline_stage', 'pipeline_stalled', 'pipeline_overdue_followup', 'pipeline_overdue_close',
         'pipeline_active', 'pipeline_lost', 'pipeline_won', 'pipeline_unknown_stage_age', 'cohort_stage', 'cohort_conversion',
         'contact_due', 'contact_completed', 'contact_overdue', 'contact_due_soon', 'contact_pending_accept',
@@ -30,6 +31,7 @@ final class CrmDashboardPipelineService
         private readonly CrmOpportunityApplicationService $opportunities,
         private readonly CrmCustomerAccessService $customers,
         private readonly SalesOrderVisibilityService $orderVisibility,
+        private readonly CrmStageTemplateService $templates,
     ) {}
 
     public function handles(string $kind): bool { return in_array($kind, self::KINDS, true); }
@@ -37,27 +39,7 @@ final class CrmDashboardPipelineService
     public function pipeline(object $actor, array $filters): array
     {
         $base = $this->scope->opportunities($actor, $filters);
-        $stages = [];
-        $dwell = [];
-        $stageNames = CrmOpportunityApplicationService::STAGES;
-        if ($base) foreach ((clone $base)->where('status', 'open')->whereNotIn('stage', array_merge(array_keys($stageNames), array_keys(CrmNineStepCatalog::LEGACY)))->distinct()->pluck('stage') as $unknown) {
-            $stageNames[$unknown] = $unknown === '' ? '阶段未填写' : '未知阶段（'.$unknown.'）';
-        }
-        foreach ($stageNames as $key => $name) {
-            $query = $base ? (clone $base)->where('status', 'open')->whereIn('stage', $this->stageValues($key)) : null;
-            $stages[] = ['key' => $key, 'name' => $name, 'can' => $base !== null,
-                'count' => $query?->count(), 'amounts' => $query ? $this->expectedAmounts($query) : [],
-                'query' => ['kind' => 'pipeline_stage', 'stage' => $key]];
-            $ages = $query ? (clone $query)->selectRaw('COUNT(*) AS total, SUM(stage_entered_at <= ?) AS known_count,
-                AVG(IF(stage_entered_at <= ?, TIMESTAMPDIFF(DAY, stage_entered_at, ?), NULL)) AS average_days,
-                MAX(IF(stage_entered_at <= ?, TIMESTAMPDIFF(DAY, stage_entered_at, ?), NULL)) AS max_days', [now(), now(), now(), now(), now()])->first() : null;
-            $dwell[] = ['key' => $key, 'name' => $name, 'count' => $ages ? (int) $ages->total : null,
-                'known_age_count' => $ages ? (int) $ages->known_count : null,
-                'unknown_age_count' => $ages ? (int) $ages->total - (int) $ages->known_count : null,
-                'average_days' => $ages?->average_days === null ? null : round((float) $ages->average_days, 1),
-                'max_days' => $ages?->max_days === null ? null : (int) $ages->max_days,
-                'query' => ['kind' => 'pipeline_stage', 'stage' => $key]];
-        }
+        [$stages, $dwell] = $this->currentStages($base, $filters);
         $summary = [];
         foreach (['active', 'stalled', 'overdue_followup', 'overdue_close', 'lost', 'won', 'unknown_stage_age'] as $key) {
             $kind = 'pipeline_'.$key;
@@ -72,6 +54,63 @@ final class CrmDashboardPipelineService
             'summary' => $summary, 'lost_reasons' => $lost, 'stalled_days' => (int) ($filters['stalled_days'] ?? 30),
             'funnel' => $this->funnel($actor, $filters), 'sales_funnels' => $this->salesFunnels($actor, $filters)->toArray(),
             'conversion' => $this->conversion($actor, $filters)];
+    }
+
+    /** 阶段与币种一次分组，模板增多也不能逐阶段重新扫描商机。 */
+    private function currentStages(?Builder $base, array $filters): array
+    {
+        $display = $this->displayTemplate($filters);
+        $enabledCodes = array_column($this->templates->enabledTemplates(), 'code');
+        $definitions = $display ? $this->templateStages($display) : array_values(array_filter($this->catalog()['native_stages'],
+            fn ($stage) => in_array($stage['template_code'], $enabledCodes, true)));
+        $groups = [];
+        foreach ($definitions as $stage) if ($stage['scope'] === 'opportunity') $groups[$stage['key']] = ['name' => $stage['label'], 'count' => 0,
+            'amounts' => [], 'known' => 0, 'days' => 0, 'max' => null];
+        if ($base) {
+            $source = (clone $base)->where('status', 'open')->select(['id', 'stage', 'department_legacy_id', 'currency', 'expected_amount', 'stage_entered_at']);
+            $classified = $this->classifiedStages($source->toBase(), 'opportunity', now()->toDateTimeString());
+            $keyFor = function ($row) use (&$groups): string {
+                $stage = $this->catalog()['native_stages'][(int) $row->stage_code - 1] ?? null;
+                $key = $stage['key'] ?? (string) $row->stage;
+                $groups[$key] ??= ['name' => $stage['label'] ?? ($key === '' ? '阶段未填写' : '未知阶段（'.$key.'）'), 'count' => 0,
+                    'amounts' => [], 'known' => 0, 'days' => 0, 'max' => null];
+                return $key;
+            };
+            $rows = DB::query()->fromSub(clone $classified, 's')->select(['stage_code', 'stage'])
+                ->selectRaw('COUNT(*) AS total, SUM(IF(stage_entered_at <= ?, 1, 0)) AS known_count,
+                    SUM(IF(stage_entered_at <= ?, TIMESTAMPDIFF(DAY, stage_entered_at, ?), 0)) AS total_days,
+                    MAX(IF(stage_entered_at <= ?, TIMESTAMPDIFF(DAY, stage_entered_at, ?), NULL)) AS max_days', [now(), now(), now(), now(), now()])
+                ->groupBy('stage_code', 'stage')->get();
+            foreach ($rows as $row) {
+                $key = $keyFor($row);
+                $groups[$key]['count'] += (int) $row->total;
+                $groups[$key]['known'] += (int) $row->known_count;
+                $groups[$key]['days'] += (int) $row->total_days;
+                if ($row->max_days !== null) $groups[$key]['max'] = max($groups[$key]['max'] ?? 0, (int) $row->max_days);
+            }
+            $amounts = DB::query()->fromSub($classified, 's')->select(['stage_code', 'stage', 'currency'])
+                ->selectRaw('SUM(expected_amount) AS known_amount, COUNT(expected_amount) AS known_count, SUM(expected_amount IS NULL) AS unknown_count')
+                ->groupBy('stage_code', 'stage', 'currency')->orderBy('currency')->get();
+            foreach ($amounts as $row) {
+                $key = $keyFor($row);
+                $money = &$groups[$key]['amounts'][$row->currency ?? ''];
+                $money ??= ['currency' => $row->currency, 'known_amount' => 0, 'known_count' => 0, 'unknown_count' => 0];
+                $money['known_amount'] += (float) $row->known_amount;
+                $money['known_count'] += (int) $row->known_count;
+                $money['unknown_count'] += (int) $row->unknown_count;
+                unset($money);
+            }
+        }
+        $stages = $dwell = [];
+        foreach ($groups as $key => $group) {
+            $common = ['key' => $key, 'name' => $group['name'], 'count' => $base ? $group['count'] : null,
+                'query' => ['kind' => 'pipeline_stage', 'stage' => $key]];
+            $stages[] = $common + ['can' => $base !== null, 'amounts' => array_values($group['amounts'])];
+            $dwell[] = $common + ['known_age_count' => $base ? $group['known'] : null,
+                'unknown_age_count' => $base ? $group['count'] - $group['known'] : null,
+                'average_days' => $group['known'] ? round($group['days'] / $group['known'], 1) : null, 'max_days' => $group['max']];
+        }
+        return [$stages, $dwell];
     }
 
     public function followups(object $actor, array $filters): array
@@ -108,9 +147,10 @@ final class CrmDashboardPipelineService
         if ($kind === 'contact_sales') return $this->contactSales($actor, $filters);
         if (in_array($kind, ['cohort_stage', 'cohort_conversion'], true)) {
             abort_unless($this->scope->leads($actor, $filters), 403, '没有查看线索的权限。');
-            $stage = $filters['stage'] ?? 'recorded';
-            abort_unless(isset(self::FUNNEL[$stage]), 422, '请选择有效的推进阶段。');
-            $facts = $kind === 'cohort_stage' ? $this->cohortFacts($actor, $filters)->where('reached_'.$stage, 1)
+            $stage = (string) ($filters['stage'] ?? 'recorded');
+            $definition = $this->stageForQuery($stage, $filters);
+            abort_unless($definition, 422, '请选择有效的推进阶段。');
+            $facts = $kind === 'cohort_stage' ? $this->cohortFacts($actor, $filters)->where('reached_'.$definition['alias'], 1)
                 : $this->conversionQuery($actor, $filters, $filters['conversion_bucket'] ?? 'total');
             return $facts->orderBy('target_id')->paginate($this->perPage($filters))
                 ->through(fn ($row) => $this->presentTarget($row, $actor, $kind));
@@ -130,7 +170,7 @@ final class CrmDashboardPipelineService
             ->paginate($this->perPage($filters))->through(fn ($row) => $this->presentTarget($row, $actor, $kind));
     }
 
-    /** 一次按同一批线索分组，销售列表不能逐人重扫历史表。 */
+    /** 一次按同一批线索分组，销售列表不能逐人重复扫描。 */
     public function funnelsBySales(object $actor, array $filters): array
     {
         return $this->funnelGroups($actor, $filters)->get()->mapWithKeys(fn ($row) => [
@@ -153,88 +193,248 @@ final class CrmDashboardPipelineService
 
     private function funnelGroups(object $actor, array $filters): QueryBuilder
     {
-        $query = $this->cohortFacts($actor, $filters)->selectRaw('owner_legacy_id, MAX(owner_name) AS owner_name, COUNT(*) AS cohort_count');
-        foreach (array_keys(self::FUNNEL) as $stage) $query->selectRaw("SUM(reached_{$stage}) AS reached_{$stage}, SUM(unknown_{$stage}) AS unknown_{$stage}");
-        return $query->groupBy('owner_legacy_id');
+        return $this->aggregateFunnel($this->cohortFacts($actor, $filters))
+            ->addSelect('owner_legacy_id')->selectRaw('MAX(owner_name) AS owner_name')->groupBy('owner_legacy_id');
+    }
+
+    private function aggregateFunnel(QueryBuilder $query): QueryBuilder
+    {
+        $query->selectRaw('COUNT(*) AS cohort_count, SUM(reached_won) AS won_count');
+        foreach ($this->catalog()['stages'] as $stage) {
+            $alias = $stage['alias'];
+            $query->selectRaw("SUM(reached_{$alias}) AS reached_{$alias}, SUM(unknown_{$alias}) AS unknown_{$alias}");
+        }
+        return $query;
     }
 
     private function presentFunnelGroup(object $row, array $filters): array
     {
+        $template = $this->templates->resolveForDepartment($this->salesDepartment($row->owner_legacy_id));
         return ['can' => true, 'cohort_from' => $filters['cohort_from'] ?? $filters['date_from'] ?? null,
             'cohort_to' => $filters['cohort_to'] ?? $filters['date_to'] ?? null, 'observed_on' => $this->observedOn($filters)->toDateString(),
             'sales_user_legacy_id' => $row->owner_legacy_id === null ? null : (int) $row->owner_legacy_id,
-            'sales_user_name' => $row->owner_name, 'cohort_count' => (int) $row->cohort_count,
-            'stages' => $this->funnelStages($row), 'query' => ['kind' => 'cohort_stage'] + ($row->owner_legacy_id === null
+            'sales_user_name' => $row->owner_name, 'cohort_count' => (int) $row->cohort_count, 'won_count' => (int) $row->won_count,
+            'stage_template' => ['code' => $template['code'], 'name' => $template['name']],
+            'stages' => $this->funnelStages($row, $this->templateStages($template)), 'query' => ['kind' => 'cohort_stage'] + ($row->owner_legacy_id === null
                 ? ['sales_user_unassigned' => true] : ['sales_user_legacy_id' => (int) $row->owner_legacy_id])];
     }
 
     private function funnel(object $actor, array $filters): array
     {
         $can = $this->scope->leads($actor, $filters) !== null;
-        $query = $this->cohortFacts($actor, $filters)->selectRaw('COUNT(*) AS cohort_count');
-        foreach (array_keys(self::FUNNEL) as $stage) $query->selectRaw("SUM(reached_{$stage}) AS reached_{$stage}, SUM(unknown_{$stage}) AS unknown_{$stage}");
-        $row = $can ? $query->first() : null;
+        $template = $this->displayTemplate($filters);
+        $row = $can ? $this->aggregateFunnel($this->cohortFacts($actor, $filters))->first() : null;
         return ['can' => $can, 'cohort_from' => $filters['cohort_from'] ?? $filters['date_from'] ?? null,
             'cohort_to' => $filters['cohort_to'] ?? $filters['date_to'] ?? null, 'observed_on' => $this->observedOn($filters)->toDateString(),
-            'cohort_count' => $row ? (int) $row->cohort_count : null, 'stages' => $this->funnelStages($row),
-            'evidence' => '录入、有效线索、商机创建、实际阶段日志及首次成交；缺少完整历史的未到达项保留未知'];
+            'cohort_count' => $row ? (int) $row->cohort_count : null, 'won_count' => $row ? (int) $row->won_count : null,
+            'stage_template' => $template ? ['code' => $template['code'], 'name' => $template['name']] : null,
+            'stages' => $this->funnelStages($row, $template ? $this->templateStages($template) : $this->catalog()['milestones']),
+            'evidence' => '按同批线索及关联商机当前有效阶段累计；历史截至无法确定的阶段保留未知'];
     }
 
-    private function funnelStages(?object $row): array
+    private function funnelStages(?object $row, array $definitions): array
     {
         $stages = [];
-        foreach (self::FUNNEL as $key => $name) $stages[] = ['key' => $key, 'name' => $name,
-            'count' => $row ? (int) ($row->{'reached_'.$key} ?? 0) : null,
-            'unknown_count' => $row ? (int) ($row->{'unknown_'.$key} ?? 0) : null,
-            'query' => ['kind' => 'cohort_stage', 'stage' => $key]];
+        $previous = null;
+        foreach ($definitions as $stage) {
+            $count = $row ? (int) ($row->{'reached_'.$stage['alias']} ?? 0) : null;
+            $unknown = $row ? (int) ($row->{'unknown_'.$stage['alias']} ?? 0) : null;
+            $stages[] = ['key' => $stage['key'], 'name' => $stage['label'], 'milestone' => $stage['milestone'],
+                'count' => $count, 'unknown_count' => $unknown,
+                'step_rate' => $previous > 0 && $count !== null && !$unknown ? round($count / $previous * 100, 1) : null,
+                'query' => ['kind' => 'cohort_stage', 'stage' => $stage['key']]];
+            $previous = $unknown ? null : $count;
+        }
         return $stages;
+    }
+
+    /** 配置 key/中文只作绑定值，别名只用受控序号，不能拼入 SQL 标识符。 */
+    private function catalog(): array
+    {
+        if ($this->funnelCatalog !== null) return $this->funnelCatalog;
+        $stages = [];
+        // 停用只影响新选项，不能改变既有记录的阶段含义；九步法旧键永久保留只读解释。
+        $templates = $this->templates->templates();
+        $legacyStages = [];
+        foreach (CrmNineStepCatalog::LEAD as $index => $label) $legacyStages[] = ['key' => ['step_1_self', 'step_2_discover', 'step_3_confirm'][$index],
+            'label' => $label, 'scope' => 'lead', 'milestone' => $index === 2 ? 'confirmed' : 'contacted'];
+        foreach (CrmNineStepCatalog::OPPORTUNITY as $key => $label) $legacyStages[] = ['key' => $key, 'label' => $label, 'scope' => 'opportunity',
+            'milestone' => match ($key) { 'step_4_solution', 'step_5_value' => 'proposal', 'step_8_closing' => 'won', default => 'negotiation' }];
+        $legacyStages[] = ['key' => 'step_9_advocacy', 'label' => CrmNineStepCatalog::CUSTOMER, 'scope' => 'customer', 'milestone' => 'won'];
+        $templates[] = ['code' => '__legacy_nine_step', 'stages' => $legacyStages];
+        foreach ($templates as $templateIndex => $template) foreach ($template['stages'] as $rank => $stage) {
+            $stages[] = $stage + ['template_index' => $templateIndex, 'template_code' => $template['code'],
+                'rank' => $rank + 1, 'code' => count($stages) + 1, 'alias' => 's'.count($stages),
+                'values' => $this->stageAliases($stage)];
+        }
+        $milestones = [];
+        foreach (self::FUNNEL as $key => $label) $milestones[] = ['key' => $key, 'label' => $label,
+            'milestone' => $key, 'scope' => 'milestone', 'alias' => 'm'.count($milestones)];
+        return $this->funnelCatalog = ['templates' => $templates, 'stages' => array_merge($stages, $milestones),
+            'native_stages' => $stages, 'milestones' => $milestones];
+    }
+
+    private function templateStages(array $template): array
+    {
+        return array_values(array_filter($this->catalog()['native_stages'], fn ($stage) => $stage['template_code'] === $template['code']));
+    }
+
+    private function displayTemplate(array $filters): ?array
+    {
+        $department = $filters['department_legacy_id'] ?? $filters['group_legacy_id'] ?? null;
+        if ($department) return $this->templates->resolveForDepartment((int) $department);
+        if (!empty($filters['sales_user_legacy_id'])) return $this->templates->resolveForDepartment($this->salesDepartment($filters['sales_user_legacy_id']));
+        $default = $this->templates->defaultTemplate();
+        foreach ($this->templates->stageCatalogPayload()['stage_template_departments'] as $department) {
+            if ($this->templates->resolveForDepartment((int) $department['legacy_id'])['code'] !== $default['code']) return null;
+        }
+        return $default;
+    }
+
+    private function salesDepartment(?int $userId): ?int
+    {
+        if ($userId === null) return null;
+        if ($this->salesDepartments === null) {
+            // 与 CrmSalesStaffService::departmentOf 同一优先级，批量读取而非逐销售查询。
+            $this->salesDepartments = DB::table('erp_business_staff')->where('staff_type', 'sales')->pluck('department_legacy_id', 'user_legacy_id')->all();
+            foreach (DB::table('erp_department_users')->orderBy('id')->get(['user_legacy_id', 'department_legacy_id']) as $member) {
+                if (empty($this->salesDepartments[$member->user_legacy_id])) $this->salesDepartments[$member->user_legacy_id] = $member->department_legacy_id;
+            }
+        }
+        return empty($this->salesDepartments[$userId]) ? null : (int) $this->salesDepartments[$userId];
+    }
+
+    private function stageForQuery(string $key, array $filters): ?array
+    {
+        $template = $this->displayTemplate($filters);
+        $definitions = $template ? $this->templateStages($template) : $this->catalog()['milestones'];
+        foreach (array_merge($definitions, $this->catalog()['stages']) as $stage) {
+            if ($stage['key'] === $key || in_array($key, $stage['values'] ?? [], true)) return $stage;
+        }
+        return null;
+    }
+
+    private function stageAliases(array $stage): array
+    {
+        $values = [$stage['key'], $stage['label']];
+        foreach (CrmNineStepCatalog::LEAD as $index => $name) {
+            $key = ['step_1_self', 'step_2_discover', 'step_3_confirm'][$index];
+            if ($stage['key'] === $key) $values = array_merge($values, [$name, 'step_'.($index + 1)], $index === 0 ? ['0'] : ($index === 2 ? ['1'] : []));
+        }
+        if (isset(CrmNineStepCatalog::OPPORTUNITY[$stage['key']])) {
+            $values[] = CrmNineStepCatalog::OPPORTUNITY[$stage['key']];
+            $values[] = array_search($stage['key'], CrmNineStepCatalog::LEGACY, true);
+            $values[] = (string) (array_search($stage['key'], array_keys(CrmNineStepCatalog::OPPORTUNITY), true) + 2);
+        }
+        if ($stage['key'] === 'step_9_advocacy') $values[] = CrmNineStepCatalog::CUSTOMER;
+        if ($stage['scope'] === 'opportunity' && $stage['milestone'] === 'won') $values[] = 'won';
+        return array_values(array_unique(array_filter($values, fn ($value) => $value !== false && $value !== null && $value !== '')));
+    }
+
+    private function classifiedStages(QueryBuilder $source, string $scope, string $cutoff): QueryBuilder
+    {
+        $templates = $this->catalog()['templates'];
+        $defaultIndex = array_search($this->templates->defaultTemplate()['code'], array_column($templates, 'code'), true);
+        $departmentCase = 'CASE WHEN 1 = 0 THEN 0';
+        $bindings = [];
+        foreach ($this->templates->stageCatalogPayload()['stage_template_departments'] as $department) {
+            $index = array_search($this->templates->resolveForDepartment((int) $department['legacy_id'])['code'], array_column($templates, 'code'), true);
+            $departmentCase .= ' WHEN raw_stage.department_legacy_id = ? THEN '.(int) $index;
+            $bindings[] = $department['legacy_id'];
+        }
+        $departmentCase .= ' ELSE '.(int) $defaultIndex.' END';
+        $typed = DB::query()->fromSub($source, 'raw_stage')->select('raw_stage.*')->selectRaw($departmentCase.' AS template_index', $bindings);
+        $case = 'CASE WHEN 1 = 0 THEN 0';
+        $bindings = [];
+        $definitions = array_values(array_filter($this->catalog()['native_stages'], fn ($stage) => $stage['scope'] === $scope));
+        // 先按记录部门解释同名阶段，再兼容转交前或历史九步法原值，避免调部门后误丢数据。
+        foreach ([true, false] as $native) foreach ($definitions as $stage) {
+            $case .= ' WHEN '.($native ? 'typed.template_index = '.$stage['template_index'].' AND ' : '').'TRIM(typed.stage) IN ('.implode(',', array_fill(0, count($stage['values']), '?')).') THEN '.$stage['code'];
+            array_push($bindings, ...$stage['values']);
+        }
+        if ($scope === 'lead') foreach ($templates as $index => $template) {
+            $first = array_values(array_filter($definitions, fn ($stage) => $stage['template_index'] === $index))[0] ?? null;
+            if (!$first) continue;
+            $case .= " WHEN typed.template_index = {$index} AND NULLIF(TRIM(typed.stage), '') IS NULL AND COALESCE(typed.confirmed_at, typed.accepted_at) < ? THEN ".$first['code'];
+            $bindings[] = $cutoff;
+        }
+        $case .= ' ELSE 0 END';
+        return DB::query()->fromSub($typed, 'typed')->select('typed.*')->selectRaw($case.' AS stage_code', $bindings);
+    }
+
+    private function reachedExpression(string $source, array $target): string
+    {
+        if ($target['scope'] === 'milestone' && $target['milestone'] === 'recorded') return '1';
+        if ($target['scope'] === 'lead' && $target['milestone'] === 'recorded' && $target['rank'] === 1) return '1';
+        $milestones = array_keys(self::FUNNEL);
+        $codes = [];
+        foreach ($this->catalog()['native_stages'] as $native) {
+            if ($target['scope'] === 'customer' && $native['scope'] !== 'customer') continue;
+            $reached = $target['scope'] !== 'milestone' && $native['template_index'] === $target['template_index']
+                ? $native['rank'] >= $target['rank']
+                : array_search($native['milestone'], $milestones, true) >= array_search($target['milestone'], $milestones, true);
+            if ($reached) $codes[] = $native['code'];
+        }
+        return $codes ? $source.'.stage_code IN ('.implode(',', $codes).')' : '0';
     }
 
     private function cohortFacts(object $actor, array $filters): QueryBuilder
     {
         $cutoff = $this->cutoff($filters);
+        $current = $this->observedOn($filters)->isToday();
         $leads = $this->scope->leads($actor, $filters) ?? CrmLead::query()->whereRaw('1 = 0');
         $leads = $this->scope->period($leads, ['date_from' => $filters['cohort_from'] ?? $filters['date_from'] ?? null,
             'date_to' => $filters['cohort_to'] ?? $filters['date_to'] ?? null], 'created_at')
             ->where('status', '!=', 'draft')->where('created_at', '<', $cutoff);
-        // 批次归属只在线索上筛选；转商机后的负责人变化不能删掉该批线索的真实推进。
+        $leadIds = (clone $leads)->select('erp_crm_leads.id');
+        $leads->select(['id', 'customer_id', 'owner_legacy_id', 'owner_name', 'department_legacy_id', 'status', 'confirmed_at', 'accepted_at', 'created_at', 'is_new_inquiry'])
+            ->selectRaw('nine_step_stage AS stage')->selectRaw($current ? '1 AS stage_known' : 'IF(updated_at < ?, 1, 0) AS stage_known', $current ? [] : [$cutoff]);
+        $leadFacts = $this->classifiedStages($leads->toBase(), 'lead', $cutoff);
+        // 只按线索限定批次，关联商机仍与原权限相交；转交不能丢掉同批线索。
         $opportunities = $this->scope->opportunities($actor, []) ?? CrmOpportunity::query()->whereRaw('1 = 0');
-        $opportunities->whereIn('source_lead_id', (clone $leads)->select('erp_crm_leads.id'))->where('created_at', '<', $cutoff);
-        $oppIds = (clone $opportunities)->select('id')->toBase();
-        $opps = (clone $opportunities)->select(['id', 'source_lead_id', 'created_at', 'won_at'])->toBase();
-        $events = DB::query()->fromSub(clone $opps, 'o')->selectRaw("source_lead_id AS lead_id, 'requirement' AS stage, created_at AS arrived_at");
-        $logs = DB::table('erp_crm_opportunity_stage_logs as h')->joinSub(clone $opps, 'o', 'o.id', '=', 'h.opportunity_id')
-            ->whereIn('h.action', ['create', 'stage_forward', 'stage_backward', 'progress'])->where('h.created_at', '<', $cutoff);
-        $events->unionAll((clone $logs)->selectRaw('o.source_lead_id AS lead_id, h.to_stage AS stage, h.created_at AS arrived_at'));
-        $events->unionAll((clone $logs)->whereNotNull('h.from_stage')->selectRaw('o.source_lead_id AS lead_id, h.from_stage AS stage, h.created_at AS arrived_at'));
-        $events->unionAll(DB::query()->fromSub(clone $opps, 'o')->whereNotNull('won_at')->where('won_at', '<', $cutoff)
-            ->selectRaw("source_lead_id AS lead_id, 'won' AS stage, won_at AS arrived_at"));
+        $opportunities->whereIn('source_lead_id', $leadIds)->where('status', '!=', 'draft')->where('created_at', '<', $cutoff)
+            ->select(['id', 'source_lead_id', 'department_legacy_id', 'stage', 'status', 'won_at'])
+            ->selectRaw($current ? '1 AS stage_known' : 'IF(COALESCE(stage_entered_at, updated_at) < ? AND (lost_at IS NULL OR lost_at < ?) AND (won_at IS NULL OR won_at < ?), 1, 0) AS stage_known', $current ? [] : [$cutoff, $cutoff, $cutoff]);
+        $opps = $this->classifiedStages($opportunities->toBase(), 'opportunity', $cutoff);
+        $progress = DB::query()->fromSub(clone $opps, 'o')->select('source_lead_id')
+            ->selectRaw("MAX(IF(o.stage_known = 0 OR (o.status IN ('open', 'won') AND o.stage_code = 0), 1, 0)) AS stage_unknown")
+            ->selectRaw('MAX(IF(o.won_at < ?, 1, 0)) AS reached_won, MIN(IF(o.won_at < ?, o.won_at, NULL)) AS first_won_at', [$cutoff, $cutoff]);
+        foreach ($this->catalog()['stages'] as $stage) $progress->selectRaw("MAX(IF(o.status IN ('open', 'won') AND o.stage_known = 1 AND ".$this->reachedExpression('o', $stage).", 1, 0)) AS reached_".$stage['alias']);
+        $progress->groupBy('source_lead_id');
+        $orderWins = DB::table('erp_crm_opportunity_orders as link')->joinSub(clone $opps, 'o', 'o.id', '=', 'link.opportunity_id')
+            ->whereNotNull('link.first_effective_at')->where('link.first_effective_at', '<', $cutoff)
+            ->selectRaw('o.source_lead_id, MIN(link.first_effective_at) AS first_won_at')->groupBy('o.source_lead_id');
         if ($this->scope->abilities($actor)['orders']) {
-            // 首次生效是历史到达，取消订单不能抹掉；这里只复用订单原读取权限，不套当前有效金额范围。
+            // 首次生效是成交事实，取消订单不能抹掉；仍复用订单原读取权限。
             $orders = SalesOrder::query();
             $this->orderVisibility->apply($orders, $actor, true);
-            $events->unionAll(DB::table('erp_crm_opportunity_orders as link')
-            ->joinSub(clone $opps, 'o', 'o.id', '=', 'link.opportunity_id')->whereIn('link.order_id', $orders->select('erp_sales_orders.id')->toBase())
-            ->whereNotNull('link.first_effective_at')->where('link.first_effective_at', '<', $cutoff)
-            ->selectRaw("o.source_lead_id AS lead_id, 'won' AS stage, link.first_effective_at AS arrived_at"));
-        }
-        $arrivals = DB::query()->fromSub($events, 'e')->select('lead_id');
-        foreach (CrmNineStepCatalog::LEGACY as $legacy => $current) $arrivals->selectRaw("MAX(stage IN (?, ?)) AS reached_{$legacy}", [$legacy, $current]);
-        $arrivals->selectRaw("MAX(stage = 'won') AS reached_won, MIN(IF(stage = 'won', arrived_at, NULL)) AS first_won_at")->groupBy('lead_id');
-        $complete = DB::table('erp_crm_opportunity_stage_logs')->whereIn('opportunity_id', $oppIds)
-            ->where('action', 'create')->whereIn('to_stage', ['requirement', 'step_4_solution'])->where('created_at', '<', $cutoff)
-            ->selectRaw('opportunity_id, 1 AS complete')->groupBy('opportunity_id');
-        $history = DB::query()->fromSub(clone $opps, 'o')->leftJoinSub($complete, 'h', 'h.opportunity_id', '=', 'o.id')
-            ->selectRaw('source_lead_id, MAX(COALESCE(h.complete, 0)) AS complete')->groupBy('source_lead_id');
-        $facts = DB::query()->fromSub($leads->select(['id', 'owner_legacy_id', 'owner_name', 'status', 'legacy_id', 'confirmed_at', 'accepted_at', 'created_at', 'is_new_inquiry'])->toBase(), 'l')
-            ->leftJoinSub($arrivals, 'a', 'a.lead_id', '=', 'l.id')->leftJoinSub($history, 'h', 'h.source_lead_id', '=', 'l.id')
+            $orderWins->whereIn('link.order_id', $orders->select('erp_sales_orders.id')->toBase());
+        } else $orderWins->whereRaw('1 = 0');
+        $customers = $this->scope->customers($actor, []) ?? SalesCustomer::query()->whereRaw('1 = 0');
+        $customers->select(['id'])->selectRaw('owner_department_legacy_id AS department_legacy_id, lifecycle_stage AS stage')
+            ->selectRaw($current ? '1 AS stage_known' : 'IF(updated_at < ?, 1, 0) AS stage_known', $current ? [] : [$cutoff]);
+        $customerFacts = $this->classifiedStages($customers->toBase(), 'customer', $cutoff);
+        $won = '(COALESCE(p.reached_won, 0) = 1 OR w.first_won_at IS NOT NULL)';
+        $facts = DB::query()->fromSub($leadFacts, 'l')->leftJoinSub($progress, 'p', 'p.source_lead_id', '=', 'l.id')
+            ->leftJoinSub($orderWins, 'w', 'w.source_lead_id', '=', 'l.id')->leftJoinSub($customerFacts, 'c', 'c.id', '=', 'l.customer_id')
             ->selectRaw("'lead' AS target_type, l.id AS target_id, l.owner_legacy_id, l.owner_name, l.created_at AS recorded_at,
-                l.is_new_inquiry, a.first_won_at, 1 AS reached_recorded, 0 AS unknown_recorded")
-            ->selectRaw('IF(l.confirmed_at < ?, 1, 0) AS reached_confirmed, IF(l.legacy_id IS NOT NULL AND l.confirmed_at IS NULL, 1, 0) AS unknown_confirmed', [$cutoff]);
-        // 缺失日志或不可见的后续商机只能标未知；不能用当前阶段补造过去到达。
-        foreach (array_merge(array_keys(CrmNineStepCatalog::LEGACY), ['won']) as $stage) {
-            $facts->selectRaw("COALESCE(a.reached_{$stage}, 0) AS reached_{$stage},
-                IF(COALESCE(a.reached_{$stage}, 0) = 0 AND (l.legacy_id IS NOT NULL OR (l.status = 'converted' AND h.source_lead_id IS NULL) OR h.complete = 0), 1, 0) AS unknown_{$stage}");
+                l.is_new_inquiry, COALESCE(LEAST(p.first_won_at, w.first_won_at), p.first_won_at, w.first_won_at) AS first_won_at,
+                IF({$won}, 1, 0) AS reached_won");
+        foreach ($this->catalog()['stages'] as $stage) {
+            $alias = $stage['alias'];
+            if ($stage['scope'] === 'milestone' && $stage['key'] === 'recorded'
+                || $stage['scope'] === 'lead' && $stage['milestone'] === 'recorded' && $stage['rank'] === 1) {
+                $reach = '1'; $unknown = '0';
+            } elseif ($stage['scope'] === 'customer') {
+                // 客户维护是独立真实阶段，成交只能到成交层，不能把所有赢单抬到客户第九步。
+                $reach = "IF({$won} AND c.stage_known = 1 AND ".$this->reachedExpression('c', $stage).', 1, 0)';
+                $unknown = "IF({$won} AND (c.id IS NULL OR c.stage_known = 0 OR c.stage_code = 0), 1, 0)";
+            } else {
+                $leadReach = $this->reachedExpression('l', $stage);
+                $reach = "IF({$won}, 1, IF(p.source_lead_id IS NOT NULL, p.reached_{$alias}, IF(l.status != 'converted' AND l.stage_known = 1 AND {$leadReach}, 1, 0)))";
+                $unknown = "IF(p.source_lead_id IS NOT NULL, p.stage_unknown, IF(l.status = 'converted' OR l.stage_known = 0 OR l.stage_code = 0, 1, 0))";
+            }
+            $facts->selectRaw("{$reach} AS reached_{$alias}, IF(({$reach}) = 0, {$unknown}, 0) AS unknown_{$alias}");
         }
         return DB::query()->fromSub($facts, 'cohort_facts');
     }
@@ -242,10 +442,16 @@ final class CrmDashboardPipelineService
     private function conversion(object $actor, array $filters): array
     {
         $can = $this->scope->leads($actor, $filters) !== null;
+        $query = $this->cohortFacts($actor, $filters)->where('reached_won', 1)->selectRaw('COUNT(*) AS total,
+            SUM(first_won_at >= recorded_at AND first_won_at <= DATE_ADD(recorded_at, INTERVAL 30 DAY)) AS within_30,
+            SUM(first_won_at > DATE_ADD(recorded_at, INTERVAL 30 DAY)) AS over_30,
+            SUM(is_new_inquiry = 1) AS new_count, SUM(is_new_inquiry = 0) AS old_count, SUM(is_new_inquiry IS NULL) AS source_unknown');
+        $summary = $can ? $query->first() : null;
         $rows = [];
         foreach (['total' => '累计成交线索', 'within_30' => '30天内成交', 'over_30' => '超过30天成交',
             'new' => '新咨询成交', 'old' => '老咨询成交', 'source_unknown' => '咨询类型未填写'] as $key => $name) {
-            $rows[] = ['key' => $key, 'name' => $name, 'count' => $can ? $this->conversionQuery($actor, $filters, $key)->count() : null,
+            $field = match ($key) { 'new' => 'new_count', 'old' => 'old_count', default => $key };
+            $rows[] = ['key' => $key, 'name' => $name, 'count' => $summary ? (int) $summary->{$field} : null,
                 'query' => ['kind' => 'cohort_conversion', 'conversion_bucket' => $key]];
         }
         return ['can' => $can, 'groups' => $rows, 'source_basis' => 'is_new_inquiry',
@@ -276,18 +482,20 @@ final class CrmDashboardPipelineService
         }
         if ($kind === 'pipeline_won') return $this->scope->period($query, $filters, 'won_at')->whereNotNull('won_at')->where('won_at', '<=', now());
         $query->where('status', 'open');
-        if ($kind === 'pipeline_stage') $query->whereIn('stage', $this->stageValues($filters['stage'] ?? 'step_4_solution'));
+        if ($kind === 'pipeline_stage') {
+            $key = (string) ($filters['stage'] ?? 'step_4_solution');
+            $definition = $this->stageForQuery($key, $filters);
+            if ($definition && $definition['scope'] === 'opportunity') {
+                $codes = array_column(array_filter($this->catalog()['native_stages'], fn ($stage) => $stage['key'] === $definition['key']), 'code');
+                $source = (clone $base)->select(['id', 'stage', 'department_legacy_id'])->toBase();
+                $query->whereIn('id', DB::query()->fromSub($this->classifiedStages($source, 'opportunity', now()->toDateTimeString()), 'matched_stage')->select('id')->whereIn('stage_code', $codes));
+            } else $query->where('stage', $key);
+        }
         elseif ($kind === 'pipeline_stalled') $query->where('stage_entered_at', '<=', now()->subDays((int) ($filters['stalled_days'] ?? 30)));
         elseif ($kind === 'pipeline_overdue_followup') $query->whereNotNull('next_contact_at')->where('next_contact_at', '<', now());
         elseif ($kind === 'pipeline_overdue_close') $query->whereNotNull('expected_close_date')->where('expected_close_date', '<', today()->toDateString());
         elseif ($kind === 'pipeline_unknown_stage_age') $query->where(fn ($q) => $q->whereNull('stage_entered_at')->orWhere('stage_entered_at', '>', now()));
         return $query;
-    }
-
-    private function stageValues(string $stage): array
-    {
-        $current = CrmNineStepCatalog::normalizeStage('opportunity', $stage);
-        return array_values(array_unique(array_filter([$current, array_search($current, CrmNineStepCatalog::LEGACY, true)])));
     }
 
     private function expectedAmounts(Builder $query): array
@@ -421,7 +629,7 @@ final class CrmDashboardPipelineService
         return $opportunity->only(['opportunity_no', 'stage', 'status', 'stage_entered_at', 'expected_amount', 'currency', 'expected_close_date', 'last_contact_at', 'next_contact_at', 'next_plan', 'lost_reason', 'won_at']) + [
             'target_type' => 'opportunity', 'target_id' => (int) $opportunity->id, 'customer_id' => (int) $opportunity->customer_id,
             'customer_name' => $opportunity->customer_name, 'title' => $opportunity->name, 'owner_legacy_id' => (int) $opportunity->owner_legacy_id,
-            'owner_name' => $opportunity->owner_name, 'stage_label' => CrmOpportunityApplicationService::STAGES[$opportunity->stage] ?? $opportunity->stage,
+            'owner_name' => $opportunity->owner_name, 'stage_label' => $this->stageForQuery($opportunity->stage, ['department_legacy_id' => $opportunity->department_legacy_id])['label'] ?? $opportunity->stage,
             'stage_days' => $opportunity->stage_entered_at && $opportunity->stage_entered_at->lte($stageEnd) ? (int) $opportunity->stage_entered_at->diffInDays($stageEnd) : null,
             'delegated' => $this->opportunities->delegated($opportunity, $actor),
             'delegated_owner' => $this->opportunities->delegated($opportunity, $actor) ? ['id' => (int) $opportunity->owner_legacy_id, 'name' => $opportunity->owner_name] : null,

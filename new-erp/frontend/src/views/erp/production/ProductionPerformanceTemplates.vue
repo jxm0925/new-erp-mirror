@@ -17,7 +17,7 @@
         </div>
       </div>
       <div class="head-actions">
-        <el-button size="small" icon="el-icon-refresh" class="btn-refresh" :loading="listLoading" @click="load">
+        <el-button size="small" icon="el-icon-refresh" class="btn-refresh" :loading="listLoading || shareRuleLoading" @click="reloadAll">
           刷新
         </el-button>
         <el-button v-if="canEdit" size="small" type="success" icon="el-icon-plus" class="btn-theme-create" :disabled="saving" @click="createNew">
@@ -25,6 +25,59 @@
         </el-button>
       </div>
     </header>
+
+    <!-- 提成分摊规则卡片（全厂统一，对应 R01/R02） -->
+    <section class="form-card share-rule-card" v-loading="shareRuleLoading">
+      <div class="share-rule-head">
+        <div class="share-rule-title-wrap">
+          <span class="card-title">提成分摊规则</span>
+          <el-tag size="mini" type="success" effect="plain">全厂统一</el-tag>
+        </div>
+        <el-button
+          v-if="canEdit"
+          size="small"
+          :type="shareRule ? 'default' : 'success'"
+          :class="shareRule ? 'btn-theme-plain' : 'btn-theme-create'"
+          :icon="shareRule ? 'el-icon-edit' : 'el-icon-setting'"
+          @click="openShareRuleDialog"
+        >{{ shareRule ? '编辑规则' : '设置分摊规则' }}</el-button>
+      </div>
+      <div v-if="!shareRule" class="share-rule-empty-alert">
+        <i class="el-icon-warning-outline" />
+        <span>还没有设置分摊规则，目前每道工序的提成由全部有效参与人平分。设置后，负责人按固定比例、其余协同人平分。</span>
+      </div>
+      <template v-else>
+        <div class="share-rule-bar">
+          <div class="share-metric">
+            <div class="share-metric-label">负责人比例</div>
+            <div class="share-metric-val ok">{{ shareRuleOwnerPct }}%</div>
+          </div>
+          <div class="share-metric">
+            <div class="share-metric-label">其余协同人</div>
+            <div class="share-metric-val">平分 {{ shareRuleRestPct }}%</div>
+          </div>
+          <div class="share-metric">
+            <div class="share-metric-label">只有负责人一人</div>
+            <div class="share-metric-val">100%</div>
+          </div>
+          <div class="share-example-box">
+            <div class="share-example-label">示例：张三负责，李四、王五协同</div>
+            <div class="share-visual-bar">
+              <span v-if="shareRuleOwnerNum > 0" class="seg-owner" :style="{ width: shareRuleOwnerNum + '%' }">张三 {{ shareRuleOwnerPct }}%</span>
+              <span v-if="shareRuleEachTwoNum > 0" class="seg-c1" :style="{ width: shareRuleEachTwoNum + '%' }">李四 {{ shareRuleEachTwoPct }}%</span>
+              <span v-if="shareRuleEachTwoNum > 0" class="seg-c2" :style="{ width: shareRuleEachTwoNum + '%' }">王五 {{ shareRuleEachTwoPct }}%</span>
+            </div>
+          </div>
+          <div class="share-meta-info">
+            <div>最后修改：{{ shareRule.updated_by_name || '—' }}</div>
+            <div>{{ shareRuleUpdatedAt }}</div>
+          </div>
+        </div>
+        <div class="share-rule-tip">
+          适用于生产工序和发货包装作业；集中开料按实际工时分摊。订单全部发货后，有权限的管理人员可在「提成与工时统计」里调整协同人比例并确认结算。
+        </div>
+      </template>
+    </section>
 
     <div class="perf-tpl-layout">
       <!-- 左侧模板列表 -->
@@ -58,7 +111,7 @@
         <div v-if="!form" class="perf-tpl-empty big">
           <i class="el-icon-document" />
           <p class="empty-title">{{ canEdit ? '请选择左侧模板查看与编辑，或新建提成模板' : '请选择左侧模板查看' }}</p>
-          <p class="hint">提成比例按“订单折后金额 × 工序比例”计算工序总提成，并根据各工序实际报工工时加权分摊至作业人员。</p>
+          <p class="hint">提成比例按“订单折后金额 × 工序比例”计算工序总提成，并按提成分摊规则分配至作业人员。</p>
         </div>
 
         <template v-else>
@@ -85,7 +138,7 @@
           <div class="section-block">
             <div class="card-head">
               <div class="card-title">工序提成比例配置</div>
-              <span class="sub-explain">计算公式：订单折后金额 × 工序提成比例，按实际有效报工工时分摊</span>
+              <span class="sub-explain">计算公式：订单折后金额 × 工序提成比例，按提成分摊规则分配至参与人员</span>
             </div>
             <el-table :data="form.lines" border size="small" class="perf-tpl-table">
               <el-table-column label="工序名称" min-width="180">
@@ -175,11 +228,96 @@
         <el-button size="small" type="success" :loading="categoryPicker.saving" :disabled="!canEdit || categoryPicker.loading || !categoryPicker.loaded" @click="confirmCategories">确认指定</el-button>
       </span>
     </el-dialog>
+
+    <!-- 设置提成分摊规则弹窗（对应 R03/R04） -->
+    <el-dialog
+      :visible.sync="shareRuleDialog.open"
+      title="设置提成分摊规则"
+      width="560px"
+      custom-class="perf-tpl-dialog share-rule-dialog"
+      append-to-body
+      :close-on-click-modal="false"
+    >
+      <div class="share-dlg-form">
+        <div class="share-dlg-row">
+          <div class="share-dlg-label is-req">负责人比例</div>
+          <div class="share-dlg-ctrl">
+            <div class="share-pct-input-wrap" :class="{ 'is-error': shareRuleValidationError }">
+              <el-input
+                v-model="shareRuleDialog.ownerPercent"
+                size="small"
+                placeholder="例如 60"
+                :disabled="shareRuleDialog.saving"
+                style="width: 140px"
+              >
+                <template slot="append">%</template>
+              </el-input>
+            </div>
+            <div v-if="shareRuleValidationError" class="share-dlg-err">{{ shareRuleValidationError }}</div>
+            <div v-else class="share-dlg-hint">接单或被派工的负责人拿这个比例</div>
+          </div>
+        </div>
+
+        <div class="share-dlg-row">
+          <div class="share-dlg-label">其余参与人</div>
+          <div class="share-dlg-ctrl">
+            <el-tag size="small" type="success" effect="plain">平分剩余部分</el-tag>
+            <div class="share-dlg-hint">后续可扩展按设备或按工序覆盖规则</div>
+          </div>
+        </div>
+
+        <div class="share-dlg-row is-top">
+          <div class="share-dlg-label">效果预览</div>
+          <div class="share-dlg-ctrl">
+            <div class="share-preview-box">
+              <div v-if="shareRuleValidationError" class="empty-hint">比例有误，暂无法预览</div>
+              <template v-else>
+                <div>只有负责人：张三 <b>100%</b></div>
+                <div>1 位协同：张三 <b>{{ previewRuleOwner }}%</b>、李四 <b>{{ previewRuleRest }}%</b></div>
+                <div>2 位协同：张三 <b>{{ previewRuleOwner }}%</b>、李四 <b>{{ previewRuleEachTwo }}%</b>、王五 <b>{{ previewRuleEachTwo }}%</b></div>
+              </template>
+            </div>
+          </div>
+        </div>
+
+        <div class="share-dlg-row is-top">
+          <div class="share-dlg-label">备注</div>
+          <div class="share-dlg-ctrl">
+            <el-input
+              v-model="shareRuleDialog.remark"
+              type="textarea"
+              :rows="2"
+              maxlength="500"
+              placeholder="选填，说明规则生效背景"
+              :disabled="shareRuleDialog.saving"
+            />
+          </div>
+        </div>
+
+        <el-alert
+          type="info"
+          :closable="false"
+          show-icon
+          title="修改后对还没确认结算的订单立即生效；已确认结算的订单保持结算时的比例。"
+        />
+      </div>
+      <span slot="footer">
+        <el-button size="small" :disabled="shareRuleDialog.saving" @click="shareRuleDialog.open = false">取消</el-button>
+        <el-button
+          size="small"
+          type="success"
+          class="btn-theme-create"
+          :loading="shareRuleDialog.saving"
+          :disabled="Boolean(shareRuleValidationError)"
+          @click="submitShareRule"
+        >保存规则</el-button>
+      </span>
+    </el-dialog>
   </section>
 </template>
 
 <script>
-import { listPerformanceTemplates, getPerformanceTemplate, createPerformanceTemplate, updatePerformanceTemplate, deletePerformanceTemplate, syncPerformanceTemplateCategories, setDefaultPerformanceTemplate, listPerformanceTemplateOperations } from '../../../api/erp/production'
+import { listPerformanceTemplates, getPerformanceTemplate, createPerformanceTemplate, updatePerformanceTemplate, deletePerformanceTemplate, syncPerformanceTemplateCategories, setDefaultPerformanceTemplate, listPerformanceTemplateOperations, getProductionShareRule, saveProductionShareRule } from '../../../api/erp/production'
 import { listEntity } from '../../../api/erp/master'
 
 function percentToRate (value) {
@@ -199,14 +337,69 @@ export default {
   name: 'ProductionPerformanceTemplates',
   data: () => ({
     listLoading: false, saving: false, detailLoading: false, detailRequest: 0, templates: [], total: 0, page: 1, keyword: '', operations: [], form: null, detail: { is_default: false, categories: [] },
-    categoryPicker: { open: false, loading: false, saving: false, loaded: false, tree: [], checked: [], id: null, expected_version: 0, request: 0 }
+    categoryPicker: { open: false, loading: false, saving: false, loaded: false, tree: [], checked: [], id: null, expected_version: 0, request: 0 },
+    shareRuleLoading: false, shareRule: null,
+    shareRuleDialog: { open: false, saving: false, ownerPercent: '60', remark: '' }
   }),
   computed: {
     canEdit () { return this.$can('production.performance.edit') || this.$can('production.performance.manage') },
-    totalPercent () { return rateToPercent(this.form ? this.form.lines.reduce((sum, row) => sum + Number(percentToRate(row.percent) || 0), 0).toFixed(6) : 0) || '0' }
+    totalPercent () { return rateToPercent(this.form ? this.form.lines.reduce((sum, row) => sum + Number(percentToRate(row.percent) || 0), 0).toFixed(6) : 0) || '0' },
+    shareRuleOwnerNum () { return this.shareRule ? Math.round(Number(this.shareRule.owner_share_ratio || 0) * 10000) / 100 : 0 },
+    shareRuleOwnerPct () { return String(Number(this.shareRuleOwnerNum.toFixed(2))) },
+    shareRuleRestPct () { return String(Number((100 - this.shareRuleOwnerNum).toFixed(2))) },
+    shareRuleEachTwoNum () { return Math.max(0, (100 - this.shareRuleOwnerNum) / 2) },
+    shareRuleEachTwoPct () { return String(Number(this.shareRuleEachTwoNum.toFixed(2))) },
+    shareRuleUpdatedAt () { return this.shareRule && this.shareRule.updated_at ? String(this.shareRule.updated_at).replace('T', ' ').slice(0, 16) : '' },
+    shareRuleValidationError () {
+      const text = String(this.shareRuleDialog.ownerPercent ?? '').trim()
+      if (!text) return '请填写负责人比例'
+      if (!/^\d+(\.\d{1,2})?$/.test(text)) return '请填写 0 到 100 之间的数字（最多 2 位小数）'
+      const val = Number(text)
+      if (!Number.isFinite(val) || val < 0 || val > 100) return '负责人比例必须在 0% 到 100% 之间'
+      return ''
+    },
+    previewRuleOwner () { return this.shareRuleValidationError ? '0' : String(Number(Number(this.shareRuleDialog.ownerPercent).toFixed(2))) },
+    previewRuleRest () { return this.shareRuleValidationError ? '0' : String(Number((100 - Number(this.shareRuleDialog.ownerPercent)).toFixed(2))) },
+    previewRuleEachTwo () { return this.shareRuleValidationError ? '0' : String(Number(((100 - Number(this.shareRuleDialog.ownerPercent)) / 2).toFixed(2))) }
   },
-  created () { this.load(); listPerformanceTemplateOperations().then(r => { this.operations = r.data.data || [] }).catch(() => {}) },
+  created () { this.load(); this.loadShareRule(); listPerformanceTemplateOperations().then(r => { this.operations = r.data.data || [] }).catch(() => {}) },
   methods: {
+    reloadAll () { this.load(); this.loadShareRule() },
+    async loadShareRule () {
+      this.shareRuleLoading = true
+      try {
+        const r = await getProductionShareRule()
+        this.shareRule = (r.data && r.data.data && r.data.data.rule) || null
+      } catch (e) {
+        this.$message.error(e.userMessage || '分摊规则加载失败')
+      } finally {
+        this.shareRuleLoading = false
+      }
+    },
+    openShareRuleDialog () {
+      if (!this.canEdit) return
+      const pct = this.shareRule ? String(Number((Number(this.shareRule.owner_share_ratio) * 100).toFixed(2))) : '60'
+      this.shareRuleDialog = { open: true, saving: false, ownerPercent: pct, remark: (this.shareRule && this.shareRule.remark) || '' }
+    },
+    async submitShareRule () {
+      if (!this.canEdit || this.shareRuleDialog.saving || this.shareRuleValidationError) return
+      const ratio = (Number(this.shareRuleDialog.ownerPercent) / 100).toFixed(8)
+      this.shareRuleDialog.saving = true
+      try {
+        const r = await saveProductionShareRule({
+          owner_share_ratio: ratio,
+          expected_version: this.shareRule ? this.shareRule.business_version : 0,
+          remark: this.shareRuleDialog.remark
+        })
+        this.shareRule = (r.data && r.data.data && r.data.data.rule) || null
+        this.shareRuleDialog.open = false
+        this.$message.success((r.data && r.data.message) || '分摊规则已保存')
+      } catch (e) {
+        this.$message.error(e.userMessage || '分摊规则保存失败')
+      } finally {
+        this.shareRuleDialog.saving = false
+      }
+    },
     percent: rateToPercent,
     sample (p) { const rate = percentToRate(p); return rate === null ? '-' : (Number(rate) * 10000).toFixed(2) },
     usedOperation (id, row) { return this.form.lines.some(line => line !== row && Number(line.operation_id) === Number(id)) },
@@ -715,7 +908,169 @@ export default {
   line-height: 1.5;
 }
 
+/* 提成分摊规则卡片 */
+.share-rule-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 14px 18px;
+  margin-bottom: 14px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+}
+.share-rule-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.share-rule-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.share-rule-empty-alert {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.share-rule-bar {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: auto auto auto minmax(220px, 1fr) auto;
+  gap: 16px 24px;
+  align-items: center;
+  padding: 12px 14px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+.share-metric-label {
+  font-size: 12px;
+  color: #64748b;
+  margin-bottom: 4px;
+}
+.share-metric-val {
+  font-size: 18px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.share-metric-val.ok {
+  color: #008b4b;
+}
+.share-example-label {
+  font-size: 12px;
+  color: #64748b;
+  margin-bottom: 6px;
+}
+.share-visual-bar {
+  display: flex;
+  height: 24px;
+  border-radius: 6px;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 24px;
+  text-align: center;
+}
+.share-visual-bar .seg-owner {
+  background: #008b4b;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 4px;
+}
+.share-visual-bar .seg-c1 {
+  background: #34d399;
+  color: #064e3b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 4px;
+}
+.share-visual-bar .seg-c2 {
+  background: #a7f3d0;
+  color: #065f46;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 4px;
+}
+.share-meta-info {
+  font-size: 12px;
+  color: #64748b;
+  text-align: right;
+  line-height: 1.6;
+}
+.share-rule-tip {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #64748b;
+}
+.share-dlg-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.share-dlg-row {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+.share-dlg-row.is-top {
+  align-items: start;
+}
+.share-dlg-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+  text-align: right;
+}
+.share-dlg-label.is-req::before {
+  content: '* ';
+  color: #ef4444;
+}
+.share-dlg-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #64748b;
+}
+.share-dlg-err {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #dc2626;
+}
+.share-pct-input-wrap.is-error ::v-deep .el-input__inner {
+  border-color: #ef4444;
+}
+.share-preview-box {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 12px;
+  color: #334155;
+  line-height: 1.8;
+}
+
 @media (max-width: 900px) {
+  .share-rule-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .share-example-box,
+  .share-meta-info {
+    grid-column: 1 / -1;
+    text-align: left;
+  }
   .perf-tpl-layout {
     grid-template-columns: 1fr;
   }

@@ -6,6 +6,7 @@ use App\Models\Erp\CrmFollowup;
 use App\Models\Erp\CrmLead;
 use App\Models\Erp\CrmOpportunity;
 use App\Models\Erp\SalesCustomer;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -116,16 +117,29 @@ final class CrmFollowupApplicationService
             }
             $before = $id ? $followup->attributesToArray() + ['attachment_ids' => app(CrmAttachmentApplicationService::class)->ids('followup', $followup->id)] : null;
             if (isset($data['schedule_mode'])) $data['followup_schedule_mode'] = $data['schedule_mode'];
-            $followup->fill(array_intersect_key($data, array_flip(self::EDITABLE)));
-            $mode = $data['followup_schedule_mode'] ?? ($followup->next_contact_at ? 'scheduled' : 'nurture');
+            $nextContactAt = array_key_exists('next_contact_at', $data) ? $data['next_contact_at'] : $followup->next_contact_at;
+            $mode = $data['followup_schedule_mode'] ?? ($nextContactAt ? 'scheduled' : 'nurture');
+            if ($mode === 'closed') $mode = 'completed';
             abort_unless(in_array($mode, ['scheduled', 'nurture', 'completed'], true), 422, '请选择有效的下次安排。');
+            // 不排期时先丢弃旧计划，不能让隐藏字段先进入日期转换而阻断本次沟通。
+            if ($mode !== 'scheduled') {
+                $data['next_contact_at'] = null;
+                $data['next_plan'] = null;
+            } else {
+                $data['next_contact_at'] = $nextContactAt;
+            }
+            validator($data, [
+                'contacted_at' => 'required|date|before_or_equal:now',
+                'next_contact_at' => $mode === 'scheduled' ? 'required|date|after:contacted_at' : 'nullable',
+            ])->validate();
+            // ISO 入参先转换为业务时区，避免将 UTC 钟面值直接存成本地联系时间。
+            foreach (['contacted_at', 'next_contact_at'] as $field) {
+                if (isset($data[$field]) && $data[$field] !== '') $data[$field] = Carbon::parse($data[$field])->setTimezone(config('app.timezone'))->toDateTimeString();
+            }
+            $followup->fill(array_intersect_key($data, array_flip(self::EDITABLE)));
             abort_unless(in_array($followup->method, CrmNineStepCatalog::actions(), true)
                 || ($id && $followup->method === ($before['method'] ?? null)), 422, '请选择有效的跟进动作。');
             $followup->followup_schedule_mode = $mode;
-            if ($mode !== 'scheduled') {
-                $followup->next_contact_at = null;
-                $followup->next_plan = null;
-            }
             if ($lead && $this->leads->delegated($lead, $actor) && !$this->access->abilities($customer, $actor)['follow'] && $followup->contact_id) {
                 abort_unless((int) $followup->contact_id === (int) $lead->contact_id, 422, '代班只能使用该线索已关联的联系人。');
             }
@@ -206,12 +220,13 @@ final class CrmFollowupApplicationService
     private function progressPayload(string $type, object $target, array $data): array
     {
         $stageField = $type === 'opportunity' ? 'stage' : ($type === 'customer' ? 'lifecycle_stage' : 'nine_step_stage');
-        $stage = CrmNineStepCatalog::normalizeStage($type, $data['nine_step_stage'] ?? $data['stage'] ?? $data['lifecycle_stage'] ?? $target->{$stageField});
-        abort_unless($stage === '' || in_array($stage, array_column(CrmNineStepCatalog::stages($type), 'value'), true), 422, '九步阶段不适用于当前跟进对象。');
+        $department = $type === 'customer' ? $target->owner_department_legacy_id : $target->department_legacy_id;
+        $stage = (string) ($data['nine_step_stage'] ?? $data['stage'] ?? $data['lifecycle_stage'] ?? $target->{$stageField});
+        if ($stage !== '') $stage = CrmNineStepCatalog::assertSelectable($type, $stage, $target->{$stageField}, $department);
         $probability = array_key_exists('win_probability', $data) ? $data['win_probability'] : $target->win_probability;
         if (!array_key_exists('win_probability', $data) && $stage !== ''
-            && $stage !== CrmNineStepCatalog::normalizeStage($type, $target->{$stageField})) {
-            $probability = CrmNineStepCatalog::probability($stage);
+            && CrmNineStepCatalog::normalizeStage($type, $stage, $department) !== CrmNineStepCatalog::normalizeStage($type, $target->{$stageField}, $department)) {
+            $probability = CrmNineStepCatalog::probability($stage, $type === 'customer' ? $target->owner_department_legacy_id : $target->department_legacy_id);
         }
         abort_unless($probability === null || $probability === '' || (preg_match('/^(\d+(?:\.\d+)?)(?:%.*)?$/u', (string) $probability, $probabilityParts)
             && (float) $probabilityParts[1] <= 100), 422, '成交概率应为0到100。');

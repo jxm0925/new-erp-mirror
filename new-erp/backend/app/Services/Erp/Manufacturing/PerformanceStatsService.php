@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\DB;
  * - 订单工单自己做的：工单的工序工时、提成全部算这张订单；
  * - 用了库存里备货工单做的架子、电箱（或直接发了备货整机）：按库存批次号（= 当初工单号）找到那批工单，
  *   工时 = 那批工序总工时 × 用量 ÷ 那批产出；提成 = 订单折后金额 × 那批工序的提成比例 × 这部分占比，
- *   再按那批工序的参与人份额（固定份额，或按实际工时占比）分到人；
+ *   再按那批工序的参与人份额分到人（负责人按分摊规则固定比例、其余平分，订单可人工调整，见 ProductionShareResolver；并入集中开料的工序仍按工时）；
  * - 现开的半成品工单同理，按半成品自己的路线工序统计；
  * - 期初、外购入库等没有生产记录的库存不计。
  * 订单商品全部发完货才算“可结算”，之前的数字都是预估。
@@ -27,7 +27,7 @@ final class PerformanceStatsService
     private array $itemTypes = [];
     private array $shipped = [];
 
-    public function __construct(private readonly ProductionPerformanceCalculator $calc) {}
+    public function __construct(private readonly ProductionPerformanceCalculator $calc, private readonly ProductionShareResolver $shares) {}
 
     public function index(array $filters, bool $amounts): array
     {
@@ -76,7 +76,7 @@ final class PerformanceStatsService
             if (bccomp($qty, '0', 8) <= 0) continue;
             $amount = $rate === null || $line->amount_incl_tax === null ? null : bcmul((string) $line->amount_incl_tax, $rate, 12);
             if ($amount !== null) $goodsAmount = bcadd($goodsAmount, $amount, 12);
-            $ctx = ['amount' => $amount, 'qty' => $qty, 'issues' => &$issues, 'employees' => &$employees, 'line' => $line, 'blocks' => &$blocks];
+            $ctx = ['amount' => $amount, 'qty' => $qty, 'issues' => &$issues, 'employees' => &$employees, 'line' => $line, 'blocks' => &$blocks, 'order_id' => $id];
             $sources = [];
             $covered = '0';
             foreach ($this->lineSources($line, $qty) as $src) {
@@ -134,6 +134,9 @@ final class PerformanceStatsService
             'issues' => array_values(array_unique($issues)), 'amount_visible' => $amounts,
             'block_reasons' => array_values(array_unique($blocks)),
             'change_labor' => app(OrderChangeLaborService::class)->order($id, $laborFilters),
+            'share_rule' => $this->shares->rule() ? ['owner_share_ratio' => $this->shares->rule()['owner_share_ratio'], 'remainder_mode' => 'equal'] : null,
+            'share_settlement' => ($settled = $this->shares->order($id)['settlement'])
+                ? ['settled' => true, 'settled_at' => $settled['settled_at'], 'settled_by_name' => $settled['settled_by_name']] : ['settled' => false],
         ];
     }
 
@@ -210,9 +213,17 @@ final class PerformanceStatsService
                 }
             }
             $people = [];
-            foreach ($participants->get($op->id, collect()) as $p) $people[(int) $p->employee_legacy_id] = ['name' => $p->employee_name, 'minutes' => 0.0, 'fixed' => $p->share_percent];
+            $ownerId = null;
+            $activeIds = [];
+            foreach ($participants->get($op->id, collect()) as $p) {
+                $pid = (int) $p->employee_legacy_id;
+                $people[$pid] = ['name' => $p->employee_name, 'minutes' => 0.0];
+                $activeIds[] = $pid;
+                if ($p->role === 'owner') $ownerId = $pid;
+            }
+            $source = ['type' => ProductionShareResolver::SOURCE_MFG, 'id' => (int) $op->id, 'owner_id' => $ownerId, 'active_ids' => array_values(array_unique($activeIds)), 'labor' => false];
             foreach ($sessions->get($op->id, collect()) as $s) {
-                $people[(int) $s->employee_legacy_id] ??= ['name' => $s->employee_name, 'minutes' => 0.0, 'fixed' => null];
+                $people[(int) $s->employee_legacy_id] ??= ['name' => $s->employee_name, 'minutes' => 0.0];
                 $people[(int) $s->employee_legacy_id]['minutes'] += (float) $s->m;
                 if ($unitIds !== null) $people[(int) $s->employee_legacy_id]['attributed_minutes'] = ($people[(int) $s->employee_legacy_id]['attributed_minutes'] ?? 0) + $s->scoped_m;
             }
@@ -221,10 +232,10 @@ final class PerformanceStatsService
                 $runPeople = DB::table('erp_mfg_cutting_run_sessions')->where('cutting_run_id', $a->cutting_run_id)->whereNotNull('ended_at')
                     ->groupBy('employee_legacy_id', 'employee_name')->selectRaw('employee_legacy_id, employee_name, SUM(labor_minutes) AS m')->get();
                 $runTotal = (float) $runPeople->sum('m');
-                foreach ($people as &$p) $p['fixed'] = null;
-                unset($p);
+                // 集中开料人员没有负责人/协同人身份，这道工序整体仍按实际工时分（见 ProductionShareResolver 说明）。
+                $source['labor'] = true;
                 foreach ($runPeople as $rp) {
-                    $people[(int) $rp->employee_legacy_id] ??= ['name' => $rp->employee_name, 'minutes' => 0.0, 'fixed' => null];
+                    $people[(int) $rp->employee_legacy_id] ??= ['name' => $rp->employee_name, 'minutes' => 0.0];
                     $people[(int) $rp->employee_legacy_id]['minutes'] += $runTotal > 0 ? (float) $a->m * (float) $rp->m / $runTotal : 0;
                     if ($unitIds !== null) $people[(int) $rp->employee_legacy_id]['attributed_minutes'] = ($people[(int) $rp->employee_legacy_id]['attributed_minutes'] ?? 0)
                         + ($runTotal > 0 ? (float) $a->m * (float) $rp->m / $runTotal : 0) * $this->scopeRatio($a, $unitIds, $legacy) * $scopeFraction;
@@ -237,7 +248,7 @@ final class PerformanceStatsService
                 $rework[(int) $s->employee_legacy_id]['minutes'] += (float) $s->m;
                 if ($unitIds !== null) $rework[(int) $s->employee_legacy_id]['attributed_minutes'] = ($rework[(int) $s->employee_legacy_id]['attributed_minutes'] ?? 0) + $s->scoped_m;
             }
-            $operations[] = $this->operationRow($op->operation_name, $op->status, $rate, $people, $fraction, $laborRatio, $ctx, $rework);
+            $operations[] = $this->operationRow($op->operation_name, $op->status, $rate, $people, $fraction, $laborRatio, $ctx, $rework, $source);
         }
         // 总装退回不良件开的返工工单：工时记在这张工单名下，全部算返工，不算提成。
         $reworkOrders = [];
@@ -319,11 +330,18 @@ final class PerformanceStatsService
             $allQty = (float) DB::table('erp_shipment_packing_contents')->whereIn('id', $ids ?: [0])->sum('base_qty');
             $laborRatio = $allQty > 0 ? min(1.0, (float) $mineQty / $allQty) : 0.0;
             $people = [];
-            foreach (DB::table('erp_shipment_packing_participants')->where('operation_id', $op->id)->where('is_active', true)->get() as $p)
-                $people[(int) $p->employee_legacy_id] = ['name' => $p->employee_name_snapshot, 'minutes' => 0.0, 'fixed' => null];
+            $ownerId = null;
+            $activeIds = [];
+            foreach (DB::table('erp_shipment_packing_participants')->where('operation_id', $op->id)->where('is_active', true)->get() as $p) {
+                $pid = (int) $p->employee_legacy_id;
+                $people[$pid] = ['name' => $p->employee_name_snapshot, 'minutes' => 0.0];
+                $activeIds[] = $pid;
+                if (strtoupper((string) $p->role) === 'OWNER') $ownerId = $pid;
+            }
+            $source = ['type' => ProductionShareResolver::SOURCE_PACKING, 'id' => (int) $op->id, 'owner_id' => $ownerId, 'active_ids' => array_values(array_unique($activeIds)), 'labor' => false];
             foreach (DB::table('erp_shipment_packing_labor_sessions')->where('operation_id', $op->id)->whereNotNull('ended_at')
                 ->groupBy('employee_legacy_id')->selectRaw('employee_legacy_id, SUM(actual_labor_minutes) AS m')->get() as $s) {
-                $people[(int) $s->employee_legacy_id] ??= ['name' => '员工#'.$s->employee_legacy_id, 'minutes' => 0.0, 'fixed' => null];
+                $people[(int) $s->employee_legacy_id] ??= ['name' => '员工#'.$s->employee_legacy_id, 'minutes' => 0.0];
                 $people[(int) $s->employee_legacy_id]['minutes'] += (float) $s->m;
             }
             // D4：混批包裹按包裹内容各自的产出工单冻结路线比例计酬，再合计；工时仍按数量占比分摊。
@@ -338,24 +356,32 @@ final class PerformanceStatsService
                     $rate = null;
                 }
                 $row = $this->operationRow($op->operation_name_snapshot, strtolower((string) $op->status), $rate === null ? null : $rate, $people,
-                    bcdiv($groupQty, $ctx['qty'], 12), $laborRatio * ($allQty > 0 ? (float) $groupQty / $allQty : 0), $ctx);
+                    bcdiv($groupQty, $ctx['qty'], 12), $laborRatio * ($allQty > 0 ? (float) $groupQty / $allQty : 0), $ctx, [], $source);
                 $rows[] = ['shipment_no' => $group->first()->shipment_no, 'packed_qty' => $this->num($groupQty)] + $row;
             }
         }
         return $rows;
     }
 
-    /** 一道工序：提成池 = 金额 × 占比 × 比例，按固定份额或实际工时分到人；工时按用量占比取。$rework 返工计时单独列，不分提成。 */
-    private function operationRow(string $name, ?string $status, $rate, array $people, string $fraction, float $laborRatio, array &$ctx, array $rework = []): array
+    /**
+     * 一道工序：提成池 = 金额 × 占比 × 比例，个人份额统一由 ProductionShareResolver 决定（结算快照 > 人工调整 > 负责人固定比例、其余平分）；
+     * 工时按用量占比取，只展示，不再决定分钱。$rework 返工计时单独列，不分提成。
+     * $source 为 null 的调用方（历史口径）按全部参与人平分。
+     */
+    private function operationRow(string $name, ?string $status, $rate, array $people, string $fraction, float $laborRatio, array &$ctx, array $rework = [], ?array $source = null): array
     {
-        $fixed = $people !== [] && collect($people)->every(fn ($p) => $p['fixed'] !== null) && abs(collect($people)->sum(fn ($p) => (float) $p['fixed']) - 100) < 0.01;
-        $shares = [];
-        if ($fixed) {
-            foreach ($people as $id => $p) $shares[$id] = bcdiv((string) $p['fixed'], '100', 8);
-        } else {
+        $labor = null;
+        if ($source['labor'] ?? false) {
+            $labor = [];
             foreach ($this->calc->laborShares(array_map(fn ($id, $p) => ['employee_legacy_id' => $id, 'actual_labor_minutes' => $p['minutes']], array_keys($people), $people)) as $s)
-                $shares[(int) $s['employee_legacy_id']] = $s['share_ratio'];
+                $labor[(int) $s['employee_legacy_id']] = $s['share_ratio'];
         }
+        // 非工时模式优先按当前有效参与人（is_active=true）分提成，避免中途被换下/移除但留有工时的人白分协同提成；若无有效参与人则兜底按有工时的人。
+        $activeIds = $source['active_ids'] ?? [];
+        $eligibleIds = (! ($source['labor'] ?? false) && $activeIds !== []) ? $activeIds : array_keys($people);
+        $resolved = $this->shares->resolve($ctx['order_id'] ?? null, $source['type'] ?? 'none', (int) ($source['id'] ?? 0), $eligibleIds, $source['owner_id'] ?? null, $labor);
+        $shares = $resolved['shares'];
+        if ($resolved['issue']) $ctx['issues'][] = "{$name}：{$resolved['issue']}";
         $hasRate = $rate !== null && bccomp((string) $rate, '0', 8) > 0;
         $pool = $hasRate && $ctx['amount'] !== null ? bcmul(bcmul($ctx['amount'], $fraction, 12), (string) $rate, 12) : '0';
         $allocated = $this->calc->splitCommission($pool, $shares);
@@ -363,13 +389,17 @@ final class PerformanceStatsService
         $totalMinutes = 0.0;
         $attributedTotal = 0.0;
         foreach ($people as $id => $p) {
+            $eligible = in_array($id, $eligibleIds, true);
             $share = $shares[$id] ?? '0';
             $amount = $allocated[$id] ?? '0.00';
             $minutes = $p['attributed_minutes'] ?? ($p['minutes'] * $laborRatio);
             $attributedTotal += $minutes;
             $totalMinutes += $p['minutes'];
             $employees[] = ['employee_legacy_id' => $id, 'employee_name' => $p['name'], 'share_ratio' => (float) $share,
-                'share_mode' => $fixed ? 'fixed' : 'labor', 'labor_minutes_total' => round($p['minutes'], 1),
+                'system_share_ratio' => (float) ($resolved['system_shares'][$id] ?? 0),
+                'role' => ! $eligible ? 'removed' : ($id === $resolved['owner_legacy_id'] ? 'owner' : 'collaborator'),
+                'share_eligible' => $eligible,
+                'share_mode' => $resolved['mode'], 'labor_minutes_total' => round($p['minutes'], 1),
                 'labor_minutes' => round($minutes, 1), 'performance_amount' => $ctx['amount'] === null ? null : $this->calc->round($amount)];
             $ctx['employees'][$id] ??= ['employee_legacy_id' => $id, 'employee_name' => $p['name'], 'labor_minutes' => 0.0, 'rework_minutes' => 0.0, 'performance_amount' => '0', 'operations' => 0];
             $ctx['employees'][$id]['labor_minutes'] += $minutes;
@@ -392,7 +422,11 @@ final class PerformanceStatsService
             'basis_amount' => $redact || ! $hasRate ? null : $this->calc->round(bcmul($ctx['amount'], $fraction, 12)),
             'performance_pool_amount' => $redact || ! $hasRate ? null : $this->calc->round($pool),
             'labor_minutes_total' => round($totalMinutes, 1), 'labor_minutes' => round($attributedTotal, 1),
-            'share_mode' => $fixed ? 'fixed' : 'labor', 'employees' => $employees,
+            'share_mode' => $resolved['mode'], 'employees' => $employees,
+            'share_source' => $source && ($source['type'] ?? null) ? ['type' => $source['type'], 'id' => (int) $source['id']] : null,
+            'share_adjustable' => $resolved['adjustable'], 'owner_legacy_id' => $resolved['owner_legacy_id'],
+            'owner_share_ratio' => $resolved['owner_share_ratio'] === null ? null : (float) $resolved['owner_share_ratio'],
+            'share_adjustment' => $resolved['adjustment'],
             'rework_minutes_total' => round($reworkTotal, 1), 'rework_minutes' => round($attributedRework, 1), 'rework_employees' => $reworkRows];
     }
 

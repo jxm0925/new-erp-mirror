@@ -870,11 +870,16 @@
             <div class="dialog-kpi-item">
               <div class="d-kpi-label">当前结算状态</div>
               <div class="d-kpi-val">
-                <el-tag size="small" :type="detail.status === 'settleable' ? 'success' : 'warning'" effect="plain">
+                <el-tag v-if="isOrderSettled" size="small" type="info" effect="plain">已确认结算</el-tag>
+                <el-tag v-else size="small" :type="detail.status === 'settleable' ? 'success' : 'warning'" effect="plain">
                   {{ detail.status_label }}
                 </el-tag>
               </div>
-              <div class="d-kpi-sub">全部发完货才算正式可结算</div>
+              <div class="d-kpi-sub">
+                <template v-if="isOrderSettled">{{ detail.share_settlement.settled_by_name || '管理员' }} {{ String(detail.share_settlement.settled_at || '').slice(0, 16) }} 确认</template>
+                <template v-else-if="detail.status === 'settleable'">可调整协同人比例后确认结算</template>
+                <template v-else>全部发完货才可调整和结算</template>
+              </div>
             </div>
             <div class="dialog-kpi-item">
               <div class="d-kpi-label">订单商品折后金额</div>
@@ -901,6 +906,31 @@
             </div>
           </div>
 
+          <el-alert
+            v-if="isOrderSettled"
+            title="本单提成已确认结算，所有人员分摊比例已锁定，不能再调整；后续修改全局分摊规则也不会影响本单。"
+            type="info"
+            :closable="false"
+            show-icon
+            class="issue-alert"
+          />
+          <el-alert
+            v-else-if="detail.status !== 'settleable'"
+            title="本单尚未全部发货或仍有未配置提成的工序，当前金额为预估值；全部发货且无阻塞后才可调整比例和确认结算。"
+            type="warning"
+            :closable="false"
+            show-icon
+            class="issue-alert"
+          />
+          <el-alert
+            v-for="(adj, i) in adjustedOpSummaries"
+            :key="'adj-' + i"
+            :title="adj"
+            type="success"
+            :closable="false"
+            show-icon
+            class="issue-alert"
+          />
           <el-alert
             v-if="(detail.block_reasons || []).length"
             title="暂不能结算的原因"
@@ -1004,12 +1034,28 @@
                 <template slot-scope="{ row }">
                   <span v-if="row.kind === 'op'">
                     <span v-for="e in row.employees" :key="e.employee_legacy_id" class="emp">
-                      <b>{{ e.employee_name }}</b> {{ pct(e.share_ratio) }}<template v-if="e.performance_amount !== null"> <b class="ok-text">¥{{ money(e.performance_amount) }}</b></template> · {{ hours(e.labor_minutes) }}h
+                      <b>{{ e.employee_name }}</b>
+                      <template v-if="e.share_eligible === false"><span class="muted">（已移出，仅记工时）</span></template>
+                      <template v-else> {{ pct(e.share_ratio) }}<template v-if="e.performance_amount !== null"> <b class="ok-text">¥{{ money(e.performance_amount) }}</b></template></template>
+                      · {{ hours(e.labor_minutes) }}h
                     </span>
                     <span v-if="!row.employees.length" class="muted">还没有报工</span>
-                    <el-tag v-if="row.employees.length" size="mini" effect="plain" class="tag">
-                      {{ row.share_mode === 'fixed' ? '固定份额' : '按工时分' }}
+                    <el-tag
+                      v-if="row.employees.length"
+                      size="mini"
+                      :type="row.share_mode === 'adjusted' ? 'success' : (row.share_mode === 'settled' ? 'info' : '')"
+                      effect="plain"
+                      class="tag"
+                    >
+                      {{ shareModeLabel(row.share_mode) }}
                     </el-tag>
+                    <el-button
+                      v-if="canAdjustOrderShares && row.share_adjustable && row.share_source"
+                      type="text"
+                      size="mini"
+                      class="action-btn-green adjust-inline-btn"
+                      @click="openAdjustDialog(row, line)"
+                    >调整比例</el-button>
                     <div v-if="row.rework_employees && row.rework_employees.length" class="bad-text">
                       返工（不算提成）：<span v-for="e in row.rework_employees" :key="'r' + e.employee_legacy_id" class="emp">{{ e.employee_name }} {{ hours(e.rework_minutes) }}h</span>
                     </div>
@@ -1022,8 +1068,171 @@
         </template>
       </div>
 
+      <span slot="footer" class="dialog-footer perf-order-footer">
+        <span class="footer-left-hint">
+          <template v-if="detail && isOrderSettled">
+            已确认结算：{{ detail.share_settlement.settled_by_name || '管理员' }} {{ String(detail.share_settlement.settled_at || '').slice(0, 16) }}
+          </template>
+          <template v-else-if="detail && canAdjustOrderShares">
+            确认结算后本单所有人员比例锁定，不能再调整
+          </template>
+        </span>
+        <span class="footer-right-actions">
+          <el-button size="small" @click="drawer = false">关 闭</el-button>
+          <el-button
+            v-if="detail && canAdjustOrderShares"
+            size="small"
+            type="success"
+            class="btn-theme-create"
+            icon="el-icon-lock"
+            @click="settleDialog.open = true"
+          >确认结算</el-button>
+        </span>
+      </span>
+    </el-dialog>
+
+    <!-- 调整提成比例弹窗（对应 O03/O04） -->
+    <el-dialog
+      :visible.sync="adjustDialog.open"
+      :title="adjustDialog.title || '调整提成比例'"
+      width="780px"
+      top="6vh"
+      custom-class="master-style-dialog"
+      :close-on-click-modal="false"
+      append-to-body
+    >
+      <div v-if="adjustDialog.row" class="adjust-dlg-body">
+        <div class="adjust-kpi-grid">
+          <div class="dialog-kpi-item">
+            <div class="d-kpi-label">订单 / 商品</div>
+            <div class="d-kpi-val">{{ detail && detail.order ? detail.order.sales_order_no : '—' }}</div>
+            <div class="d-kpi-sub">{{ adjustDialog.itemName || '—' }}</div>
+          </div>
+          <div class="dialog-kpi-item is-green">
+            <div class="d-kpi-label">本道工序提成</div>
+            <div class="d-kpi-val ok-text">{{ moneySymbol(adjustDialog.row.performance_pool_amount) }}</div>
+            <div class="d-kpi-sub">提成比例 {{ adjustDialog.row.performance_rate === null ? '不计' : pct(adjustDialog.row.performance_rate, 2) }}</div>
+          </div>
+          <div class="dialog-kpi-item">
+            <div class="d-kpi-label">分摊规则</div>
+            <div class="d-kpi-val">{{ adjustRuleSummary }}</div>
+            <div class="d-kpi-sub">{{ adjustDialog.hasFixedOwner ? '负责人比例按规则锁定，不能修改' : '未设固定规则，所有有效参与人均可调整' }}</div>
+          </div>
+        </div>
+
+        <el-table :data="adjustDialog.rows" size="small" border class="perf-table">
+          <el-table-column prop="employee_name" label="人员" min-width="110">
+            <template slot-scope="{ row }"><b>{{ row.employee_name }}</b></template>
+          </el-table-column>
+          <el-table-column label="角色" width="90" align="center">
+            <template slot-scope="{ row }">
+              <el-tag size="mini" :type="row.is_owner ? 'success' : 'info'" effect="plain">
+                {{ row.is_owner ? '负责人' : '协同' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="规则比例" width="95" align="right">
+            <template slot-scope="{ row }">{{ row.system_percent }}%</template>
+          </el-table-column>
+          <el-table-column label="调整后比例" width="165" align="right">
+            <template slot-scope="{ row }">
+              <el-input
+                v-model="row.percent"
+                size="mini"
+                :disabled="row.locked || adjustDialog.saving"
+                :class="{ 'is-input-error': !row.locked && adjustValidationError }"
+                style="width: 120px"
+              >
+                <template slot="append">%</template>
+              </el-input>
+            </template>
+          </el-table-column>
+          <el-table-column label="预计提成金额" width="120" align="right">
+            <template slot-scope="{ row }">
+              <b class="ok-text">{{ adjustPreviewMoney(row.percent) }}</b>
+            </template>
+          </el-table-column>
+          <el-table-column label="本单工时" width="90" align="right">
+            <template slot-scope="{ row }">{{ hours(row.labor_minutes) }}h</template>
+          </el-table-column>
+        </el-table>
+
+        <div class="adjust-summary-bar">
+          <div>
+            <span class="muted">{{ adjustDialog.hasFixedOwner ? `协同人合计（应为 ${adjustExpectedCollabPct}%）：` : '全部参与人合计（应为 100%）：' }}</span>
+            <b :class="adjustValidationError ? 'bad-text' : 'ok-text'">{{ adjustActualEditablePct }}%</b>
+            <span v-if="adjustValidationError" class="bad-text" style="margin-left: 10px">{{ adjustValidationError }}</span>
+          </div>
+          <el-button type="text" size="mini" class="action-btn-green" :disabled="adjustDialog.saving" @click="resetAdjustToRule">
+            恢复按规则平分
+          </el-button>
+        </div>
+
+        <div class="adjust-reason-box">
+          <div class="adjust-reason-label is-req">调整原因</div>
+          <el-input
+            v-model="adjustDialog.reason"
+            type="textarea"
+            :rows="2"
+            maxlength="500"
+            placeholder="请说明为什么要调整协同人比例（必填），例如：李强负责木箱钉装，工作量较大"
+            :disabled="adjustDialog.saving"
+          />
+        </div>
+
+        <div class="adjust-hist-note">
+          <template v-if="adjustDialog.row.share_adjustment">
+            上次调整：{{ adjustDialog.row.share_adjustment.adjusted_by_name || '管理员' }} 于 {{ String(adjustDialog.row.share_adjustment.adjusted_at || '').slice(0, 16) }}（第 {{ adjustDialog.row.share_adjustment.version_no }} 版），原因：{{ adjustDialog.row.share_adjustment.reason }}
+          </template>
+          <template v-else>
+            本道工序还没有调整过。保存后保留系统原算比例和调整记录，确认结算前可再次调整。
+          </template>
+        </div>
+      </div>
       <span slot="footer" class="dialog-footer">
-        <el-button size="small" @click="drawer = false">关 闭</el-button>
+        <el-button size="small" :disabled="adjustDialog.saving" @click="adjustDialog.open = false">取消</el-button>
+        <el-button
+          size="small"
+          type="success"
+          class="btn-theme-create"
+          :loading="adjustDialog.saving"
+          :disabled="Boolean(adjustValidationError) || !adjustDialog.reason.trim()"
+          @click="submitAdjustShares"
+        >保存调整</el-button>
+      </span>
+    </el-dialog>
+
+    <!-- 确认提成结算弹窗（对应 O06） -->
+    <el-dialog
+      :visible.sync="settleDialog.open"
+      title="确认提成结算"
+      width="480px"
+      custom-class="master-style-dialog"
+      :close-on-click-modal="false"
+      append-to-body
+    >
+      <div v-if="detail" class="settle-dlg-body">
+        <p class="settle-line">
+          订单 <b>{{ detail.order.sales_order_no }}</b> 提成合计 <b class="ok-text">{{ moneySymbol(detail.totals.performance_amount) }}</b>，共 <b>{{ (detail.employees || []).length }}</b> 人。
+        </p>
+        <p v-if="adjustedOpNames.length" class="settle-sub">
+          其中 {{ adjustedOpNames.length }} 道工序已人工调整比例（{{ adjustedOpNames.join('、') }}）。
+        </p>
+        <p v-else class="settle-sub">
+          本单所有工序均按当前分摊规则计算，未做人工调整。
+        </p>
+        <el-alert
+          type="warning"
+          :closable="false"
+          show-icon
+          title="确认后本单所有比例锁定，不能再调整；分摊规则以后修改也不影响本单。"
+        />
+      </div>
+      <span slot="footer" class="dialog-footer">
+        <el-button size="small" :disabled="settleDialog.saving" @click="settleDialog.open = false">取消</el-button>
+        <el-button size="small" type="success" class="btn-theme-create" :loading="settleDialog.saving" @click="submitSettleOrder">
+          确认结算
+        </el-button>
       </span>
     </el-dialog>
   </section>
@@ -1031,7 +1240,7 @@
 
 <script>
 import { formatMoney as displayMoney } from '../../../utils/money.js'
-import { listPerformanceOrders, getPerformanceOrder, getPerformanceBatch, getPerformanceMonth, getPerformanceProduction, listPerformanceWorkOrders } from '../../../api/erp/production'
+import { listPerformanceOrders, getPerformanceOrder, getPerformanceBatch, getPerformanceMonth, getPerformanceProduction, listPerformanceWorkOrders, adjustOrderPerformanceShare, settleOrderPerformanceShare } from '../../../api/erp/production'
 import SalesOrderChangeLabor from '@/components/sales/SalesOrderChangeLabor.vue'
 
 const currentMonth = () => {
@@ -1086,9 +1295,84 @@ export default {
       batchNo: '',
       batch: null,
       batchLoading: false,
+      adjustDialog: { open: false, saving: false, title: '', itemName: '', row: null, hasFixedOwner: false, ownerPct: 0, rows: [], reason: '' },
+      settleDialog: { open: false, saving: false },
     }
   },
   computed: {
+    isOrderSettled() {
+      return Boolean(this.detail && this.detail.share_settlement && this.detail.share_settlement.settled)
+    },
+    canAdjustOrderShares() {
+      return Boolean(
+        this.detail &&
+        this.detail.status === 'settleable' &&
+        !this.isOrderSettled &&
+        this.detail.permissions &&
+        this.detail.permissions.adjust_shares
+      )
+    },
+    allDetailOperationRows() {
+      if (!this.detail || !this.detail.lines) return []
+      const seen = new Set()
+      const list = []
+      const walk = node => {
+        ;(node.operations || []).forEach(op => {
+          const k = op.share_source ? `${op.share_source.type}:${op.share_source.id}` : `op:${list.length}`
+          if (!seen.has(k)) { seen.add(k); list.push(op) }
+        })
+        ;(node.children || []).forEach(c => walk(c))
+      }
+      this.detail.lines.forEach(line => {
+        ;(line.sources || []).forEach(s => walk(s))
+        ;(line.packing || []).forEach(op => {
+          const k = op.share_source ? `${op.share_source.type}:${op.share_source.id}` : `pk:${list.length}`
+          if (!seen.has(k)) { seen.add(k); list.push(op) }
+        })
+      })
+      return list
+    },
+    adjustedOpNames() {
+      return this.allDetailOperationRows.filter(op => op.share_mode === 'adjusted').map(op => op.shipment_no ? `${op.operation_name}（${op.shipment_no}）` : op.operation_name)
+    },
+    adjustedOpSummaries() {
+      if (this.isOrderSettled) return []
+      return this.allDetailOperationRows.filter(op => op.share_mode === 'adjusted' && op.share_adjustment).map(op => {
+        const title = op.shipment_no ? `${op.operation_name}（${op.shipment_no}）` : op.operation_name
+        const who = op.share_adjustment.adjusted_by_name || '管理员'
+        return `${title} 已由 ${who} 调整协同人比例。原因：${op.share_adjustment.reason}`
+      })
+    },
+    adjustRuleSummary() {
+      if (!this.adjustDialog.hasFixedOwner) return '全部参与人平分'
+      return `负责人 ${this.adjustDialog.ownerPct}% · 其余平分`
+    },
+    adjustExpectedCollabPct() {
+      return Number((100 - (this.adjustDialog.hasFixedOwner ? this.adjustDialog.ownerPct : 0)).toFixed(2))
+    },
+    adjustActualEditablePct() {
+      const editable = (this.adjustDialog.rows || []).filter(r => !r.locked)
+      const sum = editable.reduce((acc, r) => acc + (Number(r.percent) || 0), 0)
+      return Number(sum.toFixed(2))
+    },
+    adjustValidationError() {
+      const rows = this.adjustDialog.rows || []
+      if (!rows.length) return ''
+      for (const r of rows) {
+        if (r.locked) continue
+        const text = String(r.percent ?? '').trim()
+        if (!text || !/^\d+(\.\d{1,2})?$/.test(text)) return '请为每位协同人填写 0 到 100 的数字（最多 2 位小数）'
+        const val = Number(text)
+        if (!Number.isFinite(val) || val < 0 || val > 100) return '个人比例必须在 0% 到 100% 之间'
+      }
+      const totalScaled = rows.reduce((acc, r) => acc + Math.round(Number(r.percent || 0) * 100), 0)
+      if (totalScaled !== 10000) {
+        const diff = Number(((totalScaled - 10000) / 100).toFixed(2))
+        const label = this.adjustDialog.hasFixedOwner ? `协同人比例合计必须等于 ${this.adjustExpectedCollabPct}%` : '所有参与人比例合计必须等于 100%'
+        return `${label}，当前${diff > 0 ? '多了 ' + diff : '少了 ' + Math.abs(diff)}%`
+      }
+      return ''
+    },
     activeTabLabel() {
       return TAB_LABELS[this.tab] || '提成与工时统计'
     },
@@ -1182,6 +1466,107 @@ export default {
     this.loadOrders()
   },
   methods: {
+    shareModeLabel(mode) {
+      return { rule: '按分摊规则', adjusted: '已人工调整', settled: '已确认结算', labor: '按工时分' }[mode] || '按分摊规则'
+    },
+    openAdjustDialog(row, line) {
+      if (!this.canAdjustOrderShares || !row.share_adjustable || !row.share_source) return
+      const eligible = (row.employees || []).filter(e => e.share_eligible !== false)
+      const hasFixedOwner = Boolean(row.owner_legacy_id && row.owner_share_ratio !== null && row.owner_share_ratio !== undefined)
+      const ownerPct = hasFixedOwner ? Number((Number(row.owner_share_ratio) * 100).toFixed(2)) : 0
+      const rows = eligible.map(e => {
+        const isOwner = Boolean(row.owner_legacy_id && Number(e.employee_legacy_id) === Number(row.owner_legacy_id))
+        return {
+          employee_legacy_id: e.employee_legacy_id,
+          employee_name: e.employee_name,
+          is_owner: isOwner,
+          locked: hasFixedOwner && isOwner,
+          system_percent: String(Number((Number(e.system_share_ratio || 0) * 100).toFixed(2))),
+          percent: String(Number((Number(e.share_ratio || 0) * 100).toFixed(2))),
+          labor_minutes: e.labor_minutes || 0,
+        }
+      })
+      this.adjustDialog = {
+        open: true,
+        saving: false,
+        title: `调整提成比例 · ${row.operation_name}${row.shipment_no ? '（' + row.shipment_no + '）' : ''}`,
+        itemName: (line && (line.product_name || line.item_name)) || '',
+        row,
+        hasFixedOwner,
+        ownerPct,
+        rows,
+        reason: (row.share_adjustment && row.share_adjustment.reason) || '',
+      }
+    },
+    resetAdjustToRule() {
+      this.adjustDialog.rows.forEach(r => {
+        if (!r.locked) r.percent = r.system_percent
+      })
+    },
+    adjustPreviewMoney(percentText) {
+      const pool = this.adjustDialog.row && this.adjustDialog.row.performance_pool_amount
+      if (pool === null || pool === undefined) return '—'
+      const p = Number(percentText)
+      if (!Number.isFinite(p)) return '—'
+      return '¥' + displayMoney((Number(pool) * p) / 100)
+    },
+    async submitAdjustShares() {
+      if (!this.detail || !this.adjustDialog.row || this.adjustDialog.saving || this.adjustValidationError) return
+      const reason = this.adjustDialog.reason.trim()
+      if (!reason) return this.$message.warning('请填写调整原因')
+      const source = this.adjustDialog.row.share_source
+      const expectedVersion = (this.adjustDialog.row.share_adjustment && this.adjustDialog.row.share_adjustment.version_no) || 0
+      // 用整数缩放避免浮点误差，并保证最后一位协同人精确补齐至 1.00000000
+      const shares = this.adjustDialog.rows.map(r => ({
+        employee_legacy_id: r.employee_legacy_id,
+        share_ratio: (Math.round(Number(r.percent) * 100) / 10000).toFixed(8),
+      }))
+      this.adjustDialog.saving = true
+      try {
+        await adjustOrderPerformanceShare(this.detail.order.id, {
+          source_type: source.type,
+          source_id: source.id,
+          shares,
+          reason,
+          expected_version: expectedVersion,
+        })
+        this.$message.success('提成比例已调整')
+        this.adjustDialog.open = false
+        await this.reloadOrderDetail()
+      } catch (e) {
+        this.$message.error(e.userMessage || '比例调整失败')
+      } finally {
+        this.adjustDialog.saving = false
+      }
+    },
+    async submitSettleOrder() {
+      if (!this.detail || this.settleDialog.saving) return
+      this.settleDialog.saving = true
+      try {
+        await settleOrderPerformanceShare(this.detail.order.id)
+        this.$message.success('订单提成已确认结算并锁定')
+        this.settleDialog.open = false
+        await this.reloadOrderDetail()
+        this.loadOrders()
+        if (this.monthData) this.loadMonth()
+      } catch (e) {
+        this.$message.error(e.userMessage || '确认结算失败')
+      } finally {
+        this.settleDialog.saving = false
+      }
+    },
+    async reloadOrderDetail() {
+      if (!this.detail || !this.detail.order) return
+      this.detailLoading = true
+      try {
+        const r = await getPerformanceOrder(this.detail.order.id)
+        this.detail = r.data.data
+      } catch (e) {
+        this.$message.error(e.userMessage || '明细刷新失败')
+      } finally {
+        this.detailLoading = false
+      }
+    },
     reload() {
       if (this.tab === 'month') return this.loadMonth()
       if (this.tab === 'wos') return this.loadWos()
@@ -2027,8 +2412,85 @@ export default {
 .mb-14 {
   margin-bottom: 14px;
 }
+.adjust-inline-btn {
+  margin-left: 6px;
+  padding: 0 2px;
+}
+.perf-order-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.footer-left-hint {
+  font-size: 12px;
+  color: #64748b;
+}
+.footer-right-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.adjust-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.adjust-summary-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.adjust-reason-box {
+  margin-top: 12px;
+}
+.adjust-reason-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+  margin-bottom: 6px;
+}
+.adjust-reason-label.is-req::before {
+  content: '* ';
+  color: #ef4444;
+}
+.adjust-hist-note {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #64748b;
+  line-height: 1.5;
+}
+.is-input-error ::v-deep .el-input__inner {
+  border-color: #ef4444;
+}
+.settle-dlg-body {
+  line-height: 1.7;
+}
+.settle-line {
+  margin: 0 0 6px;
+  font-size: 14px;
+  color: #0f172a;
+}
+.settle-sub {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: #64748b;
+}
 
 @media (max-width: 1100px) {
+  .adjust-kpi-grid {
+    grid-template-columns: 1fr;
+  }
   .perf-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

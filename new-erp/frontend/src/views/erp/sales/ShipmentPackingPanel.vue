@@ -142,11 +142,6 @@
         <el-pagination background :current-page="peopleQuery.page" :page-size="10" :total="peopleTotal" layout="total, prev, pager, next" @current-change="peoplePage" />
       </main></div>
       <div class="packing-selected"><el-tag v-for="person in Object.values(peopleSelected)" :key="person.legacy_id" :closable="!busy && !pendingOperation" @close="togglePerson(person, false)">{{ person.nickname || person.username }}</el-tag></div>
-      <template v-if="showCollaborationShares">
-      <div class="packing-share-head"><h4>个人份额</h4><el-button size="mini" :disabled="busy || pendingOperation" @click="rebalancePeopleShares">平分份额</el-button></div>
-      <el-table :data="peopleShareRows" border size="small"><el-table-column label="参与人员" min-width="150"><template slot-scope="{ row }">{{ row.name }}<el-tag size="mini">{{ row.owner ? '接单人' : (row.pastParticipant ? '已参与' : '协同人') }}</el-tag></template></el-table-column><el-table-column prop="actual_labor_minutes" label="实际工时（分钟）" width="145" /><el-table-column label="个人份额（%）" min-width="150"><template slot-scope="{ row }"><el-input v-if="peopleShares[row.employee_legacy_id]" v-model="peopleShares[row.employee_legacy_id].percent" size="small" inputmode="decimal" :disabled="busy || pendingOperation" /></template></el-table-column></el-table>
-      <div class="packing-balance">个人份额合计 {{ peopleShareTotal }}% / 100%。已登记的参与工时保留。</div>
-      </template>
       <el-alert v-if="peopleShareError" :title="peopleShareError" type="error" :closable="false" />
       <div slot="footer"><el-button size="small" :disabled="busy" @click="peopleOpen = false">取消</el-button><el-button size="small" type="success" :loading="busy" @click="savePeople">{{ pendingOperation ? '查询原操作结果' : '确认协同人员' }}</el-button></div>
     </el-dialog>
@@ -213,7 +208,6 @@
 
 <script>
 import { getShipmentPacking, configureShipmentPacking, listPackingOperations, getPackingOperation, actPackingOperation, listPackingPeople, listPackingMaterials, listPackingIdentities, listPackingRoutings, pendingPackingCommand, listShipmentReworkOperations } from '@/api/erp/shipment-packing'
-import { defaultPerformanceShares, ratioToPercent, buildPerformanceShares, performanceSelectionTotals } from '@/utils/production-performance.mjs'
 import PackingLaborPanel from './PackingLaborPanel.vue'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 
@@ -231,9 +225,8 @@ export default {
   components: { PackingLaborPanel, SystemRecordPicker },
   props: { shipmentId: { type: Number, default: 0 }, shipmentStatus: String, executionOnly: { type: Boolean, default: false } },
   data: () => ({ loading: false, busy: false, error: '', page: 1, total: 0, operations: [], requirements: [], packingVersion: 1, loadSequence: 0,
-    showCollaborationShares: false,
     planOpen: false, planReady: false, planPackages: [], lockedPackages: [], planError: '', pendingPlan: false, routeSelections: {}, routeSequence: 0, routePicker: { visible: false, line: null, keyword: '', page: 1, rows: [], total: 0, current: null, loading: false, error: '' }, operationOpen: false, activeOperation: {}, operationError: '', pendingOperation: false, laborLoading: false, laborSequence: 0,
-    peopleOpen: false, peopleRows: [], peopleSelected: {}, peopleShares: {}, peopleShareError: '', peopleTree: [], peopleTotal: 0, peopleQuery: { keyword: '', department_id: 0, page: 1 },
+    peopleOpen: false, peopleRows: [], peopleSelected: {}, peopleShareError: '', peopleTree: [], peopleTotal: 0, peopleQuery: { keyword: '', department_id: 0, page: 1 },
     materialsOpen: false, materialRows: [], materialTree: [], materialTotal: 0, materialDrafts: {}, materialError: '', materialQuery: { keyword: '', category_id: 0, page: 1 },
     identityOpen: false, identityRows: [], identitySelected: {}, identityMaterial: {}, identityPage: 1, identityTotal: 0, identityKeyword: '',
     operationSerialIds: [], inspectionOpen: false, inspectionError: '', inspection: { result: 'passed', reason: '', warehouse_id: null, warehouse_name: '', location_id: null, location_name: '', return_operation_id: null, return_operation_name: '' },
@@ -257,34 +250,14 @@ export default {
     blockedProductionLines () { return this.requirements.filter(line => line.production_ready === false) },
     editable () { return !this.executionOnly && ['draft', 'pending_outbound', 'prepared', 'partially_shipped', 'outbound_posted'].includes(this.shipmentStatus) },
     inspectionNeedsReturn () { return (this.activeOperation.serial_results || []).some(row => this.operationSerialIds.includes(row.inventory_serial_id) && row.requires_return_operation) },
-    repairLocatorValue () { const row = this.inspection; return this.repairLocator.type === 'warehouses' ? (row.warehouse_id ? [{ id: row.warehouse_id, warehouse_name: row.warehouse_name }] : []) : (row.location_id ? [{ id: row.location_id, location_name: row.location_name }] : []) },
-    peopleShareTotal () { return performanceSelectionTotals(Object.values(this.peopleShares)).declared },
-    peopleShareRows () {
-      const recorded = this.activeOperation.participants || []
-      const byId = Object.fromEntries(recorded.map(row => [row.employee_legacy_id, row]))
-      const rows = {}
-      const owner = recorded.find(row => row.role === 'OWNER')
-      if (owner) rows[owner.employee_legacy_id] = { employee_legacy_id: owner.employee_legacy_id, name: owner.name, owner: true, actual_labor_minutes: owner.actual_labor_minutes }
-      for (const person of Object.values(this.peopleSelected)) {
-        const actual = byId[person.legacy_id]
-        rows[person.legacy_id] = { employee_legacy_id: Number(person.legacy_id), name: person.nickname || person.username || actual?.name,
-          actual_labor_minutes: actual?.actual_labor_minutes || 0 }
-      }
-      // Removing future collaboration does not remove already recorded work
-      // from the current operation's 100% allocation.
-      for (const person of recorded) if (!rows[person.employee_legacy_id] && (person.has_labor || person.is_timing || Number(person.actual_labor_minutes) > 0)) {
-        rows[person.employee_legacy_id] = { employee_legacy_id: person.employee_legacy_id, name: person.name,
-          actual_labor_minutes: person.actual_labor_minutes, pastParticipant: true }
-      }
-      return Object.values(rows).sort((a, b) => a.employee_legacy_id - b.employee_legacy_id)
-    }
+    repairLocatorValue () { const row = this.inspection; return this.repairLocator.type === 'warehouses' ? (row.warehouse_id ? [{ id: row.warehouse_id, warehouse_name: row.warehouse_name }] : []) : (row.location_id ? [{ id: row.location_id, location_name: row.location_name }] : []) }
   },
   watch: { packingContext: { immediate: true, handler () { this.loadSequence++; this.page = 1; this.operations = []; this.total = 0; this.requirements = []; this.packingVersion = 1; this.operationOpen = false; this.activeOperation = {}; this.operationError = ''; this.pendingOperation = false; this.planOpen = false; this.planPackages = []; this.routeSelections = {}; this.planError = ''; this.pendingPlan = false; this.error = ''; this.loading = false; this.resetSelectors(); this.load() } }, planOpen(value) { if (!value) { this.routeSequence++; this.routePicker.visible = false } } },
   beforeDestroy () { this.loadSequence++; this.resetSelectors() },
   methods: {
     usageText (snapshot) { const area = snapshot?.area_usage; if (area) return `木板 ${area.board_length_mm}×${area.board_width_mm} mm：用料 ${area.used_area_m2} m²，扣 ${Number(area.consumed_boards)} 张，${area.remnant === 'loss' ? '损耗 ' + area.loss_area_m2 + ' m²' : '余板回库'}${snapshot.remark ? '；' + snapshot.remark : ''}`; const d = snapshot?.dimensions || {}; const size = [['length_mm', '长'], ['width_mm', '宽'], ['thickness_mm', '厚']].filter(([key]) => d[key]).map(([key, label]) => `${label}${d[key]} mm`).join(' × '); return [size, snapshot?.remark].filter(Boolean).join('；') || '—' },
     isPublicSnapshot (value) { return value === true || value === 1 || value === '1' },
-    resetSelectors () { this.operationSequence = (this.operationSequence || 0) + 1; this.peopleSequence = (this.peopleSequence || 0) + 1; this.materialSequence = (this.materialSequence || 0) + 1; this.identitySequence = (this.identitySequence || 0) + 1; this.laborSequence++; this.routeSequence++; this.reworkSequence++; this.routePicker.visible = false; this.reworkPicker.visible = false; this.repairLocator.visible = false; this.operationSerialIds = []; this.laborLoading = false; this.peopleOpen = false; this.peopleShares = {}; this.peopleShareError = ''; this.materialsOpen = false; this.identityOpen = false; this.inspectionOpen = false },
+    resetSelectors () { this.operationSequence = (this.operationSequence || 0) + 1; this.peopleSequence = (this.peopleSequence || 0) + 1; this.materialSequence = (this.materialSequence || 0) + 1; this.identitySequence = (this.identitySequence || 0) + 1; this.laborSequence++; this.routeSequence++; this.reworkSequence++; this.routePicker.visible = false; this.reworkPicker.visible = false; this.repairLocator.visible = false; this.operationSerialIds = []; this.laborLoading = false; this.peopleOpen = false; this.peopleShareError = ''; this.materialsOpen = false; this.identityOpen = false; this.inspectionOpen = false },
     qty (value) { return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 8 }) },
     statusText (value) { return ({ READY: '待加工', WAITING: '等待前序', IN_PROGRESS: '加工中', WAIT_QUALITY: '待质检', COMPLETED: '已完成', CANCELLED: '已取消' })[value] || value || '—' },
     ownerName (op) { const owner = (op.participants || []).find(row => row.role === 'OWNER'); return owner ? owner.name : '未接单' },
@@ -404,26 +377,16 @@ export default {
     async openPeople () {
       this.peopleRows = []; this.peopleTotal = 0; this.peopleShareError = ''
       this.peopleSelected = Object.fromEntries((this.activeOperation.participants || []).filter(row => row.role === 'COLLABORATOR' && row.is_active).map(row => [row.employee_legacy_id, { legacy_id: row.employee_legacy_id, nickname: row.name }]))
-      this.rebalancePeopleShares()
-      for (const share of this.activeOperation.share_plan?.shares || []) if (this.peopleShares[share.employee_legacy_id]) this.$set(this.peopleShares[share.employee_legacy_id], 'percent', ratioToPercent(share.share_ratio))
       this.peopleQuery = { keyword: '', department_id: 0, page: 1 }; this.peopleOpen = true; await this.loadPeople(true)
     },
     async loadPeople (include = false) { const sequence = this.peopleSequence = (this.peopleSequence || 0) + 1; const operationId = this.activeOperation.id; try { const { data } = await listPackingPeople(operationId, { ...this.peopleQuery, department_id: this.peopleQuery.department_id || undefined, per_page: 10, include_departments: include ? 1 : undefined }); if (sequence !== this.peopleSequence || !this.peopleOpen || operationId !== this.activeOperation.id) return; this.peopleRows = data.data.data; this.peopleTotal = data.data.total; if (data.departments) this.peopleTree = tree(data.departments, 'name') } catch (e) { if (sequence === this.peopleSequence && this.peopleOpen) this.$message.error(e.userMessage || '人员读取失败') } },
-    togglePerson (row, selected) { if (this.busy || this.pendingOperation) return; if (selected) this.$set(this.peopleSelected, row.legacy_id, row); else this.$delete(this.peopleSelected, row.legacy_id); this.rebalancePeopleShares() },
-    rebalancePeopleShares () {
-      if (this.busy || this.pendingOperation) return
-      this.peopleShares = Object.fromEntries(defaultPerformanceShares(this.peopleShareRows).map(share => [share.employee_legacy_id, { employee_legacy_id: share.employee_legacy_id, percent: ratioToPercent(share.share_ratio) }]))
-      this.peopleShareError = ''
-    },
+    togglePerson (row, selected) { if (this.busy || this.pendingOperation) return; if (selected) this.$set(this.peopleSelected, row.legacy_id, row); else this.$delete(this.peopleSelected, row.legacy_id) },
     searchPeople () { this.peopleQuery.page = 1; this.loadPeople() },
     selectDepartment (row) { this.peopleQuery.department_id = row.id; this.searchPeople() },
     peoplePage (page) { this.peopleQuery.page = page; this.loadPeople() },
     savePeople () {
       if (this.pendingOperation) return this.execute(this.activeOperation, 'recover')
-      if (!this.showCollaborationShares) return this.execute(this.activeOperation, 'collaborators', { employee_legacy_ids: Object.keys(this.peopleSelected).map(Number) })
-      let shares
-      try { shares = buildPerformanceShares(this.peopleShareRows.map(person => this.peopleShares[person.employee_legacy_id] || { employee_legacy_id: person.employee_legacy_id })) } catch (error) { this.peopleShareError = error.message; return }
-      return this.execute(this.activeOperation, 'collaborators', { employee_legacy_ids: Object.keys(this.peopleSelected).map(Number), shares })
+      return this.execute(this.activeOperation, 'collaborators', { employee_legacy_ids: Object.keys(this.peopleSelected).map(Number) })
     },
     async confirmKitting () {
       const op = this.activeOperation

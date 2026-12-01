@@ -263,13 +263,30 @@ final class ReceiptService
             $units->mapWithKeys(fn ($unit) => [$unit->serial_no => $unitMaterialCosts[$unit->id] ?? '0'])->all());
         $confirmedAt = $posted['transaction']->posted_at ?? now();
         $receipt->update(['inventory_transaction_id' => $posted['transaction']->id, 'confirmed_at' => $confirmedAt]);
-        app(InventoryReservationService::class)->reserveProductionReceipt($receipt, $wo);
+        $reservations = app(InventoryReservationService::class)->reserveProductionReceipt($receipt, $wo);
         foreach ($units as $unit) {
             $before = $unit->status;
             $unit->update(['status' => 'stored', 'stored_at' => $confirmedAt, 'warehouse_id' => $warehouseId, 'location_id' => $locationId,
                 'inventory_serial_id' => $posted['serial_ids'][$unit->serial_no] ?? null]);
             $this->workOrders->log($wo, 'unit_stored', $before, 'stored', $unit->serial_no.($semi ? ' 半成品入库' : ' 成品入库，待试水').'（'.$receipt->receipt_no.'）',
                 $actor, ['receipt_id' => $receipt->id, 'confirmation_source' => $receipt->confirmation_source], $unit->id);
+        }
+        // 仓库确认生产入库且设备已预留给销售订单时，按入库 SN 自动加入订单发货单（直接待移待发区，不再跑回电脑逐台选 SN）。
+        // 完工直交（auto_handoff）由 TaskCompletionService::handoffShipment 统一走移待发区和生成作业，不重复加入。
+        if (! $staging && $receipt->confirmation_source !== 'auto_handoff' && $reservations !== [] && $wo->source_type === 'sales_order' && $wo->sales_fulfillment_id) {
+            $reservation = $reservations[0];
+            $reservedSerialNos = (array) ($reservation->reservation_snapshot['serial_nos'] ?? []);
+            $serialIds = array_values(array_filter(array_map(fn ($no) => isset($posted['serial_ids'][$no]) ? (int) $posted['serial_ids'][$no] : null, $reservedSerialNos)));
+            if ($reservation->reservation_status === 'active' && (float) $reservation->reserved_qty > 0
+                && ($serialIds === [] || count($serialIds) === (int) round((float) $reservation->reserved_qty))) {
+                app(\App\Services\Erp\SalesShipmentApplicationService::class)->attachAutoLines((int) $wo->sales_order_id, [[
+                    'sales_order_fulfillment_id' => (int) $wo->sales_fulfillment_id,
+                    'inventory_reservation_id' => (int) $reservation->id,
+                    'base_qty' => (float) $reservation->reserved_qty,
+                    'inventory_serial_ids' => $serialIds,
+                    'remark' => '生产入库确认自动加入待发（'.$receipt->receipt_no.'）',
+                ]], $this->actorName($actor), '生产入库确认自动加入待发（'.$receipt->receipt_no.'）');
+            }
         }
         $wo->update(['stored_qty' => (float) $wo->stored_qty + $qty]);
         app(DispositionMaterialService::class)->refreshWorkOrder($wo);

@@ -711,32 +711,6 @@
           </view>
         </view>
         <view wx:else class="collab-empty-hint">暂未勾选协同人员，由主责接单人独立完成</view>
-
-        <block wx:if="{{showCollaborationShares}}">
-        <view class="collab-divider"></view>
-
-        <view class="collab-card-head">
-          <text class="collab-card-title">计件分摊比例</text>
-          <view class="collab-equal-btn {{busy || pending ? 'disabled' : ''}}" bindtap="equalPeopleShares">
-            <van-icon name="balance-list-o" size="28rpx" color="#d81e06" />
-            <text>平均分配</text>
-          </view>
-        </view>
-        <view wx:for="{{shareRows}}" wx:for-item="person" wx:key="employee_legacy_id" class="collab-share-row">
-          <view class="collab-share-left">
-            <text class="collab-share-name">{{person.employee_name}}</text>
-            <van-tag
-              color="{{person.employee_legacy_id === operation.owner_legacy_id ? '#fff1f0' : '#f1f5f9'}}"
-              text-color="{{person.employee_legacy_id === operation.owner_legacy_id ? '#d81e06' : '#475569'}}"
-              round
-            >{{person.employee_legacy_id === operation.owner_legacy_id ? '主责接单人' : (person.has_labor && !person.is_active ? '已参与' : '协同人员')}}</van-tag>
-          </view>
-          <view class="collab-pct-box">
-            <input class="collab-pct-input" type="digit" value="{{person.percent}}" data-id="{{person.employee_legacy_id}}" bindinput="peopleShareInput" disabled="{{busy || pending}}"/>
-            <text class="collab-pct-unit">%</text>
-          </view>
-        </view>
-        </block>
       </view>
       <view wx:if="{{peopleError}}" class="packing-error">{{peopleError}}</view>
       </view>

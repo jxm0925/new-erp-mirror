@@ -7,7 +7,7 @@
     <el-tag v-else-if="showPool" size="mini" type="success">{{ subject.customer_pool || '未入池' }}</el-tag>
     <el-dropdown v-if="showStage && stageEditable && scope !== 'customer'" trigger="click" :disabled="saving" @visible-change="prepare" @command="changeStage">
       <el-tag size="mini" type="success" class="crm-progress-pill">{{ stageLabel }} <i class="el-icon-arrow-down" /></el-tag>
-      <el-dropdown-menu slot="dropdown" class="crm-select-popper"><el-dropdown-item v-for="item in stages" :key="item.value" :command="item.value" :disabled="item.value === stage">{{ item.label }}</el-dropdown-item></el-dropdown-menu>
+      <el-dropdown-menu slot="dropdown" class="crm-select-popper"><el-dropdown-item v-for="item in stages" :key="item.value" :command="item.value" :disabled="item.value === stage || item.historical">{{ item.label }}</el-dropdown-item></el-dropdown-menu>
     </el-dropdown>
     <el-tag v-else-if="showStage && stageLabel" size="mini" type="success">{{ stageLabel }}</el-tag>
   </span>
@@ -20,17 +20,18 @@ export default {
   props: { subject: { type: Object, required: true }, scope: { type: String, required: true }, metadata: { type: Object, default: () => ({}) }, showStage: { type: Boolean, default: true }, showPool: { type: Boolean, default: true } },
   data: () => ({ saving: false, localMetadata: {}, loading: false }),
   computed: {
-    options() { return Object.keys(this.metadata).length ? this.metadata : this.localMetadata },
+    options() { return { ...this.localMetadata, ...this.metadata } },
     pools() { return poolNames(this.options, this.scope, this.subject.customer_pool) },
-    stages() { return stageOptions(this.options, this.scope) },
+    stages() { return stageOptions(this.options, this.scope, this.subject, this.stage, this.subject.stage_label || this.subject.lifecycle_stage_label) },
     stage() { return this.scope === 'opportunity' ? this.subject.stage : this.scope === 'customer' ? this.subject.lifecycle_stage : this.subject.nine_step_stage },
     stageLabel() { return (this.stages.find(item => item.value === this.stage) || {}).label || this.subject.stage_label || this.stage || '' },
     poolEditable() { const a = this.subject.abilities || {}; return this.scope === 'customer' ? !!(a.edit || a.progress) : this.scope === 'opportunity' ? !!a.progress && this.subject.status === 'open' : !!a.pool && ['active', 'converted'].includes(this.subject.status) },
     stageEditable() { const a = this.subject.abilities || {}; return this.scope === 'opportunity' ? !!a.stage && this.subject.status === 'open' : this.scope === 'lead' && !!a.progress && this.subject.status === 'active' }
   },
+  created() { this.prepare(true) },
   methods: {
     async prepare(visible) {
-      if (!visible || Object.keys(this.options).length || this.loading) return
+      if (!visible || this.metadata.stage_templates || Object.keys(this.localMetadata).length || this.loading) return
       this.loading = true
       try { const { data } = await getCrmProgressCatalog(); this.localMetadata = data.data || data }
       catch (error) { this.$message.error(crmError(error, '客户池加载失败')) }

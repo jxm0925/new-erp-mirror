@@ -13,7 +13,7 @@ final class ProductionPerformanceCalculator
     public function policy(): array
     {
         return ['code' => self::BASIS_MODE, 'version' => 2, 'label' => '折后商品含税金额，不含运费和另收包装费',
-            'trigger' => 'entire_order_shipped', 'individual_share_mode' => 'owner_planned_or_completion_labor_minutes', 'individual_share_label' => '负责人已分配的按分配；未分配的按实际工时占比，工时均为 0 时均分',
+            'trigger' => 'entire_order_shipped', 'individual_share_mode' => 'owner_rule_remainder_equal', 'individual_share_label' => '负责人按分摊规则占固定比例，其余参与人平分；只有负责人时占 100%；未设规则时全部参与人平分；订单全部发货后可由管理人员调整协同人比例',
             'new_share_total' => '1.00000000', 'normalize_shares' => false, 'historical_assignments' => 'preserve'];
     }
 
@@ -77,6 +77,37 @@ final class ProductionPerformanceCalculator
             $remaining = bcsub($remaining, $ratio, 8);
             $shares[] = ['employee_legacy_id' => $id, 'eligible' => true, 'share_ratio' => $ratio, 'remark' => null];
         }
+        return $shares;
+    }
+
+    /**
+     * 2026-12-01 用户规则：负责人占分摊规则里的固定比例，其余参与人平分剩余部分；工人不能自己定比例。
+     * - 只有负责人一人：100%；
+     * - 未设规则、没有负责人或负责人不在参与人里：全部参与人平分（用户确认的兜底，避免没有规则时提成无人可分）；
+     * - 平分余数放在 ID 最大的人身上，保证合计恰好 100%，与 defaultShares 一致，重复计算结果稳定。
+     * @param list<int> $employeeIds
+     * @return array<int, string> employee_legacy_id => 份额（8 位小数）
+     */
+    public function ruleShares(array $employeeIds, ?int $ownerId, ?string $ownerRatio): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $employeeIds), fn ($id) => $id > 0)));
+        sort($ids);
+        if ($ids === []) return [];
+        if ($ownerRatio === null || ! $ownerId || ! in_array($ownerId, $ids, true)) {
+            return collect($this->defaultShares(array_map(fn ($id) => ['employee_legacy_id' => $id], $ids)))
+                ->mapWithKeys(fn ($s) => [(int) $s['employee_legacy_id'] => $s['share_ratio']])->all();
+        }
+        if (count($ids) === 1) return [$ownerId => '1.00000000'];
+        $owner = $this->ratio($ownerRatio);
+        $others = array_values(array_filter($ids, fn ($id) => $id !== $ownerId));
+        $rest = bcsub('1', $owner, 8);
+        $each = bcdiv($rest, (string) count($others), 8);
+        $shares = [$ownerId => $owner];
+        foreach ($others as $index => $id) {
+            $shares[$id] = $index === count($others) - 1 ? $rest : $each;
+            $rest = bcsub($rest, $shares[$id], 8);
+        }
+        ksort($shares, SORT_NUMERIC);
         return $shares;
     }
 

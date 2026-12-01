@@ -249,7 +249,8 @@ final class CrmSavedViewApplicationService
                 'customer_pool' => 'nullable|string|max:80', 'customer_id' => 'nullable|integer|min:1',
                 'customer_tag' => 'nullable|string|max:80', 'custom_tag' => 'nullable|string|max:80', 'due' => 'nullable|in:today,overdue,pending'],
             'opportunities' => ['tab' => 'nullable|in:all,mine,delegated,collaborating,won,lost', 'keyword' => 'nullable|string|max:160',
-                'customer_pool' => 'nullable|string|max:80', 'business_line' => 'nullable|string|max:120', 'stage' => ['nullable', Rule::in(array_merge(array_keys(CrmOpportunityApplicationService::STAGES),array_keys(CrmNineStepCatalog::LEGACY)))],
+                'department_legacy_id' => 'nullable|integer|min:1',
+                'customer_pool' => 'nullable|string|max:80', 'business_line' => 'nullable|string|max:120', 'stage' => ['nullable', Rule::in(CrmNineStepCatalog::stageValues('opportunity'))],
                 'expected_close_from' => 'nullable|date_format:Y-m-d', 'expected_close_to' => 'nullable|date_format:Y-m-d'],
             'dashboard' => ['date_from' => 'nullable|date_format:Y-m-d', 'date_to' => 'nullable|date_format:Y-m-d',
                 'department_legacy_id' => 'nullable|integer|min:1', 'group_legacy_id' => 'nullable|integer|min:1',
@@ -350,6 +351,14 @@ final class CrmSavedViewApplicationService
             if ($groupId !== null && $groupId !== '') $original['filters']['department_legacy_id'] = $groupId;
             unset($original['filters']['group_legacy_id']);
         }
+        // 漏斗固定归经营总览，旧默认序号随移位更新；不改保存值及其余布局设置。
+        if ($resource === 'dashboard' && is_array($original['components'] ?? null)) {
+            foreach ($original['components'] as $index => $component) {
+                if (!is_array($component) || ($component['key'] ?? null) !== 'pipeline_funnel') continue;
+                $original['components'][$index]['position'] = 'overview';
+                if (!isset($component['order']) || in_array($component['order'], [111, '111'], true)) $original['components'][$index]['order'] = 101;
+            }
+        }
         $configuration = is_array($original) ? $original : [];
         $configuration = array_intersect_key($configuration, array_flip($resource === 'dashboard' ? ['page', 'filters', 'settings', 'components'] : ['columns', 'filters', 'sort', 'group_by']));
         $configuration['filters'] = $this->readableValues($configuration['filters'] ?? [], $this->filterRules($resource));
@@ -439,17 +448,16 @@ final class CrmSavedViewApplicationService
         }
         $panels = [
             ['overview_sales', '销售经营对比', 'overview', 'half', '柱状图', '成交金额、待成交金额', '原订单销售 / 当前商机销售', '所选下单期间 / 当前状态'],
-            ['overview_stages', '当前商机阶段', 'overview', 'half', '柱状图', '进行中商机数', '当前商机阶段', '当前状态'],
+            ['pipeline_funnel', '同批线索推进漏斗', 'overview', 'half', '漏斗图', '同批线索当前阶段分布数', '线索阶段', '同批录入期间与观察日'],
             ['overview_industry', '客户行业分布', 'overview', 'third', '柱状图', '去重客户数', '客户行业', '当前归属'],
             ['overview_purchase', '客户年采购力分布', 'overview', 'third', '柱状图', '去重客户数', '年采购力', '当前归属'],
             ['overview_followups', '跟进提醒', 'overview', 'third', '指标与名单', '应跟进、已完成、逾期', '跟进状态', '所选期间 / 当前逾期'],
             ['sales_table', '销售经营明细', 'sales', 'full', '明细表', '客户、商机及订单金额', '销售人员', '当前归属 / 所选下单期间'],
-            ['sales_funnels', '销售个人推进漏斗', 'sales', 'full', '漏斗图', '同批线索有据可查的阶段到达数', '销售人员、线索阶段', '同批录入期间与观察日'],
+            ['sales_funnels', '销售个人推进漏斗', 'sales', 'full', '漏斗图', '同批线索当前阶段分布数', '销售人员、线索阶段', '同批录入期间与观察日'],
             ['dimension_distribution', '客户维度分布', 'dimensions', 'half', '柱状图', '去重客户数', '客户分析维度', '当前归属'],
             ['dimension_cross', '销售 × 客户维度', 'dimensions', 'half', '交叉表', '去重客户数', '销售人员 × 客户分析维度', '当前归属'],
             ['dimension_table', '客户维度经营对比', 'dimensions', 'full', '明细表', '去重客户、进行中商机及订单金额', '客户分析维度', '当前归属 / 所选下单期间'],
             ['pipeline_stages', '当前阶段分布', 'pipeline', 'half', '柱状图', '进行中商机数 / 同币种预计金额', '当前商机阶段', '当前状态'],
-            ['pipeline_funnel', '同批线索推进漏斗', 'pipeline', 'half', '漏斗图', '同批线索有据可查的阶段到达数', '线索阶段', '同批录入期间与观察日'],
             ['pipeline_records', '商机推进明细', 'pipeline', 'full', '分页名单', '进行中商机', '超期、停留、预计成交日', '当前状态'],
             ['source_distribution', '客户来源分布', 'sources', 'half', '柱状图', '去重客户数', '客户首次来源 / 本次咨询来源 / 录入方式', '当前归属'],
             ['source_followups', '销售跟进计划与完成', 'sources', 'half', '柱状图', '应跟进数、已完成数', '销售人员', '所选计划 / 实际完成期间'],
@@ -472,7 +480,7 @@ final class CrmSavedViewApplicationService
             $component['available'] = match (true) {
                 in_array($metric, ['deal_amount', 'received_amount', 'outstanding_amount'], true), str_starts_with($key, 'income_') => $amounts,
                 in_array($metric, ['customers', 'new_customers', 'first_contacts'], true), in_array($key, ['overview_industry', 'overview_purchase', 'dimension_distribution', 'dimension_cross', 'dimension_table', 'source_distribution'], true) => $customers,
-                in_array($metric, ['open_opportunities', 'expected', 'active', 'won', 'lost'], true), in_array($key, ['overview_stages', 'pipeline_stages', 'pipeline_records'], true) => $opportunities,
+                in_array($metric, ['open_opportunities', 'expected', 'active', 'won', 'lost'], true), in_array($key, ['pipeline_stages', 'pipeline_records'], true) => $opportunities,
                 in_array($key, ['sales_funnels', 'pipeline_funnel'], true) => $leads && $opportunities,
                 default => $customers || $leads || $opportunities || ($amounts && in_array($key, ['overview_sales', 'sales_table'], true)),
             };

@@ -20,6 +20,7 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
     private array $rows;
     private array $categoryRows;
     private array $imageUrls = [];
+    private array $plannedRetirements = [];
 
     /** 只准备正式仓库、库位和所选原图，不创建物料。 */
     public function prepareAssets(): array
@@ -38,6 +39,7 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
     {
         $summary = $this->preflight();
         $this->uploadPhotos();
+        $this->plannedRetirements = [];
         // 图片按内容寻址；数据库失败时保留已核验原图，重跑不会重复上传或删除共享对象。
         DB::transaction(function (): void {
             $this->reserveCounters(['warehouse', 'location', 'item_category', 'item']);
@@ -48,12 +50,19 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             foreach ($this->manifest['locations'] as $row) $locations[$row['location_code']] = $this->location($row, $warehouse, true);
             foreach ($this->rows as $row) {
                 $item = $this->item($row, $warehouse, $categories[$row['category_code']], $unit, true);
+                $retired = $this->retiringPlacements($row, $item, $warehouse, true);
                 foreach ($row['location_codes'] as $code) {
                     SeedSafety::insertMissing('erp_item_storage_locations', ['item_id' => $item->id, 'location_id' => $locations[$code]->id], []);
                 }
+                // 默认摆放关联不是库存事实；先补新版目标，再仅移除已锁定且在旧清单中明确列出的组合。
+                foreach ($retired as $placement) DB::table('erp_item_storage_locations')->where('item_id', $placement['item_id'])->where('location_id', $placement['location_id'])->delete();
             }
         });
         $this->command?->info('已补齐 '.$summary['materials'].' 种原材料、'.$summary['placements'].' 项摆放关联；未写库存数量和成本。');
+        $this->command?->info('已移除 '.count($this->plannedRetirements).' 项旧默认摆放关联；原库位、库存及历史单据保持原位。');
+        foreach ($this->plannedRetirements as $placement) {
+            if ($placement['has_nonzero_balance']) $this->command?->warn('原库位存在非零余额，仅更新默认摆放：'.$placement['item_code'].' '.$placement['location_code']);
+        }
     }
 
     /** 只读预检；不会占号、上传图片、修改分类或写入业务记录。 */
@@ -64,11 +73,11 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
         if ($contents === false) throw new RuntimeException('无法读取最终仓库物料清单。');
         $this->manifest = json_decode($contents, true, 512, JSON_THROW_ON_ERROR);
         Validator::make($this->manifest, [
-            'schema_version' => 'required|integer|in:2',
+            'schema_version' => 'required|integer|in:3',
             'source.file_name' => 'required|string', 'source.sha256' => 'required|regex:/^[a-f0-9]{64}$/D',
             'warehouse.code' => 'required|regex:/^WH\d{5}$/D', 'warehouse.name' => 'required|string|max:120',
             'warehouse.warehouse_type' => 'required|in:general,raw_material', 'warehouse.management_scope' => 'required|in:factory', 'warehouse.status' => 'required|in:enabled',
-            'locations' => 'required|array|size:23',
+            'locations' => 'required|array|min:1',
             'locations.*.location_code' => 'required|distinct|regex:/^LOC\d{6}$/D',
             'locations.*.location_name' => 'required|string|max:120|distinct',
             'locations.*.warehouse_code' => 'required|string', 'locations.*.location_purpose' => 'required|in:general',
@@ -78,17 +87,29 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             'categories.*.category_name' => 'required|string|max:120', 'categories.*.parent_code' => 'nullable|string',
             'categories.*.category_type' => 'required|in:item', 'categories.*.management_scope' => 'required|in:factory',
             'categories.*.status' => 'required|in:enabled,disabled', 'categories.*.sort_order' => 'required|integer|min:0',
-            'materials' => 'required|array|size:241',
+            'materials' => 'required|array|min:1',
             'materials.*.item_code' => 'required|distinct|regex:/^ITEM\d{8}$/D',
             'materials.*.item_name' => 'required|string|max:160', 'materials.*.spec' => 'nullable|string|max:255',
             'materials.*.brand' => 'nullable|string|max:100', 'materials.*.unit_code' => 'required|in:EA',
             'materials.*.category_code' => 'required|string',
             'materials.*.location_codes' => 'required|array|min:1', 'materials.*.location_codes.*' => 'required|string',
-            'materials.*.photos' => 'required|array|size:1',
+            'materials.*.source_rows' => 'required|array|min:1',
+            'materials.*.photos' => 'present|array|max:1',
             'materials.*.photos.*.archive_path' => ['required', 'regex:~^xl/media/[^/\\\\]+\.(?:jpe?g|png|gif|webp)$~iD'],
             'materials.*.photos.*.sha256' => 'required|regex:/^[a-f0-9]{64}$/D',
             'materials.*.photos.*.size_bytes' => 'required|integer|min:1|max:5242880',
+            'materials.*.previous_identity' => 'sometimes|array:item_name,spec',
+            'materials.*.previous_identity.item_name' => 'required_with:materials.*.previous_identity|string|max:160',
+            'materials.*.previous_identity.spec' => 'nullable|string|max:255',
+            'totals.materials' => 'required|integer|min:1', 'totals.placements' => 'required|integer|min:1',
+            'totals.locations' => 'required|integer|min:1', 'totals.source_rows' => 'required|integer|min:1',
+            'retired_placements' => 'present|array',
+            'retired_placements.*.item_code' => 'required|string',
+            'retired_placements.*.location_code' => 'required|regex:/^LOC\d{6}$/D',
+            'retired_placements.*.location_name' => 'required|string',
+            'retired_placements.*.replacement_location_code' => 'required|string',
         ])->validate();
+        $this->plannedRetirements = [];
         $this->rows = $this->manifest['materials'];
         usort($this->rows, fn ($left, $right) => strcmp($left['item_code'], $right['item_code']));
         $definitions = array_column($this->manifest['categories'], null, 'category_code');
@@ -111,8 +132,7 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
         $placements = 0;
         $photos = [];
         $names = [];
-        foreach ($this->rows as $index => $row) {
-            if ($row['item_code'] !== 'ITEM'.str_pad((string) ($index + 1), 8, '0', STR_PAD_LEFT)) throw new RuntimeException('最终物料编码必须从 ITEM00000001 连续排列。');
+        foreach ($this->rows as $row) {
             $category = $this->categoryRows[$row['category_code']] ?? null;
             if (!$category || $category['status'] !== 'enabled' || in_array($row['category_code'], array_column($this->categoryRows, 'parent_code'), true)) throw new RuntimeException('物料未指向启用的末级分类：'.$row['item_code']);
             if (count($row['location_codes']) !== count(array_unique($row['location_codes'])) || array_diff($row['location_codes'], $locationCodes)) throw new RuntimeException('物料库位编号重复或未列入正式清单：'.$row['item_code']);
@@ -120,11 +140,23 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             if (isset($names[$identity])) throw new RuntimeException('最终清单仍有同名同规格物料：'.$row['item_name']);
             $names[$identity] = true;
             $placements += count($row['location_codes']);
-            $photo = $row['photos'][0];
-            if (isset($photos[$photo['sha256']]) && $photos[$photo['sha256']] !== $photo['size_bytes']) throw new RuntimeException('相同图片哈希的文件大小不一致。');
-            $photos[$photo['sha256']] = $photo['size_bytes'];
+            foreach ($row['photos'] as $photo) {
+                if (isset($photos[$photo['sha256']]) && $photos[$photo['sha256']] !== $photo['size_bytes']) throw new RuntimeException('相同图片哈希的文件大小不一致。');
+                $photos[$photo['sha256']] = $photo['size_bytes'];
+            }
         }
-        if ($placements !== 242) throw new RuntimeException('最终清单必须保留 242 项摆放关联。');
+        if (count($this->rows) !== $this->manifest['totals']['materials'] || $placements !== $this->manifest['totals']['placements']
+            || count($locationCodes) !== $this->manifest['totals']['locations']
+            || array_sum(array_map(fn ($row) => count($row['source_rows']), $this->rows)) !== $this->manifest['totals']['source_rows']) throw new RuntimeException('物料、库位、来源行或摆放关联数与清单汇总不符。');
+        $materialRows = array_column($this->rows, null, 'item_code');
+        $retiredKeys = [];
+        foreach ($this->manifest['retired_placements'] as $placement) {
+            $row = $materialRows[$placement['item_code']] ?? null;
+            $key = $placement['item_code'].':'.$placement['location_code'];
+            if (!$row || isset($retiredKeys[$key]) || in_array($placement['location_code'], $row['location_codes'], true)
+                || !in_array($placement['replacement_location_code'], $row['location_codes'], true)) throw new RuntimeException('旧摆放关联的收敛清单无效：'.$key);
+            $retiredKeys[$key] = true;
+        }
         $warehouse = $this->warehouse(false);
         foreach ($this->manifest['locations'] as $row) $this->location($row, $warehouse, false);
         $this->reserveCounters($assetsOnly ? ['warehouse', 'location'] : ['warehouse', 'location', 'item_category', 'item'], false);
@@ -134,14 +166,18 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             foreach ($this->rows as $row) {
                 $category = $categories[$row['category_code']];
                 if ($category && $category->children()->where('category_type', 'item')->exists()) throw new RuntimeException('物料分类存在子类目，不能直接挂物料：'.$row['category_code']);
-                $this->item($row, $warehouse, $category, $unit, false);
+                $item = $this->item($row, $warehouse, $category, $unit, false);
+                if ($item) $this->retiringPlacements($row, $item, $warehouse, false);
             }
         }
         $config = config('filesystems.disks.oss', []);
         if (($config['driver'] ?? null) !== 'oss') throw new RuntimeException('本批图片必须使用真实 OSS 存储。');
         foreach (['access_key_id', 'access_key_secret', 'bucket', 'endpoint'] as $field) if (blank($config[$field] ?? null)) throw new RuntimeException('OSS 配置不完整：'.$field);
         $this->transferDisk();
-        return ['materials' => count($this->rows), 'placements' => $placements, 'locations' => count($locationCodes), 'categories' => count($this->categoryRows), 'unique_photos' => count($photos)];
+        return ['materials' => count($this->rows), 'placements' => $placements, 'locations' => count($locationCodes), 'categories' => count($this->categoryRows), 'unique_photos' => count($photos),
+            'planned_retired_placement_count' => count($this->plannedRetirements),
+            'retired_placements_with_nonzero_balance_count' => count(array_filter($this->plannedRetirements, fn ($placement) => $placement['has_nonzero_balance'])),
+            'planned_retired_placements' => array_values($this->plannedRetirements)];
     }
 
     private function warehouse(bool $write): ?Warehouse
@@ -229,21 +265,27 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
     {
         $query = Item::query()->where('item_code', $row['item_code'])->orWhere(function ($q) use ($row): void {
             $q->where('item_name', $row['item_name']);
+            if (isset($row['previous_identity'])) return;
             if (($row['spec'] ?? '') === '') $q->where(fn ($spec) => $spec->whereNull('spec')->orWhere('spec', ''));
             else $q->where('spec', $row['spec']);
         });
         $matches = $write ? $query->lockForUpdate()->get() : $query->get();
         if ($matches->count() > 1) throw new RuntimeException('物料编码和名称指向不同档案，请先完成旧档案整理：'.$row['item_code']);
-        $url = $this->imageUrls[$row['photos'][0]['sha256']] ?? Storage::disk('oss')->url($this->photoPath($row['photos'][0]));
+        $photo = $row['photos'][0] ?? null;
+        $url = $photo === null ? null : ($this->imageUrls[$photo['sha256']] ?? Storage::disk('oss')->url($this->photoPath($photo)));
         $expected = ['item_code' => $row['item_code'], 'item_name' => $row['item_name'], 'spec' => $row['spec'] ?? null,
             'item_type' => 'raw_material', 'management_scope' => 'factory', 'status' => 'enabled', 'unit_id' => $unit?->id,
             'category_id' => $category?->id, 'brand' => $row['brand'] ?? null, 'default_warehouse_id' => $warehouse?->id,
             'image_url' => $url, 'is_stock_item' => 1];
         if ($record = $matches->first()) {
-            $this->assertFields($record, $expected, '物料 '.$row['item_code']);
-            $extra = DB::table('erp_item_storage_locations as placement')->join('erp_locations as location', 'location.id', '=', 'placement.location_id')
-                ->where('placement.item_id', $record->id)->whereNotIn('location.location_code', $row['location_codes'])->exists();
-            if ($extra) throw new RuntimeException('物料另有清单之外的存放位置，保留原关联并停止：'.$row['item_code']);
+            $correction = $row['previous_identity'] ?? null;
+            if ($correction && $record->item_name === $correction['item_name'] && (string) $record->spec === (string) $correction['spec']) {
+                // 仅修正已核对铭牌且仍精确匹配已知旧档案的型号；人工改过的资料由严格预检保留并停止。
+                $this->assertFields($record, array_replace($expected, $correction), '物料 '.$row['item_code']);
+                if ($write) $record = app(MasterDataApplicationService::class)->update('items', $record, array_intersect_key($expected, $correction), null);
+            } else {
+                $this->assertFields($record, $expected, '物料 '.$row['item_code']);
+            }
         } elseif ($write) {
             $record = app(MasterDataApplicationService::class)->create('items', Item::class, $expected + [
                 'is_purchase_item' => true, 'is_production_item' => false, 'manufacturing_strategy' => 'purchase',
@@ -258,6 +300,33 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             elseif ($write) app(MaterialPolicyApplicationService::class)->activate($record, $this->policyParameters(), null);
         }
         return $record;
+    }
+
+    private function retiringPlacements(array $row, Item $item, ?Warehouse $warehouse, bool $lock): array
+    {
+        $retired = [];
+        if (!$warehouse) return $retired;
+        foreach ($this->manifest['retired_placements'] as $placement) {
+            if ($placement['item_code'] !== $row['item_code']) continue;
+            $query = Location::query()->where('location_code', $placement['location_code'])->where('location_name', $placement['location_name'])->where('warehouse_id', $warehouse->id);
+            $location = $lock ? $query->lockForUpdate()->first() : $query->first();
+            if (!$location) continue;
+            $key = ['item_id' => $item->id, 'location_id' => $location->id];
+            $binding = DB::table('erp_item_storage_locations')->where($key);
+            if (!($lock ? $binding->lockForUpdate()->first() : $binding->first())) continue;
+            $nonzeroTables = [];
+            foreach (['erp_inventory_balances', 'erp_inventory_location_balances'] as $table) {
+                $columns = ['quantity_on_hand', 'quantity_available', 'quantity_locked', 'quantity_defective', 'quantity_pending'];
+                if ($table === 'erp_inventory_balances') $columns[] = 'inventory_value';
+                if (DB::table($table)->where($key)->where('warehouse_id', $warehouse->id)->where(function ($query) use ($columns): void {
+                    foreach ($columns as $column) $query->orWhere($column, '<>', 0);
+                })->exists()) $nonzeroTables[] = $table;
+            }
+            $planned = array_merge($placement, $key, ['has_nonzero_balance' => $nonzeroTables !== [], 'nonzero_balance_tables' => $nonzeroTables]);
+            $retired[] = $planned;
+            $this->plannedRetirements[$row['item_code'].':'.$placement['location_code']] = $planned;
+        }
+        return $retired;
     }
 
     private function policyParameters(): array

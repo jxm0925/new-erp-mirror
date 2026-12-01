@@ -18,16 +18,11 @@ export const customerColumnGroups = [
 ]
 
 export const leadColumnGroups = [
-  { key: 'identity', label: '客户 / 线索编号', fields: ['customer_name', 'lead_no', 'customer_kind'] },
-  { key: 'contact', label: '联系人 / 地区', fields: ['contact_name', 'mobile', 'region'] },
+  { key: 'identity', label: '客户与联系', fields: ['customer_name', 'lead_no', 'customer_kind', 'contact_name', 'mobile', 'region'] },
   { key: 'demand', label: '需求摘要 / 业务', fields: ['demand_summary', 'expected_amount', 'trade_type'] },
-  { key: 'source', label: '来源渠道 / 录入', fields: ['source_channel', 'entry_method', 'platform_name'] },
-  { key: 'owner', label: '负责人 / 部门', fields: ['owner_name', 'department_name'] },
-  { key: 'state', label: '状态 / 客户池', fields: ['status', 'customer_pool', 'nine_step_stage'] },
-  { key: 'latest_followup', label: '最近跟进', fields: ['last_contact_at', 'latest_followup_summary'] },
-  { key: 'schedule', label: '下次联系 / 计划', fields: ['next_contact_at', 'next_plan'] },
-  { key: 'recycle', label: '回收时间 / 原因', fields: ['recycle_reason', 'recycled_at'] },
-  { key: 'recycle_owner', label: '原负责人 / 回收人', fields: ['previous_owner_name', 'recycled_by_name'] }
+  { key: 'state', label: '推进状态 / 公海回收', fields: ['status', 'customer_pool', 'nine_step_stage', 'recycle_reason', 'recycled_at'] },
+  { key: 'followup', label: '最近跟进与下次计划 / 原负责人', fields: ['last_contact_at', 'latest_followup_summary', 'next_contact_at', 'next_plan', 'previous_owner_name', 'recycled_by_name'] },
+  { key: 'owner', label: '负责人 / 来源', fields: ['owner_name', 'department_name', 'source_channel', 'entry_method', 'platform_name'] }
 ]
 
 export const opportunityColumnGroups = [
@@ -36,7 +31,7 @@ export const opportunityColumnGroups = [
   { key: 'business_line', label: '业务线', fields: ['business_line'] },
   { key: 'owner_name', label: '负责人', fields: ['owner_name'] },
   { key: 'customer_pool', label: '客户池', fields: ['customer_pool'] },
-  { key: 'stage', label: '九步阶段', fields: ['stage'] },
+  { key: 'stage', label: '推进阶段', fields: ['stage'] },
   { key: 'expected_amount', label: '预计金额', fields: ['expected_amount'] },
   { key: 'expected_close_date', label: '预计成交日期', fields: ['expected_close_date'] },
   { key: 'last_contact_at', label: '最近跟进', fields: ['last_contact_at', 'latest_followup_summary'] },

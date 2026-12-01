@@ -217,7 +217,7 @@ final class CrmOpportunityApplicationService
                     $opportunity->fill($defaults + ['currency' => 'CNY']);
                     $opportunity->fill(['opportunity_no' => 'OP'.now()->format('Ymd').strtoupper(Str::random(10)), 'request_key' => $data['request_key'],
                         'customer_id' => $customer->id, 'customer_name' => $customer->customer_name, 'source_lead_id' => $lead?->id,
-                        'source_lead_no' => $lead?->lead_no, 'source_snapshot' => $lead?->attributesToArray(), 'stage' => 'step_4_solution', 'win_probability' => '50%｜方案匹配中', 'customer_pool' => '48小时推进池', 'trade_type' => $lead?->trade_type, 'status' => 'open',
+                        'source_lead_no' => $lead?->lead_no, 'source_snapshot' => $lead?->attributesToArray(), 'customer_pool' => '48小时推进池', 'trade_type' => $lead?->trade_type, 'status' => 'open',
                         'stage_entered_at' => now(), 'created_by_legacy_id' => $actor->legacy_id, 'created_by_name' => $this->actorName($actor), 'version' => 1]);
                 }
                 $opportunity->fill(array_intersect_key($data, array_flip(self::EDITABLE)));
@@ -233,6 +233,12 @@ final class CrmOpportunityApplicationService
                     }
                 }
                 $this->setOwner($opportunity, $delegatedOwner ?? (int) ($data['owner_legacy_id'] ?? $opportunity->owner_legacy_id ?? $lead?->owner_legacy_id ?? $actor->legacy_id), $actor, $delegatedOwner);
+                if (! $id) {
+                    // 归属确定后才选阶段，来源线索及B端负责人不能被C端默认值覆盖。
+                    $stage = app(CrmStageTemplateService::class)->initialStage('opportunity', $opportunity->department_legacy_id);
+                    $opportunity->stage = $stage['key'];
+                    $opportunity->win_probability = $stage['probability'];
+                }
                 $opportunity->customer_pool = app(CrmCustomerPoolService::class)->assertSelectable($opportunity->customer_pool, 'opportunity', $id ? $opportunity->getOriginal('customer_pool') : null);
                 if (!$opportunity->trade_type || ($id && $opportunity->isDirty('department_legacy_id') && !array_key_exists('trade_type', $data))) $opportunity->trade_type = CrmNineStepCatalog::tradeType($opportunity->department_legacy_id);
                 $this->validateContactAndPlan($opportunity);
@@ -272,9 +278,9 @@ final class CrmOpportunityApplicationService
     {
         if (!isset($data['stage']) && !isset($data['nine_step_stage']) && isset($data['direction'])) {
             $current = $this->visible($id, $actor);
-            $keys = array_keys(self::STAGES);
-            $index = array_search(CrmNineStepCatalog::normalizeStage('opportunity', $current->stage), $keys, true);
-            $next = ($index === false ? 0 : $index) + ($data['direction'] === 'forward' ? 1 : -1);
+            $keys = array_column(array_values(array_filter(app(CrmStageTemplateService::class)->resolveForDepartment($current->department_legacy_id)['stages'], fn ($stage) => $stage['scope'] === 'opportunity')), 'key');
+            $index = array_search(CrmNineStepCatalog::normalizeStage('opportunity', $current->stage, $current->department_legacy_id), $keys, true);
+            $next = $index === false ? ($data['direction'] === 'forward' ? 0 : count($keys) - 1) : $index + ($data['direction'] === 'forward' ? 1 : -1);
             abort_unless(isset($keys[$next]), 422, '已到当前阶段范围边界。');
             $data['stage'] = $keys[$next];
         }
@@ -311,8 +317,9 @@ final class CrmOpportunityApplicationService
         abort_if($opportunity->status === 'lost', 422, '已丢单商机不能形成成交。');
         if ($opportunity->status === 'won') return;
         $before = $this->snapshot($opportunity);
-        $opportunity->stage = 'step_8_closing';
-        $opportunity->win_probability = '100%｜已成交';
+        $stage = app(CrmStageTemplateService::class)->wonStage($opportunity->department_legacy_id);
+        $opportunity->stage = $stage['key'];
+        $opportunity->win_probability = preg_match('/^100%([｜|].*)?$/u', (string) $stage['probability']) ? $stage['probability'] : '100%｜已成交';
         $opportunity->status = 'won';
         $opportunity->won_at = $link->first_effective_at;
         $opportunity->version++;
@@ -412,8 +419,8 @@ final class CrmOpportunityApplicationService
             $row['contacts'] = $contacts->orderByDesc('is_default')->orderBy('id')->get(['id', 'contact_name', 'mobile', 'phone', 'email', 'wechat', 'position', 'status'])->toArray();
         }
         $row['source_lead'] = $opportunity->source_lead_id ? ['id' => $opportunity->source_lead_id, 'lead_no' => $opportunity->source_lead_no] : null;
-        $row['stage'] = CrmNineStepCatalog::normalizeStage('opportunity', $opportunity->stage);
-        $row['stage_label'] = self::STAGES[$row['stage']] ?? $opportunity->stage;
+        $row['stage'] = CrmNineStepCatalog::normalizeStage('opportunity', $opportunity->stage, $opportunity->department_legacy_id);
+        $row['stage_label'] = CrmNineStepCatalog::label('opportunity', $opportunity->stage, $opportunity->department_legacy_id);
         $row['customer_pool'] = app(CrmCustomerPoolService::class)->normalize($opportunity->customer_pool);
         $row['status_label'] = self::STATUSES[$opportunity->status] ?? $opportunity->status;
         $row['department_name'] = $this->customers->departmentName($opportunity->department_legacy_id);

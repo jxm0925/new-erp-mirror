@@ -1,0 +1,265 @@
+<template>
+  <div class="stage-template-panel">
+    <el-empty v-if="!canRead" description="暂无查看权限" />
+    <template v-else>
+      <div class="template-toolbar">
+        <label>关键词<el-input v-model.trim="query.keyword" size="small" clearable placeholder="模板名称 / 编码" @keyup.enter.native="search" /></label>
+        <label>状态<el-select v-model="query.status" size="small" clearable placeholder="全部状态" popper-class="crm-select-popper" @change="search"><el-option value="enabled" label="启用" /><el-option value="disabled" label="停用" /></el-select></label>
+        <div class="toolbar-actions"><el-button size="small" type="success" icon="el-icon-search" @click="search">查询</el-button><el-button size="small" icon="el-icon-refresh-left" @click="reset">重置</el-button></div>
+      </div>
+      <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
+      <el-table v-loading="loading" :data="rows" size="small" row-key="id" class="template-table">
+        <el-table-column prop="name" label="模板名称" min-width="145"><template slot-scope="{ row }"><strong>{{ row.name }}</strong></template></el-table-column>
+        <el-table-column prop="code" label="模板编码" min-width="105" />
+        <el-table-column label="绑定部门" min-width="180"><template slot-scope="{ row }"><div class="template-capsules"><el-tag v-for="id in row.department_legacy_ids || []" :key="id" type="success" size="mini">{{ departmentName(id) }}</el-tag><span v-if="!(row.department_legacy_ids || []).length" class="template-muted">未绑定</span></div></template></el-table-column>
+        <el-table-column label="阶段预览" min-width="320"><template slot-scope="{ row }"><div class="stage-preview"><template v-for="(stage, index) in sortedStages(row)"><i v-if="index" :key="stage.key + '-arrow'" class="el-icon-arrow-right" /><span :key="stage.key" class="stage-preview-item">{{ stage.label }}</span></template></div></template></el-table-column>
+        <el-table-column label="默认" width="70" align="center"><template slot-scope="{ row }"><el-tag v-if="row.is_default" type="success" size="mini">默认</el-tag><span v-else class="template-muted">—</span></template></el-table-column>
+        <el-table-column label="状态" width="80" align="center"><template slot-scope="{ row }"><el-tag :type="row.status === 'enabled' ? 'success' : 'info'" size="mini">{{ row.status === 'enabled' ? '启用' : '停用' }}</el-tag></template></el-table-column>
+        <el-table-column v-if="canManage" label="操作" width="145" align="center"><template slot-scope="{ row }"><div class="template-row-actions"><el-button type="text" size="mini" icon="el-icon-edit" @click="openEdit(row)">编辑</el-button><el-button type="text" size="mini" :class="{ 'danger-link': row.status === 'enabled' }" :disabled="!!row.is_default || toggling === row.id" :icon="row.status === 'enabled' ? 'el-icon-video-pause' : 'el-icon-video-play'" @click="toggle(row)">{{ row.status === 'enabled' ? '停用' : '启用' }}</el-button></div></template></el-table-column>
+      </el-table>
+      <footer class="template-pager"><el-pagination background layout="total, sizes, prev, pager, next, jumper" :total="total" :current-page.sync="query.page" :page-size.sync="query.per_page" :page-sizes="[10, 20, 50]" @size-change="search" @current-change="load" /></footer>
+    </template>
+    <el-dialog class="crm-dialog stage-template-dialog" :title="form.id ? '编辑销售推进模板' : '新增销售推进模板'" :visible.sync="visible" width="1100px" append-to-body :close-on-click-modal="false" :before-close="close">
+      <el-form label-width="94px" size="small" :disabled="saving">
+        <div class="crm-form-grid">
+          <el-form-item label="模板名称" required><el-input v-model.trim="form.name" maxlength="100" /></el-form-item>
+          <el-form-item label="模板编码" required><el-input v-model.trim="form.code" maxlength="40" /></el-form-item>
+          <el-form-item label="绑定部门" class="crm-span-all"><el-select v-model="editableDepartmentIds" multiple filterable clearable popper-class="crm-select-popper" placeholder="选择适用部门"><el-option v-for="department in departmentOptions" :key="department.id" :value="department.id" :label="department.pathLabel"><span>{{ department.branchPrefix }}{{ department.name }}</span></el-option></el-select><div v-if="historicalDepartmentIds.length" class="template-capsules"><el-tag v-for="id in historicalDepartmentIds" :key="id" type="info" size="mini">{{ departmentName(id) }}</el-tag></div></el-form-item>
+          <el-form-item label="默认模板"><el-switch v-model="form.is_default" active-color="#008b4b" :disabled="wasDefault" /></el-form-item>
+          <el-form-item label="状态"><el-radio-group v-model="form.status"><el-radio label="enabled">启用</el-radio><el-radio label="disabled" :disabled="form.is_default">停用</el-radio></el-radio-group></el-form-item>
+          <el-form-item label="排序"><el-input-number v-model="form.sort_order" :min="0" :max="999999" :precision="0" controls-position="right" /></el-form-item>
+          <el-form-item label="备注"><el-input v-model.trim="form.remark" maxlength="500" /></el-form-item>
+        </div>
+        <div class="template-section-head"><h3 class="crm-section-title">推进阶段</h3><el-button size="mini" type="success" plain icon="el-icon-plus" @click="addStage">新增阶段</el-button></div>
+        <el-table :data="form.stages" size="small" class="template-editor-table" row-key="_rowKey">
+          <el-table-column label="顺序" width="58" align="center"><template slot-scope="{ $index }">{{ $index + 1 }}</template></el-table-column>
+          <el-table-column label="阶段名称" min-width="160"><template slot-scope="{ row }"><el-input v-model.trim="row.label" maxlength="80" placeholder="阶段名称" /></template></el-table-column>
+          <el-table-column label="阶段标识" min-width="170"><template slot-scope="{ row }"><el-input v-model.trim="row.key" :maxlength="row.scope === 'opportunity' ? 30 : 80" placeholder="字母、数字和下划线" /></template></el-table-column>
+          <el-table-column label="所属范围" width="104"><template slot-scope="{ row }"><el-select v-model="row.scope" popper-class="crm-select-popper"><el-option v-for="(label, value) in scopes" :key="value" :value="value" :label="label" /></el-select></template></el-table-column>
+          <el-table-column label="默认成交概率" min-width="175"><template slot-scope="{ row }"><el-input v-model.trim="row.probability" maxlength="80" placeholder="如：50%｜方案匹配中" /></template></el-table-column>
+          <el-table-column label="底层里程碑" width="125"><template slot-scope="{ row }"><el-select v-model="row.milestone" popper-class="crm-select-popper"><el-option v-for="(label, value) in milestones" :key="value" :value="value" :label="label" /></el-select></template></el-table-column>
+          <el-table-column label="操作" width="106" align="center"><template slot-scope="{ $index }"><div class="stage-row-actions"><el-button type="text" icon="el-icon-top" :disabled="$index === 0" title="上移" aria-label="上移阶段" @click="moveStage($index, -1)" /><el-button type="text" icon="el-icon-bottom" :disabled="$index === form.stages.length - 1" title="下移" aria-label="下移阶段" @click="moveStage($index, 1)" /><el-button type="text" class="danger-link" icon="el-icon-delete" title="删除" aria-label="删除阶段" @click="removeStage($index)" /></div></template></el-table-column>
+        </el-table>
+      </el-form>
+      <span slot="footer"><el-button size="small" :disabled="saving" @click="close">取消</el-button><el-button size="small" type="success" :loading="saving" @click="save">保存模板</el-button></span>
+    </el-dialog>
+  </div>
+</template>
+
+<script>
+import { listCrmStageTemplates, saveCrmStageTemplate, toggleCrmStageTemplate } from '@/api/erp/crmStageTemplates'
+import { crmError } from '@/api/erp/crm'
+import { crmDepartmentTree } from '@/utils/crmDepartmentTree'
+import '@/styles/crm.css'
+
+const newStage = (scope = 'lead', milestone = 'recorded') => ({ key: `stage_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`, label: '', scope, probability: '', milestone, _rowKey: Math.random().toString(36).slice(2) })
+const blank = () => ({ id: null, name: '', code: '', status: 'enabled', is_default: false, sort_order: 100, remark: '', department_legacy_ids: [], stages: [newStage(), newStage('opportunity', 'proposal'), newStage('opportunity', 'won')] })
+
+export default {
+  name: 'CrmStageTemplatePanel',
+  props: { active: Boolean },
+  data: () => ({ rows: [], total: 0, departments: [], query: { keyword: '', status: '', page: 1, per_page: 10 }, loading: false, error: '', sequence: 0, toggling: null, visible: false, saving: false, wasDefault: false, form: blank(), scopes: { lead: '线索', opportunity: '商机', customer: '客户' }, milestones: { recorded: '已录入', contacted: '已联系', confirmed: '需求确认', proposal: '方案报价', negotiation: '商务洽谈', won: '已成交' } }),
+  computed: {
+    canManage() { return this.$can('master.base_archive.create') },
+    canRead() { return this.canManage || this.$can('master.base_archive') || this.$can('master.base_archive.view') },
+    departmentOptions() {
+      const rows = this.departments.map(item => ({ ...item, id: Number(item.legacy_id || item.id), parent_id: Number(item.parent_legacy_id || item.parent_id) }))
+      return crmDepartmentTree(rows).filter(item => item.selectable === true)
+    },
+    historicalDepartmentIds() { return this.form.department_legacy_ids.filter(id => !this.departmentOptions.some(item => item.id === Number(id))) },
+    editableDepartmentIds: {
+      get() { return this.form.department_legacy_ids.filter(id => this.departmentOptions.some(item => item.id === Number(id))) },
+      set(ids) { this.form.department_legacy_ids = [...this.historicalDepartmentIds, ...ids] }
+    }
+  },
+  created() { this.load() },
+  beforeDestroy() { this.sequence += 1 },
+  watch: { 'form.is_default'(value) { if (value) this.form.status = 'enabled' } },
+  methods: {
+    departmentName(id) { return (this.departments.find(item => Number(item.legacy_id || item.id) === Number(id)) || {}).name || `部门 ${id}` },
+    sortedStages(row) { return [...(row.stages || [])].sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0)) },
+    async load() {
+      if (!this.canRead) return
+      const sequence = ++this.sequence
+      this.loading = true
+      this.error = ''
+      try {
+        const { data } = await listCrmStageTemplates(this.query)
+        if (sequence !== this.sequence) return
+        this.rows = data.data || []
+        this.total = Number(data.total || 0)
+        this.departments = data.departments || []
+        this.$emit('count-updated', Number((data.stats || {}).total == null ? this.total : data.stats.total))
+      } catch (error) { if (sequence === this.sequence) this.error = crmError(error, '销售推进模板加载失败') }
+      finally { if (sequence === this.sequence) this.loading = false }
+    },
+    search() { this.query.page = 1; this.load() },
+    reset() { this.query = { keyword: '', status: '', page: 1, per_page: 10 }; this.load() },
+    openCreate() { if (!this.canManage) return; this.form = blank(); this.wasDefault = false; this.visible = true },
+    openEdit(row) {
+      if (!this.canManage) return
+      this.form = { ...blank(), ...row, is_default: !!row.is_default, department_legacy_ids: (row.department_legacy_ids || []).map(Number), stages: this.sortedStages(row).map(stage => ({ ...stage, probability: stage.probability || '', _rowKey: stage.key })) }
+      this.wasDefault = !!row.is_default
+      this.visible = true
+    },
+    close() { if (!this.saving) this.visible = false },
+    addStage() { this.form.stages.push(newStage()) },
+    moveStage(index, direction) { const stages = this.form.stages; const [stage] = stages.splice(index, 1); stages.splice(index + direction, 0, stage) },
+    removeStage(index) { this.form.stages.splice(index, 1) },
+    async save() {
+      if (!this.canManage || this.saving) return
+      if (!this.form.name || !this.form.code) return this.$message.warning('请填写模板名称和编码')
+      if (!this.form.stages.length || this.form.stages.some(stage => !stage.label || !stage.key || !stage.scope || !stage.milestone)) return this.$message.warning('请填写完整推进阶段')
+      if (this.form.stages.some(stage => !/^[a-z][a-z\d_]*$/i.test(stage.key))) return this.$message.warning('阶段标识须以字母开头，仅使用字母、数字和下划线')
+      if (this.form.stages.some(stage => stage.key.length > (stage.scope === 'opportunity' ? 30 : 80))) return this.$message.warning('商机阶段标识最多30字，线索和客户阶段标识最多80字')
+      if (new Set(this.form.stages.map(stage => stage.key)).size !== this.form.stages.length) return this.$message.warning('阶段标识不能重复')
+      if (!this.form.stages.some(stage => stage.scope === 'lead') || !this.form.stages.some(stage => stage.scope === 'opportunity')) return this.$message.warning('模板必须包含线索与商机阶段')
+      if (!this.form.stages.some(stage => stage.scope === 'opportunity' && stage.milestone === 'won')) return this.$message.warning('模板必须包含商机成交阶段')
+      if (this.form.stages.some(stage => stage.probability && !/^(100|[1-9]?[0-9])%([｜|].*)?$/.test(stage.probability))) return this.$message.warning('成交概率须为0至100%，可附加说明')
+      const { id, name, code, status, is_default: isDefault, sort_order: sortOrder, remark, department_legacy_ids: departmentIds } = this.form
+      const payload = { id, name, code, status, is_default: isDefault, sort_order: sortOrder, remark, department_legacy_ids: departmentIds, stages: this.form.stages.map((stage, index) => ({ key: stage.key, label: stage.label, scope: stage.scope, probability: stage.probability || null, milestone: stage.milestone, sort_order: index + 1 })), ...(id ? { expected_version: this.form.business_version } : {}) }
+      this.saving = true
+      try { await saveCrmStageTemplate(payload); this.visible = false; this.$message.success('销售推进模板已保存'); await this.load() }
+      catch (error) { this.$message.error(crmError(error, '销售推进模板保存失败')) }
+      finally { this.saving = false }
+    },
+    async toggle(row) {
+      if (!this.canManage || row.is_default || this.toggling) return
+      this.toggling = row.id
+      try { await toggleCrmStageTemplate(row, row.status === 'enabled' ? 'disabled' : 'enabled'); this.$message.success('模板状态已更新'); await this.load() }
+      catch (error) { this.$message.error(crmError(error, '模板状态更新失败')) }
+      finally { this.toggling = null }
+    }
+  }
+}
+</script>
+
+<style scoped>
+.stage-template-panel,
+.template-toolbar,
+.template-toolbar label,
+.template-section-head {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.template-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 0;
+}
+.template-toolbar label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #475569;
+  font-size: 13px;
+}
+.template-toolbar .el-input {
+  width: 210px;
+}
+.template-toolbar .el-select {
+  width: 130px;
+}
+.toolbar-actions {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.template-table ::v-deep th,
+.template-editor-table ::v-deep th {
+  background: #f8fafc;
+  color: #64748b;
+}
+.template-table ::v-deep .cell {
+  word-break: break-word;
+}
+.template-capsules,
+.stage-preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.stage-preview-item {
+  border-radius: 4px;
+  background: #f0fdf4;
+  color: #00763f;
+  padding: 3px 6px;
+  line-height: 1.5;
+}
+.stage-preview i,
+.template-muted {
+  color: #94a3b8;
+}
+.template-row-actions,
+.stage-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+.template-row-actions .el-button + .el-button {
+  margin-left: 12px;
+}
+.stage-row-actions .el-button + .el-button {
+  margin-left: 8px;
+}
+.template-row-actions .el-button,
+.stage-row-actions .el-button {
+  color: #008b4b;
+}
+.template-row-actions .danger-link,
+.stage-row-actions .danger-link {
+  color: #ef4444;
+}
+.template-row-actions .el-button.is-disabled,
+.stage-row-actions .el-button.is-disabled {
+  color: #c0c4cc;
+}
+.template-pager {
+  padding: 18px 0 2px;
+  display: flex;
+  justify-content: flex-end;
+  overflow-x: auto;
+}
+.template-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.template-section-head h3 {
+  margin: 0;
+}
+.template-editor-table .el-select {
+  width: 100%;
+}
+.stage-template-panel ::v-deep .el-input__inner:focus,
+.stage-template-panel ::v-deep .el-select .el-input.is-focus .el-input__inner {
+  border-color: #008b4b;
+}
+.stage-template-panel ::v-deep .el-pagination.is-background .el-pager li:not(.disabled).active {
+  background: #008b4b;
+}
+.stage-template-panel ::v-deep .el-pagination .el-pager li:not(.disabled):hover,
+.stage-template-panel ::v-deep .el-pagination button:hover {
+  color: #008b4b;
+}
+.stage-template-panel ::v-deep .el-button--success,
+.stage-template-dialog ::v-deep .el-button--success {
+  background: #008b4b;
+  border-color: #008b4b;
+}
+.stage-template-panel ::v-deep .el-button--success:hover,
+.stage-template-dialog ::v-deep .el-button--success:hover {
+  background: #00763f;
+  border-color: #00763f;
+}
+.stage-template-panel ::v-deep .el-button:not(.el-button--success):not(.el-button--text):hover,
+.stage-template-dialog ::v-deep .el-button:not(.el-button--success):not(.el-button--text):hover {
+  color: #008b4b;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+</style>

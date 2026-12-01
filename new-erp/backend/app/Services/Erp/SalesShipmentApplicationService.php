@@ -144,6 +144,25 @@ class SalesShipmentApplicationService
         }, 5);
     }
 
+    /**
+     * 生产入库确认或采购序列号到货后，在既有事务内自动把已预留的 SN 明细加入订单发货单（直接 pending_outbound，免人工确认发货安排）。
+     * 调用方必须已在事务内完成入库与库存预留；若订单已取消或无有效行则安全跳过。
+     * @param list<array{sales_order_fulfillment_id:int, inventory_reservation_id?:int, inventory_reservation_ids?:list<int>, base_qty:float|string, inventory_serial_ids?:list<int>, remark?:?string}> $rows
+     */
+    public function attachAutoLines(int $orderId, array $rows, string $operator, string $remark = '系统自动加入待发'): ?SalesShipment
+    {
+        if ($rows === []) return null;
+        return DB::transaction(function () use ($orderId, $rows, $operator, $remark): ?SalesShipment {
+            $order = SalesOrder::query()->whereKey($orderId)->lockForUpdate()->first();
+            if (! $order || $order->order_status !== 'confirmed' || $order->cancelled_at || $order->short_closed_at) return null;
+            $order->assertCurrentBusiness();
+            $order->setRelation('lines', $order->lines()->orderBy('id')->lockForUpdate()->get());
+            $shipment = $this->issueForOrder($order, $operator);
+            if (! $shipment) return null;
+            return $this->createDraft((int) $order->id, ['shipment_id' => $shipment->id, 'lines' => $rows, 'remark' => $remark], $operator);
+        }, 5);
+    }
+
     /** 旧行已发基线独立于后续发货明细；预留切分、取消或重新安排都不能再次占用这部分需求。 */
     private function legacyShippedQuantity(SalesOrderLine $line, \Illuminate\Support\Collection $allocatedLines, array $legacyByLine): string
     {
@@ -192,8 +211,9 @@ class SalesShipmentApplicationService
             }
             $appended = $shipment !== null;
             $beforeStatus = $shipment?->shipment_status;
-            // 追加到已确认的发货单：新明细等「移至待发区」；草稿上追加的仍是草稿
-            $lineStatus = $appended && $beforeStatus !== 'draft' ? 'pending_outbound' : 'draft';
+            // 2026-12-01 重设计：无论系统自动带入还是电脑补救加入，明细直接进入 pending_outbound（等待移至待发区），
+            // 不再停在 draft 等「确认发货安排」；空待发单仍保持 draft 直到有实际明细加入。
+            $lineStatus = 'pending_outbound';
             $existingLineIds = $appended ? $shipment->lines()->pluck('id')->all() : [];
             $shipment ??= $this->newDraft($order, $payload, $operator);
 
@@ -373,14 +393,19 @@ class SalesShipmentApplicationService
             $this->packing->freezeRequirements($shipment);
             $this->reservations->refreshSalesOrderExecution((int) $shipment->sales_order_id);
             if ($appended) {
-                // 整单已发出的重新打开：还有新明细没发
-                if ($beforeStatus === 'shipped') $shipment->update(['shipment_status' => 'partially_shipped']);
+                if ($beforeStatus === 'draft') {
+                    $shipment->update(['shipment_status' => 'pending_outbound', 'confirmed_at' => $shipment->confirmed_at ?: now(), 'confirmed_by' => $shipment->confirmed_by ?: $operator]);
+                } elseif ($beforeStatus === 'shipped') {
+                    // 整单已发出的重新打开：还有新明细没发
+                    $shipment->update(['shipment_status' => 'partially_shipped']);
+                }
                 $shipment->increment('business_version');
                 $added = $shipment->lines()->whereNotIn('id', $existingLineIds)->count();
                 $this->log($shipment, 'append', $beforeStatus, $shipment->fresh()->shipment_status, $operator,
-                    "订单已有发货单，追加 {$added} 行明细".($lineStatus === 'pending_outbound' ? '，等待移至待发区' : '').'。');
+                    "订单已有发货单，追加 {$added} 行明细，等待移至待发区。");
             } else {
-                $this->log($shipment, 'create', null, 'draft', $operator, '创建销售发货单草稿。');
+                $shipment->update(['shipment_status' => 'pending_outbound', 'confirmed_at' => now(), 'confirmed_by' => $operator]);
+                $this->log($shipment, 'create', null, 'pending_outbound', $operator, '创建销售发货单并自动生效，等待移至待发区。');
             }
             $fresh = $shipment->fresh(['lines', 'packages', 'order']);
             $fresh->setAttribute('appended', $appended);

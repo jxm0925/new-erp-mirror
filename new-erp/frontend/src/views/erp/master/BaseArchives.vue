@@ -135,6 +135,16 @@
               <archive-dictionary v-if="visited['customer-pools']" ref="customerPoolList" kind="customer-pools" :active="activeTab === 'customer-pools'" @count-updated="c => updateCount('customer-pools', c)" />
             </div>
           </el-tab-pane>
+          <el-tab-pane name="crm-stage-templates">
+            <span slot="label" class="custom-tab-item">
+              <i class="el-icon-s-promotion" />
+              <span>销售推进阶段</span>
+              <span class="tab-badge code-mono">{{ counts['crm-stage-templates'] }}</span>
+            </span>
+            <div class="tab-pane-content">
+              <crm-stage-template-panel v-if="visited['crm-stage-templates']" ref="stageTemplateList" :active="activeTab === 'crm-stage-templates'" @count-updated="c => updateCount('crm-stage-templates', c)" />
+            </div>
+          </el-tab-pane>
         </el-tabs>
       </div>
     </div>
@@ -144,6 +154,8 @@
 <script>
 import UnitList from './UnitList.vue'
 import ArchiveDictionary from './ArchiveDictionary.vue'
+import CrmStageTemplatePanel from './CrmStageTemplatePanel.vue'
+import { listCrmStageTemplates } from '@/api/erp/crmStageTemplates'
 import { listEntity } from '../../../api/erp/master'
 import { listArchives } from '../../../api/erp/base-archives'
 
@@ -154,12 +166,12 @@ const countsCache = {
   payments: 6,
   platforms: 1,
   carriers: 0,
-  'business-lines': 0, 'customer-pools': 0
+  'business-lines': 0, 'customer-pools': 0, 'crm-stage-templates': 0
 }
 
 export default {
   name: 'BaseArchives',
-  components: { UnitList, ArchiveDictionary },
+  components: { UnitList, ArchiveDictionary, CrmStageTemplatePanel },
   data () {
     return {
       activeTab: 'units',
@@ -175,7 +187,7 @@ export default {
         payments: '付款方式',
         platforms: '成交平台',
         carriers: '承运商',
-        'business-lines': '业务线', 'customer-pools': '客户池'
+        'business-lines': '业务线', 'customer-pools': '客户池', 'crm-stage-templates': '销售推进阶段'
       }
       return map[this.activeTab] || '基础档案'
     },
@@ -190,7 +202,7 @@ export default {
         payments: '新增付款方式',
         platforms: '新增平台',
         carriers: '新增承运商',
-        'business-lines': '新增业务线', 'customer-pools': '新增客户池'
+        'business-lines': '新增业务线', 'customer-pools': '新增客户池', 'crm-stage-templates': '新增推进模板'
       }
       return map[this.activeTab] || '新增档案'
     },
@@ -201,13 +213,14 @@ export default {
       if (this.activeTab === 'platforms') return this.$can('master.base_archive.create') || this.$can('master.base_archive')
       if (this.activeTab === 'carriers') return this.$can('master.base_archive.create')
       if (this.activeTab === 'customer-pools') return this.$can('master.base_archive.create')
+      if (this.activeTab === 'crm-stage-templates') return this.$can('master.base_archive.create')
       if (this.activeTab === 'business-lines') return this.$can('master.base_archive.create')
       return false
     }
   },
   created () {
     const queryTab = this.$route.query.tab
-    if (queryTab && ['units', 'categories', 'payments', 'platforms', 'carriers', 'business-lines', 'customer-pools'].includes(queryTab)) {
+    if (queryTab && ['units', 'categories', 'payments', 'platforms', 'carriers', 'business-lines', 'customer-pools', 'crm-stage-templates'].includes(queryTab)) {
       this.activeTab = queryTab
       this.$set(this.visited, queryTab, true)
     }
@@ -225,7 +238,7 @@ export default {
     },
     async prefetchCounts () {
       try {
-        const [uRes, cRes, pRes, plRes, carrierRes, businessLineRes, customerPoolRes] = await Promise.allSettled([
+        const [uRes, cRes, pRes, plRes, carrierRes, businessLineRes, customerPoolRes, stageTemplateRes] = await Promise.allSettled([
           listEntity('units', { per_page: 1 }),
           listArchives('categories', { per_page: 1 }),
           this.$can('finance.payment_method.view') || this.$can('finance.payment_method.manage')
@@ -236,7 +249,8 @@ export default {
           this.$can('master.base_archive') || this.$can('master.base_archive.view') || this.$can('master.base_archive.create')
             ? listArchives('business-lines', { per_page: 1 })
             : Promise.resolve({ data: { total: 0 } }),
-          this.$can('master.base_archive') || this.$can('master.base_archive.view') || this.$can('master.base_archive.create') ? listArchives('customer-pools', { per_page: 1 }) : Promise.resolve({ data: { total: 0 } })
+          this.$can('master.base_archive') || this.$can('master.base_archive.view') || this.$can('master.base_archive.create') ? listArchives('customer-pools', { per_page: 1 }) : Promise.resolve({ data: { total: 0 } }),
+          this.$can('master.base_archive') || this.$can('master.base_archive.view') || this.$can('master.base_archive.create') ? listCrmStageTemplates({ per_page: 1 }) : Promise.resolve({ data: { total: 0 } })
         ])
         if (uRes.status === 'fulfilled' && uRes.value && uRes.value.data) {
           this.updateCount('units', Number(uRes.value.data.total || 0))
@@ -252,6 +266,7 @@ export default {
         }
         if (carrierRes.status === 'fulfilled' && carrierRes.value && carrierRes.value.data) this.updateCount('carriers', Number(carrierRes.value.data.total || 0))
         if (customerPoolRes.status === 'fulfilled' && customerPoolRes.value && customerPoolRes.value.data) this.updateCount('customer-pools', Number(customerPoolRes.value.data.total || 0))
+        if (stageTemplateRes.status === 'fulfilled' && stageTemplateRes.value && stageTemplateRes.value.data) this.updateCount('crm-stage-templates', Number(stageTemplateRes.value.data.total || 0))
         if (businessLineRes.status === 'fulfilled' && businessLineRes.value && businessLineRes.value.data) this.updateCount('business-lines', Number(businessLineRes.value.data.total || 0))
       } catch (_) {}
     },
@@ -280,6 +295,9 @@ export default {
       } else if (this.activeTab === 'customer-pools') {
         const comp = this.getRefComp(this.$refs.customerPoolList)
         if (comp && comp.load) comp.load()
+      } else if (this.activeTab === 'crm-stage-templates') {
+        const comp = this.getRefComp(this.$refs.stageTemplateList)
+        if (comp && comp.load) comp.load()
       }
     },
     createInActiveTab () {
@@ -303,6 +321,9 @@ export default {
         if (comp && comp.openCreate) comp.openCreate()
       } else if (this.activeTab === 'customer-pools') {
         const comp = this.getRefComp(this.$refs.customerPoolList)
+        if (comp && comp.openCreate) comp.openCreate()
+      } else if (this.activeTab === 'crm-stage-templates') {
+        const comp = this.getRefComp(this.$refs.stageTemplateList)
         if (comp && comp.openCreate) comp.openCreate()
       }
     }

@@ -51,6 +51,49 @@
                 <el-option v-for="item in businessLineOptions" :key="item" :label="item" :value="item" />
               </el-select>
             </el-form-item>
+
+            <el-collapse v-model="profileExpanded" class="lead-profile-collapse">
+              <el-collapse-item name="profile">
+                <template slot="title">
+                  <span class="profile-collapse-title">更多客户画像 <el-tag v-if="customerProfileFilledCount" type="success" size="mini">已填 {{ customerProfileFilledCount }} 项</el-tag></span>
+                </template>
+                <div class="profile-col-fields">
+                  <el-form-item v-if="form.customer_kind === 'enterprise'" label="信用代码">
+                    <el-input v-model.trim="form.credit_code" :disabled="identityLocked" maxlength="32" placeholder="统一社会信用代码（选填）" />
+                  </el-form-item>
+                  <el-form-item label="对接人身份">
+                    <el-input v-model.trim="form.contact_role" maxlength="80" placeholder="如：老板 / 采购 / 项目经理" />
+                  </el-form-item>
+                  <el-form-item label="联系方式2">
+                    <el-input v-model.trim="form.contact_value2" placeholder="备用电话 / 座机 / 其他" maxlength="80" />
+                  </el-form-item>
+                  <el-form-item label="邮箱">
+                    <el-input v-model.trim="form.email" maxlength="160" placeholder="客户邮箱（选填）" />
+                  </el-form-item>
+                  <el-form-item label="地区">
+                    <customer-region-select v-model="form.region_id" :columns="2" :legacy-label="[form.province, form.city, form.district].filter(Boolean).join(' / ')" />
+                  </el-form-item>
+                  <el-form-item label="详细地址">
+                    <el-input v-model.trim="form.detail_address" maxlength="500" placeholder="街道、门牌或项目现场地址（选填）" />
+                  </el-form-item>
+                  <el-form-item label="客户等级">
+                    <el-select popper-class="crm-select-popper" v-model="form.customer_grade" filterable allow-create clearable placeholder="未填写" @change="$set(profileEdited, 'customer_grade', true)">
+                      <el-option v-for="item in profileOptions.customer_grade" :key="item" :label="item" :value="item" />
+                    </el-select>
+                  </el-form-item>
+                  <el-form-item label="行业">
+                    <el-select popper-class="crm-select-popper" v-model="form.industry" filterable allow-create clearable placeholder="未填写" @change="$set(profileEdited, 'industry', true)">
+                      <el-option v-for="item in profileOptions.industry" :key="item" :label="item" :value="item" />
+                    </el-select>
+                  </el-form-item>
+                  <el-form-item label="年采购力">
+                    <el-select popper-class="crm-select-popper" v-model="form.purchasing_power" clearable placeholder="未填写" @change="$set(profileEdited, 'purchasing_power', true)">
+                      <el-option v-for="item in profileOptions.purchasing_power" :key="item" :label="item" :value="item" />
+                    </el-select>
+                  </el-form-item>
+                </div>
+              </el-collapse-item>
+            </el-collapse>
           </section>
 
           <section class="crm-box form-col-box">
@@ -95,7 +138,33 @@
                 <el-option v-for="item in pools" :key="item" :value="item" :label="item" />
               </el-select>
             </el-form-item>
-
+            <el-form-item label="预计成交额">
+              <div class="lead-money">
+                <el-select popper-class="crm-select-popper" v-model="form.currency">
+                  <el-option v-for="item in ['CNY','USD','EUR','HKD']" :key="item" :value="item" :label="item" />
+                </el-select>
+                <el-input-number v-model="form.expected_amount" :min="0" :precision="2" :controls="false" placeholder="预估金额" />
+              </div>
+            </el-form-item>
+            <el-form-item label="线索类型">
+              <el-select popper-class="crm-select-popper" v-model="form.lead_type" filterable allow-create default-first-option clearable placeholder="如：普通咨询">
+                <el-option v-for="item in metadata.lead_types || []" :key="item" :value="item" :label="item" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="贸易类型">
+              <el-select popper-class="crm-select-popper" v-model="form.trade_type" clearable filterable allow-create default-first-option>
+                <el-option v-for="item in metadata.trade_types || []" :key="item" :value="item" :label="item" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="是否新咨询">
+              <el-radio-group v-model="form.is_new_inquiry">
+                <el-radio :label="true">是</el-radio>
+                <el-radio :label="false">否</el-radio>
+              </el-radio-group>
+            </el-form-item>
+            <el-form-item label="录入方式">
+              <el-input :value="selfEntry ? '销售自录' : '运营代录'" disabled />
+            </el-form-item>
           </section>
 
           <section class="crm-box form-col-box">
@@ -149,73 +218,6 @@
           </section>
         </div>
 
-        <el-collapse v-model="profileExpanded" class="lead-profile-collapse">
-          <el-collapse-item name="profile">
-            <template slot="title">更多客户画像与归档属性 <el-tag v-if="profileFilledCount" type="success" size="mini">已填 {{ profileFilledCount }} 项</el-tag></template>
-            <div class="crm-form-grid">
-              <el-form-item v-if="form.customer_kind === 'enterprise'" label="信用代码">
-              <el-input v-model.trim="form.credit_code" :disabled="identityLocked" maxlength="32" placeholder="统一社会信用代码（选填）" />
-            </el-form-item>
-              <el-form-item label="对接人身份">
-              <el-input v-model.trim="form.contact_role" maxlength="80" placeholder="如：老板 / 采购 / 项目经理" />
-            </el-form-item>
-              <el-form-item label="联系方式2">
-              <el-input v-model.trim="form.contact_value2" placeholder="备用电话 / 座机 / 其他" maxlength="80" />
-            </el-form-item>
-              <el-form-item label="邮箱">
-              <el-input v-model.trim="form.email" maxlength="160" placeholder="客户邮箱（选填）" />
-            </el-form-item>
-              <el-form-item label="地区">
-              <customer-region-select v-model="form.region_id" :columns="2" :legacy-label="[form.province, form.city, form.district].filter(Boolean).join(' / ')" />
-            </el-form-item>
-              <el-form-item label="详细地址">
-              <el-input v-model.trim="form.detail_address" maxlength="500" placeholder="街道、门牌或项目现场地址（选填）" />
-            </el-form-item>
-              <el-form-item label="客户等级">
-              <el-select popper-class="crm-select-popper" v-model="form.customer_grade" filterable allow-create clearable placeholder="未填写" @change="$set(profileEdited, 'customer_grade', true)">
-                <el-option v-for="item in profileOptions.customer_grade" :key="item" :label="item" :value="item" />
-              </el-select>
-            </el-form-item>
-              <el-form-item label="行业">
-              <el-select popper-class="crm-select-popper" v-model="form.industry" filterable allow-create clearable placeholder="未填写" @change="$set(profileEdited, 'industry', true)">
-                <el-option v-for="item in profileOptions.industry" :key="item" :label="item" :value="item" />
-              </el-select>
-            </el-form-item>
-              <el-form-item label="年采购力">
-              <el-select popper-class="crm-select-popper" v-model="form.purchasing_power" clearable placeholder="未填写" @change="$set(profileEdited, 'purchasing_power', true)">
-                <el-option v-for="item in profileOptions.purchasing_power" :key="item" :label="item" :value="item" />
-              </el-select>
-            </el-form-item>
-              <el-form-item label="贸易类型">
-              <el-select popper-class="crm-select-popper" v-model="form.trade_type" clearable filterable allow-create default-first-option>
-                <el-option v-for="item in metadata.trade_types || []" :key="item" :value="item" :label="item" />
-              </el-select>
-            </el-form-item>
-              <el-form-item label="录入方式">
-              <el-input :value="selfEntry ? '销售自录' : '运营代录'" disabled />
-            </el-form-item>
-              <el-form-item label="线索类型">
-              <el-select popper-class="crm-select-popper" v-model="form.lead_type" filterable allow-create default-first-option clearable placeholder="如：普通咨询">
-                <el-option v-for="item in metadata.lead_types || []" :key="item" :value="item" :label="item" />
-              </el-select>
-            </el-form-item>
-              <el-form-item label="是否新咨询">
-              <el-radio-group v-model="form.is_new_inquiry" disabled>
-                <el-radio :label="true">是</el-radio>
-                <el-radio :label="false">否</el-radio>
-              </el-radio-group>
-            </el-form-item>
-              <el-form-item label="预计成交额">
-              <div class="lead-money">
-                <el-select popper-class="crm-select-popper" v-model="form.currency">
-                  <el-option v-for="item in ['CNY','USD','EUR','HKD']" :key="item" :value="item" :label="item" />
-                </el-select>
-                <el-input-number v-model="form.expected_amount" :min="0" :precision="2" :controls="false" placeholder="预估金额" />
-              </div>
-            </el-form-item>
-            </div>
-          </el-collapse-item>
-        </el-collapse>
       </el-form>
     </div>
 
@@ -384,7 +386,7 @@ export default {
     loading: false,
     saving: false,
     uploading: false,
-    session: 0, profileExpanded: [], duplicateTimer: null, duplicateSequence: 0, duplicateChecking: false, duplicateHint: '', liveDuplicates: [], initialInquiryIdentity: '',
+    session: 0, profileExpanded: [], duplicateTimer: null, duplicateSequence: 0, duplicateChecking: false, duplicateHint: '', liveDuplicates: [],
     form: blank(),
     metadata: {},
     metadataLoaded: false,
@@ -403,7 +405,13 @@ export default {
   }),
   computed: {
     pools() { return poolNames(this.metadata, 'lead', this.form.customer_pool) },
-    profileFilledCount() { return ['credit_code','contact_role','contact_value2','email','region_id','detail_address','customer_grade','industry','purchasing_power','trade_type','lead_type','expected_amount'].filter(key => this.form[key] !== null && this.form[key] !== '' && this.form[key] !== undefined).length },
+    customerProfileFilledCount() {
+      const filled = value => value !== null && value !== undefined && String(value).trim() !== ''
+      const fields = ['contact_role', 'contact_value2', 'email', 'detail_address', 'customer_grade', 'industry', 'purchasing_power']
+      if (this.form.customer_kind === 'enterprise') fields.push('credit_code')
+      const regionFilled = [this.form.region_id, this.form.province, this.form.city, this.form.district].some(filled)
+      return fields.filter(key => filled(this.form[key])).length + Number(regionFilled)
+    },
     businessLineOptions() {
       const dictionary = this.metadataLoaded ? ((this.metadata.dictionaries || {}).business_lines || []) : this.profileOptions.business_lines
       return [...new Set([...dictionary, ...(this.form.customer_business_lines || [])].filter(Boolean))]
@@ -460,14 +468,13 @@ export default {
       const session = this.session
       const sequence = ++this.duplicateSequence
       const identity = JSON.stringify([this.form.customer_name, this.form.mobile, this.form.wechat, this.form.customer_id])
-      if (!this.form.customer_name && !this.form.mobile && !this.form.wechat) { this.duplicateHint = ''; this.liveDuplicates = []; this.form.is_new_inquiry = !this.form.customer_id; return }
+      if (!this.form.customer_name && !this.form.mobile && !this.form.wechat) { this.duplicateHint = ''; this.liveDuplicates = []; return }
       this.duplicateChecking = true
       try {
         const { data } = await checkCustomerDuplicates({ customer_kind: this.form.customer_kind, customer_name: this.form.customer_name, phones: [this.form.mobile].filter(Boolean), wechat: this.form.wechat, customer_id: this.form.customer_id || undefined, exclude_lead_id: this.form.id || undefined, exclude_id: this.isFormal ? this.form.customer_id : undefined })
         // 异步查重只回填本次身份和本次弹窗，避免切客户或重开后迟到响应串值。
         if (session !== this.session || sequence !== this.duplicateSequence || identity !== JSON.stringify([this.form.customer_name, this.form.mobile, this.form.wechat, this.form.customer_id])) return
         this.liveDuplicates = Array.isArray(data.data) ? data.data : (data.matches || data.duplicates || [])
-        if (!this.isFormal || identity !== this.initialInquiryIdentity) this.form.is_new_inquiry = data.is_new_inquiry ?? !this.liveDuplicates.length
         this.duplicateHint = this.liveDuplicates.length ? `发现 ${this.liveDuplicates.length} 个疑似已有客户，请核对客户与联系方式` : ''
       } catch (error) {
         if (session === this.session && sequence === this.duplicateSequence) this.duplicateHint = crmError(error, '暂未完成查重，保存时将再次核对')
@@ -480,7 +487,6 @@ export default {
       this.duplicateChecking = false
       this.duplicateHint = ''
       this.liveDuplicates = []
-      this.initialInquiryIdentity = ''
       this.profileExpanded = []
       this.form = blank()
       this.metadataLoaded = false
@@ -518,7 +524,6 @@ export default {
         }
         this.form.department_legacy_id = this.form.department_legacy_id ? Number(this.form.department_legacy_id) : null
         this.initialDepartmentId = this.form.department_legacy_id
-        this.initialInquiryIdentity = JSON.stringify([this.form.customer_name, this.form.mobile, this.form.wechat, this.form.customer_id])
       } catch (error) {
         if (session === this.session) this.loadError = crmError(error, '线索资料加载失败')
       } finally {
@@ -559,7 +564,6 @@ export default {
         if (!this.profileEdited[field]) this.form[field] = field === 'customer_business_lines' ? [] : ''
       })
       this.form.customer_id = null
-      this.form.is_new_inquiry = true
       this.scheduleDuplicate()
       this.resetLeadChoice()
     },
@@ -747,8 +751,61 @@ export default {
 </script>
 
 <style scoped>
-.lead-profile-collapse { margin-top: 14px; }
-.lead-profile-collapse ::v-deep .el-collapse-item__header { gap: 8px; color: #475569; }
+.lead-profile-collapse {
+  min-width: 0;
+  margin-top: 14px;
+  border: 0;
+}
+.lead-profile-collapse ::v-deep .el-collapse-item__header {
+  min-height: 40px;
+  height: auto;
+  padding: 8px 10px;
+  gap: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: #f8fafc;
+  color: #008b4b;
+  line-height: 20px;
+}
+.lead-profile-collapse ::v-deep .el-collapse-item__header:hover {
+  background: #f0fdf4;
+  color: #008b4b;
+}
+.lead-profile-collapse ::v-deep .el-collapse-item__wrap {
+  border: 0;
+}
+.lead-profile-collapse ::v-deep .el-collapse-item__content {
+  padding: 12px 0 0;
+}
+.profile-collapse-title {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.profile-collapse-title .el-tag {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: #008b4b;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+.profile-col-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.profile-col-fields > .el-form-item,
+.profile-col-fields .lead-money {
+  min-width: 0;
+}
+.profile-col-fields ::v-deep .region-select-grid.is-two-col {
+  grid-template-columns: minmax(0, 1fr);
+}
 .form-dlg-head {
   display: flex;
   align-items: center;
@@ -766,6 +823,7 @@ export default {
 .lead-columns {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr) minmax(0, 0.95fr);
+  align-items: start;
   gap: 14px;
 }
 .form-col-box {
@@ -796,7 +854,7 @@ export default {
   gap: 8px;
 }
 .lead-money .el-select {
-  width: 95px;
+  width: 84px;
   flex: none;
 }
 .lead-money .el-input-number {

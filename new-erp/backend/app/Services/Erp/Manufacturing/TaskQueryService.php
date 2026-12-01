@@ -243,7 +243,7 @@ final class TaskQueryService
                 'timing_elsewhere' => ! $myActive && MfgLaborSession::query()->where('employee_legacy_id', $me)->where('status', 'active')->exists(),
                 'started_at' => $myActive?->started_at?->toIso8601String(), 'closed_minutes' => round((float) MfgLaborSession::query()->where('work_order_operation_id', $op->id)
                     ->where('lane', $lane)->where('employee_legacy_id', $me)->where('status', '!=', 'active')->sum('labor_minutes'), 2)],
-            'share_mode' => collect($participants)->contains(fn ($p) => $p['share_percent'] !== null) ? 'fixed' : 'labor',
+            'share_mode' => 'rule',
             'drawings' => $drawings->map(fn ($d) => ['id' => $d->id, 'drawing_name' => $d->drawing_name, 'version_no' => $d->version_no, 'url' => $d->url,
                 'original_name' => $d->original_name, 'technical_drawing' => app(\App\Services\Erp\TechnicalDrawingSourceService::class)->forFile('work_order', $d->id),
                 'mime_type' => $d->mime_type, 'uploaded_at' => $d->uploaded_at?->toDateTimeString()])->values()->all(),

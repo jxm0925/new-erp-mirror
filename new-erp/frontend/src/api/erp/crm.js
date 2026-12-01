@@ -2,7 +2,16 @@ import api from './master'
 import { erpDateTime } from '@/utils/dateTime'
 
 export const getCrmLeadMetadata = () => api.get('/v1/erp/crm/leads/metadata')
-export const getCrmProgressCatalog = () => api.get('/v1/erp/crm/customer-pools/catalog')
+const progressCatalogRequests = new Map()
+export const getCrmProgressCatalog = () => {
+  const identity = localStorage.getItem('erp_token') || ''
+  // 同屏多行共用正在进行的请求；完成后立即释放，模板维护后重新进入即可读取新配置。
+  if (!progressCatalogRequests.has(identity)) {
+    const request = api.get('/v1/erp/crm/customer-pools/catalog').finally(() => progressCatalogRequests.delete(identity))
+    progressCatalogRequests.set(identity, request)
+  }
+  return progressCatalogRequests.get(identity)
+}
 export const listCrmCustomerPools = params => api.get('/v1/erp/crm/customer-pools', { params })
 export const saveCrmCustomerPool = data => data.id ? api.put(`/v1/erp/crm/customer-pools/${data.id}`, data) : api.post('/v1/erp/crm/customer-pools', data)
 export const setCrmCustomerPoolStatus = (row, status) => api.post(`/v1/erp/crm/customer-pools/${row.id}/status`, { status, expected_version: row.business_version })

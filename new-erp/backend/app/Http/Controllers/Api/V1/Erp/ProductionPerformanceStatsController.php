@@ -23,7 +23,10 @@ class ProductionPerformanceStatsController extends Controller
     {
         $amounts = $this->user($request);
         $filters = $request->validate(['page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100']);
-        return response()->json(['data' => $stats->order($id, $amounts, $filters)]);
+        $auth = app(AuthContextService::class);
+        $user = $auth->currentUser($request);
+        $canAdjust = $auth->isSuperAdmin($user) || in_array('production.performance_stats.adjust', $auth->permissionCodes($user), true);
+        return response()->json(['data' => $stats->order($id, $amounts, $filters) + ['permissions' => ['adjust_shares' => $canAdjust]]]);
     }
 
     public function batch(Request $request, PerformanceLedgerService $ledger)

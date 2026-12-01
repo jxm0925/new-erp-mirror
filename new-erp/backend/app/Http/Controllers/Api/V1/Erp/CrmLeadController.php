@@ -110,15 +110,7 @@ final class CrmLeadController extends Controller
             CrmContactPlanQueryService::applyDue($query, 'next_contact_at', $data['due']);
         }
         // 数量与列表共用已授权、已筛选的范围，只排除当前页签与分页，不能统计不可见线索。
-        $statusCounts = (clone $query)->selectRaw('status, COUNT(*) AS total')->groupBy('status')->pluck('total', 'status');
-        $collaborating = clone $query;
-        $this->leads->applyCollaborating($collaborating, $actor);
-        $delegated = clone $query;
-        $this->leads->applyDelegated($delegated, $actor);
-        $tabs = ['all' => (int) $statusCounts->sum(), 'mine' => (clone $query)->where('owner_legacy_id', $actor->legacy_id)->count(),
-            'delegated' => $delegated->count(), 'collaborating' => $collaborating->count(),
-            'pending_acceptance' => (clone $query)->where('status', 'pending_acceptance')->whereIn('pending_user_legacy_id', $handlingOwners)->count()];
-        foreach (['pending_assignment', 'pending_review', 'public_pool', 'draft'] as $status) $tabs[$status] = (int) ($statusCounts[$status] ?? 0);
+        $statistics = $this->leads->listingStatistics($query, $actor, $handlingOwners);
         $tab = $data['tab'] ?? 'all';
         if ($tab === 'mine') $query->where('owner_legacy_id', $actor->legacy_id);
         elseif ($tab === 'delegated') $this->leads->applyDelegated($query, $actor);
@@ -129,7 +121,7 @@ final class CrmLeadController extends Controller
         CrmListViewQueryService::apply($query, $data);
         $this->leads->withRecycleOrigin($query);
         $page = $query->paginate((int) ($data['per_page'] ?? 10))->through(fn ($lead) => $this->leads->present($lead, $actor));
-        return response()->json($page->toArray() + ['tabs' => $tabs]);
+        return response()->json($page->toArray() + $statistics);
     }
 
     public function show(Request $request, int $id)
@@ -261,12 +253,13 @@ final class CrmLeadController extends Controller
 
     private function followupData(Request $request, bool $editing): array
     {
+        $withoutSchedule = in_array($request->input('schedule_mode') ?? $request->input('followup_schedule_mode'), ['nurture', 'completed', 'closed'], true);
         return $request->validate(['subject_type' => ($editing ? 'nullable' : 'required').'|in:customer,lead,opportunity', 'subject_id' => ($editing ? 'nullable' : 'required').'|integer|min:1',
             'version' => ($editing ? 'required' : 'nullable').'|integer|min:1', 'reason' => ($editing ? 'required' : 'nullable').'|string|max:500',
             'contact_id' => 'nullable|integer|min:1', 'contact_name' => 'required|string|max:100', 'method' => $editing ? 'required|string|max:80' : ['required', Rule::in(CrmNineStepCatalog::actions())],
             'contacted_at' => 'required|date|before_or_equal:now', 'content' => 'required|string|max:100000', 'result' => 'required|string|max:120',
-            'next_contact_at' => 'nullable|date|after:contacted_at', 'next_plan' => 'nullable|string|max:5000',
-            'followup_schedule_mode' => 'nullable|in:scheduled,nurture,completed', 'schedule_mode' => 'nullable|in:scheduled,nurture,completed',
+            'next_contact_at' => [Rule::excludeIf($withoutSchedule), 'nullable', 'date', 'after:contacted_at'], 'next_plan' => [Rule::excludeIf($withoutSchedule), 'nullable', 'string', 'max:5000'],
+            'followup_schedule_mode' => 'nullable|in:scheduled,nurture,completed,closed', 'schedule_mode' => 'nullable|in:scheduled,nurture,completed,closed',
             ...array_diff_key(CrmProgressApplicationService::rules(), array_flip(['version','reason'])),
             'attachment_ids' => 'nullable|array|max:30', 'attachment_ids.*' => 'required|integer|min:1|distinct']);
     }

@@ -117,21 +117,21 @@ final class CrmDailyFacts
             if ($active) $leads->where('status', 'active')->whereNotNull('customer_id');
             $queries[] = $leads->selectRaw("'lead' as kind, id, lead_no as number, customer_id, customer_name, demand_summary as project,
                 nine_step_stage as stage, customer_pool as pool, {$amountColumn}, currency, next_contact_at, next_plan, last_contact_at,
-                NULL as close_date, NULL as source_lead_id, owner_legacy_id as owner_id, version as subject_version, created_at, updated_at")->toBase();
+                NULL as close_date, NULL as source_lead_id, owner_legacy_id as owner_id, department_legacy_id, version as subject_version, created_at, updated_at")->toBase();
         }
         if ($opps) {
             if ($active) $opps->where('status', 'open');
             $queries[] = $opps->selectRaw("'opportunity' as kind, id, opportunity_no as number, customer_id, customer_name, name as project,
                 stage, COALESCE(NULLIF(customer_pool, ''), (SELECT l.customer_pool FROM erp_crm_leads l WHERE l.id = erp_crm_opportunities.source_lead_id LIMIT 1)) as pool,
                 {$amountColumn}, currency, next_contact_at, next_plan, last_contact_at, expected_close_date as close_date, source_lead_id,
-                owner_legacy_id as owner_id, version as subject_version, created_at, updated_at")->toBase();
+                owner_legacy_id as owner_id, department_legacy_id, version as subject_version, created_at, updated_at")->toBase();
         }
         if ($customers) {
             if ($active) $customers->whereNotIn('status', ['disabled', 'blacklisted']);
             $queries[] = $customers->selectRaw("'customer' as kind, id, customer_code as number, id as customer_id, customer_name,
                 NULL as project, lifecycle_stage as stage, customer_pool as pool, NULL as expected_amount, 'CNY' as currency,
                 next_contact_at, next_plan, last_contact_at, NULL as close_date, NULL as source_lead_id,
-                owner_legacy_id as owner_id, crm_version as subject_version, created_at, updated_at")->toBase();
+                owner_legacy_id as owner_id, owner_department_legacy_id as department_legacy_id, crm_version as subject_version, created_at, updated_at")->toBase();
         }
         abort_if(!$queries, 403, '没有线索或商机查看权限。');
         $query = array_shift($queries);
@@ -184,7 +184,8 @@ final class CrmDailyFacts
                 $rows[$key] = ['key' => $key, 'kind' => $followup->subject_type, 'id' => (int) $followup->subject_id,
                     'customer_id' => (int) $followup->customer_id, 'customer_name' => $snapshot['customer_name'] ?? '',
                     'project' => $snapshot['project'] ?? '', 'number' => $snapshot['number'] ?? '',
-                    'stage' => $snapshot['stage_after'] ?? '', 'stage_label' => $snapshot['stage_after'] ?? '',
+                    'stage' => $snapshot['stage_after'] ?? '', 'stage_label' => CrmNineStepCatalog::label($followup->subject_type, $snapshot['stage_after'] ?? '', $snapshot['department_legacy_id'] ?? null),
+                    'department_legacy_id' => $snapshot['department_legacy_id'] ?? null,
                     'expected_amount' => null, 'currency' => 'CNY', 'historical_only' => true];
             }
         }
@@ -193,9 +194,8 @@ final class CrmDailyFacts
 
     private function describe(object $row): array
     {
-        $stage = CrmNineStepCatalog::normalizeStage($row->kind, $row->stage);
-        $labels = collect(CrmNineStepCatalog::stages($row->kind))->pluck('label', 'value');
-        return ['key' => $row->kind.':'.$row->id, 'stage' => $stage, 'stage_label' => $labels[$stage] ?? $stage,
+        $stage = CrmNineStepCatalog::normalizeStage($row->kind, $row->stage, $row->department_legacy_id ? (int) $row->department_legacy_id : null);
+        return ['key' => $row->kind.':'.$row->id, 'stage' => $stage, 'stage_label' => CrmNineStepCatalog::label($row->kind, $row->stage, $row->department_legacy_id ? (int) $row->department_legacy_id : null),
             'pool' => app(CrmCustomerPoolService::class)->normalize($row->pool)] + (array) $row;
     }
 
@@ -343,18 +343,20 @@ final class CrmDailyFacts
             $snapshot = $last->combat_snapshot ?? [];
             $subject = $subjects[$key] ?? [];
             $stage = $snapshot['stage_after'] ?? $subject['stage'] ?? '';
-            $labels = collect(CrmNineStepCatalog::stages($last->subject_type))->pluck('label', 'value');
+            $department = $snapshot['department_legacy_id'] ?? $subject['department_legacy_id'] ?? null;
+            $stageLabel = CrmNineStepCatalog::label($last->subject_type, $stage, $department ? (int) $department : null);
             $scheduled = ($last->followup_schedule_mode ?? ($last->next_contact_at ? 'scheduled' : 'nurture')) === 'scheduled';
             $rows[] = [
                 'key' => $key, 'row_ref' => 'followup:'.$key, 'source' => 'followup',
                 'kind' => $last->subject_type, 'id' => (int) $last->subject_id,
                 'subject_version' => $subject['subject_version'] ?? null,
+                'department_legacy_id' => $department,
                 'number' => $snapshot['number'] ?? $subject['number'] ?? '',
                 'pool' => app(CrmCustomerPoolService::class)->normalize($snapshot['pool_after'] ?? $subject['pool'] ?? null) ?? '',
                 'customer_name' => $snapshot['customer_name'] ?? $subject['customer_name'] ?? '',
                 'project' => $snapshot['project'] ?? $subject['project'] ?? '',
                 'expected_amount' => $subject['expected_amount'] ?? null, 'currency' => $subject['currency'] ?? 'CNY',
-                'stage' => $stage, 'stage_label' => $labels[$stage] ?? $stage, 'nine_step' => $labels[$stage] ?? $stage,
+                'stage' => $stage, 'stage_label' => $stageLabel, 'nine_step' => $stageLabel,
                 'probability' => $snapshot['probability'] ?? '',
                 'today_action' => $actions->map(fn ($f) => $f->contacted_at->format('H:i').' '.$f->method.'：'.$f->content)->implode('；'),
                 'today_result' => $actions->pluck('result')->filter()->implode('；'),

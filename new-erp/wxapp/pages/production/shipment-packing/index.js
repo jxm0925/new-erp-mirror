@@ -1,7 +1,6 @@
 const packing = require('../../../services/packing');
 const view = require('../../../utils/warehouse-page');
 const shipmentLabels = require('../../../utils/warehouse-document').labels;
-const personalShares = require('../../../utils/personal-shares');
 const materialUsage = require('../../../utils/packing-material-usage');
 const statusLabels = { READY: '待作业', WAITING: '等待前序', IN_PROGRESS: '作业中', WAIT_QUALITY: '待质检', COMPLETED: '已完成', CANCELLED: '已取消' };
 const statusTags = { READY: 'blue', WAITING: 'gray', IN_PROGRESS: 'amber', WAIT_QUALITY: 'purple', COMPLETED: 'green', CANCELLED: 'gray' };
@@ -50,7 +49,7 @@ Page({
     expandedShipmentId: 0, pendingLines: [], pendingLinesLoading: false, pendingLinesError: '',
     repairReturnOpen: false, repairReturnSerial: {}, repairReturnReason: '', repairReturnError: '', finishedLocatorOpen: false, finishedLocator: {},
     detailOpen: false, showMaterials: false, operation: {}, pending: false, operationError: '', peopleOpen: false, peopleRows: [], selectedPeople: [], peopleKeyword: '',
-    peoplePage: 1, peopleLast: 1, departments: [{ id: 0, name: '全部部门' }], departmentIndex: 0, shareRows: [], peopleError: '', showCollaborationShares: false,
+    peoplePage: 1, peopleLast: 1, departments: [{ id: 0, name: '全部部门' }], departmentIndex: 0, peopleError: '',
     materialsOpen: false, materialRows: [], materialDrafts: [], materialKeyword: '', materialPage: 1, materialLast: 1, materialError: '', productShortages: {}, showKittingShortages: false,
     dispatchOpen: false, dispatchMode: 'dispatch', carrierName: '', trackingNo: '', dispatchError: '',
     dispatchRows: [], dispatchSelected: {}, dispatchSelectedRows: [], dispatchPackageCount: 0,
@@ -451,7 +450,7 @@ Page({
     if (this.data.busy || this.data.pending) return;
     this.peopleSelected = {};
     (this.data.operation.participants || []).filter(row => row.role === 'COLLABORATOR' && row.is_active).forEach(row => { this.peopleSelected[row.employee_legacy_id] = { legacy_id: row.employee_legacy_id, nickname: row.name }; });
-    this.setData({ peopleOpen: true, peopleRows: [], peopleKeyword: '', peoplePage: 1, peopleLast: 1, departmentIndex: 0, selectedPeople: Object.values(this.peopleSelected), shareRows: [], peopleError: '' }); this.refreshPeopleShares(); return this.loadPeople(true);
+    this.setData({ peopleOpen: true, peopleRows: [], peopleKeyword: '', peoplePage: 1, peopleLast: 1, departmentIndex: 0, selectedPeople: Object.values(this.peopleSelected), peopleError: '' }); return this.loadPeople(true);
   },
   loadPeople(include) {
     const sequence = this.peopleSequence = (this.peopleSequence || 0) + 1; const operationId = this.data.operation.id;
@@ -467,20 +466,8 @@ Page({
   searchPeople() { this.setData({ peoplePage: 1 }); this.loadPeople(); },
   chooseDepartment(event) { this.setData({ departmentIndex: Number(event.detail.value), peoplePage: 1 }); this.loadPeople(); },
   turnPeople(event) { const page = this.data.peoplePage + Number(event.currentTarget.dataset.delta); if (page > 0 && page <= this.data.peopleLast) { this.setData({ peoplePage: page }); this.loadPeople(); } },
-  togglePerson(event) { if (this.data.busy || this.data.pending) return; const id = Number(event.currentTarget.dataset.id); const row = this.data.peopleRows.find(row => Number(row.legacy_id) === id) || this.peopleSelected[id]; if (!row || id === Number(this.data.operation.owner_legacy_id)) return; if (this.peopleSelected[id]) delete this.peopleSelected[id]; else this.peopleSelected[id] = row; this.setData({ selectedPeople: Object.values(this.peopleSelected), peopleRows: this.data.peopleRows.map(person => Object.assign({}, person, { selected: Boolean(this.peopleSelected[person.legacy_id]) })) }); this.refreshPeopleShares(); },
-  refreshPeopleShares() {
-    const op = this.data.operation; const ownerId = Number(op.owner_legacy_id);
-    const participants = (op.participants || []).filter(person => Number(person.employee_legacy_id) === ownerId || person.has_labor)
-      .map(person => Object.assign({}, person, { employee_name: person.name }));
-    if (!ownerId || !participants.some(person => Number(person.employee_legacy_id) === ownerId)) return this.setData({ shareRows: [], peopleError: '接单人资料不完整，请重新读取包装工序' });
-    const previous = [{ scope_type: 'shipment_packing_operation', scope_id: op.id, rows: this.data.shareRows }];
-    const groups = personalShares.groups([{ scope_type: 'shipment_packing_operation', scope_id: op.id, scope_version: op.business_version,
-      owner_legacy_id: ownerId, scope_name: op.operation_name, can_plan: true, participants, share_plan: op.share_plan }], Object.values(this.peopleSelected), previous);
-    this.setData({ shareRows: groups[0].rows, peopleError: '' });
-  },
-  peopleShareInput(event) { if (this.data.busy || this.data.pending) return; const id = Number(event.currentTarget.dataset.id); const rows = this.data.shareRows; const person = rows.find(row => Number(row.employee_legacy_id) === id); if (person) person.percent = event.detail.value; this.setData({ shareRows: rows, peopleError: '' }); },
-  equalPeopleShares() { if (this.data.busy || this.data.pending || !this.data.shareRows.length) return; const equal = personalShares.defaultShares(this.data.shareRows); this.data.shareRows.forEach(person => { person.percent = personalShares.ratioToPercent(equal.find(share => share.employee_legacy_id === Number(person.employee_legacy_id)).share_ratio); }); this.setData({ shareRows: this.data.shareRows, peopleError: '' }); },
-  savePeople() { if (this.data.busy) return; if (this.data.pending) return this.execute('recover'); const payload = { employee_legacy_ids: Object.keys(this.peopleSelected).map(Number) }; if (this.data.showCollaborationShares) { try { payload.shares = personalShares.buildShares(this.data.shareRows); } catch (error) { return this.setData({ peopleError: error.message }); } } return this.execute('collaborators', payload); },
+  togglePerson(event) { if (this.data.busy || this.data.pending) return; const id = Number(event.currentTarget.dataset.id); const row = this.data.peopleRows.find(row => Number(row.legacy_id) === id) || this.peopleSelected[id]; if (!row || id === Number(this.data.operation.owner_legacy_id)) return; if (this.peopleSelected[id]) delete this.peopleSelected[id]; else this.peopleSelected[id] = row; this.setData({ selectedPeople: Object.values(this.peopleSelected), peopleRows: this.data.peopleRows.map(person => Object.assign({}, person, { selected: Boolean(this.peopleSelected[person.legacy_id]) })) }); },
+  savePeople() { if (this.data.busy) return; if (this.data.pending) return this.execute('recover'); return this.execute('collaborators', { employee_legacy_ids: Object.keys(this.peopleSelected).map(Number) }); },
   closePeople() { if (!this.data.busy) { this.peopleSequence = (this.peopleSequence || 0) + 1; this.setData({ peopleOpen: false }); } },
   openMaterials() { if (this.data.busy || this.data.pending || !this.data.operation.allowed_actions?.materials) return; this.materialSelected = {}; this.setData({ materialsOpen: true, materialRows: [], materialDrafts: [], materialError: '', materialKeyword: '', materialPage: 1, materialLast: 1, categoryIndex: 0 }); return this.loadMaterials(true); },
   loadMaterials(include) {

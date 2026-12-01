@@ -31,7 +31,7 @@
             :aria-label="col.label"
             @input="setField(row, col, $event)"
           >
-            <el-option v-for="v in fieldOptions(col, row)" :key="v" :value="v" :label="col.labels && col.labels[v] || v" />
+            <el-option v-for="v in fieldOptions(col, row)" :key="v" :value="v" :label="fieldLabel(col, row, v)" />
           </el-select>
           <el-input
             v-else
@@ -52,10 +52,10 @@
           />
         </template>
         <el-tag v-else-if="badgeType(col, row) !== null && hasValue(row[col.key])" size="mini" :type="badgeType(col, row)" effect="plain">
-          {{ (col.labels && col.labels[row[col.key]]) || row[col.key] }}
+          {{ fieldLabel(col, row, row[col.key]) }}
         </el-tag>
         <span v-else :class="{ 'tab-num': col.money && hasValue(row[col.key]) }">
-          {{ formatDisplay(col, row[col.key]) }}
+          {{ formatDisplay(col, row[col.key], row) }}
         </span>
       </template>
     </el-table-column>
@@ -69,7 +69,7 @@
 </template>
 
 <script>
-import { poolNames, stageOptions } from '@/utils/crmProgress'
+import { poolNames, stageOptions, stageLabel } from '@/utils/crmProgress'
 import CrmAiFieldHint from './CrmAiFieldHint.vue'
 import { combatDictionaries, aiBlank, fillAiBlanks } from './combatTemplates'
 
@@ -94,13 +94,15 @@ export default {
     fieldOptions(col, row) {
       let options = col.options || []
       if (col.key === 'pool') options = poolNames(combatDictionaries, row.kind, row[col.key])
-      if (col.key === 'nine_step' && row.kind) options = stageOptions(combatDictionaries, row.kind).map(item => item.label)
+      if (['nine_step', 'next_step'].includes(col.key) && (row.kind || row.subject_type)) options = stageOptions(combatDictionaries, row.kind || row.subject_type, row).map(item => item.value)
+      if (col.key === 'probability' && (row.kind || row.subject_type)) options = stageOptions(combatDictionaries, row.kind || row.subject_type, row).map(item => item.probability).filter(Boolean)
       return [...new Set([...options, row[col.key]].filter(value => value !== null && value !== undefined && value !== ''))]
     },
+    fieldLabel(col, row, value) { return ['nine_step', 'next_step', 'stage_label'].includes(col.key) && (row.kind || row.subject_type) ? stageLabel(combatDictionaries, row.kind || row.subject_type, row, value) : (col.labels && col.labels[value]) || value },
     setField(row, col, value) {
       this.$set(row, col.key, value)
-      if (col.key === 'nine_step' && row.kind) {
-        const stage = stageOptions(combatDictionaries, row.kind).find(item => item.value === value || item.label === value)
+      if (col.key === 'nine_step' && (row.kind || row.subject_type)) {
+        const stage = stageOptions(combatDictionaries, row.kind || row.subject_type, row).find(item => item.value === value || item.label === value)
         if (stage && stage.probability) this.$set(row, 'probability', stage.probability)
       }
     },
@@ -137,13 +139,13 @@ export default {
       }
       return null
     },
-    formatDisplay(col, val) {
+    formatDisplay(col, val, row) {
       if (val === 0) return 0
       if (!this.hasValue(val)) return '—'
       if (col.money && !Number.isNaN(Number(val))) {
         return Number(val).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
       }
-      return (col.labels && col.labels[val]) || val
+      return this.fieldLabel(col, row, val)
     },
     canEdit(col, row) {
       if (!this.editable || col.readonly) return false

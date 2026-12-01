@@ -208,10 +208,9 @@ class MfgTaskController extends Controller
 
     private function collaborators(Request $request, int $id, TaskService $tasks, object $user, string $lane): string
     {
-        $data = $request->validate(['collaborators' => 'present|array|max:20', 'collaborators.*.employee_legacy_id' => 'required|integer|min:1',
-            'collaborators.*.share_percent' => 'nullable|numeric|min:0|max:100', 'owner_share_percent' => 'nullable|numeric|min:0|max:100']);
-        $updateShares = array_key_exists('owner_share_percent', $data) || collect($data['collaborators'])->contains(fn ($row) => array_key_exists('share_percent', $row));
-        $tasks->collaborators($id, $data['collaborators'], isset($data['owner_share_percent']) ? (float) $data['owner_share_percent'] : null, $user, $lane, $updateShares);
+        // 只接收人员；比例由后台分摊规则决定，旧客户端带上的 share_percent / owner_share_percent 不再校验也不使用。
+        $data = $request->validate(['collaborators' => 'present|array|max:20', 'collaborators.*.employee_legacy_id' => 'required|integer|min:1']);
+        $tasks->collaborators($id, $data['collaborators'], $user, $lane);
         return '协同人已保存。';
     }
 

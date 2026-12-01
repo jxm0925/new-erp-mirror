@@ -51,7 +51,7 @@ final class CrmDashboardQueryService
         foreach ([$this->scope->orders($actor, []), $this->scope->opportunities($actor), $this->scope->leads($actor)] as $query) {
             if ($query) $currencies = array_merge($currencies, $query->distinct()->pluck('currency')->all());
         }
-        return ['departments' => $departments, 'business_lines' => $lines,
+        return app(CrmStageTemplateService::class)->stageCatalogPayload() + ['departments' => $departments, 'business_lines' => $lines,
             'currencies' => array_values(array_unique($currencies)), 'dimensions' => collect(self::DIMENSIONS)->map(fn ($label, $value) => compact('value', 'label'))->values()->all(),
             'defaults' => ['date_from' => $filters['date_from'], 'date_to' => $filters['date_to'], 'per_page' => 10],
             'abilities' => $this->scope->abilities($actor), 'metadata' => $this->basis()];

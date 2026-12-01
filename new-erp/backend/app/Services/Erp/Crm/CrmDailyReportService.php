@@ -136,7 +136,7 @@ final class CrmDailyReportService
         $stage = trim((string) (($row['nine_step'] ?? '') ?: ($row['stage'] ?? '')));
         $result = ['customer_pool' => app(CrmCustomerPoolService::class)->normalize($row['pool'] ?? null),
             'current_blocker' => $row['max_blocker'] ?? '', 'customer_promise' => $row['promise'] ?? ''];
-        if ($stage !== '') $result['nine_step_stage'] = CrmNineStepCatalog::normalizeStage($kind, $stage);
+        if ($stage !== '') $result['nine_step_stage'] = CrmNineStepCatalog::normalizeStage($kind, $stage, ! empty($row['department_legacy_id']) ? (int) $row['department_legacy_id'] : null);
         if (filled($row['probability'] ?? null)) $result['win_probability'] = (string) $row['probability'];
         return $result;
     }
@@ -993,6 +993,7 @@ final class CrmDailyReportService
                 'source' => ($row['source'] ?? '') === 'followup' ? 'followup' : '',
                 'auto_snapshot' => array_intersect_key(is_array($row['auto_snapshot'] ?? null) ? $row['auto_snapshot'] : [], array_flip(['pool', 'nine_step', 'stage', 'stage_label', 'probability', 'max_blocker', 'promise'])),
                 'subject_version' => isset($row['subject_version']) ? (int) $row['subject_version'] : null,
+                'department_legacy_id' => ! empty($row['department_legacy_id']) ? (int) $row['department_legacy_id'] : null,
                 'followup_ids' => array_values(array_unique(array_map('intval', is_array($row['followup_ids'] ?? null) ? $row['followup_ids'] : []))),
                 'followup_fingerprint' => mb_substr(trim((string) ($row['followup_fingerprint'] ?? '')), 0, 64),
                 'followup_schedule_mode' => in_array($row['followup_schedule_mode'] ?? '', ['scheduled', 'nurture', 'completed'], true) ? $row['followup_schedule_mode'] : '',
@@ -1008,8 +1009,8 @@ final class CrmDailyReportService
                 'project' => mb_substr(trim((string) ($row['project'] ?? '')), 0, 200),
                 'expected_amount' => isset($row['expected_amount']) && $row['expected_amount'] !== '' ? round((float) $row['expected_amount'], 2) : null,
                 'currency' => mb_substr(trim((string) ($row['currency'] ?? $data['currency'])), 0, 10),
-                'stage' => mb_substr(trim((string) ($row['stage'] ?? '')), 0, 60),
-                'stage_label' => mb_substr(trim((string) ($row['stage_label'] ?? $row['stage'] ?? '')), 0, 60),
+                'stage' => mb_substr(trim((string) ($row['stage'] ?? '')), 0, 80),
+                'stage_label' => mb_substr(trim((string) ($row['stage_label'] ?? $row['stage'] ?? '')), 0, 80),
                 'probability' => mb_substr(trim((string) ($row['probability'] ?? '')), 0, 30),
                 'tmr_must_action' => mb_substr(trim((string) ($row['tmr_must_action'] ?? '')), 0, 500),
                 'action_type' => mb_substr(trim((string) ($row['action_type'] ?? '')), 0, 60),

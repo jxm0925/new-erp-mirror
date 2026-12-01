@@ -696,10 +696,12 @@ export default {
       this.record = data
       const b = data.body || {}
       const itemMap = Object.fromEntries((b.items || []).map(x => [x.key, x]))
+      const subjectsMap = Object.fromEntries((data.subjects || []).map(s => [s.key, s]))
       const poolOthers = (b.pool_others || []).map(r => {
         const it = r.key ? itemMap[r.key] : null
         return {
           ...r,
+          department_legacy_id: r.department_legacy_id || (subjectsMap[r.key] || {}).department_legacy_id || (subjectsMap[r.key] || {}).owner_department_legacy_id,
           priority: it ? it.priority : (r.priority || ''),
           help_request: it ? (it.help_request || '') : (r.help_request || ''),
           tmr_must_action: r.tmr_must_action || (it?.action || ''),
@@ -715,7 +717,6 @@ export default {
           if (plan[field] !== undefined && plan[field] !== (plan.auto_snapshot || {})[field]) row[target] = plan[field]
         }
       }
-      const subjectsMap = Object.fromEntries((data.subjects || []).map(s => [s.key, s]))
       this.form = {
         ...emptyForm(),
         ...b,
@@ -1048,6 +1049,7 @@ export default {
       this.form.pool_others.push({
         key: s.key,
         kind: s.kind,
+        department_legacy_id: s.department_legacy_id || s.owner_department_legacy_id,
         id: s.id,
         number: s.number,
         pool: s.pool || '',

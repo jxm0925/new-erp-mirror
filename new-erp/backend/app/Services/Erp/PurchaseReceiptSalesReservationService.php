@@ -2,7 +2,7 @@
 
 namespace App\Services\Erp;
 
-use App\Models\Erp\{InventoryBalance, InventoryTransaction, PurchaseReceipt, PurchaseReceiptItem, PurchaseRequestItem, PurchaseRequestSalesLink, SalesOrder, SalesOrderFulfillment, SalesOrderPurchaseLink};
+use App\Models\Erp\{InventoryBalance, InventorySerial, InventoryTransaction, PurchaseReceipt, PurchaseReceiptItem, PurchaseRequestItem, PurchaseRequestSalesLink, SalesOrder, SalesOrderFulfillment, SalesOrderPurchaseLink};
 use Illuminate\Support\Facades\DB;
 
 /** 采购正式入库的增量预算：先匹配显式归属，再用剩余同物料数量回补已确认采购尾差。 */
@@ -45,6 +45,8 @@ class PurchaseReceiptSalesReservationService
             // 到货确认可能已建立 RR 读快照；当前读必须看见等待期间刚提交的采购尾差，不能错过唯一一批到货。
             ->lockForUpdate()->get();
         $changedOrders = [];
+        $serialLinesByOrder = [];
+        $claimedSerialIds = [];
         // 必须先完成全单显式归属，才能兜底，避免前一到货行抢走后一行的销售专用份额。
         foreach ([true, false] as $explicit) {
             foreach ($candidates as $candidate) {
@@ -76,11 +78,38 @@ class PurchaseReceiptSalesReservationService
                         if (bccomp($remaining, '0', 8) <= 0) break;
                     }
                     $changedOrders[(int) $reservation->source_order_id] = true;
+                    // 2026-12-01 重设计：采购到货序列号设备同样按本次入库 SN 自动加入订单发货单（直接待移待发区）。
+                    $trackingMode = $reservation->item?->serialTrackingMode() ?? 'none';
+                    $needSerialCount = (int) round((float) $reservation->reserved_qty);
+                    if ($trackingMode !== 'none' && $needSerialCount > 0 && abs((float) $reservation->reserved_qty - $needSerialCount) <= 0.00000001) {
+                        $pickedSerials = InventorySerial::query()
+                            ->whereIn('source_receipt_item_id', $chargeScopeIds ?: [0])
+                            ->where('inventory_balance_id', $reservation->inventory_balance_id)
+                            ->where('item_id', $reservation->item_id)
+                            ->where('serial_status', 'available')
+                            ->when($claimedSerialIds !== [], fn ($q) => $q->whereNotIn('id', $claimedSerialIds))
+                            ->orderBy('id')->limit($needSerialCount)->lockForUpdate()->pluck('id')->map(fn ($id) => (int) $id)->all();
+                        if (($trackingMode === 'required' && count($pickedSerials) === $needSerialCount)
+                            || ($trackingMode === 'optional' && count($pickedSerials) > 0)) {
+                            $claimedSerialIds = array_merge($claimedSerialIds, $pickedSerials);
+                            $serialLinesByOrder[(int) $reservation->source_order_id][] = [
+                                'sales_order_fulfillment_id' => (int) $reservation->sales_order_fulfillment_id,
+                                'inventory_reservation_id' => (int) $reservation->id,
+                                'base_qty' => (float) $reservation->reserved_qty,
+                                'inventory_serial_ids' => $pickedSerials,
+                                'remark' => '采购入库自动加入待发（'.$receipt->receipt_no.'）',
+                            ];
+                        }
+                    }
                 }
             }
         }
+        $shipments = app(SalesShipmentApplicationService::class);
         foreach (array_keys($changedOrders) as $orderId) {
-            app(SalesShipmentApplicationService::class)->issueForOrderWithReservedItems(SalesOrder::findOrFail($orderId), $operator);
+            if (! empty($serialLinesByOrder[$orderId])) {
+                $shipments->attachAutoLines($orderId, $serialLinesByOrder[$orderId], $operator, '采购入库自动加入待发（'.$receipt->receipt_no.'）');
+            }
+            $shipments->issueForOrderWithReservedItems(SalesOrder::findOrFail($orderId), $operator);
         }
     }
 

@@ -16,9 +16,9 @@
         <el-form-item label="沟通结果" required><el-select popper-class="crm-select-popper" v-model="form.result" filterable allow-create default-first-option><el-option v-for="item in results" :key="item" :value="item" :label="item" /></el-select></el-form-item>
         <el-form-item label="附件" class="crm-span-all"><crm-attachments ref="attachments" v-model="attachments" @busy="uploading = $event" /></el-form-item>
         <h3 class="crm-section-title crm-span-all">推进进度</h3>
-        <el-form-item label="当前九步阶段"><el-input v-if="subject.subject_type === 'customer'" :value="form.nine_step_stage || '未成交'" disabled /><el-select v-else v-model="form.nine_step_stage" :disabled="!canChangeStage" popper-class="crm-select-popper" @change="stageChanged"><el-option v-for="item in stages" :key="item.value" :value="item.value" :label="item.label" /></el-select></el-form-item>
+        <el-form-item label="当前推进阶段"><el-input v-if="subject.subject_type === 'customer'" :value="currentStageLabel || '未设置阶段'" disabled /><el-select v-else v-model="form.nine_step_stage" :disabled="!canChangeStage" popper-class="crm-select-popper" @change="stageChanged"><el-option v-for="item in stages" :key="item.value" :value="item.value" :label="item.label" :disabled="item.historical" /></el-select></el-form-item>
         <el-form-item label="所在客户池"><el-select v-model="form.customer_pool" :disabled="!canChangePool" clearable popper-class="crm-select-popper"><el-option v-for="item in pools" :key="item" :value="item" :label="item" /></el-select></el-form-item>
-        <el-form-item v-if="subject.subject_type !== 'customer'" label="成交概率"><el-select v-model="form.win_probability" :disabled="!canChangeStage" filterable allow-create clearable popper-class="crm-select-popper"><el-option v-for="item in probabilities" :key="item" :value="item" :label="item" /></el-select></el-form-item>
+        <el-form-item v-if="subject.subject_type !== 'customer'" label="成交概率"><el-select v-model="form.win_probability" :disabled="!canChangeStage" filterable allow-create clearable popper-class="crm-select-popper"><el-option v-for="item in probabilityOptions" :key="item" :value="item" :label="item" /></el-select></el-form-item>
         <el-form-item label="当前最大卡点"><el-select v-model="form.current_blocker" :disabled="!canChangeDetails" filterable clearable popper-class="crm-select-popper"><el-option v-for="item in blockerOptions" :key="item" :value="item" :label="item" /></el-select></el-form-item>
         <el-form-item label="客户承诺" class="crm-span-all"><el-input v-model.trim="form.customer_promise" :disabled="!canChangeDetails" maxlength="2000" placeholder="选填，如周五确认图纸后付定金" /></el-form-item>
         <el-form-item label="预计打款日期"><el-date-picker v-model="form.expected_pay_date" :disabled="!canChangeStage" type="date" value-format="yyyy-MM-dd" popper-class="crm-date-popper" /></el-form-item>
@@ -38,10 +38,26 @@ import { getCrmLead, getCrmOpportunity, getCrmProgressCatalog, saveCrmFollowup, 
 import { getSalesCustomer } from '@/api/erp/sales'
 import { erpDateTime } from '@/utils/dateTime'
 import CrmAttachments from './CrmAttachments.vue'
-import { poolNames, stageOptions } from '@/utils/crmProgress'
+import { poolNames, stageOptions, stageLabel } from '@/utils/crmProgress'
 import { probabilities, applyCombatDictionaries, actions, blockers } from './combatTemplates'
 import '@/styles/crm.css'
 const blank = () => ({ id: null, version: null, contact_id: null, contact_name: '', method: '', contacted_at: '', content: '', result: '', next_contact_at: '', next_plan: '', reason: '', customer_pool: '', nine_step_stage: '', win_probability: '', current_blocker: '', customer_promise: '', expected_pay_date: '', followup_schedule_mode: 'scheduled' })
+const followupTime = value => {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return ''
+    value = value.toISOString()
+  }
+  if (typeof value !== 'string') return ''
+  const text = value.trim()
+  if (text.startsWith('0000-')) return ''
+  if (!/^\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2}:\d{2}|T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))$/.test(text)) return ''
+  // 只校验日历值；实际时区转换交给 erpDateTime，避免浏览器宽松解析或本地时区改变输入。
+  const calendar = text.slice(0, 19).replace('T', ' ')
+  const date = new Date(`${calendar.replace(' ', 'T')}Z`)
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 19).replace('T', ' ') !== calendar) return ''
+  if (text.includes('T') && Number.isNaN(new Date(text).getTime())) return ''
+  return erpDateTime(text)
+}
 export default {
   name: 'CrmFollowupDialog',
   components: { CrmAttachments },
@@ -52,7 +68,9 @@ export default {
     canChangeStage() { return this.subject.subject_type === 'opportunity' ? !!this.targetAbilities.stage : this.subject.subject_type === 'lead' && !!this.targetAbilities.progress },
     canChangeDetails() { return this.subject.subject_type === 'customer' ? !!this.targetAbilities.edit : !!(this.targetAbilities.edit || this.targetAbilities.follow) },
     pools() { return poolNames(this.metadata, this.subject.subject_type, this.form.customer_pool) },
-    stages() { return stageOptions(this.metadata, this.subject.subject_type) },
+    stages() { return stageOptions(this.metadata, this.subject.subject_type, this.target, this.form.nine_step_stage, this.target.stage_label || this.target.lifecycle_stage_label) },
+    currentStageLabel() { return stageLabel(this.metadata, this.subject.subject_type, this.target, this.form.nine_step_stage, this.target.stage_label || this.target.lifecycle_stage_label) },
+    probabilityOptions() { return [...new Set([...this.stages.map(item => item.probability), ...this.probabilities, this.form.win_probability].filter(Boolean))] },
     blockerOptions() { return [...new Set([...blockers, this.form.current_blocker].filter(Boolean))] }
   },
   beforeDestroy() { this.session += 1 },
@@ -63,8 +81,9 @@ export default {
       this.target = { ...subject }
       this.metadata = {}
       this.form = { ...blank(), ...(row || {}), reason: '' }
-      this.form.contacted_at = erpDateTime(this.form.contacted_at) || erpDateTime(new Date())
-      this.form.next_contact_at = erpDateTime(this.form.next_contact_at)
+      const initialContactAt = this.form.contacted_at
+      this.form.contacted_at = followupTime(!this.form.id && (initialContactAt === '' || initialContactAt == null) ? new Date() : initialContactAt)
+      this.form.next_contact_at = followupTime(this.form.next_contact_at)
       this.attachments = row ? [...(row.attachments || [])] : []
       this.contacts = [...(subject.contacts || [])]
       this.form.contact_name = this.form.contact_name || subject.contact_name || ''
@@ -93,7 +112,7 @@ export default {
         this.form.customer_promise = this.target.customer_promise || ''
         this.form.expected_pay_date = erpDateTime(this.target.expected_deal_date || this.target.expected_close_date, 10) || ''
         this.form.followup_schedule_mode = row ? (row.followup_schedule_mode || (row.next_contact_at ? 'scheduled' : 'nurture')) : (this.target.next_contact_at ? 'scheduled' : 'nurture')
-        if (!row && !this.form.next_contact_at) { this.form.next_contact_at = erpDateTime(this.target.next_contact_at); this.form.next_plan = this.target.next_plan || '' }
+        if (!row && !this.form.next_contact_at) { this.form.next_contact_at = followupTime(this.target.next_contact_at); this.form.next_plan = this.target.next_plan || '' }
         this.form.contact_name = this.form.contact_name || this.target.contact_name || ''
         this.scheduleChanged()
         const customerId = subject.customer_id || (subject.subject_type === 'customer' ? subject.subject_id : null)
@@ -106,18 +125,26 @@ export default {
       } finally { if (session === this.session) this.loading = false }
     },
     stageChanged(value) { const stage = this.stages.find(item => item.value === value); if (stage && stage.probability) this.form.win_probability = stage.probability },
-    scheduleChanged() { if (this.form.followup_schedule_mode !== 'scheduled') { this.form.next_contact_at = ''; this.form.next_plan = '' } },
+    scheduleChanged() {
+      if (this.form.followup_schedule_mode === 'closed') this.form.followup_schedule_mode = 'completed'
+      if (this.form.followup_schedule_mode !== 'scheduled') { this.form.next_contact_at = ''; this.form.next_plan = '' }
+    },
     contactChanged(id) { this.form.contact_name = (this.contacts.find(item => item.id === id) || {}).contact_name || '' },
     close() { if (this.saving) return; this.session += 1; this.visible = false; if (this.$refs.attachments) this.$refs.attachments.reset() },
     async save() {
       if (this.saving || this.uploading || this.loading || this.loadError) return
+      this.scheduleChanged()
+      if (!['scheduled', 'nurture', 'completed'].includes(this.form.followup_schedule_mode)) return this.$message.warning('请选择有效的排期方式')
       if (!this.form.contact_name || !this.form.method || !this.form.contacted_at || !this.form.content || !this.form.result || (this.form.followup_schedule_mode === 'scheduled' && (!this.form.next_contact_at || !this.form.next_plan)) || (this.form.id && !this.form.reason)) return this.$message.warning('请填写完整跟进信息')
-      if (new Date(this.form.contacted_at).getTime() > Date.now()) return this.$message.warning('实际联系时间不能晚于当前时间')
-      if (this.form.followup_schedule_mode === 'scheduled' && new Date(this.form.next_contact_at).getTime() <= new Date(this.form.contacted_at).getTime()) return this.$message.warning('下次联系时间必须晚于实际联系时间')
+      const contactedAt = followupTime(this.form.contacted_at)
+      const nextContactAt = this.form.followup_schedule_mode === 'scheduled' ? followupTime(this.form.next_contact_at) : null
+      if (!contactedAt) return this.$message.warning('请选择有效的实际联系时间')
+      if (contactedAt > followupTime(new Date())) return this.$message.warning('实际联系时间不能晚于当前时间')
+      if (this.form.followup_schedule_mode === 'scheduled' && !nextContactAt) return this.$message.warning('请选择有效的下次联系时间')
+      if (nextContactAt && nextContactAt <= contactedAt) return this.$message.warning('下次联系时间必须晚于实际联系时间')
       const session = this.session
       const subject = { ...this.subject }
-      this.scheduleChanged()
-      const payload = { ...this.form, stage: subject.subject_type === 'opportunity' ? this.form.nine_step_stage : undefined, business_version: this.target.version || this.target.business_version || this.target.crm_version, subject_type: subject.subject_type, subject_id: subject.subject_id, attachment_ids: this.attachments.map(file => file.id) }
+      const payload = { ...this.form, contacted_at: contactedAt, next_contact_at: nextContactAt, next_plan: nextContactAt ? this.form.next_plan : null, stage: subject.subject_type === 'opportunity' ? this.form.nine_step_stage : undefined, business_version: this.target.version || this.target.business_version || this.target.crm_version, subject_type: subject.subject_type, subject_id: subject.subject_id, attachment_ids: this.attachments.map(file => file.id) }
       const currentStage = subject.subject_type === 'opportunity' ? this.target.stage : subject.subject_type === 'customer' ? this.target.lifecycle_stage : this.target.nine_step_stage
       const currentProgress = { customer_pool: this.target.customer_pool, nine_step_stage: currentStage, win_probability: this.target.win_probability, current_blocker: this.target.current_blocker, customer_promise: this.target.customer_promise, expected_pay_date: erpDateTime(this.target.expected_deal_date || this.target.expected_close_date, 10) }
       // 只提交用户实际改动的推进字段；普通沟通不能因回显空串或旧状态取得额外写权限。

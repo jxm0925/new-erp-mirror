@@ -11,6 +11,7 @@ use App\Services\Erp\TradePlatformApplicationService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -115,6 +116,90 @@ final class CrmLeadApplicationService
     public function applyCollaborating(Builder $query, object $actor): void
     {
         $query->whereExists(fn ($c) => $this->collaborationQuery($c, (int) $actor->legacy_id)->whereColumn('c.customer_id', 'erp_crm_leads.customer_id'));
+    }
+
+    /** 页签统计只能接收已授权、已筛选且尚未应用页签/分页的查询；聚合不加载线索关联。 */
+    public function listingStatistics(Builder $query, object $actor, array $handlingOwners): array
+    {
+        $now = now();
+        $today = $now->copy()->startOfDay();
+        $tomorrow = $today->copy()->addDay();
+        $week = $today->copy()->startOfWeek(Carbon::MONDAY);
+        $nextWeek = $week->copy()->addWeek();
+        $id = (int) $actor->legacy_id;
+        $super = $this->auth->isSuperAdmin($actor);
+        $grant = $this->assignments->activeGrant($actor);
+        $canAssign = $this->customers->can($actor, 'crm.lead.assign') && ($super || ($grant && in_array('assign', $grant->actions, true)));
+        $canReview = $this->customers->can($actor, 'sales.customer.verify') && ($super || ($grant && in_array('verify', $grant->actions, true)));
+        // 退回重提会生成新的核实申请，不能以线索最初创建时间累计本轮等待。
+        $reviews = DB::table('erp_crm_duplicate_reviews')->where('subject_type', 'lead')->where('status', 'pending')
+            ->where(fn ($q) => $q->whereNull('input_snapshot->purpose')->orWhere('input_snapshot->purpose', 'duplicate'))
+            ->selectRaw('subject_id, MAX(created_at) AS entered_at')->groupBy('subject_id');
+        $reviewTime = 'COALESCE(pending_review_times.entered_at, erp_crm_leads.updated_at, erp_crm_leads.created_at)';
+        $statusRows = (clone $query)->toBase()->leftJoinSub($reviews, 'pending_review_times', 'pending_review_times.subject_id', '=', 'erp_crm_leads.id')
+            ->select('erp_crm_leads.status')->selectRaw('COUNT(*) AS total')
+            ->when($canAssign || $canReview, fn ($q) => $q->selectRaw("SUM(CASE WHEN erp_crm_leads.status = 'pending_assignment' AND erp_crm_leads.is_new_inquiry = 1 THEN 1 ELSE 0 END) AS new_inquiry,
+                MIN(CASE WHEN erp_crm_leads.status = 'pending_assignment' THEN erp_crm_leads.created_at END) AS oldest_created_at"))
+            ->selectRaw("SUM(CASE WHEN erp_crm_leads.status = 'pending_review' AND $reviewTime >= ? AND $reviewTime < ? THEN 1 ELSE 0 END) AS review_today_new,
+                MIN(CASE WHEN erp_crm_leads.status = 'pending_review' THEN $reviewTime END) AS oldest_review_at", [$today, $tomorrow])
+            ->selectRaw("SUM(CASE WHEN erp_crm_leads.status = 'public_pool' AND erp_crm_leads.recycled_at >= ? AND erp_crm_leads.recycled_at < ? THEN 1 ELSE 0 END) AS today_in", [$today, $tomorrow])
+            ->selectRaw("SUM(CASE WHEN erp_crm_leads.status = 'draft' AND (EXISTS (SELECT 1 FROM erp_crm_duplicate_reviews AS returned_review
+                WHERE returned_review.subject_type = 'lead' AND returned_review.subject_id = erp_crm_leads.id AND returned_review.status = 'returned'
+                AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(returned_review.input_snapshot, '$.purpose')), 'duplicate') = 'duplicate')
+                OR EXISTS (SELECT 1 FROM erp_crm_lead_logs AS returned_log WHERE returned_log.lead_id = erp_crm_leads.id AND returned_log.action = 'review_returned'))
+                THEN 1 ELSE 0 END) AS returned")
+            ->groupBy('erp_crm_leads.status')->get()->keyBy('status');
+        $statusCounts = $statusRows->map(fn ($row) => (int) $row->total);
+        $contactStats = fn (Builder $scope) => (clone $scope)->toBase()->selectRaw("COUNT(*) AS total,
+            SUM(CASE WHEN status = 'active' AND next_contact_at < ? THEN 1 ELSE 0 END) AS overdue,
+            SUM(CASE WHEN status = 'active' AND next_contact_at >= ? AND next_contact_at < ? THEN 1 ELSE 0 END) AS due_today", [$now, $now, $tomorrow]);
+        // accepted_at 在自录、接收及领取时写入，assigned_at 只代表分配、尚未取得归属。
+        $mine = $contactStats((clone $query)->where('owner_legacy_id', $id))->selectRaw('SUM(CASE WHEN
+            (created_at >= ? AND created_at < ?) OR (accepted_at >= ? AND accepted_at < ?) THEN 1 ELSE 0 END) AS week_new', [$week, $nextWeek, $week, $nextWeek])->first();
+        $delegated = clone $query;
+        $this->applyDelegated($delegated, $actor);
+        $delegated = $contactStats($delegated)->first();
+        $collaborating = clone $query;
+        $this->applyCollaborating($collaborating, $actor);
+        $collaborating = $collaborating->toBase()->selectRaw("COUNT(*) AS total, SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active")->first();
+        $acceptance = (clone $query)->where('status', 'pending_acceptance')->whereIn('pending_user_legacy_id', $handlingOwners)->toBase()
+            ->selectRaw('COUNT(*) AS total, SUM(CASE WHEN COALESCE(assigned_at, updated_at) >= ? AND COALESCE(assigned_at, updated_at) < ? THEN 1 ELSE 0 END) AS today_new,
+                MIN(COALESCE(assigned_at, updated_at)) AS oldest_at', [$today, $tomorrow])->first();
+        $tabs = ['all' => (int) $statusCounts->sum(), 'mine' => (int) $mine->total, 'delegated' => (int) $delegated->total,
+            'collaborating' => (int) $collaborating->total, 'pending_acceptance' => (int) $acceptance->total];
+        foreach (['pending_assignment', 'pending_review', 'public_pool', 'draft'] as $status) $tabs[$status] = (int) ($statusCounts[$status] ?? 0);
+        $waitHours = fn (?string $time) => $time === null ? null : round(max(0, $now->getTimestamp() - Carbon::parse($time)->getTimestamp()) / 3600, 1);
+        $stats = [
+            'all' => ['total' => $tabs['all'], 'active' => (int) ($statusCounts['active'] ?? 0), 'converted' => (int) ($statusCounts['converted'] ?? 0),
+                'conversion_rate' => $tabs['all'] ? round(($statusCounts['converted'] ?? 0) * 100 / $tabs['all'], 1) : 0.0],
+            'mine' => ['overdue' => (int) $mine->overdue, 'due_today' => (int) $mine->due_today, 'week_new' => (int) $mine->week_new],
+            'delegated' => ['overdue' => (int) $delegated->overdue, 'due_today' => (int) $delegated->due_today],
+            'collaborating' => ['active' => (int) $collaborating->active],
+            'pending_acceptance' => ['today_new' => (int) $acceptance->today_new, 'max_wait_hours' => $waitHours($acceptance->oldest_at)],
+            'pending_review' => ['today_new' => (int) ($statusRows->get('pending_review')?->review_today_new ?? 0),
+                'max_wait_hours' => $waitHours($statusRows->get('pending_review')?->oldest_review_at)],
+            'public_pool' => ['today_in' => (int) ($statusRows->get('public_pool')?->today_in ?? 0), 'claimable' => 0],
+            'draft' => ['returned' => (int) ($statusRows->get('draft')?->returned ?? 0)],
+        ];
+        if ($canAssign || $canReview) {
+            $newInquiry = (int) ($statusRows->get('pending_assignment')?->new_inquiry ?? 0);
+            $stats['pending_assignment'] = ['new_inquiry' => $newInquiry, 'old_inquiry' => $tabs['pending_assignment'] - $newInquiry,
+                'max_wait_hours' => $waitHours($statusRows->get('pending_assignment')?->oldest_created_at)];
+        }
+        // 与 allows('claim', ..., 本人) 保持相同前置和授权交集；超级管理员也必须是可承接销售。
+        if ($this->customers->can($actor, 'crm.lead.claim') && $this->assignments->activeSales($id) && $this->assignments->accepting($id)) {
+            $departments = $this->assignments->ancestorDepartments($this->staff->departmentOf($id));
+            $claimable = (clone $query)->where('status', 'public_pool');
+            if (!$super && $grant) {
+                if (in_array('claim', $grant->actions, true)) {
+                    $departments = $grant->assignee_mode === 'all' || in_array($id, $grant->assignee_ids, true)
+                        ? array_intersect($departments, $this->assignments->expandDepartments($grant->department_ids)) : [];
+                }
+                if ($grant->channels) $claimable->whereIn(DB::raw('BINARY source_channel'), $grant->channels);
+            }
+            if ($departments) $stats['public_pool']['claimable'] = $claimable->whereIn('department_legacy_id', $departments)->toBase()->count();
+        }
+        return ['tabs' => $tabs, 'tab_stats' => $stats];
     }
 
     public function abilities(CrmLead $lead, object $actor, bool $lock = false): array
@@ -242,7 +327,8 @@ final class CrmLeadApplicationService
             $row['email'] = $row['email'] ? '***' : null;
         }
         $row['customer_pool'] = app(CrmCustomerPoolService::class)->normalize($lead->customer_pool);
-        $row['nine_step_stage'] = CrmNineStepCatalog::normalizeStage('lead', $lead->nine_step_stage);
+        $row['nine_step_stage'] = CrmNineStepCatalog::normalizeStage('lead', $lead->nine_step_stage, $lead->department_legacy_id);
+        $row['stage_label'] = CrmNineStepCatalog::label('lead', $lead->nine_step_stage, $lead->department_legacy_id);
         $row['department_name'] = $this->customers->departmentName($lead->department_legacy_id);
         $row['status_label'] = self::STATUSES[$lead->status] ?? $lead->status;
         $row['abilities'] = $this->abilities($lead, $actor);
@@ -313,6 +399,7 @@ final class CrmLeadApplicationService
             $before = $id ? $this->snapshot($lead) : null;
             $beforeInput = $formal ? $this->input($lead) : [];
             $values = array_intersect_key($data, array_flip(self::EDITABLE));
+            $values['is_new_inquiry'] = (bool) ($data['is_new_inquiry'] ?? ($lead?->is_new_inquiry ?? true));
             // 共享线索不会共享创建人的个人标签，编辑时的空数组也不能清除他人的值。
             if ($id && (int) $lead->created_by_legacy_id !== (int) $actor->legacy_id) unset($values['custom_tags']);
             if ($formal) {
@@ -380,7 +467,6 @@ final class CrmLeadApplicationService
                 $lead->customer_kind = $lead->customer_kind ?: 'individual';
                 $lead->currency = $lead->currency ?: 'CNY';
                 $lead->customer_pool = $lead->customer_pool ?: '新线索4小时快转池';
-                $lead->is_new_inquiry = $lead->is_new_inquiry ?? true;
             }
             if ($lead->entry_method === 'self' && $lead->status === 'draft') {
                 $lead->department_legacy_id = $this->staff->departmentOf((int) $lead->created_by_legacy_id);
@@ -391,11 +477,6 @@ final class CrmLeadApplicationService
             }
             $lead->customer_pool = app(CrmCustomerPoolService::class)->assertSelectable($lead->customer_pool, 'lead', $id ? $lead->getOriginal('customer_pool') : null);
             if (!$lead->trade_type || $lead->isDirty('department_legacy_id')) $lead->trade_type = CrmNineStepCatalog::tradeType($lead->department_legacy_id);
-            if (!$id || !$formal || $lead->isDirty(['customer_id', 'customer_name', 'mobile', 'wechat', 'platform_legacy_id', 'platform_buyer_id'])) {
-                $lead->is_new_inquiry = $this->isNewInquiry($lead->customer_id, $this->input($lead), $id);
-            } else {
-                $lead->is_new_inquiry = $lead->getOriginal('is_new_inquiry');
-            }
             $lead->customer_input_snapshot = $this->input($lead);
             if ($mode === 'review') {
                 abort_unless($lead->status === 'draft', 422, '只有草稿可以申请身份核实。');
@@ -505,8 +586,8 @@ final class CrmLeadApplicationService
                     $now = now();
                     $this->setOwner($lead, $owner);
                     $lead->accepted_at = $now;
-                    $lead->nine_step_stage ??= CrmNineStepCatalog::LEAD[0];
-                    $lead->win_probability ??= CrmNineStepCatalog::probability($lead->nine_step_stage);
+                    $lead->nine_step_stage ??= app(CrmStageTemplateService::class)->initialStage('lead', $lead->department_legacy_id)['key'];
+                    $lead->win_probability ??= CrmNineStepCatalog::probability($lead->nine_step_stage, $lead->department_legacy_id);
                     $lead->status = 'active';
                     $this->customerApp->claimIfUnowned($lead->customer_id, $owner, '接收线索', $actor, $lead->id);
                     break;
@@ -542,8 +623,8 @@ final class CrmLeadApplicationService
                     $this->setOwner($lead, (int) $actor->legacy_id);
                     $lead->status = 'active';
                     $lead->accepted_at = $now;
-                    $lead->nine_step_stage ??= CrmNineStepCatalog::LEAD[0];
-                    $lead->win_probability ??= CrmNineStepCatalog::probability($lead->nine_step_stage);
+                    $lead->nine_step_stage ??= app(CrmStageTemplateService::class)->initialStage('lead', $lead->department_legacy_id)['key'];
+                    $lead->win_probability ??= CrmNineStepCatalog::probability($lead->nine_step_stage, $lead->department_legacy_id);
                     $this->customerApp->claimIfUnowned($lead->customer_id, (int) $actor->legacy_id, '领取线索', $actor, $lead->id);
                     break;
                 case 'pool':
@@ -778,8 +859,8 @@ final class CrmLeadApplicationService
             $lead->accepted_at = $now;
             $lead->confirmed_at ??= $now;
             $lead->status = 'active';
-            $lead->nine_step_stage ??= CrmNineStepCatalog::LEAD[0];
-            $lead->win_probability ??= CrmNineStepCatalog::probability($lead->nine_step_stage);
+            $lead->nine_step_stage ??= app(CrmStageTemplateService::class)->initialStage('lead', $lead->department_legacy_id)['key'];
+            $lead->win_probability ??= CrmNineStepCatalog::probability($lead->nine_step_stage, $lead->department_legacy_id);
             $this->customerApp->claimIfUnowned($customer->id, $lead->owner_legacy_id, '录入线索', $actor, $lead->id);
         } else {
             $lead->owner_legacy_id = null;

@@ -189,23 +189,32 @@ class ShipmentPackingApplicationService
         if (ShipmentPackingContent::query()->where('shipment_id', $shipment->id)->whereIn('shipment_line_id', $lines->keys())->exists()) $this->fail('追加的发货明细已经在包裹里。');
         $routes = [];
         foreach ($lines as $line) {
-            if ($this->requiresRouteSelection($line)) $this->fail('该产品需要先选择本次发货工艺版本，请先入库，再从发货单设置包裹。');
             $routes[$line->id] = $line->packing_routing_snapshot;
         }
         $nextNo = $this->packageNumbers($shipment);
         $ids = [];
         foreach ($lines as $line) {
-            $schemes = $this->shipmentNodes($routes[$line->id])->filter(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') === 'packing')
+            // 2026-12-01 重设计：需选路线或存在多个包装方案时不再阻断完工交接；
+            // 需选路线留待现场/发货单补选，多包装方案只先生成打包前的作业（如试水），打包作业留给打包工位现场选方案建包。
+            if ($this->requiresRouteSelection($line)) continue;
+            $shipmentNodes = $this->shipmentNodes($routes[$line->id])->sortBy('sequence')->values();
+            $schemes = $shipmentNodes->filter(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') === 'packing')
                 ->pluck('packaging_scheme_id')->filter()->unique()->values();
-            if ($schemes->count() > 1) $this->fail('该路线有多个包装方案，请先入库，再从发货单选择实际包装方案。');
+            $deferPacking = $schemes->count() > 1;
+            if ($deferPacking) {
+                $prePacking = $this->prePackingNodes($shipmentNodes);
+                if ($prePacking->isEmpty()) continue;
+            }
             $ids[] = $this->buildPackage($shipment, ['contents' => [['shipment_line_id' => (int) $line->id, 'base_qty' => (string) $line->base_qty,
-                'inventory_serial_ids' => $line->serial_snapshot['inventory_serial_ids'] ?? [], 'packaging_scheme_id' => $schemes->first() ?: null]]],
-                $nextNo(''), $lines, $routes)->id;
+                'inventory_serial_ids' => $line->serial_snapshot['inventory_serial_ids'] ?? [], 'packaging_scheme_id' => $deferPacking ? null : ($schemes->first() ?: null)]]],
+                $nextNo(''), $lines, $routes, $deferPacking)->id;
         }
-        $shipment->update(['packing_version' => (int) $shipment->packing_version + 1, 'packing_configured_at' => $shipment->packing_configured_at ?: now(),
-            'business_version' => (int) $shipment->business_version + 1]);
-        foreach ($lines as $line) $this->resetSerialRound($line->fresh());
-        $this->log($shipment->id, null, 'append_packages', $actor, ['shipment_line_ids' => $lines->keys()->all(), 'package_ids' => $ids, 'packing_version' => $shipment->packing_version]);
+        if ($ids !== []) {
+            $shipment->update(['packing_version' => (int) $shipment->packing_version + 1, 'packing_configured_at' => $shipment->packing_configured_at ?: now(),
+                'business_version' => (int) $shipment->business_version + 1]);
+            foreach ($lines as $line) $this->resetSerialRound($line->fresh());
+            $this->log($shipment->id, null, 'append_packages', $actor, ['shipment_line_ids' => $lines->keys()->all(), 'package_ids' => $ids, 'packing_version' => $shipment->packing_version]);
+        }
         return $ids;
     }
 
@@ -226,6 +235,18 @@ class ShipmentPackingApplicationService
             ->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
     }
 
+    /** 供工位服务生成不重复的包裹号。 */
+    public function allocatePackageNo(SalesShipment $shipment): string
+    {
+        return ($this->packageNumbers($shipment))('');
+    }
+
+    /** 供工位服务记录负责人/协同人（沿用同一幂等逻辑）。 */
+    public function recordParticipant(ShipmentPackingOperation $op, object $user, string $role, int $actorId): void
+    {
+        $this->participant($op, $user, $role, $actorId);
+    }
+
     /** 包裹编号：发货单号-01、-02……接着已有的编号往下排，手填的不能和已有的重复 */
     private function packageNumbers(SalesShipment $shipment): \Closure
     {
@@ -242,7 +263,7 @@ class ShipmentPackingApplicationService
         };
     }
 
-    private function buildPackage(SalesShipment $shipment, array $package, string $packageNo, $lines, array $routes): SalesShipmentPackage
+    private function buildPackage(SalesShipment $shipment, array $package, string $packageNo, $lines, array $routes, bool $deferPacking = false): SalesShipmentPackage
     {
                 $parcel = SalesShipmentPackage::create(['shipment_id' => $shipment->id,
                     'package_no' => $packageNo,
@@ -255,8 +276,11 @@ class ShipmentPackingApplicationService
                     $line = $lines->get((int) $row['shipment_line_id']);
                     $route = $routes[$line->id];
                     $schemeId = (int) ($row['packaging_scheme_id'] ?? 0);
-                    $nodes = $this->shipmentNodes($route)->filter(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') !== 'packing'
-                        || (int) ($node['packaging_scheme_id'] ?? 0) === $schemeId)->sortBy('sequence')->values();
+                    $allNodes = $this->shipmentNodes($route)->sortBy('sequence')->values();
+                    $nodes = $deferPacking
+                        ? $this->prePackingNodes($allNodes)
+                        : $allNodes->filter(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') !== 'packing'
+                            || (int) ($node['packaging_scheme_id'] ?? 0) === $schemeId)->values();
                     $content = ShipmentPackingContent::create(['shipment_id' => $shipment->id, 'package_id' => $parcel->id,
                         'shipment_line_id' => $line->id, 'sales_order_line_id' => $line->sales_order_line_id, 'item_id' => $line->item_id,
                         'packaging_scheme_id' => $schemeId ?: null,
@@ -360,8 +384,17 @@ class ShipmentPackingApplicationService
                 $op->participants()->where('role', 'COLLABORATOR')->whereNotIn('employee_legacy_id', $ids)->update(['is_active' => false]);
                 foreach ($users as $user) $this->participant($op, $user, 'COLLABORATOR', $actorId);
             } elseif (in_array($action, ['start', 'pause'], true)) {
-                if (! $op->participants()->where('employee_legacy_id', $actorId)->where('is_active', true)->exists()) $this->fail('只有接单人选择的参与人员可以记录本人工时。');
                 if ($action === 'start') {
+                    // 2026-12-01 重设计：试水、打包统一“开始即接单”，未接单且有资格的人员点开始直接认领并计时。
+                    if (! $op->owner_legacy_id && $op->status === 'READY') {
+                        if (! self::forConfiguredWorker(ShipmentPackingOperation::query()->whereKey($op->id), $actorId)->exists())
+                            $this->fail('你不在该工序配置的作业人员中，不能开始作业。');
+                        if (! app(ShipmentPackingKittingService::class)->canPrepare($op))
+                            $this->fail('该工序尚未就绪，暂不能开始作业。');
+                        $op->fill(['owner_legacy_id' => $actorId, 'claimed_at' => now()]);
+                        $this->participant($op, $actor, 'OWNER', $actorId);
+                    }
+                    if (! $op->participants()->where('employee_legacy_id', $actorId)->where('is_active', true)->exists()) $this->fail('只有接单人选择的参与人员可以记录本人工时。');
                     app(ShipmentPackingKittingService::class)->assertConfirmed($op);
                     // The same employee row also serializes ordinary production starts, so
                     // simultaneous commands in separate tasks cannot both open a timer.
@@ -384,6 +417,7 @@ class ShipmentPackingApplicationService
                     if ($op->status !== 'IN_PROGRESS') $this->fail('工序尚未开工，协同人不能先开始作业。');
                     ShipmentPackingLaborSession::create(['operation_id' => $op->id, 'employee_legacy_id' => $actorId, 'status' => 'ACTIVE', 'started_at' => now()]);
                 } else {
+                    if (! $op->participants()->where('employee_legacy_id', $actorId)->where('is_active', true)->exists()) $this->fail('只有接单人选择的参与人员可以记录本人工时。');
                     $session = $op->laborSessions()->where('employee_legacy_id', $actorId)->where('status', 'ACTIVE')->lockForUpdate()->first();
                     if (! $session) $this->fail('本人没有正在计时的作业。');
                     $this->closeSession($session, 'PAUSED');
@@ -468,19 +502,21 @@ class ShipmentPackingApplicationService
             if ($line->line_status !== 'prepared' && ! ($line->line_status === 'outbound_posted' && $this->legacyPosted($shipment))) $this->fail('所选设备尚未在待发区就绪。');
             $route = $content->routing_snapshot ?? $line->packing_routing_snapshot;
             if ($route === null && $line->packing_source_snapshot === null) $route = app(ShipmentSourceResolver::class)->contextForShipmentLine($line)['routing_snapshot'] ?? null;
-            if (collect($line->packing_source_snapshot ?? [])->contains(fn ($source) => ($source['source_origin'] ?? '') === 'mfg_production')) {
-                $types = $this->shipmentNodes($route)->map(fn ($node) => $node['shipment_operation_type'] ?? 'packing')->all();
-                if (array_diff(['water_test', 'packing'], $types) !== []) $this->fail('自产设备尚未配置本次试水和打包作业。');
-            }
-            if ($this->shipmentNodes($route)->isEmpty()) continue;
-            $operations = ShipmentPackingOperation::query()->where('package_id', $content->package_id)->whereJsonContains('packing_content_ids', (int) $content->id)->get();
-            if ($operations->isEmpty()) $this->fail('包裹缺少对应产品的发货作业。');
+            // 2026-12-01 重设计：三类路线（车间试水→打包→发货、大件打包→发货、小件仅发货）均合法；
+            // 发运解绑末道 loading 作业（确认发运时自动完成并记参与人），此处只校验发运前的前置作业（试水、打包）已全部完成。
+            $preDispatchNodes = $this->shipmentNodes($route)->filter(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') !== 'loading');
+            if ($preDispatchNodes->isEmpty()) continue;
+            $operations = ShipmentPackingOperation::query()->where('package_id', $content->package_id)
+                ->where('status', '!=', 'CANCELLED')
+                ->where('shipment_operation_type_snapshot', '!=', 'loading')
+                ->whereJsonContains('packing_content_ids', (int) $content->id)->get();
+            if ($operations->isEmpty()) $this->fail('包裹缺少对应产品的前置发货作业（试水/打包）。');
             foreach ($operations as $operation) {
                 $serialIds = $line->serial_snapshot['inventory_serial_ids'] ?? [];
                 if (count($serialIds) === 1 && ShipmentSerialResult::query()->where('operation_id', $operation->id)->where('shipment_line_id', $line->id)->exists()) {
                     if (! ShipmentSerialResult::query()->where('operation_id', $operation->id)->where('shipment_line_id', $line->id)
-                        ->where('round', $line->quality_round)->where('status', 'completed')->exists()) $this->fail('所选设备的本轮发货作业尚未全部合格完成。');
-                } elseif ($operation->status !== 'COMPLETED') $this->fail('所选包裹的发货作业尚未完成。');
+                        ->where('round', $line->quality_round)->where('status', 'completed')->exists()) $this->fail('所选设备的本轮前置发货作业尚未全部合格完成。');
+                } elseif ($operation->status !== 'COMPLETED') $this->fail('所选包裹的前置发货作业尚未完成。');
             }
         }
         if ($contents->isEmpty()) $this->fail('请先配置真实包裹及产品明细。');
@@ -629,7 +665,11 @@ class ShipmentPackingApplicationService
                 'claim' => $active && ! $op->owner_legacy_id && app(ShipmentPackingKittingService::class)->canPrepare($op)
                     && self::forConfiguredWorker(ShipmentPackingOperation::query()->whereKey($op->id), $actorId)->exists(),
                 'collaborators' => $active && (int) $op->owner_legacy_id === $actorId,
-                'start' => $active && (! $kitting || $kitting['confirmed']) && $me && $me['is_active'] && ! $me['is_timing'] && ($op->status === 'IN_PROGRESS' || ((int) $op->owner_legacy_id === $actorId && $op->status === 'READY')),
+                'start' => $active && (! $kitting || $kitting['confirmed']) && (
+                    ($me && $me['is_active'] && ! $me['is_timing'] && ($op->status === 'IN_PROGRESS' || ((int) $op->owner_legacy_id === $actorId && $op->status === 'READY')))
+                    || (! $op->owner_legacy_id && $op->status === 'READY' && app(ShipmentPackingKittingService::class)->canPrepare($op)
+                        && self::forConfiguredWorker(ShipmentPackingOperation::query()->whereKey($op->id), $actorId)->exists())
+                ),
                 'pause' => $active && $me && $me['is_timing'],
                 'materials' => $ownerCanApply && ! $pendingMaterials && ! empty($op->packaging_materials_snapshot),
                 'complete' => $ownerCanApply && $op->status === 'IN_PROGRESS' && ! $pendingMaterials && (! $kitting || $kitting['confirmed']),
@@ -897,12 +937,7 @@ class ShipmentPackingApplicationService
                 'selected_at' => now()->toISOString(), 'packing_version' => (int) $shipment->packing_version + 1];
             $routes[$line->id] = $route;
         }
-        foreach ($lines as $line) {
-            if (collect($line->packing_source_snapshot ?? [])->contains(fn ($source) => ($source['source_origin'] ?? '') === 'mfg_production')) {
-                $types = $this->shipmentNodes($routes[$line->id])->map(fn ($node) => $node['shipment_operation_type'] ?? 'packing')->all();
-                if (array_diff(['water_test', 'packing'], $types) !== []) $this->fail('自产设备的发货路线须包含试水和打包作业。');
-            }
-        }
+        // 2026-12-01 重设计：三类发货路线（车间试水→打包→发货、大件打包→发货、小件仅发货）均合法，不再强制自产设备同时含试水和打包。
         return $routes;
     }
 
@@ -911,8 +946,18 @@ class ShipmentPackingApplicationService
         $origins = collect($line->packing_source_snapshot ?? [])->pluck('source_origin');
         if ($origins->contains('legacy_production_stock')) return true;
         if (! $origins->contains('mfg_production')) return false;
-        $types = $this->shipmentNodes($line->packing_routing_snapshot)->map(fn ($node) => $node['shipment_operation_type'] ?? 'packing')->all();
-        return array_diff(['water_test', 'packing'], $types) !== [];
+        return empty($line->packing_routing_snapshot);
+    }
+
+    /** 提取发货段中位于首个打包节点之前的前置工序（如试水）；用于多包装方案交接时延迟打包作业生成。 */
+    private function prePackingNodes(\Illuminate\Support\Collection $sortedShipmentNodes): \Illuminate\Support\Collection
+    {
+        $before = [];
+        foreach ($sortedShipmentNodes as $node) {
+            if (($node['shipment_operation_type'] ?? 'packing') === 'packing') break;
+            $before[] = $node;
+        }
+        return collect($before)->values();
     }
 
     private function routeIdentity(?array $route): ?array

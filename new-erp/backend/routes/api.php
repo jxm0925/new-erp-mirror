@@ -392,6 +392,7 @@ Route::prefix('v1/erp/bom')->group(function () {
 
 Route::get('v1/erp/sales-orders/{id}/change-production-units', [SalesOrderController::class, 'changeProductionUnits'])->whereNumber('id');
 Route::prefix('v1/erp/crm')->group(function () {
+    Route::get('progress-catalog', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'catalog']);
     Route::get('customer-pools/catalog', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'catalog']);
     Route::get('customer-pools', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'index']);
     Route::post('customer-pools', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'store']);
@@ -629,6 +630,10 @@ Route::prefix('v1/erp/production')->group(function () {
     Route::delete('{type}/{id}', [ProductionProcessCatalogController::class, 'destroy'])->whereIn('type', ['stages', 'packaging-schemes'])->whereNumber('id');
     Route::get('performance/orders', [ProductionPerformanceStatsController::class, 'index']);
     Route::get('performance/orders/{id}', [ProductionPerformanceStatsController::class, 'show'])->whereNumber('id');
+    Route::post('performance/orders/{id}/share-adjustments', [\App\Http\Controllers\Api\V1\Erp\ProductionShareController::class, 'adjust'])->whereNumber('id');
+    Route::post('performance/orders/{id}/share-settlement', [\App\Http\Controllers\Api\V1\Erp\ProductionShareController::class, 'settle'])->whereNumber('id');
+    Route::get('performance/share-rule', [\App\Http\Controllers\Api\V1\Erp\ProductionShareController::class, 'rule']);
+    Route::put('performance/share-rule', [\App\Http\Controllers\Api\V1\Erp\ProductionShareController::class, 'saveRule']);
     Route::get('performance/batches', [ProductionPerformanceStatsController::class, 'batch']);
     Route::get('performance/months', [ProductionPerformanceStatsController::class, 'month']);
     Route::get('performance/production', [ProductionPerformanceStatsController::class, 'production']);
@@ -752,6 +757,10 @@ Route::prefix('v1/erp/production')->group(function () {
     Route::delete('tech/drawings/{drawingId}', [MfgTechController::class, 'deleteDrawing'])->whereNumber('drawingId');
     Route::post('tech/{id}/release', [MfgTechController::class, 'release'])->whereNumber('id');
     Route::get('shipment-packing/commands/result', [ShipmentPackingController::class, 'commandResult']);
+    Route::get('shipment-packing/workstations', [ShipmentPackingController::class, 'workstations']);
+    Route::post('shipment-packing/pick-and-stage', [ShipmentPackingController::class, 'pickAndStage']);
+    Route::post('shipment-packing/shipments/{id}/start-packing', [ShipmentPackingController::class, 'startWorkstationPacking'])->whereNumber('id');
+    Route::post('shipment-packing/shipments/{id}/dispatch', [ShipmentPackingController::class, 'dispatchWorkstation'])->whereNumber('id');
     Route::get('shipment-packing/pending-shipments', [ShipmentPackingController::class, 'pendingShipments']);
     Route::get('shipment-packing/pending-shipments/{id}', [ShipmentPackingController::class, 'pendingShipment'])->whereNumber('id');
     Route::get('shipment-packing/operations', [ShipmentPackingController::class, 'operations']);
@@ -872,6 +881,10 @@ Route::prefix('v1/erp/aftersales')->group(function () {
 });
 
 Route::prefix('v1/erp/master')->group(function () {
+    Route::get('crm-stage-templates', [\App\Http\Controllers\Api\V1\Erp\CrmStageTemplateController::class, 'index']);
+    Route::post('crm-stage-templates', [\App\Http\Controllers\Api\V1\Erp\CrmStageTemplateController::class, 'store']);
+    Route::put('crm-stage-templates/{id}', [\App\Http\Controllers\Api\V1\Erp\CrmStageTemplateController::class, 'update'])->whereNumber('id');
+    Route::post('crm-stage-templates/{id}/toggle', [\App\Http\Controllers\Api\V1\Erp\CrmStageTemplateController::class, 'toggle'])->whereNumber('id');
     Route::get('customer-pools/catalog', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'catalog']);
     Route::get('customer-pools', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'index']);
     Route::post('customer-pools', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'store']);

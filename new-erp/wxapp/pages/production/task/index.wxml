@@ -118,7 +118,6 @@
       <view class="tk-tv2-foot">
         <view class="tk-tv2-foot-left">
           <text>主责：<text class="tk-tv2-owner">{{task.ownerName || '待接单'}}</text></text>
-          <text wx:if="{{showCollaborationShares && shareText}}"> · {{task.share_mode === 'fixed' ? '固定比例' : '按工时分摊'}}：{{shareText}}</text>
         </view>
         <view class="tk-tv2-foot-right">
           <text wx:if="{{task.allowed.collaborators}}" class="tk-link red" style="font-size: 22rpx;" bindtap="openPeople">协同人员 ›</text>
@@ -376,7 +375,7 @@
         <view wx:if="{{!task.participants.length}}" class="mt-muted">暂无接单人员</view>
         <view wx:for="{{task.participants}}" wx:key="employee_legacy_id" class="mt-kv">
           <text class="k">{{item.employee_name}} <text class="mt-muted">{{item.role_label}}</text></text>
-          <text class="v">{{showCollaborationShares && item.share_percent !== null ? item.share_percent + '% · ' : ''}}{{item.labor_minutes}} 分钟<text wx:if="{{item.timing}}" class="mt-tag amber"> 计时中</text><text wx:if="{{task.allowed.stop && item.timing && !item.is_me}}" class="tk-link red" data-id="{{item.employee_legacy_id}}" data-name="{{item.employee_name}}" bindtap="stopTiming"> 停止计时</text></text>
+          <text class="v">{{item.labor_minutes}} 分钟<text wx:if="{{item.timing}}" class="mt-tag amber"> 计时中</text><text wx:if="{{task.allowed.stop && item.timing && !item.is_me}}" class="tk-link red" data-id="{{item.employee_legacy_id}}" data-name="{{item.employee_name}}" bindtap="stopTiming"> 停止计时</text></text>
         </view>
         <view wx:if="{{task.participant_history.length}}" class="mt-card-title mt-gap">历史参与人员</view>
         <view wx:for="{{task.participant_history}}" wx:key="employee_legacy_id" class="mt-kv">
@@ -479,45 +478,14 @@
     <scroll-view scroll-y class="tk-sheet-body tk-people-body">
       <view class="tk-people-body-inner">
       <block wx:if="{{panel === 'people'}}">
-        <!-- 已选协同与计件分摊设置卡 -->
+        <!-- 已选协同人员卡 -->
         <view class="tk-collab-card">
-          <view wx:if="{{showCollaborationShares}}" class="tk-collab-head">
-            <text class="tk-collab-title">计件分摊模式</text>
-            <view wx:if="{{shareMode === 'fixed' && picked.length}}" class="tk-equal-btn" bindtap="equalTaskShares">
-              <van-icon name="balance-list-o" size="26rpx" color="#d81e06" />
-              <text>平均分配</text>
-            </view>
-          </view>
-          <view wx:if="{{showCollaborationShares}}" class="tk-mode-switch">
-            <view class="tk-mode-pill {{shareMode === 'labor' ? 'on' : ''}}" data-mode="labor" bindtap="pickShareMode">
-              <van-icon name="{{shareMode === 'labor' ? 'checked' : 'circle'}}" size="28rpx" color="{{shareMode === 'labor' ? '#d81e06' : '#94a3b8'}}" />
-              <text>按实际工时分摊（默认）</text>
-            </view>
-            <view class="tk-mode-pill {{shareMode === 'fixed' ? 'on' : ''}}" data-mode="fixed" bindtap="pickShareMode">
-              <van-icon name="{{shareMode === 'fixed' ? 'checked' : 'circle'}}" size="28rpx" color="{{shareMode === 'fixed' ? '#d81e06' : '#94a3b8'}}" />
-              <text>按固定比例分摊</text>
-            </view>
-          </view>
-
-          <view wx:if="{{showCollaborationShares}}" class="tk-collab-divider"></view>
-
           <view class="tk-collab-head">
             <view style="display:flex;align-items:center;gap:10rpx;">
               <text class="tk-collab-title">已选协同人员</text>
               <van-tag color="#fff1f0" text-color="#d81e06" round>{{picked.length}} 人</van-tag>
             </view>
             <text wx:if="{{picked.length}}" class="mt-muted" style="font-size:22rpx;">点击右侧可移除</text>
-          </view>
-
-          <view wx:if="{{showCollaborationShares && shareMode === 'fixed'}}" class="tk-share-row">
-            <view class="tk-share-left">
-              <text class="tk-share-name">{{task.ownerName || '本人'}}</text>
-              <van-tag color="#fff1f0" text-color="#d81e06" round>主责接单人</van-tag>
-            </view>
-            <view class="tk-pct-box">
-              <input class="tk-pct-input" type="digit" value="{{ownerPercent}}" bindinput="ownerPercentInput" />
-              <text class="tk-pct-unit">%</text>
-            </view>
           </view>
 
           <view wx:if="{{!picked.length}}" class="mt-muted" style="font-size:24rpx;padding:4rpx 0;">暂未选择协同人员，请点击下方员工卡片勾选添加</view>
@@ -528,10 +496,6 @@
               <van-tag color="#f1f5f9" text-color="#475569" round>协同人员</van-tag>
             </view>
             <view class="tk-share-right">
-              <view wx:if="{{showCollaborationShares && shareMode === 'fixed'}}" class="tk-pct-box">
-                <input class="tk-pct-input" type="digit" value="{{item.percent}}" data-index="{{index}}" bindinput="percentInput" />
-                <text class="tk-pct-unit">%</text>
-              </view>
               <view class="tk-remove-pill" data-id="{{item.id}}" data-name="{{item.name}}" bindtap="togglePerson">
                 <van-icon name="cross" size="22rpx" color="#d81e06" />
                 <text>移除</text>

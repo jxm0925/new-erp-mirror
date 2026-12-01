@@ -23,6 +23,7 @@ class DatabaseSeeder extends Seeder
             ErpApprovedSalesReferenceSeeder::class,
             ErpBusinessLineSeeder::class,
             ErpCrmCustomerPoolSeeder::class,
+            ErpCrmStageTemplateSeeder::class,
             ErpRegionSeeder::class,
             ErpFinanceReferenceSeeder::class,
             ErpProductionCatalogSeeder::class,

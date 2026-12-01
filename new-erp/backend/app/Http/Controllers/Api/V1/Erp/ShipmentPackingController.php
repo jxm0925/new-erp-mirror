@@ -113,6 +113,73 @@ class ShipmentPackingController extends Controller
         return response()->json(['data' => $query->detail($id, (int) $actor->legacy_id)]);
     }
 
+    public function workstations(Request $request, \App\Services\Erp\ShipmentWorkstationService $workstations)
+    {
+        $actor = $this->authorizeExecutionRead($request);
+        $filters = $request->validate([
+            'station' => 'required|in:pick,water_test,pack,dispatch',
+            'keyword' => 'nullable|string|max:100',
+            'page' => 'nullable|integer|min:1',
+            'per_page' => 'nullable|integer|min:1|max:100',
+        ]);
+        return response()->json(['data' => $workstations->workstations($filters['station'], $filters, $actor)]);
+    }
+
+    public function pickAndStage(Request $request, \App\Services\Erp\ShipmentWorkstationService $workstations)
+    {
+        $actor = $this->authorize($request, 'sales_order.shipment.packing.execute');
+        $data = $request->validate([
+            'client_command_id' => 'required|string|max:100',
+            'staging_location_id' => 'required|integer|min:1',
+            'sales_order_id' => 'nullable|integer|min:1',
+            'shipment_id' => 'nullable|integer|min:1',
+            'shipment_line_ids' => 'nullable|array|max:200',
+            'shipment_line_ids.*' => 'integer|min:1|distinct',
+            'lines' => 'nullable|array|max:200',
+            'lines.*.sales_order_fulfillment_id' => 'required_with:lines|integer|min:1',
+            'lines.*.base_qty' => 'required_with:lines|numeric|min:0.00000001',
+            'lines.*.inventory_serial_ids' => 'nullable|array|max:200',
+            'lines.*.inventory_serial_ids.*' => 'integer|min:1|distinct',
+            'remark' => 'nullable|string|max:500',
+        ]);
+        return response()->json(['message' => '已拣配并移至待发区。', 'data' => $workstations->pickAndStage($data, $actor)]);
+    }
+
+    public function startWorkstationPacking(Request $request, int $id, \App\Services\Erp\ShipmentWorkstationService $workstations)
+    {
+        $actor = $this->authorize($request, 'sales_order.shipment.packing.execute');
+        $data = $request->validate([
+            'expected_version' => 'required|integer|min:1',
+            'client_command_id' => 'required|string|max:100',
+            'shipment_line_ids' => 'required|array|min:1|max:200',
+            'shipment_line_ids.*' => 'required|integer|min:1|distinct',
+            'packaging_scheme_id' => 'nullable|integer|min:1',
+            'companion_employee_ids' => 'nullable|array|max:50',
+            'companion_employee_ids.*' => 'integer|min:1|distinct',
+            'remark' => 'nullable|string|max:500',
+        ]);
+        return response()->json(['message' => '已建包并开始打包计时。', 'data' => $workstations->startPacking($id, $data, $actor)]);
+    }
+
+    public function dispatchWorkstation(Request $request, int $id, \App\Services\Erp\ShipmentWorkstationService $workstations)
+    {
+        $actor = $this->authorize($request, 'sales_order.shipment.packing.execute');
+        $data = $request->validate([
+            'expected_version' => 'required|integer|min:1',
+            'client_command_id' => 'required|string|max:100',
+            'delivery_mode' => 'required|in:dispatch,pickup',
+            'package_ids' => 'nullable|array|max:200',
+            'package_ids.*' => 'integer|min:1|distinct',
+            'shipment_line_ids' => 'nullable|array|max:200',
+            'shipment_line_ids.*' => 'integer|min:1|distinct',
+            'carrier_name' => 'nullable|string|max:120',
+            'tracking_no' => 'nullable|string|max:120',
+            'companion_employee_ids' => 'nullable|array|max:50',
+            'companion_employee_ids.*' => 'integer|min:1|distinct',
+        ]);
+        return response()->json(['message' => '已确认发运并完成正式出库。', 'data' => $workstations->dispatchFromWorkstation($id, $data, $actor)]);
+    }
+
     public function operations(Request $request, ShipmentPackingApplicationService $service, ShipmentOutboundApplicationService $outbound)
     {
         $actor = $this->authorizeExecutionRead($request);
@@ -232,9 +299,6 @@ class ShipmentPackingController extends Controller
             'carrier_name' => 'nullable|string|max:120', 'tracking_no' => 'required_if:action,add_tracking|nullable|string|max:120',
             'dispatch_id' => 'required_if:action,add_tracking|integer|min:1',
             'employee_legacy_ids' => 'nullable|array|max:100', 'employee_legacy_ids.*' => 'integer|distinct',
-            'shares' => 'nullable|array|max:200',
-            'shares.*.employee_legacy_id' => 'required|integer|min:1|distinct',
-            'shares.*.share_ratio' => 'required|numeric|min:0|max:1', 'shares.*.remark' => 'nullable|string|max:500',
             'completed_base_qty' => 'required_if:action,complete|numeric|min:0.00000001',
             'inventory_serial_ids' => 'nullable|array|max:1000', 'inventory_serial_ids.*' => 'integer|min:1|distinct',
             'repair_location_id' => 'nullable|integer|min:1', 'return_operation_id' => 'nullable|integer|min:1',

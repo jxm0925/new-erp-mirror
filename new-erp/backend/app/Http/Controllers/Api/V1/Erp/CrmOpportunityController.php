@@ -36,7 +36,7 @@ final class CrmOpportunityController extends Controller
         $abilities = [];
         foreach (['view', 'create', 'edit', 'stage', 'lose', 'follow', 'file', 'order'] as $action) $abilities[$action] = $access->can($actor, 'crm.opportunity.'.$action);
         return response()->json(['data' => [
-            ...CrmNineStepCatalog::metadata('opportunity'), 'stages' => CrmOpportunityApplicationService::STAGES, 'statuses' => CrmOpportunityApplicationService::STATUSES,
+            ...CrmNineStepCatalog::metadata('opportunity'), 'stages' => array_column(CrmNineStepCatalog::stages('opportunity'), 'label', 'value'), 'statuses' => CrmOpportunityApplicationService::STATUSES,
             'file_categories' => CrmOpportunityApplicationService::FILE_CATEGORIES, 'file_statuses' => CrmOpportunityApplicationService::FILE_STATUSES,
             'currencies' => array_values(array_unique(array_merge(['CNY', 'USD', 'EUR', 'HKD'], (clone $query)->distinct()->pluck('currency')->all()))),
             'business_lines' => CrmBusinessLineOptions::forVisibleRecords(opportunities: $query),
@@ -58,7 +58,8 @@ final class CrmOpportunityController extends Controller
         $data = $request->validate([
             'keyword' => 'nullable|string|max:160', 'tab' => 'nullable|in:all,mine,delegated,collaborating,won,lost',
             'status' => ['nullable', Rule::in(array_keys(CrmOpportunityApplicationService::STATUSES))],
-            'stage' => ['nullable', Rule::in(array_merge(array_keys(CrmOpportunityApplicationService::STAGES), array_keys(CrmNineStepCatalog::LEGACY)))],
+            'stage' => ['nullable', Rule::in(CrmNineStepCatalog::stageValues('opportunity'))],
+            'department_legacy_id' => 'nullable|integer|min:1',
             'customer_id' => 'nullable|integer|min:1', 'source_lead_id' => 'nullable|integer|min:1', 'business_line' => 'nullable|string|max:120',
             'expected_close_from' => 'nullable|date_format:Y-m-d',
             'expected_close_to' => ['nullable', 'date_format:Y-m-d', Rule::when($request->filled('expected_close_from'), 'after_or_equal:expected_close_from')],
@@ -66,6 +67,9 @@ final class CrmOpportunityController extends Controller
         ] + $this->pageRules() + $this->idsRules() + CrmListViewQueryService::rules('opportunities'));
         $query = CrmOpportunity::query()->with(['customer', 'latestFollowup']);
         $this->opportunities->applyVisible($query, $actor);
+        if (! empty($data['department_legacy_id'])) {
+            $query->whereIn('department_legacy_id', app(\App\Services\Erp\Crm\CrmAssignmentAccessService::class)->expandDepartments([(int) $data['department_legacy_id']]));
+        }
         if (!empty($data['collaboratable'])) {
             $this->opportunities->applyManageable($query, $actor);
             if (!app(CrmCustomerAccessService::class)->can($actor, 'sales.customer.collaborate')) {
@@ -80,8 +84,7 @@ final class CrmOpportunityController extends Controller
             $query->whereIn($effectivePool, app(CrmCustomerPoolService::class)->queryNames($data['customer_pool']));
         }
         if (!empty($data['stage'])) {
-            $stage = CrmNineStepCatalog::normalizeStage('opportunity', $data['stage']);
-            $query->whereIn('stage', [$stage, array_search($stage, CrmNineStepCatalog::LEGACY, true) ?: $stage]);
+            $query->whereIn('stage', CrmNineStepCatalog::queryValues('opportunity', $data['stage'], $data['department_legacy_id'] ?? null));
         }
         if (!empty($data['expected_close_from'])) $query->whereDate('expected_close_date', '>=', $data['expected_close_from']);
         if (!empty($data['expected_close_to'])) $query->whereDate('expected_close_date', '<=', $data['expected_close_to']);
@@ -102,11 +105,12 @@ final class CrmOpportunityController extends Controller
         elseif ($tab === 'collaborating') { $this->opportunities->applyCollaborating($query, $actor); $query->where('status', 'open'); }
         elseif (in_array($tab, ['won', 'lost'], true)) $query->where('status', $tab);
         $open = (clone $query)->where('status', 'open');
-        $stageCounts = (clone $open)->selectRaw('stage, COUNT(*) AS total')->groupBy('stage')->get()->groupBy(fn ($r) => CrmNineStepCatalog::normalizeStage('opportunity', $r->stage))->map(fn ($rows) => (int) $rows->sum('total'));
+        $stageCounts = (clone $open)->selectRaw('stage, department_legacy_id, COUNT(*) AS total')->groupBy('stage', 'department_legacy_id')->get()
+            ->groupBy(fn ($row) => CrmNineStepCatalog::normalizeStage('opportunity', $row->stage, $row->department_legacy_id))->map(fn ($rows) => (int) $rows->sum('total'));
         // 预计金额按币种汇总；未填金额独立计数，不伪装成零或成交事实。
         $amounts = (clone $open)->whereNotNull('expected_amount')->selectRaw('currency, SUM(expected_amount) AS amount')->groupBy('currency')->pluck('amount', 'currency');
         $summary = ['open_count' => (clone $open)->count(), 'unknown_amount_count' => (clone $open)->whereNull('expected_amount')->count(),
-            'expected_amounts' => $amounts, 'stage_counts' => array_replace(array_fill_keys(array_keys(CrmOpportunityApplicationService::STAGES), 0), $stageCounts->map(fn ($value) => (int) $value)->all())];
+            'expected_amounts' => $amounts, 'stage_counts' => array_replace(array_fill_keys(array_column(CrmNineStepCatalog::stages('opportunity'), 'value'), 0), $stageCounts->map(fn ($value) => (int) $value)->all())];
         $query->orderByDesc('id');
         CrmListViewQueryService::apply($query, $data);
         $page = $query->paginate((int) ($data['per_page'] ?? 10))->through(fn ($opportunity) => $this->opportunities->present($opportunity, $actor));

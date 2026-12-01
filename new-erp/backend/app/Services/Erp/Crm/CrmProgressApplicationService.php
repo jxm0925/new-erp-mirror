@@ -70,19 +70,19 @@ final class CrmProgressApplicationService
             'lead' => 'nine_step_stage', 'opportunity' => 'stage', default => 'lifecycle_stage'
         };
         $stage = $data[$field] ?? $data['nine_step_stage'] ?? $data['stage'] ?? null;
+        $department = $type === 'customer' ? $target->owner_department_legacy_id : $target->department_legacy_id;
         if ($stage !== null && $stage !== '') {
-            $stage = CrmNineStepCatalog::normalizeStage($type, $stage);
-            abort_unless(in_array($stage, array_column(CrmNineStepCatalog::stages($type), 'value'), true), 422, '九步阶段不适用于当前对象。');
+            $stage = CrmNineStepCatalog::assertSelectable($type, $stage, $target->$field, $department);
             if ($type === 'opportunity' && $target->status === 'won') {
-                abort_unless($stage === 'step_8_closing', 422, '已成交商机须保留确认成交阶段。');
+                abort_unless(CrmNineStepCatalog::normalizeStage($type, $stage, $department) === CrmNineStepCatalog::normalizeStage($type, $target->$field, $department), 422, '已成交商机须保留成交阶段。');
             }
-            if ($stage !== CrmNineStepCatalog::normalizeStage($type, $target->$field)) {
+            if (CrmNineStepCatalog::normalizeStage($type, $stage, $department) !== CrmNineStepCatalog::normalizeStage($type, $target->$field, $department)) {
                 $target->$field = $stage;
                 if ($type === 'opportunity') {
                     $target->stage_entered_at = now();
                 }
                 if (! array_key_exists('win_probability', $data)) {
-                    $target->win_probability = CrmNineStepCatalog::probability($stage);
+                    $target->win_probability = CrmNineStepCatalog::probability($stage, $type === 'customer' ? $target->owner_department_legacy_id : $target->department_legacy_id);
                 }
             }
         }
@@ -153,15 +153,17 @@ final class CrmProgressApplicationService
     public function customerWon(int $customerId, ?object $actor): void
     {
         $customer = SalesCustomer::query()->lockForUpdate()->findOrFail($customerId);
-        if ($customer->lifecycle_stage === CrmNineStepCatalog::CUSTOMER && $customer->customer_pool) {
+        $stages = array_values(array_filter(app(CrmStageTemplateService::class)->resolveForDepartment($customer->owner_department_legacy_id)['stages'], fn ($stage) => $stage['scope'] === 'customer' && $stage['milestone'] === 'won'));
+        $stage = $stages ? $stages[count($stages) - 1] : null;
+        if (($customer->lifecycle_stage || ! $stage) && $customer->customer_pool) {
             return;
         }
         $before = $customer->attributesToArray();
-        $customer->lifecycle_stage = CrmNineStepCatalog::CUSTOMER;
+        if (! $customer->lifecycle_stage && $stage) $customer->lifecycle_stage = $stage['key'];
         $customer->customer_pool = $customer->customer_pool ?: '交付跟踪/发货池';
         $customer->crm_version++;
         $customer->save();
-        app(CrmCustomerLogService::class)->write($customer->id, 'first_order_effective', '正式订单确认，进入第9步｜赢销企业',
+        app(CrmCustomerLogService::class)->write($customer->id, 'first_order_effective', $stage ? '正式订单确认，进入'.$stage['label'] : '正式订单确认，进入成交客户维系',
             $before, $customer->attributesToArray(), null, $actor);
     }
 }

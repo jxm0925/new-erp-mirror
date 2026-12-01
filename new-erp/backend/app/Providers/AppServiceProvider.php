@@ -18,6 +18,8 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->singleton(ThirdPartyServiceConfigService::class);
+        $this->app->scoped(\App\Services\Erp\Crm\CrmStageTemplateService::class);
+        $this->app->scoped(\App\Services\Erp\Manufacturing\ProductionShareResolver::class);
     }
 
     /**

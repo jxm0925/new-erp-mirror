@@ -242,12 +242,17 @@ final class TaskCompletionService
             'expected_version' => (int) $shipment->fresh()->business_version, 'staging_location_id' => (int) $receipt->location_id, 'line_ids' => $lineIds], $actor);
         $packageIds = app(ShipmentPackingApplicationService::class)->appendLinePackages(SalesShipment::query()->lockForUpdate()->findOrFail($shipment->id), $lineIds, $actor);
         $shipment = SalesShipment::query()->findOrFail($shipment->id);
-        // 交接成功必须已经生成同一冻结节点的可接任务，不能只移待发位却没有实际接收工序。
-        $ready = $shipment->packingOperations()->whereIn('package_id', $packageIds)->where('status', 'READY')->get();
-        if ($ready->isEmpty() || $ready->contains(fn ($next) => (int) $next->routing_operation_id !== $target['routing_operation_id']))
-            $this->fail('handoff_task_changed', '实际接收工序与所选去向不一致，请先入库并核对冻结发货路线。');
+        if ($packageIds !== []) {
+            // 交接建包后校验首道可接任务与所选去向一致；多包装方案且无前置试水时延后到打包工位现场选方案建包。
+            $ready = $shipment->packingOperations()->whereIn('package_id', $packageIds)->where('status', 'READY')->get();
+            if ($ready->isNotEmpty() && $ready->contains(fn ($next) => (int) $next->routing_operation_id !== $target['routing_operation_id']))
+                $this->fail('handoff_task_changed', '实际接收工序与所选去向不一致，请先入库并核对冻结发货路线。');
+        }
+        $logText = $packageIds !== []
+            ? '完工直接交接发货作业（'.$shipment->shipment_no.'，'.count($packageIds).' 个包裹），未确认发货'
+            : '完工直接交接至待发区（'.$shipment->shipment_no.'，'.count($lineIds).' 行待现场选方案打包），未确认发货';
         app(WorkOrderService::class)->log($wo, 'handoff_shipment', $wo->status, $wo->fresh()->status,
-            '完工直接交接发货作业（'.$shipment->shipment_no.'，'.count($lineIds).' 个包裹），未确认发货', $actor, ['receipt_id' => $receipt->id, 'shipment_id' => $shipment->id]);
+            $logText, $actor, ['receipt_id' => $receipt->id, 'shipment_id' => $shipment->id]);
         return $shipment->shipment_no;
     }
 }

@@ -16,32 +16,49 @@ final class CrmNineStepCatalog
 
     public const PROBABILITIES = ['10%｜刚建立联系', '30%｜需求初步明确', '50%｜方案匹配中', '70%｜主要异议已识别', '80%｜明确意向', '85%｜已要求承诺', '95%｜待付款/签约', '100%｜已成交'];
 
-    public static function normalizeStage(string $type, ?string $stage): string
+    public static function normalizeStage(string $type, ?string $stage, ?int $departmentLegacyId = null): string
     {
         $stage = trim((string) $stage);
-        if ($type === 'lead') {
-            $map = ['step_1' => self::LEAD[0], 'step_2' => self::LEAD[1], 'step_3' => self::LEAD[2], '0' => self::LEAD[0], '1' => self::LEAD[2]];
-
-            return $map[$stage] ?? $stage;
+        $templates = app(CrmStageTemplateService::class);
+        $all = $templates->stages($type, includeDisabled: true);
+        foreach ($all as $row) {
+            if ($stage === $row['key']) {
+                return $row['key'];
+            }
         }
-        if ($type === 'opportunity') {
-            $numeric = ['2' => 'step_4_solution', '3' => 'step_5_value', '4' => 'step_6_consensus', '5' => 'step_7_commitment', '6' => 'step_8_closing'];
-
-            return self::LEGACY[$stage] ?? $numeric[$stage] ?? array_search($stage, self::OPPORTUNITY, true) ?: $stage;
+        $preferred = $departmentLegacyId !== null ? $templates->stages($type, $departmentLegacyId) : [];
+        foreach (array_merge($preferred, $all) as $row) {
+            if ($stage === $row['label']) {
+                return $row['key'];
+            }
         }
+        $map = match ($type) {
+            'lead' => ['step_1' => 'step_1_self', 'step_2' => 'step_2_discover', 'step_3' => 'step_3_confirm', '0' => 'step_1_self', '1' => 'step_3_confirm', self::LEAD[0] => 'step_1_self', self::LEAD[1] => 'step_2_discover', self::LEAD[2] => 'step_3_confirm'],
+            'opportunity' => self::LEGACY + ['2' => 'step_4_solution', '3' => 'step_5_value', '4' => 'step_6_consensus', '5' => 'step_7_commitment', '6' => 'step_8_closing'] + array_flip(self::OPPORTUNITY),
+            'customer' => [self::CUSTOMER => 'step_9_advocacy'], default => [],
+        };
 
-        return $stage === 'step_9_advocacy' ? self::CUSTOMER : $stage;
+        return $map[$stage] ?? $stage;
     }
 
-    public static function probability(string $stage): string
+    public static function probability(string $stage, ?int $departmentLegacyId = null): string
     {
-        $stage = self::LEGACY[$stage] ?? $stage;
+        $templates = app(CrmStageTemplateService::class);
+        $rows = $departmentLegacyId !== null ? [$templates->resolveForDepartment($departmentLegacyId)] : [];
+        foreach (array_merge($rows, $templates->templates()) as $template) {
+            foreach ($template['stages'] as $row) {
+                if ($row['key'] === self::normalizeStage($row['scope'], $stage, $departmentLegacyId) && filled($row['probability'])) {
+                    return $row['probability'];
+                }
+            }
+        }
+        $stage = self::normalizeStage('opportunity', $stage);
 
         return match ($stage) {
-            self::LEAD[0] => self::PROBABILITIES[0], self::LEAD[1] => self::PROBABILITIES[1],
-            self::LEAD[2], 'step_4_solution' => self::PROBABILITIES[2], 'step_5_value' => self::PROBABILITIES[3],
+            self::LEAD[0], 'step_1_self' => self::PROBABILITIES[0], self::LEAD[1], 'step_2_discover' => self::PROBABILITIES[1],
+            self::LEAD[2], 'step_3_confirm', 'step_4_solution' => self::PROBABILITIES[2], 'step_5_value' => self::PROBABILITIES[3],
             'step_6_consensus' => self::PROBABILITIES[4], 'step_7_commitment' => self::PROBABILITIES[5],
-            'step_8_closing' => self::PROBABILITIES[6], self::CUSTOMER => self::PROBABILITIES[7], default => self::PROBABILITIES[0],
+            'step_8_closing', self::CUSTOMER, 'step_9_advocacy' => self::PROBABILITIES[7], default => self::PROBABILITIES[0],
         };
     }
 
@@ -52,10 +69,59 @@ final class CrmNineStepCatalog
         };
         $rows = [];
         foreach ($map as $value => $label) {
-            $rows[] = compact('value', 'label') + ['probability' => self::probability($value)];
+            $value = self::normalizeStage($type, $value);
+            $rows[$value] = compact('value', 'label') + ['probability' => self::probability($value)];
+        }
+        foreach (app(CrmStageTemplateService::class)->stages($type) as $stage) {
+            $rows[$stage['key']] = ['value' => $stage['key']] + $stage;
         }
 
-        return $rows;
+        return array_values($rows);
+    }
+
+    public static function stageValues(string $type): array
+    {
+        $rows = self::stages($type);
+        $values = array_merge(array_column($rows, 'value'), array_column($rows, 'label'));
+        return array_values(array_unique(array_merge($values, $type === 'opportunity' ? array_merge(array_keys(self::LEGACY), ['2', '3', '4', '5', '6']) : ($type === 'lead' ? ['step_1', 'step_2', 'step_3', '0', '1'] : []))));
+    }
+
+    public static function assertSelectable(string $type, ?string $stage, ?string $current = null, ?int $departmentLegacyId = null): string
+    {
+        $value = self::normalizeStage($type, $stage, $departmentLegacyId);
+        // 停用、改名或移除的历史阶段可原值保持，无关跟进不得强迫改写历史事实。
+        if ($current !== null && $value === self::normalizeStage($type, $current, $departmentLegacyId)) {
+            return $current;
+        }
+        abort_unless(in_array($value, array_column(self::stages($type), 'value'), true), 422, '销售推进阶段不适用于当前对象。');
+
+        return $value;
+    }
+
+    public static function queryValues(string $type, string $stage, ?int $departmentLegacyId = null): array
+    {
+        $value = self::normalizeStage($type, $stage, $departmentLegacyId);
+        $rows = app(CrmStageTemplateService::class)->stages($type, includeDisabled: true);
+        $aliases = array_merge([$stage, $value], self::stageValues($type), array_column($rows, 'key'), array_column($rows, 'label'));
+
+        return array_values(array_unique(array_filter($aliases, fn ($alias) => self::normalizeStage($type, $alias, $departmentLegacyId) === $value)));
+    }
+
+    public static function label(string $type, ?string $stage, ?int $departmentLegacyId = null): string
+    {
+        $value = self::normalizeStage($type, $stage, $departmentLegacyId);
+        foreach (app(CrmStageTemplateService::class)->stages($type, includeDisabled: true) as $row) {
+            if ($row['key'] === $value) {
+                return $row['label'];
+            }
+        }
+        foreach (self::stages($type) as $row) {
+            if ($row['value'] === $value) {
+                return $row['label'];
+            }
+        }
+
+        return (string) $stage;
     }
 
     public static function actions(): array
@@ -76,7 +142,8 @@ final class CrmNineStepCatalog
             'stage_catalog' => ['lead' => self::stages('lead'), 'opportunity' => self::stages('opportunity'), 'customer' => self::stages('customer')],
             'all_customer_pools' => app(CrmCustomerPoolService::class)->options(),
             'pool_catalog' => ['lead' => app(CrmCustomerPoolService::class)->options('lead'), 'opportunity' => app(CrmCustomerPoolService::class)->options('opportunity'), 'customer' => app(CrmCustomerPoolService::class)->options('customer')],
-            'followup_actions' => self::actions(), 'blockers' => self::blockers(), 'probabilities' => self::PROBABILITIES];
+            'followup_actions' => self::actions(), 'blockers' => self::blockers(), 'probabilities' => array_values(array_unique(array_merge(self::PROBABILITIES, array_filter(array_column(array_merge(self::stages('lead'), self::stages('opportunity'), self::stages('customer')), 'probability')))))]
+            + app(CrmStageTemplateService::class)->stageCatalogPayload();
     }
 
     public static function tradeType(?int $department): string

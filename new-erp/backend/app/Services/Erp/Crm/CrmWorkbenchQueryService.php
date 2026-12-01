@@ -167,7 +167,7 @@ final class CrmWorkbenchQueryService
             return [
                 'id' => (int) $opportunity->id, 'customer_id' => (int) $opportunity->customer_id,
                 'customer_name' => $opportunity->customer_name, 'name' => $opportunity->name,
-                'stage' => $opportunity->stage, 'stage_label' => CrmOpportunityApplicationService::STAGES[CrmNineStepCatalog::normalizeStage('opportunity', $opportunity->stage)] ?? $opportunity->stage,
+                'stage' => $opportunity->stage, 'stage_label' => CrmNineStepCatalog::label('opportunity', $opportunity->stage, $opportunity->department_legacy_id),
                 'expected_amount' => $opportunity->expected_amount, 'currency' => $opportunity->currency,
                 'expected_close_date' => $opportunity->expected_close_date?->toDateString(),
                 'is_close_overdue' => $opportunity->expected_close_date?->lt(today()) ?? false,
