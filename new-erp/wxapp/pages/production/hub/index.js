@@ -3,6 +3,7 @@ const view = require('../../../utils/warehouse-page.js');
 const production = require('../../../services/production.js');
 const warehouse = require('../../../services/warehouse.js');
 const packing = require('../../../services/packing.js');
+const display = require('../../../utils/production-display');
 const auth = require('../../../services/erp-auth.js');
 
 function toNum(value, fallback = 0) {
@@ -30,35 +31,10 @@ function hubAccess() {
   return {
     workOrder: can('production.task.execute') || can('production.task.view'),
     warehouse: ['inventory.post.view', 'sales_return.view', 'sales_order.shipment.view', 'sales_order.shipment.post', 'purchase_return.view'].some(can),
-    shipment: can('sales_order.shipment.packing.execute') || can('sales_order.shipment.packing.quality'),
+    shipment: ['sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality', 'sales_order.shipment.packing.view', 'sales_order.shipment.post', 'sales_order.shipment.dispatch', 'sales_order.shipment.view', 'inventory.outbound.execute'].some(can),
     stats: can('production.board') || can('production.task.view'),
     scan: can('production.serial.view')
   };
-}
-
-function orderProgressSession() {
-  const token = wx.getStorageSync('erp_token');
-  const user = wx.getStorageSync('erp_user') || {};
-  return token ? `${token}:${user.legacy_id || ''}` : '';
-}
-
-function orderProgressWorkOrders(workOrders, parentNo = '', rows = []) {
-  workOrders.forEach(({ id, work_order_no, name, status_label, operations, children }) => {
-    rows.push({
-      id, work_order_no, name, status_label, parentNo,
-      operations: operations.map(operation => Object.assign({}, operation, {
-        key: `${operation.id}-${operation.lane}`,
-        timingText: operation.timing_names.join('、'),
-        materials: operation.materials.map((material, index) => ({
-          key: index,
-          name: material.name,
-          quantityText: `${view.quantity(material.received_qty)} / ${view.quantity(material.required_qty)} ${material.unit_name || ''}`
-        }))
-      }))
-    });
-    orderProgressWorkOrders(children, work_order_no, rows);
-  });
-  return rows;
 }
 
 Page({
@@ -102,6 +78,7 @@ Page({
         secondaryLabel: '待入库'
       }
     },
+    shipmentStations: [],
     activeWorkList: [],
     showStatsModal: false,
     statsDetail: {
@@ -131,17 +108,6 @@ Page({
   onShow() {
     this._unloaded = false;
     this.syncSessionAndLoad();
-    this.refreshOrderProgress();
-  },
-
-  onHide() {
-    if (!this.data.orderProgress) return;
-    this._progressListRequest = null;
-    this._progressDetailRequest = null;
-    this.setData({
-      'orderProgress.rows': [], 'orderProgress.loading': true, 'orderProgress.error': '',
-      'orderProgress.detail': null, 'orderProgress.detailError': ''
-    });
   },
 
   onUnload() {
@@ -152,14 +118,12 @@ Page({
 
   onPullDownRefresh() {
     this.syncSessionAndLoad();
-    this.refreshOrderProgress();
   },
 
   syncSessionAndLoad(refreshSession = true) {
     const token = wx.getStorageSync('erp_token');
     const erpUser = wx.getStorageSync('erp_user') || {};
     const hasToken = Boolean(token);
-    if (this.data.orderProgress && this._progressSession !== orderProgressSession()) this.closeOrderProgress();
     const permissionSnapshot = JSON.stringify(wx.getStorageSync('erp_permissions') || []);
     const displayName =
       erpUser.nickname || erpUser.display_name || erpUser.realname || erpUser.name || erpUser.username || '生产账号';
@@ -254,7 +218,7 @@ Page({
     this._loadPromise = Promise.allSettled([
       access.workOrder ? production.tasks({ tab: 'mine', page: 1, per_page: 10 }) : null,
       access.warehouse ? warehouse.summary() : null,
-      access.shipment ? packing.operations({ page: 1, per_page: 10, unfinished: 1, include_summary: 1 }) : null,
+      access.shipment && display.stations().length ? packing.workstations({ station: display.stations()[0].key, page: 1, per_page: 10, include_counts: 1 }) : null,
       access.stats ? production.board({}) : null
     ])
       .then(([tasksRes, warehouseRes, packingRes, boardRes]) => {
@@ -316,10 +280,11 @@ Page({
     // 3. 发货（试水与打包）数据（Packing operations）
     const packingPaged = view.rows(packingRaw);
     const activePackingItems = Array.isArray(packingPaged.rows) ? packingPaged.rows : [];
-    const packingSummary = packingRaw.summary || {};
-    const waterTestCount = toNum(packingSummary.water_test);
-    const packingCount = toNum(packingSummary.packing);
-    const shipmentPendingCount = toNum(packingSummary.total);
+    const stationCounts = (packingRaw.data || packingRaw).station_counts || {};
+    const shipmentStations = display.stations().map(station => Object.assign({}, station, { count: packingReady ? toNum(stationCounts[station.key]) : '--' }));
+    const waterTestCount = toNum(stationCounts.water_test);
+    const packingCount = toNum(stationCounts.pack);
+    const shipmentPendingCount = Object.values(stationCounts).reduce((sum, count) => sum + toNum(count), 0);
 
     // 4. 统计看板数据（TaskQueryService::board）
     const boardBody = boardRaw.data || boardRaw || {};
@@ -369,31 +334,21 @@ Page({
       });
     });
 
-    activePackingItems.slice(0, 2).forEach(op => {
-      const waitingOutbound = op.status === 'COMPLETED';
-      const isWaterTest = op.shipment_operation_type === 'water_test';
-      const isPacking = op.shipment_operation_type === 'packing';
-      const isLoading = op.shipment_operation_type === 'loading';
-      const firstContent = Array.isArray(op.contents) && op.contents[0] ? op.contents[0] : null;
-      const contentDesc = firstContent
-        ? `${firstContent.product_name || firstContent.item_name || ''} · ${firstContent.packaging_scheme_name || ''}`
-        : op.operation_name || '试水与扫码打包';
+    activePackingItems.slice(0, 2).forEach(raw => {
+      const station = shipmentStations[0] && shipmentStations[0].key;
+      if (!station) return;
+      const item = display.stationRow(raw, station);
       activeWorkList.push({
-        id: `pack-${op.id}`,
-        type: 'shipment',
-        targetId: op.id,
-        tagText: waitingOutbound ? '发货 · 待出库' : isWaterTest ? '发货 · 待试水' : isPacking ? '发货 · 打包中' : isLoading ? '发货 · 装车中' : '发货 · 待办理',
-        tagClass: 'tag-blue',
-        code: `${op.package_no || `包裹 #${op.id}`} · ${op.operation_name || '发货作业'}`,
-        desc: contentDesc,
-        btnText: waitingOutbound ? '查看出库' : isWaterTest ? '去检验' : isPacking ? '去打包' : '去办理',
-        btnClass: 'btn-outline-red'
+        id: 'station-' + station + '-' + item.key, type: 'shipment', station, targetId: item.key,
+        tagText: shipmentStations[0].label, tagClass: 'tag-blue', code: item.shipment_no || item.title,
+        desc: item.title, btnText: item.buttonText, btnClass: 'btn-outline-red'
       });
     });
 
     this.setData({
       access,
       moduleStates,
+      shipmentStations,
       loadErrors,
       showStatsModal: this.data.showStatsModal && access.stats,
       statusSubtitle:
@@ -531,130 +486,12 @@ Page({
   },
 
   openOrderProgress() {
-    const session = orderProgressSession();
-    if (!session) {
-      this.syncSessionAndLoad();
-      this.openLogin();
-      return;
-    }
-    this._progressSession = session;
-    this.setData({ orderProgress: { input: '', keyword: '', rows: [], page: 1, lastPage: 1, total: 0 } });
-    return this.loadOrderProgress(1, '');
+    if (!wx.getStorageSync('erp_token')) return this.openLogin();
+    wx.navigateTo({ url: '/pages/production/tasks/index?tab=progress' });
   },
-
-  closeOrderProgress() {
-    this._progressSession = null;
-    this._progressListRequest = null;
-    this._progressDetailRequest = null;
-    this.setData({ orderProgress: null });
-  },
-
-  currentOrderProgress() {
-    if (this._unloaded || !this.data.orderProgress) return null;
-    if (this._progressSession === orderProgressSession()) return this.data.orderProgress;
-    this.closeOrderProgress();
-    this.syncSessionAndLoad();
-    return null;
-  },
-
-  orderProgressInput(e) {
-    if (this.currentOrderProgress()) this.setData({ 'orderProgress.input': e.detail.value });
-  },
-
-  searchOrderProgress() {
-    const state = this.currentOrderProgress();
-    if (state) return this.loadOrderProgress(1, state.input.trim());
-  },
-
-  clearOrderProgressSearch() {
-    if (!this.currentOrderProgress()) return;
-    this.setData({ 'orderProgress.input': '' });
-    return this.loadOrderProgress(1, '');
-  },
-
-  refreshOrderProgress() {
-    const state = this.currentOrderProgress();
-    if (state) return this.loadOrderProgress(state.page, state.keyword, state.expandedId);
-  },
-
-  turnOrderProgressPage(e) {
-    const state = this.currentOrderProgress();
-    if (!state || state.loading) return;
-    const page = state.page + Number(e.currentTarget.dataset.delta);
-    if (page >= 1 && page <= state.lastPage) return this.loadOrderProgress(page, state.keyword);
-  },
-
-  loadOrderProgress(page, keyword, expandedId = 0) {
-    if (!this.currentOrderProgress()) return;
-    // 新查询或切换账号后，旧请求不能覆盖当前列表或工序入口。
-    const request = this._progressListRequest = {};
-    this._progressDetailRequest = null;
-    this.setData({
-      'orderProgress.page': page, 'orderProgress.keyword': keyword, 'orderProgress.rows': [],
-      'orderProgress.expandedId': expandedId, 'orderProgress.detail': null, 'orderProgress.detailError': '',
-      'orderProgress.loading': true, 'orderProgress.error': ''
-    });
-    return production.orderProgress({ keyword, page, per_page: 10 })
-      .then(response => {
-        if (request !== this._progressListRequest || !this.currentOrderProgress()) return;
-        const result = view.rows(response);
-        if (page > result.lastPage) return this.loadOrderProgress(result.lastPage, keyword);
-        this.setData({
-          'orderProgress.rows': result.rows, 'orderProgress.page': result.page,
-          'orderProgress.lastPage': result.lastPage, 'orderProgress.total': result.total,
-          'orderProgress.loading': false
-        });
-        if (expandedId && result.rows.some(row => row.id === expandedId)) return this.loadOrderProgressDetail(expandedId);
-        this.setData({ 'orderProgress.expandedId': 0 });
-      })
-      .catch(error => {
-        if (request !== this._progressListRequest || !this.currentOrderProgress()) return;
-        this.setData({ 'orderProgress.loading': false, 'orderProgress.error': view.errorText(error) });
-      });
-  },
-
-  toggleOrderProgress(e) {
-    const state = this.currentOrderProgress();
-    if (!state) return;
-    const id = Number(e.currentTarget.dataset.id);
-    if (state.expandedId !== id) return this.loadOrderProgressDetail(id);
-    this._progressDetailRequest = null;
-    this.setData({ 'orderProgress.expandedId': 0, 'orderProgress.detail': null, 'orderProgress.detailError': '' });
-  },
-
-  retryOrderProgressDetail() {
-    const state = this.currentOrderProgress();
-    if (state) return this.loadOrderProgressDetail(state.expandedId);
-  },
-
-  loadOrderProgressDetail(id) {
-    const state = this.currentOrderProgress();
-    if (!state || !state.rows.some(row => row.id === id)) return;
-    const request = this._progressDetailRequest = {};
-    this.setData({ 'orderProgress.expandedId': id, 'orderProgress.detail': null, 'orderProgress.detailError': '' });
-    return production.orderProgressDetail(id)
-      .then(response => {
-        if (request !== this._progressDetailRequest || !this.currentOrderProgress()) return;
-        const lines = response.data.lines.map(line => ({
-          id: line.id, name: line.name, workOrders: orderProgressWorkOrders(line.work_orders)
-        }));
-        this.setData({ 'orderProgress.detail': { lines } });
-      })
-      .catch(error => {
-        if (request !== this._progressDetailRequest || !this.currentOrderProgress()) return;
-        this.setData({ 'orderProgress.detailError': view.errorText(error) });
-      });
-  },
-
-  openOrderProgressOperation(e) {
-    const state = this.currentOrderProgress();
-    const { id, lane } = e.currentTarget.dataset;
-    const operationId = Number(id);
-    if (!state || !state.detail || !operationId || !['normal', 'rework'].includes(lane)) return;
-    const canOpen = state.detail.lines.some(line => line.workOrders.some(order =>
-      order.operations.some(operation => operation.id === operationId && operation.lane === lane && operation.can_open === true)
-    ));
-    if (canOpen) wx.navigateTo({ url: `/pages/production/task/index?id=${operationId}&lane=${lane}` });
+  openStation(event) {
+    if (!this.ensureAccess('shipment')) return;
+    wx.navigateTo({ url: '/pages/production/shipment-packing/index?station=' + event.currentTarget.dataset.station });
   },
 
   openWorkItem(e) {
@@ -678,10 +515,8 @@ Page({
       return;
     }
     if (item.type === 'shipment') {
-      const url = item.targetId
-        ? `/pages/production/shipment-packing/index?operation_id=${item.targetId}`
-        : '/pages/production/shipment-packing/index';
-      wx.navigateTo({ url });
+      wx.navigateTo({ url: '/pages/production/shipment-station/index?station=' + item.station + '&id=' + item.targetId });
+      return;
     }
   },
 

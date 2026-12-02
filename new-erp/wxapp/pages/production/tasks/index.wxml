@@ -1,362 +1,125 @@
-<view class="tasks-page">
-  <!-- 顶部精简红底人员状态栏 -->
-  <view class="tasks-context">
-    <view class="tc-circle tc-circle-1"></view>
-    <view class="tc-circle tc-circle-2"></view>
-    <view class="tc-left">
-      <view class="tc-avatar">{{userInitial}}</view>
-      <view class="tc-name-row">
-        <text class="tc-name">{{userName || '生产作业员'}}</text>
-        <text class="tc-badge">车间作业</text>
+<import src="../final-info.wxml" />
+<template name="task-row">
+  <view wx:if="{{item.opNote && item.opNote.content && tab !== 'done'}}" class="f-op-note">
+    <text class="f-bold">{{item.operation_name}}备注：</text>{{item.opNote.content}}
+    <text wx:if="{{item.opNote.is_modified}}" class="f-tag soft-red">销售已修改</text>
+  </view>
+  <view class="wo-task-item" data-id="{{item.id}}" data-lane="{{item.lane}}" bindtap="open">
+    <view class="wo-task-info">
+      <view class="wo-task-title-line"><text class="wo-task-op {{item.lane === 'rework' ? 'mt-rework' : ''}}">{{item.title}}</text><text wx:if="{{item.timing || item.pending_repair_return_count}}" class="f-tag soft-red">{{item.opStatusLabel}}</text></view>
+      <view class="wo-task-sub">已完成 {{item.doneText}}/{{item.plannedText}}<text wx:if="{{tab === 'done'}}"> · 本人工时 {{item.myHours}}h</text><text wx:else> · 本道待做 {{item.here_qty || 0}}{{item.unitShort}}</text></view>
+      <view wx:if="{{item.upstream_qty && tab !== 'done'}}" class="wo-task-sub">前道在制 {{item.upstream_qty}}{{item.unitShort}}</view>
+      <view wx:if="{{item.assigned_by_name}}" class="wo-task-sub">{{item.assigned_by_name}} 派工</view>
+      <view wx:if="{{item.lane === 'rework' && item.rework_reason}}" class="mt-note">{{item.rework_reason}}</view>
+    </view>
+    <button class="wo-action-btn {{tab === 'done' || item.buttonText === '查看' ? 'outline' : ''}}" data-id="{{item.id}}" data-lane="{{item.lane}}" catchtap="open" disabled="{{busy || (item.paused && tab === 'available')}}">{{item.buttonText}}</button>
+  </view>
+</template>
+<view class="tasks-page f-page">
+  <production-dispositions id="dispositions" bind:changed="load" bind:activity="mediaActivity" />
+  <view class="tasks-filter-card">
+    <view class="tasks-tabs">
+      <view wx:for="{{tabs}}" wx:key="key" class="tasks-tab {{tab === item.key ? 'on' : ''}}" data-tab="{{item.key}}" bindtap="pickTab">
+        <text>{{item.label}}</text><text wx:if="{{item.key !== 'done' && item.key !== 'progress' && ((counts[item.key] || 0) + (packCounts[item.key] || 0))}}" class="tasks-tab-count">{{(counts[item.key] || 0) + (packCounts[item.key] || 0)}}</text>
       </view>
     </view>
-    <view class="tc-summary">
-      待做 {{(counts.mine || 0) + (packCounts.mine || 0)}} · 可接 {{(counts.available || 0) + (packCounts.available || 0)}}
+    <view wx:if="{{tab !== 'review'}}" class="tasks-search">
+      <input class="tasks-search-input" value="{{keyword}}" bindinput="keywordInput" placeholder="订单号、客户、产品、序列号" confirm-type="search" bindconfirm="search" />
+      <view wx:if="{{keyword}}" class="tasks-search-clear" bindtap="clearKeyword">×</view>
+      <button class="tasks-search-btn" bindtap="search">查询</button>
+    </view>
+    <view wx:if="{{tab === 'progress'}}" class="tasks-tabs">
+      <view class="tasks-tab {{progressScope === 'sales' ? 'on' : ''}}" data-scope="sales" bindtap="pickProgressScope">销售订单</view>
+      <view class="tasks-tab {{progressScope === 'stock' ? 'on' : ''}}" data-scope="stock" bindtap="pickProgressScope">备货</view>
+    </view>
+  </view>
+  <view wx:if="{{error}}" class="mt-error" bindtap="load">{{error}}</view>
+  <view wx:if="{{packError}}" class="mt-error">{{packError}}</view>
+  <view wx:if="{{loading}}" class="mt-empty">正在读取…</view>
+  <view wx:elif="{{!error && !rows.length && !reviews.length && !packs.length && !progressRows.length}}" class="mt-empty">{{tab === 'review' ? '暂无待审核申请' : '暂无记录'}}</view>
+
+  <view wx:for="{{reviews}}" wx:key="key" class="f-card">
+    <view class="f-between"><text class="f-tag soft-red">{{item.kind === 'scrap' ? '报废审批' : '不良处置'}}</text><text class="f-muted">申请人 {{item.who}}</text></view>
+    <view class="f-title">{{item.product_name || item.item_name}} · {{item.operation_name}}</view>
+    <view class="f-row"><text class="f-key">设备</text><text class="f-value mono">{{item.line}}</text></view>
+    <block wx:if="{{item.order_info}}">
+      <view class="f-row"><text class="f-key">订单</text><text class="f-value">{{item.order_info.sales_order_no}} · {{item.order_info.customer_name}}</text></view>
+      <view class="f-row"><text class="f-key">销售</text><text class="f-value">{{item.order_info.salesperson_name}}</text></view>
+      <view class="f-row"><text class="f-key">交期</text><text class="f-value f-{{item.order_info.dueTone}}">{{item.order_info.dueText}}{{item.order_info.is_urgent ? '（加急）' : ''}}</text></view>
+    </block>
+    <view class="f-order-notes">原因：{{item.reasonText}}</view>
+    <production-media wx:if="{{item.media.length}}" value="{{item.media}}" readonly="{{true}}" label="" bind:activity="mediaActivity" />
+    <view class="review-actions">
+      <button class="mt-btn ghost mt-btn-mini" data-key="{{item.key}}" data-approve="no" bindtap="review" disabled="{{busy}}">驳回</button>
+      <button class="mt-btn mt-btn-mini" data-key="{{item.key}}" data-approve="yes" bindtap="review" disabled="{{busy}}">{{item.kind === 'scrap' ? '确认报废' : '审核通过'}}</button>
     </view>
   </view>
 
-  <view class="tasks-body">
-    <production-dispositions id="dispositions" bind:changed="load" bind:activity="mediaActivity" />
-    <!-- 白底一体化筛选卡（胶囊分段 Tab + 搜索框合一） -->
-    <view class="tasks-filter-card">
-      <view class="tasks-tabs">
-        <view
-          wx:for="{{tabs}}"
-          wx:key="key"
-          class="tasks-tab {{tab === item.key ? 'on' : ''}}"
-          data-tab="{{item.key}}"
-          bindtap="pickTab"
-        >
-          <text>{{item.label}}</text>
-          <text wx:if="{{item.key !== 'done' && item.key !== 'progress'}}" class="tasks-tab-count {{item.key === 'review' ? 'is-review' : ''}}">({{(counts[item.key] || 0) + (packCounts[item.key] || 0)}})</text>
-        </view>
-      </view>
-
-      <view wx:if="{{tab !== 'review'}}" class="tasks-search">
-        <van-icon name="search" color="#64748b" size="32rpx" />
-        <input
-          class="tasks-search-input"
-          value="{{keyword}}"
-          bindinput="keywordInput"
-          placeholder="搜工单号 / 订单号 / 产品 / 规格型号 / 序列号"
-          confirm-type="search"
-          bindconfirm="search"
-        />
-        <view wx:if="{{keyword}}" class="tasks-search-clear" bindtap="clearKeyword">×</view>
-        <button class="tasks-search-btn" bindtap="search">查询</button>
-      </view>
-      <view wx:if="{{tab === 'progress'}}" class="tasks-tabs">
-        <view class="tasks-tab {{progressScope === 'sales' ? 'on' : ''}}" data-scope="sales" bindtap="pickProgressScope"><text>销售订单</text></view>
-        <view class="tasks-tab {{progressScope === 'stock' ? 'on' : ''}}" data-scope="stock" bindtap="pickProgressScope"><text>备货</text></view>
-      </view>
-    </view>
-
-    <!-- 异常与空状态 -->
-    <view wx:if="{{error}}" class="mt-error">{{error}}</view>
-    <view wx:if="{{packError}}" class="mt-error">发货作业加载失败：{{packError}}</view>
-
-    <view wx:if="{{loading && !rows.length && !reviews.length && !packs.length && !progressRows.length}}" class="tasks-empty">
-      <van-loading color="#d81e06" size="44rpx" />
-      <text class="tasks-empty-sub">正在读取工单任务…</text>
-    </view>
-    <view wx:elif="{{tab === 'review' && !reviews.length}}" class="tasks-empty">
-      <van-icon name="passed" size="76rpx" color="#cbd5e1" />
-      <text class="tasks-empty-title">暂无待审核申请</text>
-      <text class="tasks-empty-sub">当前没有待处理的报废或不良处置申请</text>
-    </view>
-    <view wx:elif="{{tab === 'progress' && !error && !progressRows.length}}" class="tasks-empty">
-      <van-icon name="notes-o" size="76rpx" color="#cbd5e1" />
-      <text class="tasks-empty-title">{{progressScope === 'stock' ? '暂无备货工单' : '暂无生产订单'}}</text>
-      <text class="tasks-empty-sub">可调整搜索关键词再查询</text>
-    </view>
-    <view wx:elif="{{tab !== 'review' && tab !== 'progress' && !error && !packError && !rows.length && !packs.length}}" class="tasks-empty">
-      <van-icon name="notes-o" size="76rpx" color="#cbd5e1" />
-      <text class="tasks-empty-title">{{tab === 'mine' ? '暂无进行中任务' : (tab === 'available' ? '暂无可接工序' : '暂无已完工记录')}}</text>
-      <text class="tasks-empty-sub">{{tab === 'mine' ? '可切换至「可接工序」接单作业' : (tab === 'available' ? '当前没有待接单的工序任务' : '可调整搜索关键词查询历史完工单')}}</text>
-    </view>
-
-    <!-- 待审核列表 -->
-    <view wx:for="{{reviews}}" wx:key="key" class="wo-group-card review-card">
-      <view class="wo-card-head">
-        <view class="wo-head-left">
-          <text class="mt-tag {{item.kind === 'scrap' ? 'red' : 'amber'}}">{{item.kind === 'scrap' ? '报废审批' : '不良处置'}}</text>
-          <text class="review-title">{{item.title}}</text>
-        </view>
-        <text class="mt-muted">{{item.who}}</text>
-      </view>
-      <view class="wo-card-main">
-        <view class="wo-main-product">{{item.product_name || item.item_name || ''}}</view>
-        <view class="wo-meta-row">
-          <text class="mono">{{item.line}}</text>
-        </view>
-        <view class="mt-note">{{item.reasonText}}</view>
-        <production-media wx:if="{{item.media.length}}" value="{{item.media}}" readonly="{{true}}" label="" bind:activity="mediaActivity" />
-        <view class="review-actions">
-          <button class="mt-btn ghost mt-btn-mini" data-key="{{item.key}}" data-approve="no" bindtap="review" disabled="{{busy}}">驳回</button>
-          <button class="mt-btn mt-btn-mini" data-key="{{item.key}}" data-approve="yes" bindtap="review" disabled="{{busy}}">{{item.kind === 'scrap' ? '确认报废' : '审核通过'}}</button>
-        </view>
-      </view>
-    </view>
-
-    <!-- 发货作业（试水 / 打包 / 装车） -->
-    <view wx:for="{{packs}}" wx:key="id" class="wo-group-card pack-card" data-id="{{item.id}}" bindtap="openPack">
-      <view class="wo-card-head">
-        <view class="wo-head-left">
-          <text class="mt-tag blue">发货作业</text>
-          <text class="pack-op-title">{{item.title}}</text>
-          <text wx:if="{{item.repair}}" class="mt-tag red">{{item.repair}}台返修</text>
-          <text wx:if="{{item.changed}}" class="mt-tag red">订单已变更</text>
-          <text wx:if="{{item.timing}}" class="mt-tag amber">计时中</text>
-        </view>
-        <text class="mt-tag {{item.timing ? 'amber' : 'gray'}}">{{item.statusLabel}}</text>
-      </view>
-      <view class="wo-card-main">
-        <view class="wo-main-product">{{item.product}}</view>
-        <view wx:if="{{item.salesOrderNo || item.specText}}" class="wo-meta-row">
-          <text wx:if="{{item.salesOrderNo}}" class="wo-order-chip mono">订单号：{{item.salesOrderNo}}</text>
-          <text wx:if="{{item.specText}}" class="wo-spec-chip">规格型号：{{item.specText}}</text>
-        </view>
-      </view>
-      <view class="wo-task-list">
-        <view class="wo-task-item">
-          <view class="wo-task-info">
-            <view class="wo-task-sub">{{item.line}}</view>
-            <view class="wo-task-sub">{{item.ownerName ? '接单人：' + item.ownerName + ' · ' : ''}}我的工时 {{item.myText}}</view>
-          </view>
-          <button class="wo-action-btn {{tab === 'available' ? 'outline' : ''}}" data-id="{{item.id}}" catchtap="openPack">{{tab === 'available' ? '去接单' : (item.timing ? '继续作业' : '查看作业')}}</button>
-        </view>
-      </view>
-    </view>
-
-    <view wx:if="{{packLastPage > 1}}" class="mt-pager">
-      <button class="mt-btn ghost mt-btn-mini" disabled="{{packPage <= 1 || loading}}" data-delta="-1" bindtap="turnPackPage">上一页</button>
-      <text>发货作业 {{packPage}} / {{packLastPage}}</text>
-      <button class="mt-btn ghost mt-btn-mini" disabled="{{packPage >= packLastPage || loading}}" data-delta="1" bindtap="turnPackPage">下一页</button>
-    </view>
-
-    <!-- 工单列表：本单工序直接展示，仅下挂子工单可折叠 -->
-    <view wx:for="{{groups}}" wx:for-item="group" wx:key="key" class="wo-group-card">
-      <!-- 卡片顶栏：工单号 + 状态徽标 + 工单详情入口 -->
-      <view class="wo-card-head" data-id="{{group.main.id}}" bindtap="openWorkOrder">
-        <view class="wo-head-left">
-          <text class="wo-no mono">{{group.main.work_order_no}}</text>
-          <text wx:if="{{group.main.is_rework_order}}" class="mt-tag red">{{group.main.isSub ? '返工子工单' : '返工工单'}}</text>
-          <text wx:elif="{{group.main.isSub}}" class="mt-tag gray">子工单</text>
-          <text wx:if="{{group.main.priority === 1}}" class="mt-tag red">特急</text>
-          <text wx:elif="{{group.main.is_urgent}}" class="mt-tag red">加急</text>
-          <text wx:elif="{{group.main.priority === 4}}" class="mt-tag gray">低优先级</text>
-          <text wx:if="{{group.main.paused}}" class="mt-tag gray">已暂停</text>
-          <text wx:elif="{{group.main.status_label}}" class="mt-tag {{group.main.status === 'in_progress' ? 'blue' : 'green'}}">{{group.main.status_label}}</text>
-          <text wx:if="{{group.main.drawings_updated}}" class="mt-tag red">图纸已更新</text>
-          <text wx:elif="{{group.main.is_custom}}" class="mt-tag purple">定制{{group.main.has_drawing ? ' · 含图纸' : ''}}</text>
-        </view>
-        <view class="wo-detail-pill" data-id="{{group.main.id}}" catchtap="openWorkOrder">
-          <text>{{group.main.isSub ? '子工单详情' : (group.subCount ? '主工单详情' : '工单详情')}}</text>
-          <van-icon name="arrow" size="22rpx" color="#64748b" />
-        </view>
-      </view>
-
-      <!-- 产品名称 + 数量 + 规格交期信息 -->
-      <view class="wo-card-main" data-id="{{group.main.id}}" bindtap="openWorkOrder">
-        <view class="wo-main-title">
-          <text class="wo-main-product">{{group.main.product_name}}</text>
-          <text class="wo-main-qty">× {{group.main.plannedText}} {{group.main.unit_name || '台'}}</text>
-        </view>
-
-        <view class="wo-meta-row">
-          <text wx:if="{{group.main.sales_order_no}}" class="wo-order-chip mono">订单号：{{group.main.sales_order_no}}</text>
-          <text wx:elif="{{!group.main.isSub && group.main.source_label}}" class="wo-meta-chip">{{group.main.source_label}}</text>
-          <text wx:if="{{group.main.parentOrderNo}}" class="wo-meta-chip mono">上级工单：{{group.main.parentOrderNo}}</text>
-          <text class="wo-spec-chip">规格型号：{{group.main.specText || '标准规格'}}</text>
-          <text wx:if="{{group.main.dueText}}" class="wo-meta-chip">交期 {{group.main.dueText}}</text>
-          <text wx:if="{{group.main.customer_name}}" class="wo-meta-chip">{{group.main.customer_name}}</text>
-        </view>
-
-        <view wx:if="{{group.main.paused && group.main.pause_reason}}" class="mt-note">暂停原因：{{group.main.pause_reason}}</view>
-      </view>
-
-      <!-- 1. 本单工序（直接展示，无需二次展开） -->
-      <view wx:if="{{group.mainTasks.length}}" class="wo-task-list">
-        <view
-          wx:for="{{group.mainTasks}}"
-          wx:key="key"
-          class="wo-task-item"
-          data-id="{{item.id}}"
-          data-lane="{{item.lane}}"
-          bindtap="open"
-        >
-          <view class="wo-task-info">
-            <view class="wo-task-title-line">
-              <text class="wo-task-op {{item.lane === 'rework' ? 'mt-rework' : ''}}">{{item.title}}</text>
-              <text wx:if="{{item.opStatusLabel}}" class="mt-tag {{item.opStatusTheme}}">{{item.opStatusLabel}}</text>
-              <text wx:if="{{item.drawings_updated}}" class="mt-tag red">图纸已更新</text>
-              <text wx:if="{{item.lane !== 'rework' && item.rework_qty}}" class="mt-tag red">返工 {{item.rework_qty}}{{item.unitShort}}</text>
-            </view>
-            <view class="wo-task-sub">
-              <text>已完成 {{item.doneText}} / {{item.plannedText}} {{item.unitShort}}</text>
-              <text> · 本道待做 </text>
-              <text class="{{item.here_qty > 0 ? 'wo-num-strong' : ''}}">{{item.here_qty || 0}} {{item.unitShort}}</text>
-              <text wx:if="{{item.upstream_qty}}"> · 前道在制 {{item.upstream_qty}} {{item.unitShort}}</text>
-              <text wx:if="{{item.assigned_by_name}}"> · 由 {{item.assigned_by_name}} 派工</text>
-              <text wx:if="{{tab === 'available' && item.owner_name}}"> · 已由 {{item.owner_name}} 接单</text>
-            </view>
-            <view wx:if="{{item.lane === 'rework' && item.rework_reason}}" class="mt-note">{{item.rework_reason}}</view>
-          </view>
-          <button
-            class="wo-action-btn {{tab === 'available' || tab === 'done' || item.buttonText === '查看' ? 'outline' : ''}}"
-            data-id="{{item.id}}"
-            data-lane="{{item.lane}}"
-            catchtap="open"
-            disabled="{{busy || (item.paused && tab === 'available')}}"
-          >{{item.buttonText}}</button>
-        </view>
-      </view>
-
-      <!-- 2. 下挂子工单（仅存在子工单时显示折叠栏） -->
-      <view wx:if="{{group.subCount > 0}}" class="wo-sub-section">
-        <view class="wo-sub-toggle" data-key="{{group.key}}" bindtap="toggleGroup">
-          <view class="wo-sub-toggle-left">
-            <text class="wo-sub-badge">下挂子工单 {{group.subCount}}</text>
-            <text class="wo-sub-summary">生产：{{group.subSummaryNames}}</text>
-          </view>
-          <view class="wo-sub-toggle-right">
-            <text>{{group.expanded ? '收起' : '展开'}}</text>
-            <van-icon name="{{group.expanded ? 'arrow-up' : 'arrow-down'}}" size="24rpx" color="#d97706" />
-          </view>
-        </view>
-
-        <view wx:if="{{group.expanded}}" class="wo-sub-list">
-          <view wx:for="{{group.subGroups}}" wx:for-item="sub" wx:for-index="subIdx" wx:key="id" class="wo-sub-card">
-            <view class="wo-sub-head" data-id="{{sub.id}}" catchtap="openWorkOrder">
-              <view class="mt-row">
-                <text class="wo-sub-title">{{sub.is_rework_order ? '返工子工单' : '子工单 ' + (subIdx + 1)}}：{{sub.product_name}} × {{sub.plannedText}} {{sub.unit_name}}</text>
-                <text class="wo-sub-link">子工单详情 ›</text>
-              </view>
-              <view class="wo-sub-meta">
-                <text class="mono">{{sub.work_order_no}}</text>
-                <text wx:if="{{sub.status_label}}"> · {{sub.status_label}}</text>
-                <text wx:if="{{sub.specText}}"> · 规格：{{sub.specText}}</text>
-              </view>
-              <view wx:if="{{sub.progressText}}" class="wo-sub-meta">当前：{{sub.progressText}}</view>
-              <view wx:if="{{sub.paused && sub.pause_reason}}" class="mt-note">暂停原因：{{sub.pause_reason}}</view>
-            </view>
-
-            <!-- 子工单下的工序任务 -->
-            <view
-              wx:for="{{sub.tasks}}"
-              wx:key="key"
-              class="wo-sub-task"
-              data-id="{{item.id}}"
-              data-lane="{{item.lane}}"
-              bindtap="open"
-            >
-              <view class="wo-task-info">
-                <view class="wo-task-title-line">
-                  <text class="wo-task-op {{item.lane === 'rework' ? 'mt-rework' : ''}}">{{item.title}}</text>
-                  <text wx:if="{{item.opStatusLabel}}" class="mt-tag {{item.opStatusTheme}}">{{item.opStatusLabel}}</text>
-                  <text wx:if="{{item.lane !== 'rework' && item.rework_qty}}" class="mt-tag red">返工 {{item.rework_qty}}{{item.unitShort}}</text>
-                </view>
-                <view class="wo-task-sub">
-                  <text>已完成 {{item.doneText}} / {{item.plannedText}} {{item.unitShort}}</text>
-                  <text> · 本道待做 </text>
-                  <text class="{{item.here_qty > 0 ? 'wo-num-strong' : ''}}">{{item.here_qty || 0}} {{item.unitShort}}</text>
-                  <text wx:if="{{item.upstream_qty}}"> · 前道在制 {{item.upstream_qty}} {{item.unitShort}}</text>
-                  <text wx:if="{{item.assigned_by_name}}"> · 由 {{item.assigned_by_name}} 派工</text>
-                </view>
-                <view wx:if="{{item.lane === 'rework' && item.rework_reason}}" class="mt-note">{{item.rework_reason}}</view>
-              </view>
-              <button
-                class="wo-action-btn {{tab === 'available' || tab === 'done' || item.buttonText === '查看' ? 'outline' : ''}}"
-                data-id="{{item.id}}"
-                data-lane="{{item.lane}}"
-                catchtap="open"
-                disabled="{{busy || (item.paused && tab === 'available')}}"
-              >{{item.buttonText}}</button>
-            </view>
-
-            <view wx:if="{{!sub.tasks.length}}" class="wo-sub-empty" data-id="{{sub.id}}" catchtap="openWorkOrder">
-              <text>已入库 {{sub.storedText || 0}} / {{sub.plannedText}} {{sub.unit_name}}</text>
-              <text class="wo-sub-link">查看子工单 ›</text>
-            </view>
-          </view>
-        </view>
-      </view>
-    </view>
-
-    <!-- 订单进度：车间所有人可看，按订单汇总设备与工序 -->
-    <view wx:for="{{progressRows}}" wx:for-item="order" wx:key="id" class="wo-group-card">
-      <view class="wo-card-head" data-id="{{order.id}}" bindtap="toggleProgress">
-        <view class="wo-head-left">
-          <text class="wo-no mono">{{order.order_no}}</text>
-          <text class="mt-tag {{order.status_label === '生产中' ? 'blue' : 'green'}}">{{order.status_label}}</text>
-        </view>
-        <view class="wo-detail-pill" data-id="{{order.id}}" catchtap="toggleProgress">
-          <text>{{progressExpandedId === order.id ? '收起' : '展开'}}</text>
-          <van-icon name="{{progressExpandedId === order.id ? 'arrow-up' : 'arrow-down'}}" size="22rpx" color="#64748b" />
-        </view>
-      </view>
-      <view class="wo-card-main" data-id="{{order.id}}" bindtap="toggleProgress">
-        <view class="wo-main-product">{{order.products}}</view>
-        <view class="wo-task-sub">{{order.summary}}</view>
-        <view wx:if="{{order.unit_text}}" class="wo-task-sub">{{order.unit_text}}</view>
-        <view wx:if="{{order.current_text}}" class="mt-note">当前：{{order.current_text}}</view>
-      </view>
-
-      <view wx:if="{{progressExpandedId === order.id}}" class="wo-sub-list">
-        <view wx:if="{{progressDetailError}}" class="mt-error" bindtap="retryProgressDetail">{{progressDetailError}}（点此重试）</view>
-        <view wx:elif="{{!progressDetail}}" class="wo-task-sub">正在加载生产明细…</view>
-        <view wx:for="{{progressDetail.lines}}" wx:for-item="line" wx:key="key" wx:if="{{!progressDetailError}}">
-          <view wx:for="{{line.workOrders}}" wx:for-item="wo" wx:key="id" class="wo-sub-card">
-            <view class="wo-sub-head" data-id="{{wo.id}}" catchtap="openWorkOrder">
-              <view class="mt-row">
-                <text class="wo-sub-title">{{wo.parentNo ? '子工单' : '主工单'}}：{{wo.name}} × {{wo.planned_text}}</text>
-                <text class="wo-sub-link">工单详情 ›</text>
-              </view>
-              <view class="wo-sub-meta">
-                <text class="mono">{{wo.work_order_no}}</text>
-                <text> · {{wo.status_label}}</text>
-                <text wx:if="{{wo.parentNo}}"> · 上级工单 {{wo.parentNo}}</text>
-              </view>
-              <view wx:if="{{wo.operation_progress}}" class="wo-sub-meta">工序进度：{{wo.operation_progress}}</view>
-            </view>
-
-            <!-- 按台进度 -->
-            <view wx:for="{{wo.units}}" wx:for-item="unit" wx:key="id" class="wo-sub-task">
-              <view class="wo-task-info">
-                <view class="wo-task-title-line">
-                  <text class="wo-task-op mono">{{unit.serial_no}}</text>
-                  <text class="mt-tag {{unit.worker_names ? 'amber' : 'gray'}}">{{unit.status_label}}</text>
-                </view>
-                <view class="wo-task-sub">当前工序 {{unit.operation_name || '—'}} · 谁在做 {{unit.worker_names || '—'}}</view>
-              </view>
-            </view>
-
-            <!-- 工序明细 -->
-            <view wx:for="{{wo.operations}}" wx:for-item="op" wx:key="key" class="wo-sub-task">
-              <view class="wo-task-info">
-                <view class="wo-task-title-line">
-                  <text class="wo-task-op {{op.lane === 'rework' ? 'mt-rework' : ''}}">{{op.name}}</text>
-                  <text wx:if="{{op.is_current}}" class="mt-tag red">当前</text>
-                  <text class="mt-tag gray">{{op.status_label}}</text>
-                </view>
-                <view class="wo-task-sub">接单人 {{op.owner_name || '暂无'}} · 正在计时 {{op.timingText || '暂无'}}</view>
-                <view wx:if="{{op.materialText}}" class="wo-task-sub">子件已收/应收：{{op.materialText}}</view>
-              </view>
-              <button wx:if="{{op.can_open === true}}" class="wo-action-btn outline" data-id="{{op.id}}" data-lane="{{op.lane}}" catchtap="open">进入工序</button>
-            </view>
-          </view>
-        </view>
-      </view>
-    </view>
-
-    <!-- 分页与底部提示 -->
-    <view wx:if="{{lastPage > 1}}" class="mt-pager">
-      <button class="mt-btn ghost mt-btn-mini" disabled="{{page <= 1 || loading}}" data-delta="-1" bindtap="turnPage">上一页</button>
-      <text class="tasks-page-pill">{{page}} / {{lastPage}}</text>
-      <button class="mt-btn ghost mt-btn-mini" disabled="{{page >= lastPage || loading}}" data-delta="1" bindtap="turnPage">下一页</button>
-    </view>
-    <view wx:if="{{tab === 'available' && canExecute}}" class="mt-foot">「可接工序」展示前道已交接且尚未指派的工序任务；返工任务独立统计工时，不计入计件提成</view>
+  <view wx:for="{{packs}}" wx:key="id" class="f-card" data-id="{{item.id}}" bindtap="openPack">
+    <view class="f-between"><text class="f-bold">{{item.product}} · {{item.title}}</text><text class="f-tag soft-red">{{item.statusLabel}}</text></view>
+    <view class="f-muted">{{item.line}}</view>
+    <view wx:if="{{item.salesOrderNo}}" class="f-row"><text class="f-key">订单号</text><text class="f-value mono">{{item.salesOrderNo}}</text></view>
+    <view class="f-row"><text class="f-key">工时</text><text class="f-value">{{item.ownerName}} · 本人 {{item.myText}}</text></view>
+    <view class="f-actions"><button class="wo-action-btn" data-id="{{item.id}}" catchtap="openPack">{{tab === 'available' ? '接单开始' : '查看作业'}}</button></view>
+  </view>
+  <view wx:if="{{packLastPage > 1}}" class="mt-pager">
+    <button class="mt-btn ghost mt-btn-mini" disabled="{{packPage <= 1 || loading}}" data-delta="-1" bindtap="turnPackPage">上一页</button>
+    <text>发货作业 {{packPage}} / {{packLastPage}}</text>
+    <button class="mt-btn ghost mt-btn-mini" disabled="{{packPage >= packLastPage || loading}}" data-delta="1" bindtap="turnPackPage">下一页</button>
   </view>
 
+  <view wx:for="{{groups}}" wx:for-item="group" wx:key="key" class="f-card">
+    <view class="f-between" data-id="{{group.main.id}}" bindtap="openWorkOrder">
+      <text class="mono f-muted">{{group.main.work_order_no}}</text><text class="f-link">工单详情 ›</text>
+    </view>
+    <view class="f-title">{{group.main.product_name}} × {{group.main.plannedText}} {{group.main.unit_name}}</view>
+    <template is="final-flags" data="{{flags: group.main.flags}}" />
+    <block wx:if="{{group.main.sales_order_no}}">
+      <view class="f-row"><text class="f-key">订单号</text><text class="f-value mono">{{group.main.sales_order_no}}</text></view>
+      <view class="f-row"><text class="f-key">客户</text><text class="f-value">{{group.main.customer_name}}</text></view>
+      <view class="f-row"><text class="f-key">销售</text><text class="f-value">{{group.main.order_info ? group.main.order_info.salesperson_name : ''}}</text></view>
+      <view class="f-row"><text class="f-key">地址</text><text class="f-value">{{group.main.order_info ? group.main.order_info.address : ''}}</text></view>
+      <template wx:if="{{group.main.order_info}}" is="final-order-notes" data="{{info: group.main.order_info}}" />
+    </block>
+    <view wx:elif="{{group.main.stock_reason_text}}" class="f-row"><text class="f-key">备货</text><text class="f-value">{{group.main.dueText ? '截止 ' + group.main.dueText + ' · ' : ''}}{{group.main.stock_reason_text}}</text></view>
+    <view wx:if="{{group.main.parentOrderNo}}" class="f-muted">上级工单 {{group.main.parentOrderNo}}</view>
+    <view wx:if="{{group.main.paused}}" class="mt-note">已暂停{{group.main.pause_reason ? '：' + group.main.pause_reason : ''}}</view>
+    <block wx:for="{{group.mainTasks}}" wx:key="key"><template is="task-row" data="{{item, tab, busy}}" /></block>
+    <view wx:if="{{group.subCount}}" class="wo-sub-section">
+      <view class="wo-sub-toggle" data-key="{{group.key}}" bindtap="toggleGroup">
+        <view class="wo-sub-toggle-left"><text class="wo-sub-badge">下挂子工单 {{group.subCount}}</text><text class="wo-sub-summary">{{group.subSummaryNames}}</text></view>
+        <text class="f-link">{{group.expanded ? '收起' : '展开'}}</text>
+      </view>
+      <view wx:if="{{group.expanded}}">
+        <view wx:for="{{group.subGroups}}" wx:for-item="sub" wx:key="id" class="wo-sub-card">
+          <view data-id="{{sub.id}}" bindtap="openWorkOrder"><view class="f-between"><text class="f-bold">{{sub.product_name}} × {{sub.plannedText}}{{sub.unit_name}}</text><text class="f-link">子工单详情 ›</text></view><view class="f-muted mono">{{sub.work_order_no}}</view><view wx:if="{{sub.specText}}" class="f-muted">{{sub.specText}}</view><view wx:if="{{sub.progressText}}" class="f-muted">{{sub.progressText}}</view></view>
+          <view wx:if="{{sub.paused}}" class="mt-note">已暂停{{sub.pause_reason ? '：' + sub.pause_reason : ''}}</view>
+          <block wx:for="{{sub.tasks}}" wx:key="key"><template is="task-row" data="{{item, tab, busy}}" /></block>
+          <view wx:if="{{!sub.tasks.length}}" class="f-muted" data-id="{{sub.id}}" bindtap="openWorkOrder">已入库 {{sub.storedText || 0}}/{{sub.plannedText}}{{sub.unit_name}} · 查看子工单 ›</view>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <view wx:for="{{progressRows}}" wx:for-item="order" wx:key="id" class="f-card" data-id="{{order.id}}" bindtap="openProgress">
+    <view class="f-between"><text class="mono">{{order.order_no}}</text><text wx:if="{{progressScope === 'sales' && order.order_info}}" class="f-{{order.order_info.dueTone}}">{{order.order_info.due_short ? '交期 ' + order.order_info.due_short : ''}} {{order.order_info.due_left_text}}</text><text wx:elif="{{order.due_date}}" class="f-muted">截止 {{order.due_date}}</text></view>
+    <block wx:if="{{progressScope === 'sales'}}">
+      <view class="f-title">{{order.order_info.customer_name}}</view>
+      <template is="final-flags" data="{{flags: order.flags}}" />
+      <view class="f-row"><text class="f-key">销售</text><text class="f-value">{{order.order_info.salesperson_name}}</text></view>
+      <view class="f-row"><text class="f-key">地址</text><text class="f-value">{{order.order_info.address}}</text></view>
+      <view class="f-row"><text class="f-key">订单内容</text><view class="f-value"><block wx:for="{{order.content_items}}" wx:key="index"><text>{{index ? '、' : ''}}{{item.name}} {{item.qty}}（</text><text class="f-{{item.tone}}">{{item.state}}</text><text>）</text></block></view></view>
+      <template wx:if="{{order.order_info}}" is="final-order-notes" data="{{info: order.order_info}}" />
+    </block>
+    <block wx:else>
+      <view class="f-title">{{order.products}} × {{order.planned_text}}</view>
+      <view class="f-row"><text class="f-key">备货原因</text><text class="f-value">{{order.stock_reason}}</text></view>
+      <view class="f-row"><text class="f-key">下单人</text><text class="f-value">{{order.created_by_name}}</text></view>
+      <template is="final-steps" data="{{steps: order.steps}}" />
+    </block>
+  </view>
+  <view wx:if="{{lastPage > 1}}" class="mt-pager">
+    <button class="mt-btn ghost mt-btn-mini" disabled="{{page <= 1 || loading}}" data-delta="-1" bindtap="turnPage">上一页</button><text>{{page}} / {{lastPage}}</text><button class="mt-btn ghost mt-btn-mini" disabled="{{page >= lastPage || loading}}" data-delta="1" bindtap="turnPage">下一页</button>
+  </view>
   <production-dialog id="prodDialog" />
 </view>

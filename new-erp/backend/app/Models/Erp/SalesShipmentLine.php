@@ -13,5 +13,6 @@ class SalesShipmentLine extends MasterModel
     public function scopeCurrent($query) { return $query->whereNotIn($this->qualifyColumn('line_status'), ['cancelled', 'replaced']); }
     public function shipment() { return $this->belongsTo(SalesShipment::class); }
     public function orderLine() { return $this->belongsTo(SalesOrderLine::class, 'sales_order_line_id'); }
+    public function item() { return $this->belongsTo(Item::class, 'item_id'); }
     public function reservation() { return $this->belongsTo(InventoryReservation::class, 'inventory_reservation_id'); }
 }

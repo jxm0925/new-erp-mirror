@@ -13,7 +13,7 @@ final class InventoryScanResolverService
 {
     private const STOCK_READ = ['inventory.balance.view', 'inventory.stocktake.view', 'production.material_delivery.manage',
         'production.material_return.approve', 'inventory.post.view', 'inventory.post.repair', 'sales_return.receive',
-        'sales_order.shipment.post', 'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality', 'inventory.inbound.confirm',
+        'sales_order.shipment.post', 'inventory.outbound.execute', 'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality', 'inventory.inbound.confirm',
         'inventory.transfer.view', 'inventory.transfer.post', 'inventory.physical.manage'];
     private const LOCATION_READ = [...self::STOCK_READ, 'master.location.view', 'production.task.execute'];
     private const ITEM_READ = [...self::STOCK_READ, 'master.item.view'];

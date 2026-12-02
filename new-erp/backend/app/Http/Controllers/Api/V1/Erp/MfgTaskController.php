@@ -112,7 +112,7 @@ class MfgTaskController extends Controller
         $user = $auth->currentUser($request);
         if (! $user || ! empty($user->deleted_at)) throw new WorkOrderDomainException('unauthenticated', '请先登录 ERP。', 401);
         $allowed = $auth->isSuperAdmin($user) || array_intersect(['production.scrap.approve', 'production.task.execute', 'production.work_order.edit', 'sales_order.shipment.packing.execute',
-            'sales_order.shipment.packing.quality'], $auth->permissionCodes($user));
+            'sales_order.shipment.packing.quality', 'sales_order.shipment.dispatch'], $auth->permissionCodes($user));
         if (! $allowed && Schema::hasTable(BusinessStaffService::TABLE)) {
             // 业务身份独立于报工权限；只读识别，不能用会自动补档或缺表放行的 isActive。
             $workers = DB::table('erp_legacy_admin_users')->where('legacy_id', $user->legacy_id)->whereNull('deleted_at');

@@ -20,6 +20,7 @@ final class ProductionShareResolver
 {
     public const SOURCE_MFG = 'mfg_operation';
     public const SOURCE_PACKING = 'packing_operation';
+    public const SOURCE_PICKING = 'pick_task';
 
     private bool $ruleLoaded = false;
     private ?array $rule = null;

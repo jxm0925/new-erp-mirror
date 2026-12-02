@@ -909,6 +909,11 @@ class SalesOrderController extends Controller
             'lines.*.bom_replacements.*' => 'required|array:position_key,replacement_item_id',
             'lines.*.bom_replacements.*.position_key' => 'required|string|max:512',
             'lines.*.bom_replacements.*.replacement_item_id' => 'required|integer|min:1',
+            'lines.*.operation_notes' => 'sometimes|array|max:100',
+            'lines.*.operation_notes.*' => 'required|array:operation_key,content',
+            'lines.*.operation_notes.*.operation_key' => 'required|string|max:80',
+            'lines.*.operation_notes.*.content' => 'nullable|string|max:1000',
+            'lines.*.operation_note_reason' => 'nullable|string|max:500',
             'remark' => 'nullable|string',
             'adjustment_reason' => 'nullable|string|max:500',
         ]);
@@ -930,6 +935,31 @@ class SalesOrderController extends Controller
                 : '订单生产确认已提交，库存已锁定。',
             'data' => $confirmed,
         ]);
+    }
+
+    public function operationNotes(Request $request, int $id, \App\Services\Erp\OperationNoteService $notes)
+    {
+        $this->abortUnlessAnyPermission($request, ['sales_order.view', 'sales_order.production_confirm', 'sales_order.edit']);
+        $order = SalesOrder::findOrFail($id);
+        $this->abortUnlessOrderVisible($request, $order);
+        return response()->json(['data' => $notes->orderOperationNotes($order)]);
+    }
+
+    public function updateLineOperationNotes(Request $request, int $id, int $lineId, \App\Services\Erp\OperationNoteService $notes)
+    {
+        $this->abortUnlessAnyPermission($request, ['sales_order.edit', 'sales_order.production_confirm']);
+        $order = SalesOrder::findOrFail($id);
+        $this->abortUnlessOrderVisible($request, $order);
+        $data = $request->validate([
+            'notes' => 'required|array|min:1|max:100',
+            'notes.*' => 'required|array:operation_key,content',
+            'notes.*.operation_key' => 'required|string|max:80|distinct',
+            'notes.*.content' => 'nullable|string|max:1000',
+            'reason' => 'required|string|max:500',
+        ]);
+        $actor = app(AuthContextService::class)->currentUser($request);
+        $operations = $notes->updateOrderLineSalesNotes($order, $lineId, $data['notes'], $data['reason'], $actor);
+        return response()->json(['message' => '工序备注已保存。', 'data' => $operations]);
     }
 
     public function cancelWithReason(Request $request, int $id)

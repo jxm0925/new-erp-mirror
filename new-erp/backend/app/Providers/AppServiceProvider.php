@@ -20,6 +20,8 @@ class AppServiceProvider extends ServiceProvider
         $this->app->singleton(ThirdPartyServiceConfigService::class);
         $this->app->scoped(\App\Services\Erp\Crm\CrmStageTemplateService::class);
         $this->app->scoped(\App\Services\Erp\Manufacturing\ProductionShareResolver::class);
+        $this->app->scoped(\App\Services\Erp\Manufacturing\OrderBrief::class);
+        $this->app->scoped(\App\Services\Erp\OperationNoteService::class);
     }
 
     /**

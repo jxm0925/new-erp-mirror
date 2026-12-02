@@ -273,19 +273,32 @@ final class ReceiptService
         }
         // 仓库确认生产入库且设备已预留给销售订单时，按入库 SN 自动加入订单发货单（直接待移待发区，不再跑回电脑逐台选 SN）。
         // 完工直交（auto_handoff）由 TaskCompletionService::handoffShipment 统一走移待发区和生成作业，不重复加入。
+        // 注意：必须包在嵌套事务（MySQL Savepoint）内捕获业务校验异常——一旦发货单处于特殊并发/冻结冲突无法自动带入，
+        // 只回滚自动挂入发货单的保存点并记告警日志，绝不能把已经完成的生产入库和订单库存预留一起回滚（后续仍可由仓管小程序拣配或电脑端补救加入）。
         if (! $staging && $receipt->confirmation_source !== 'auto_handoff' && $reservations !== [] && $wo->source_type === 'sales_order' && $wo->sales_fulfillment_id) {
             $reservation = $reservations[0];
             $reservedSerialNos = (array) ($reservation->reservation_snapshot['serial_nos'] ?? []);
             $serialIds = array_values(array_filter(array_map(fn ($no) => isset($posted['serial_ids'][$no]) ? (int) $posted['serial_ids'][$no] : null, $reservedSerialNos)));
             if ($reservation->reservation_status === 'active' && (float) $reservation->reserved_qty > 0
                 && ($serialIds === [] || count($serialIds) === (int) round((float) $reservation->reserved_qty))) {
-                app(\App\Services\Erp\SalesShipmentApplicationService::class)->attachAutoLines((int) $wo->sales_order_id, [[
-                    'sales_order_fulfillment_id' => (int) $wo->sales_fulfillment_id,
-                    'inventory_reservation_id' => (int) $reservation->id,
-                    'base_qty' => (float) $reservation->reserved_qty,
-                    'inventory_serial_ids' => $serialIds,
-                    'remark' => '生产入库确认自动加入待发（'.$receipt->receipt_no.'）',
-                ]], $this->actorName($actor), '生产入库确认自动加入待发（'.$receipt->receipt_no.'）');
+                try {
+                    DB::transaction(function () use ($wo, $reservation, $serialIds, $receipt, $actor): void {
+                        app(\App\Services\Erp\SalesShipmentApplicationService::class)->attachAutoLines((int) $wo->sales_order_id, [[
+                            'sales_order_fulfillment_id' => (int) $wo->sales_fulfillment_id,
+                            'inventory_reservation_id' => (int) $reservation->id,
+                            'base_qty' => (float) $reservation->reserved_qty,
+                            'inventory_serial_ids' => $serialIds,
+                            'remark' => '生产入库确认自动加入待发（'.$receipt->receipt_no.'）',
+                        ]], $this->actorName($actor), '生产入库确认自动加入待发（'.$receipt->receipt_no.'）');
+                    }, 1);
+                } catch (\Illuminate\Validation\ValidationException|\DomainException|\App\Exceptions\Erp\WorkOrderDomainException $e) {
+                    \Illuminate\Support\Facades\Log::warning('生产入库确认自动加入发货单降级跳过，保留库存预留供拣配/补救加入', [
+                        'receipt_id' => (int) $receipt->id,
+                        'work_order_id' => (int) $wo->id,
+                        'sales_order_id' => (int) $wo->sales_order_id,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
             }
         }
         $wo->update(['stored_qty' => (float) $wo->stored_qty + $qty]);

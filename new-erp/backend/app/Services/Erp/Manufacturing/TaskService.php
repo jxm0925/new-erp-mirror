@@ -163,11 +163,6 @@ final class TaskService
                 $this->fail('owner_first', '接单人还没开始，协同人不能先计时。');
             $this->assertSalesOrderNotCancelled($wo, $order);
             DispositionLaborService::assertNotTiming($me);
-            if (MfgLaborSession::query()->where('employee_legacy_id', $me)->where('status', 'active')->lockForUpdate()->first())
-                $this->fail('already_timing', '你还有别的工序在计时，请先暂停那一道。');
-            if (ShipmentPackingLaborSession::query()->where('employee_legacy_id', $me)->where('status', 'ACTIVE')->lockForUpdate()->first(['id']))
-                $this->fail('already_timing', '你有打包作业正在计时，请先暂停。');
-            if ($no = CuttingRunService::activeFor($me)) $this->fail('already_timing', "你在集中开料 {$no} 还在计时，请先暂停那一批。");
             // 自制半成品和下料留到完成时校验。返工沿用原来的料。
             if ($lane === 'normal') $this->materials->assertReceivedForStart($wo, $op, $units);
             $this->markStarted($wo, $op, $actor);

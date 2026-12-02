@@ -1,0 +1,67 @@
+const production = require('../../../services/production');
+const view = require('../../../utils/warehouse-page');
+const display = require('../../../utils/production-display');
+
+function workOrders(lines) {
+  const rows = [];
+  const visit = list => (list || []).forEach(wo => { rows.push(wo); visit(wo.children); });
+  (lines || []).forEach(line => visit(line.work_orders));
+  return rows;
+}
+function unitLink(unit, orders, fallbackId) {
+  const wo = orders.find(row => (row.units || []).some(u => u.serial_no === unit.serial_no));
+  const source = wo && wo.units.find(u => u.serial_no === unit.serial_no);
+  const op = source && (wo.operations || []).find(o => o.can_open === true && o.name === source.operation_name);
+  return Object.assign({}, unit, {
+    workOrderId: wo ? wo.id : fallbackId,
+    operationId: op ? op.id : 0,
+    lane: op ? op.lane : 'normal',
+    where_text: unit.where_text || (source ? [source.operation_name, source.worker_names || source.status_label].filter(Boolean).join(' · ') : ''),
+  });
+}
+Page({
+  data: { id: 0, scope: 'sales', detail: null, loading: true, error: '', stickyVisible: false },
+  onLoad(options) { this.setData({ id: Number(options.id), scope: options.scope === 'stock' ? 'stock' : 'sales' }); this.load(); },
+  onShow() { if (this.data.detail) this.load(); },
+  onUnload() { this.sequence = (this.sequence || 0) + 1; },
+  onPullDownRefresh() { this.load().finally(() => wx.stopPullDownRefresh()); },
+  onPageScroll(event) {
+    this.scrollTop = event.scrollTop;
+    const visible = this.data.scope === 'sales' && event.scrollTop > (this.orderCardBottom || 180);
+    if (visible !== this.data.stickyVisible) this.setData({ stickyVisible: visible });
+  },
+  load() {
+    const sequence = this.sequence = (this.sequence || 0) + 1;
+    this.setData({ loading: true, error: '' });
+    return production.orderProgressDetail(this.data.id, this.data.scope).then(response => {
+      if (sequence !== this.sequence) return;
+      const detail = response.data || response;
+      const orders = workOrders(detail.lines);
+      const allLines = this.data.scope === 'stock' ? orders.map(wo => ({
+        id: wo.id, name: wo.name, qty_text: wo.planned_text, src_label: '备货', state_label: wo.status_label,
+        work_order_id: wo.id, work_order_no: wo.work_order_no,
+        steps: (wo.operations || []).filter(op => op.lane === 'normal'), units: wo.units || [], operation_progress: wo.operation_progress,
+      })) : detail.all_lines || [];
+      const lines = allLines.map(line => Object.assign({}, line, {
+        sourceTone: ({ '自产': 'soft-red', '现货': 'green', '外购': 'amber', '服务': 'gray', '备货': 'gray' })[line.src_label] || 'gray',
+        stateTone: ({ grn: 'green', amb: 'amber' })[line.state_cls] || line.state_cls || 'muted',
+        steps: this.data.scope === 'stock' ? [] : display.steps(line.steps),
+        stockOperations: this.data.scope === 'stock' ? line.steps : [],
+        units: (line.units || []).map(unit => unitLink(unit, orders, line.work_order_id)),
+      }));
+      this.setData({ detail: Object.assign({}, detail, { order_info: display.orderInfo(detail.order_info), all_lines: lines }), loading: false }, () => {
+        if (this.data.scope === 'sales') wx.createSelectorQuery().in(this).select('#order-card').boundingClientRect(rect => {
+          if (rect && sequence === this.sequence) this.orderCardBottom = rect.bottom + (this.scrollTop || 0);
+        }).exec();
+      });
+      wx.setNavigationBarTitle({ title: (this.data.scope === 'stock' ? '备货 ' : '订单 ') + detail.order_no });
+    }).catch(error => { if (sequence === this.sequence) this.setData({ loading: false, error: view.errorText(error) }); });
+  },
+  callPhone(event) { const phone = event.currentTarget.dataset.phone; if (phone) wx.makePhoneCall({ phoneNumber: String(phone) }); },
+  openUnit(event) {
+    const d = event.currentTarget.dataset;
+    if (Number(d.operation)) wx.navigateTo({ url: '/pages/production/task/index?id=' + Number(d.operation) + '&lane=' + (d.lane || 'normal') });
+    else if (Number(d.wo)) wx.navigateTo({ url: '/pages/production/work-order/index?id=' + Number(d.wo) });
+  },
+  openWorkOrder(event) { const id = Number(event.currentTarget.dataset.id); if (id) wx.navigateTo({ url: '/pages/production/work-order/index?id=' + id }); },
+});

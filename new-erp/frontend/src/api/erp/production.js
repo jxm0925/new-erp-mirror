@@ -38,6 +38,7 @@ export const listPerformanceTemplateOperations = params => api.get('/v1/erp/prod
 // 新生产工单（v2）
 export const listWorkOrders = params => api.get('/v1/erp/production/work-orders', { params })
 export const getWorkOrder = id => api.get(`/v1/erp/production/work-orders/${id}`)
+export const updateWorkOrderOperationSupervisorNote = (workOrderId, operationId, data) => api.put(`/v1/erp/production/work-orders/${workOrderId}/operations/${operationId}/supervisor-note`, data)
 export const previewWorkOrder = params => api.get('/v1/erp/production/work-orders/preview', { params })
 export const createWorkOrder = data => api.post('/v1/erp/production/work-orders', data)
 export const updateWorkOrder = (id, data) => api.put(`/v1/erp/production/work-orders/${id}`, data)

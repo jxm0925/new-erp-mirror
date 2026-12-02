@@ -47,6 +47,7 @@ export const listShipmentReplacementSerials = (id, lineId, params) => api.get(`/
 export const listShipmentSources = params => api.get('/v1/erp/sales/shipments/sources', { params })
 export const listShipmentSourceSerials = (id, params) => api.get(`/v1/erp/sales/shipments/sources/${id}/serials`, { params })
 export const getShipmentPacking = (id, params) => api.get(`/v1/erp/sales/shipments/${id}/packing`, { params })
+export const saveShipmentSupervisorNotes = (shipmentId, data) => api.put(`/v1/erp/sales/shipments/${shipmentId}/packing/supervisor-notes`, data)
 export const configureShipmentPacking = (id, data) => packingCommand('configure', id, `/v1/erp/sales/shipments/${id}/packing`, data)
 export const listPackingOperations = params => api.get('/v1/erp/production/shipment-packing/operations', { params })
 export const getPackingOperation = (id, params) => api.get(`/v1/erp/production/shipment-packing/operations/${id}`, { params })

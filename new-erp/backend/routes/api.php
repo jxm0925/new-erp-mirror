@@ -554,6 +554,8 @@ Route::prefix('v1/erp/sales')->group(function () {
     Route::get('orders/{id}/production-confirmation-preview', [SalesOrderController::class, 'productionConfirmationPreview'])->whereNumber('id');
     Route::get('orders/{id}/production-bom-materials', [SalesOrderController::class, 'productionBomMaterials'])->whereNumber('id');
     Route::post('orders/{id}/production-confirmation', [SalesOrderController::class, 'confirmProduction'])->whereNumber('id');
+    Route::get('orders/{id}/operation-notes', [SalesOrderController::class, 'operationNotes'])->whereNumber('id');
+    Route::put('orders/{id}/lines/{lineId}/operation-notes', [SalesOrderController::class, 'updateLineOperationNotes'])->whereNumber(['id', 'lineId']);
     Route::post('orders/{id}/cancel', [SalesOrderController::class, 'cancelWithReason'])->whereNumber('id');
     Route::get('orders/{id}/cancellation-preview', [SalesOrderController::class, 'cancellationPreview'])->whereNumber('id');
     Route::get('orders/{id}/short-close-preview', [SalesOrderController::class, 'shortClosePreview'])->whereNumber('id');
@@ -570,6 +572,7 @@ Route::prefix('v1/erp/sales')->group(function () {
     Route::get('shipments/{id}/packing', [ShipmentPackingController::class, 'show'])->whereNumber('id');
     Route::get('shipments/{id}/packing/routings', [ShipmentPackingController::class, 'routings'])->whereNumber('id');
     Route::post('shipments/{id}/packing', [ShipmentPackingController::class, 'configure'])->whereNumber('id');
+    Route::put('shipments/{id}/packing/supervisor-notes', [ShipmentPackingController::class, 'saveSupervisorNotes'])->whereNumber('id');
     Route::post('shipments/{id}/confirm', [SalesShipmentController::class, 'confirm'])->whereNumber('id');
     Route::post('shipments/{id}/post-outbound', [SalesShipmentController::class, 'postOutbound'])->whereNumber('id');
     Route::post('shipments/{id}/dispatch', [SalesShipmentController::class, 'dispatch'])->whereNumber('id');
@@ -660,6 +663,7 @@ Route::prefix('v1/erp/production')->group(function () {
     Route::get('work-orders/preview', [MfgWorkOrderController::class, 'preview']);
     Route::get('work-orders/{id}', [MfgWorkOrderController::class, 'show'])->whereNumber('id');
     Route::put('work-orders/{id}', [MfgWorkOrderController::class, 'update'])->whereNumber('id');
+    Route::put('work-orders/{id}/operations/{operationId}/supervisor-note', [MfgWorkOrderController::class, 'updateSupervisorNote'])->whereNumber(['id', 'operationId']);
     Route::get('work-orders/{id}/options', [MfgWorkOrderController::class, 'options'])->whereNumber('id');
     Route::post('work-orders/{id}/release', [MfgWorkOrderController::class, 'release'])->whereNumber('id');
     Route::post('work-orders/{id}/pause', [MfgWorkOrderController::class, 'pause'])->whereNumber('id');
@@ -756,10 +760,23 @@ Route::prefix('v1/erp/production')->group(function () {
     Route::post('tech/{id}/drawings', [MfgTechController::class, 'upload'])->whereNumber('id');
     Route::delete('tech/drawings/{drawingId}', [MfgTechController::class, 'deleteDrawing'])->whereNumber('drawingId');
     Route::post('tech/{id}/release', [MfgTechController::class, 'release'])->whereNumber('id');
+});
+
+// 发货作业保留既有 production 路径；独立 shipment-packing 入口共用同一控制器权限与业务规则。
+$shipmentPackingRoutes = function () {
     Route::get('shipment-packing/commands/result', [ShipmentPackingController::class, 'commandResult']);
     Route::get('shipment-packing/workstations', [ShipmentPackingController::class, 'workstations']);
+    Route::get('shipment-packing/workstations/{station}/{id}', [ShipmentPackingController::class, 'workstationDetail'])->whereIn('station', ['pick', 'water_test', 'pack', 'dispatch'])->whereNumber('id');
+    Route::get('shipment-packing/workstation-people', [ShipmentPackingController::class, 'workstationPeople']);
+    Route::post('shipment-packing/pick-tasks/{id}/start', [ShipmentPackingController::class, 'startPickTask'])->whereNumber('id');
+    Route::post('shipment-packing/pick-tasks/{id}/pause', [ShipmentPackingController::class, 'pausePickTask'])->whereNumber('id');
+    Route::post('shipment-packing/pick-tasks/{id}/collaborators', [ShipmentPackingController::class, 'pickTaskCollaborators'])->whereNumber('id');
     Route::post('shipment-packing/pick-and-stage', [ShipmentPackingController::class, 'pickAndStage']);
     Route::post('shipment-packing/shipments/{id}/start-packing', [ShipmentPackingController::class, 'startWorkstationPacking'])->whereNumber('id');
+    Route::post('shipment-packing/shipments/{id}/start-loading', [ShipmentPackingController::class, 'startWorkstationLoading'])->whereNumber('id');
+    Route::post('shipment-packing/shipments/{id}/pause-loading', [ShipmentPackingController::class, 'pauseWorkstationLoading'])->whereNumber('id');
+    Route::post('shipment-packing/shipments/{id}/loading-collaborators', [ShipmentPackingController::class, 'loadingCollaborators'])->whereNumber('id');
+    Route::put('shipment-packing/shipments/{id}/supervisor-notes', [ShipmentPackingController::class, 'saveSupervisorNotes'])->whereNumber('id');
     Route::post('shipment-packing/shipments/{id}/dispatch', [ShipmentPackingController::class, 'dispatchWorkstation'])->whereNumber('id');
     Route::get('shipment-packing/pending-shipments', [ShipmentPackingController::class, 'pendingShipments']);
     Route::get('shipment-packing/pending-shipments/{id}', [ShipmentPackingController::class, 'pendingShipment'])->whereNumber('id');
@@ -770,7 +787,9 @@ Route::prefix('v1/erp/production')->group(function () {
     Route::get('shipment-packing/operations/{id}/people', [ShipmentPackingController::class, 'people'])->whereNumber('id');
     Route::get('shipment-packing/operations/{id}/material-sources', [ShipmentPackingController::class, 'materialSources'])->whereNumber('id');
     Route::get('shipment-packing/operations/{id}/material-identities', [ShipmentPackingController::class, 'materialIdentities'])->whereNumber('id');
-});
+};
+Route::prefix('v1/erp/production')->group($shipmentPackingRoutes);
+Route::prefix('v1/erp')->group($shipmentPackingRoutes);
 
 Route::prefix('v1/erp/user-directory')->group(function () {
     Route::get('users', [UserDirectoryController::class, 'users']);

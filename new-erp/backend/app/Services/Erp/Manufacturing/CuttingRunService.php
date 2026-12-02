@@ -524,9 +524,6 @@ final class CuttingRunService
     private function assertFree(int $me): void
     {
         DispositionLaborService::assertNotTiming($me);
-        if ($no = self::activeFor($me)) $this->fail('already_timing', "你在开料记录 {$no} 还在计时，请先暂停那一批。");
-        if (MfgLaborSession::query()->where('employee_legacy_id', $me)->where('status', 'active')->exists()) $this->fail('already_timing', '你还有工单工序在计时，请先暂停那一道。');
-        if (ShipmentPackingLaborSession::query()->where('employee_legacy_id', $me)->where('status', 'ACTIVE')->exists()) $this->fail('already_timing', '你有打包作业正在计时，请先暂停。');
     }
 
     private function close(MfgCuttingRunSession $s, string $status, $endedAt = null): void

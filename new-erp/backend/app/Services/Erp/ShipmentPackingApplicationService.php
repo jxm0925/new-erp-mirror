@@ -186,7 +186,7 @@ class ShipmentPackingApplicationService
         $this->freezeRequirements($shipment);
         $lines = $shipment->lines()->current()->whereIn('id', $lineIds)->get()->keyBy('id');
         if ($lines->count() !== count(array_unique($lineIds))) $this->fail('追加的发货明细不存在或已撤销。');
-        if (ShipmentPackingContent::query()->where('shipment_id', $shipment->id)->whereIn('shipment_line_id', $lines->keys())->exists()) $this->fail('追加的发货明细已经在包裹里。');
+        if (ShipmentPackingContent::query()->current()->where('shipment_id', $shipment->id)->whereIn('shipment_line_id', $lines->keys())->exists()) $this->fail('追加的发货明细已经在包裹里。');
         $routes = [];
         foreach ($lines as $line) {
             $routes[$line->id] = $line->packing_routing_snapshot;
@@ -194,13 +194,14 @@ class ShipmentPackingApplicationService
         $nextNo = $this->packageNumbers($shipment);
         $ids = [];
         foreach ($lines as $line) {
-            // 2026-12-01 重设计：需选路线或存在多个包装方案时不再阻断完工交接；
-            // 需选路线留待现场/发货单补选，多包装方案只先生成打包前的作业（如试水），打包作业留给打包工位现场选方案建包。
+            // 2026-12-02 重设计收口：需选路线留待现场/发货单补选；凡是包含打包（packing）工序的路线（无论单包装方案还是多包装方案），
+            // 移入待发区时统一只先生成打包前作业（如试水 water_test），把打包作业留给打包工位现场勾选多行合包（单方案默认选中，多方案人工点选）；
+            // 仅「仅发货（loading）」小件路线无试水也无打包，移入待发区时直接生成 READY 装车包裹与作业。
             if ($this->requiresRouteSelection($line)) continue;
             $shipmentNodes = $this->shipmentNodes($routes[$line->id])->sortBy('sequence')->values();
-            $schemes = $shipmentNodes->filter(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') === 'packing')
-                ->pluck('packaging_scheme_id')->filter()->unique()->values();
-            $deferPacking = $schemes->count() > 1;
+            $packingNodes = $shipmentNodes->filter(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') === 'packing');
+            $schemes = $packingNodes->pluck('packaging_scheme_id')->filter()->unique()->values();
+            $deferPacking = $packingNodes->isNotEmpty();
             if ($deferPacking) {
                 $prePacking = $this->prePackingNodes($shipmentNodes);
                 if ($prePacking->isEmpty()) continue;
@@ -395,20 +396,14 @@ class ShipmentPackingApplicationService
                         $this->participant($op, $actor, 'OWNER', $actorId);
                     }
                     if (! $op->participants()->where('employee_legacy_id', $actorId)->where('is_active', true)->exists()) $this->fail('只有接单人选择的参与人员可以记录本人工时。');
-                    app(ShipmentPackingKittingService::class)->assertConfirmed($op);
+                    // 现场建包已开表，领料和准备也计入打包工时；暂停后继续仍属同次作业，完工时再强制齐套。
+                    if ($op->shipment_operation_type_snapshot !== 'packing' || $op->status !== 'IN_PROGRESS') {
+                        app(ShipmentPackingKittingService::class)->assertConfirmed($op);
+                    }
                     // The same employee row also serializes ordinary production starts, so
                     // simultaneous commands in separate tasks cannot both open a timer.
                     DB::table('erp_legacy_admin_users')->where('legacy_id', $actorId)->lockForUpdate()->first();
                     \App\Services\Erp\Manufacturing\DispositionLaborService::assertNotTiming($actorId);
-                    if (ShipmentPackingLaborSession::query()->where('employee_legacy_id', $actorId)->where('status', 'ACTIVE')->lockForUpdate()->first()) {
-                        $this->fail('本人已有正在计时的包装作业，请先暂停原作业。');
-                    }
-                    if (\App\Models\Erp\MfgLaborSession::query()->where('employee_legacy_id', $actorId)->where('status', 'active')->exists()) {
-                        $this->fail('本人有正在计时的生产工序，请先在生产任务里暂停。');
-                    }
-                    if ($no = \App\Services\Erp\Manufacturing\CuttingRunService::activeFor($actorId)) {
-                        $this->fail("本人在集中开料 {$no} 还在计时，请先暂停。");
-                    }
                     if ($op->status === 'READY') {
                         $this->assertOwner($op, $actorId);
                         $this->assertProductionReady($shipment, $op->contents()->current()->pluck('shipment_line_id')->all());
@@ -598,13 +593,15 @@ class ShipmentPackingApplicationService
         $labor = $op->laborSessions();
         $totals = (clone $labor)->selectRaw("employee_legacy_id, COUNT(*) as session_count,
             SUM(CASE WHEN ended_at IS NOT NULL THEN actual_labor_minutes ELSE 0 END) as closed_minutes,
-            SUM(CASE WHEN status='ACTIVE' THEN 1 ELSE 0 END) as active_count")
+            SUM(CASE WHEN status='ACTIVE' THEN 1 ELSE 0 END) as active_count,
+            MAX(CASE WHEN status='ACTIVE' THEN started_at ELSE NULL END) as active_started_at")
             ->groupBy('employee_legacy_id')->get()->keyBy('employee_legacy_id');
         $participants = $op->participants->map(fn ($row) => ['employee_legacy_id' => (int) $row->employee_legacy_id,
             'name' => $row->employee_name_snapshot, 'role' => $row->role, 'is_active' => (bool) $row->is_active,
             'actual_labor_minutes' => bcadd((string) ($totals[$row->employee_legacy_id]->closed_minutes ?? 0), '0', 2),
             'has_labor' => (int) ($totals[$row->employee_legacy_id]->session_count ?? 0) > 0,
-            'is_timing' => (int) ($totals[$row->employee_legacy_id]->active_count ?? 0) > 0])->values()->all();
+            'is_timing' => (int) ($totals[$row->employee_legacy_id]->active_count ?? 0) > 0,
+            'started_at' => ($started = $totals[$row->employee_legacy_id]->active_started_at ?? null) ? \Illuminate\Support\Carbon::parse($started)->toIso8601String() : null])->values()->all();
         $sessions = (clone $labor)->orderByDesc('id')->paginate(10, ['*'], 'labor_page', max(1, (int) ($filters['labor_page'] ?? 1)));
         $names = DB::table('erp_legacy_admin_users')->whereIn('legacy_id', $sessions->getCollection()->pluck('employee_legacy_id'))
             ->get(['legacy_id', 'nickname', 'username'])->keyBy('legacy_id');
@@ -641,6 +638,12 @@ class ShipmentPackingApplicationService
             'business_version' => (int) $op->business_version, 'participants' => $participants,
             'shipment_no' => $op->shipment?->shipment_no, 'shipment_version' => (int) ($op->shipment?->business_version ?? 0),
             'order_info' => $this->orderInfo($op),
+            'operation_notes' => $op->shipment ? app(OperationNoteService::class)->forShipmentStation(
+                $op->shipment,
+                (string) $op->shipment_operation_type_snapshot,
+                $contents->pluck('sales_order_line_id')->filter()->map('intval')->unique()->values()->all(),
+                $op
+            ) : ['sales_note' => null, 'supervisor_note' => null],
             'workshop_reference' => app(\App\Services\Erp\Manufacturing\WorkshopReferenceService::class)->forShipmentOperation($op),
             // 和生产任务页一样：我这道累计用了多久、是否在计时（开始时间给小程序走秒）
             'my' => ['is_participant' => (bool) $me, 'role' => $me['role'] ?? null, 'timing' => (bool) $myOpen,
@@ -665,7 +668,7 @@ class ShipmentPackingApplicationService
                 'claim' => $active && ! $op->owner_legacy_id && app(ShipmentPackingKittingService::class)->canPrepare($op)
                     && self::forConfiguredWorker(ShipmentPackingOperation::query()->whereKey($op->id), $actorId)->exists(),
                 'collaborators' => $active && (int) $op->owner_legacy_id === $actorId,
-                'start' => $active && (! $kitting || $kitting['confirmed']) && (
+                'start' => $active && (! $kitting || $kitting['confirmed'] || ($op->shipment_operation_type_snapshot === 'packing' && $op->status === 'IN_PROGRESS')) && (
                     ($me && $me['is_active'] && ! $me['is_timing'] && ($op->status === 'IN_PROGRESS' || ((int) $op->owner_legacy_id === $actorId && $op->status === 'READY')))
                     || (! $op->owner_legacy_id && $op->status === 'READY' && app(ShipmentPackingKittingService::class)->canPrepare($op)
                         && self::forConfiguredWorker(ShipmentPackingOperation::query()->whereKey($op->id), $actorId)->exists())
@@ -941,7 +944,7 @@ class ShipmentPackingApplicationService
         return $routes;
     }
 
-    private function requiresRouteSelection(SalesShipmentLine $line): bool
+    public function requiresRouteSelection(SalesShipmentLine $line): bool
     {
         $origins = collect($line->packing_source_snapshot ?? [])->pluck('source_origin');
         if ($origins->contains('legacy_production_stock')) return true;
@@ -1009,6 +1012,7 @@ class ShipmentPackingApplicationService
 
     private function participant(ShipmentPackingOperation $op, object $user, string $role, int $selectedBy): void
     {
+        if ((int) $op->owner_legacy_id === (int) $user->legacy_id) $role = 'OWNER';
         ShipmentPackingParticipant::updateOrCreate(['operation_id' => $op->id, 'employee_legacy_id' => $user->legacy_id],
             ['employee_name_snapshot' => $user->nickname ?: $user->username, 'role' => $role, 'is_active' => true, 'selected_by_legacy_id' => $selectedBy]);
     }

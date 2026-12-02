@@ -8,6 +8,11 @@
 
 影响分析、开发进度、验收报告、设计图、浏览器截图、审查包和临时说明统一保存在 `D:\codex-introduce\new_erp`，禁止在本源码仓库内新增此类文件。进度变化只维护外部唯一进度文件。
 
+## 主代理（Antigravity）与 GPT（Codex CLI）强制分工铁律（最高优先级）
+
+- **当当前运行身份为 Antigravity（主代理）时**：**只负责**与用户沟通（大白话+业务实例）、业务与架构方案决策、设计原型确认、代码主审（`git diff` 与只读核验）、内置浏览器实页验收以及维护外部文档（`DEVELOPMENT_PROGRESS.md`、`ACTION_EVIDENCE_LEDGER.md`）。**严禁 Antigravity 直接动手编写或修改业务源码与数据库迁移**；凡涉及代码深度排查与全栈源码实施/修复，**必须通过终端调用 GPT（`D:\nodejs\codex.cmd exec --cd 'D:\new-erp\new-erp' --sandbox danger-full-access -`，PowerShell 管道传参）执行**，执行完由 Antigravity 逐文件主审把关。本条永久覆盖下方旧“GPT-6.1 SOL Ultra 子代理”表述。
+- **当当前运行身份为被调用的 Codex CLI（GPT 执行器）时**：直接按主代理下发的指令在 `D:\new-erp\new-erp` 内完成源码排查、编写/修改及语法构建自检，不得递归调用 `codex.cmd`。
+
 ## 生产模块重构基线（2026-10-20 用户最新要求）
 
 - 生产逻辑以用户本轮 `detail.png`、`overview.png` 和外部 `docs/production-v2/20261020-logic-baseline/生产模块重构业务基线.md` 为准，覆盖下方旧双线路流程中冲突的部分。当前从 `5513faa` 已删除旧生产模块的状态重新设计，不自动恢复旧工单、下料和工序交接层级；历史资料与事实保留。

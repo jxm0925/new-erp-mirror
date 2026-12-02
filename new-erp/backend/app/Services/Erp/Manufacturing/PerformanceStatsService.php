@@ -319,7 +319,7 @@ final class PerformanceStatsService
             ->join('erp_sales_shipment_lines as sl', 'sl.id', '=', 'c.shipment_line_id')->whereNotIn('sl.line_status', ['cancelled', 'replaced'])
             ->where('c.sales_order_line_id', $line->id)->where('s.shipment_status', '!=', 'cancelled')
             ->get(['c.id', 'c.shipment_id', 'c.base_qty', 'c.routing_snapshot', 's.shipment_no', 'sl.batch_no', 'sl.item_id', 'sl.performance_plan']);
-        if ($contents->isEmpty()) return [];
+        if ($contents->isEmpty()) return $this->picking($line, $ctx);
         $rows = [];
         $ops = DB::table('erp_shipment_packing_operations')->whereIn('shipment_id', $contents->pluck('shipment_id')->unique())->where('status', '!=', 'CANCELLED')->orderBy('sequence')->get();
         foreach ($ops as $op) {
@@ -359,6 +359,57 @@ final class PerformanceStatsService
                     bcdiv($groupQty, $ctx['qty'], 12), $laborRatio * ($allQty > 0 ? (float) $groupQty / $allQty : 0), $ctx, [], $source);
                 $rows[] = ['shipment_no' => $group->first()->shipment_no, 'packed_qty' => $this->num($groupQty)] + $row;
             }
+        }
+        return array_merge($this->picking($line, $ctx), $rows);
+    }
+
+    /** 发货拣配工时与预留公式统计：本期默认 performance_mode=none（只统计真实工时，提成计 0 且不产生“未配置提成”阻塞；未来配公式后无缝走分摊规则）。 */
+    private function picking(object $line, array &$ctx): array
+    {
+        $tasks = DB::table('erp_shipment_pick_tasks as t')
+            ->join('erp_sales_shipments as s', 's.id', '=', 't.shipment_id')
+            ->join('erp_sales_shipment_lines as sl', 'sl.id', '=', 't.shipment_line_id')
+            ->where('t.sales_order_line_id', $line->id)
+            ->where('t.status', '!=', 'CANCELLED')
+            ->where('s.shipment_status', '!=', 'cancelled')
+            ->whereNotIn('sl.line_status', ['cancelled', 'replaced'])
+            ->orderBy('t.id')
+            ->get(['t.*', 's.shipment_no']);
+        if ($tasks->isEmpty()) return [];
+
+        $rows = [];
+        foreach ($tasks as $task) {
+            $people = [];
+            $ownerId = null;
+            $activeIds = [];
+            foreach (DB::table('erp_shipment_pick_participants')->where('pick_task_id', $task->id)->where('is_active', true)->get() as $p) {
+                $pid = (int) $p->employee_legacy_id;
+                $people[$pid] = ['name' => $p->employee_name_snapshot, 'minutes' => 0.0];
+                $activeIds[] = $pid;
+                if (strtoupper((string) $p->role) === 'OWNER') $ownerId = $pid;
+            }
+            foreach (DB::table('erp_shipment_pick_labor_sessions')->where('pick_task_id', $task->id)->whereNotNull('ended_at')
+                ->groupBy('employee_legacy_id')->selectRaw('employee_legacy_id, SUM(actual_labor_minutes) AS m')->get() as $s) {
+                $people[(int) $s->employee_legacy_id] ??= ['name' => '员工#'.$s->employee_legacy_id, 'minutes' => 0.0];
+                $people[(int) $s->employee_legacy_id]['minutes'] += (float) $s->m;
+            }
+            if ($people === []) continue;
+
+            $rate = $task->performance_mode === 'rate' && $task->performance_rate_snapshot !== null
+                ? (string) $task->performance_rate_snapshot
+                : '0';
+            $source = [
+                'type' => ProductionShareResolver::SOURCE_PICKING,
+                'id' => (int) $task->id,
+                'owner_id' => $ownerId,
+                'active_ids' => array_values(array_unique($activeIds)),
+                'labor' => false,
+            ];
+            $qty = (string) ($task->picked_base_qty > 0 ? $task->picked_base_qty : $task->planned_base_qty);
+            $row = $this->operationRow('拣配', strtolower((string) $task->status), $rate, $people,
+                bccomp($ctx['qty'], '0', 8) > 0 ? bcdiv($qty, $ctx['qty'], 12) : '0', 1.0, $ctx, [], $source);
+            if ($task->performance_mode === 'none') $row['share_adjustable'] = false;
+            $rows[] = ['shipment_no' => $task->shipment_no, 'packed_qty' => $this->num($qty)] + $row;
         }
         return $rows;
     }

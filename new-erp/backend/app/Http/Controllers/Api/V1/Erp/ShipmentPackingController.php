@@ -14,6 +14,9 @@ use App\Services\Erp\SalesOrderVisibilityService;
 use App\Services\Erp\ShipmentOutboundApplicationService;
 use App\Services\Erp\ShipmentPackingApplicationService;
 use App\Services\Erp\ProductionMediaService;
+use App\Services\Erp\OperationNoteService;
+use App\Services\Erp\ShipmentPickTaskService;
+use App\Services\Erp\ShipmentWorkstationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -59,6 +62,7 @@ class ShipmentPackingController extends Controller
             'shipment_version' => (int) $shipment->business_version, 'staged_at' => $shipment->staged_at,
             'serial_results' => app(\App\Services\Erp\ShipmentSerialApplicationService::class)->projection($shipment),
             'dispatchable_packages' => $service->dispatchablePackages($shipment),
+            'operation_notes' => app(OperationNoteService::class)->shipmentStageNotes($shipment),
             'packing_version' => (int) $shipment->packing_version, 'requirements' => $service->requirements($shipment),
             'operations' => $operations, 'packages' => $packages, 'plan_packages' => $plan,
             'packing_route_selections' => $request->boolean('plan') ? $service->savedRouteSelections($shipment) : null]]);
@@ -115,19 +119,112 @@ class ShipmentPackingController extends Controller
 
     public function workstations(Request $request, \App\Services\Erp\ShipmentWorkstationService $workstations)
     {
-        $actor = $this->authorizeExecutionRead($request);
         $filters = $request->validate([
             'station' => 'required|in:pick,water_test,pack,dispatch',
             'keyword' => 'nullable|string|max:100',
             'page' => 'nullable|integer|min:1',
             'per_page' => 'nullable|integer|min:1|max:100',
+            'include_counts' => 'nullable|boolean',
         ]);
+        $actor = $this->authorizeStation($request, $filters['station']);
         return response()->json(['data' => $workstations->workstations($filters['station'], $filters, $actor)]);
+    }
+
+    public function workstationDetail(Request $request, string $station, int $id, ShipmentWorkstationService $workstations)
+    {
+        $actor = $this->authorizeStation($request, $station);
+        return response()->json(['data' => $workstations->workstationDetail($station, $id, $actor)]);
+    }
+
+    public function workstationPeople(Request $request, ShipmentWorkstationService $workstations)
+    {
+        $data = $request->validate([
+            'station' => 'required|in:pick,pack,dispatch',
+            'operation_id' => 'nullable|integer|min:1|exists:erp_production_operations,id',
+            'keyword' => 'nullable|string|max:100',
+            'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100',
+        ]);
+        $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions($data['station']), '没有选择本工位协同人员的权限。');
+        return response()->json(['data' => $workstations->workstationPeople($data, $actor)]);
+    }
+
+    public function startPickTask(Request $request, int $id, ShipmentPickTaskService $tasks)
+    {
+        $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions('pick'), '没有拣配计时权限。');
+        $data = $request->validate([
+            'client_command_id' => 'required|string|max:100',
+            'companion_employee_ids' => 'nullable|array|max:50',
+            'companion_employee_ids.*' => 'integer|min:1|distinct',
+        ]);
+        return response()->json(['message' => '已开始拣配计时。', 'data' => $tasks->start($id, $data, $actor)]);
+    }
+
+    public function pausePickTask(Request $request, int $id, ShipmentPickTaskService $tasks)
+    {
+        $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions('pick'), '没有拣配计时权限。');
+        $data = $request->validate(['client_command_id' => 'required|string|max:100']);
+        return response()->json(['message' => '已暂停拣配计时。', 'data' => $tasks->pause($id, $data, $actor)]);
+    }
+
+    public function pickTaskCollaborators(Request $request, int $id, ShipmentPickTaskService $tasks)
+    {
+        $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions('pick'), '没有维护拣配协同人员的权限。');
+        $data = $request->validate([
+            'client_command_id' => 'required|string|max:100',
+            'employee_legacy_ids' => 'present|array|max:50',
+            'employee_legacy_ids.*' => 'integer|min:1|distinct',
+        ]);
+        return response()->json(['message' => '协同人员已更新。', 'data' => $tasks->collaborators($id, $data, $actor)]);
+    }
+
+    public function startWorkstationLoading(Request $request, int $id, ShipmentWorkstationService $workstations)
+    {
+        $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions('dispatch'), '没有装车计时权限。');
+        $data = $request->validate([
+            'client_command_id' => 'required|string|max:100', 'expected_version' => 'required|integer|min:1',
+            'package_ids' => 'nullable|array|max:200', 'package_ids.*' => 'integer|min:1|distinct',
+            'shipment_line_ids' => 'nullable|array|max:200', 'shipment_line_ids.*' => 'integer|min:1|distinct',
+            'confirm_kitting' => 'nullable|boolean',
+            'companion_employee_ids' => 'nullable|array|max:50', 'companion_employee_ids.*' => 'integer|min:1|distinct',
+        ]);
+        return response()->json(['message' => '已开始装车计时。', 'data' => $workstations->startLoading($id, $data, $actor)]);
+    }
+
+    public function pauseWorkstationLoading(Request $request, int $id, ShipmentWorkstationService $workstations)
+    {
+        $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions('dispatch'), '没有装车计时权限。');
+        $data = $request->validate(['client_command_id' => 'required|string|max:100']);
+        return response()->json(['message' => '已暂停装车计时。', 'data' => $workstations->pauseLoading($id, $data, $actor)]);
+    }
+
+    public function loadingCollaborators(Request $request, int $id, ShipmentWorkstationService $workstations)
+    {
+        $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions('dispatch'), '没有维护装车协同人员的权限。');
+        $data = $request->validate([
+            'client_command_id' => 'required|string|max:100',
+            'expected_version' => 'required|integer|min:1',
+            'package_ids' => 'required|array|min:1|max:200', 'package_ids.*' => 'integer|min:1|distinct',
+            'employee_legacy_ids' => 'present|array|max:50', 'employee_legacy_ids.*' => 'integer|min:1|distinct',
+        ]);
+        return response()->json(['message' => '装车协同人员已更新。', 'data' => $workstations->loadingCollaborators($id, $data, $actor)]);
+    }
+
+    public function saveSupervisorNotes(Request $request, int $id, OperationNoteService $notes)
+    {
+        $actor = $this->authorizeAny($request, ['sales_order.shipment.post', 'sales_order.shipment.packing.configure', 'production.work_order.edit'], '没有维护发货主管备注的权限。');
+        $shipment = $this->visibleShipment($id, $actor);
+        $data = $request->validate([
+            'packing_operation_id' => 'nullable|integer|min:1', 'pick_task_id' => 'nullable|integer|min:1',
+            'stage_key' => 'nullable|in:pick,water_test,packing,loading',
+            'content' => 'present|nullable|string|max:1000',
+        ]);
+        $notes->saveShipmentSupervisorNote($shipment, $data, $actor);
+        return response()->json(['message' => '主管备注已保存。', 'data' => $notes->shipmentStageNotes($shipment->fresh())]);
     }
 
     public function pickAndStage(Request $request, \App\Services\Erp\ShipmentWorkstationService $workstations)
     {
-        $actor = $this->authorize($request, 'sales_order.shipment.packing.execute');
+        $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions('pick'), '没有拣配移至待发区的权限。');
         $data = $request->validate([
             'client_command_id' => 'required|string|max:100',
             'staging_location_id' => 'required|integer|min:1',
@@ -140,6 +237,8 @@ class ShipmentPackingController extends Controller
             'lines.*.base_qty' => 'required_with:lines|numeric|min:0.00000001',
             'lines.*.inventory_serial_ids' => 'nullable|array|max:200',
             'lines.*.inventory_serial_ids.*' => 'integer|min:1|distinct',
+            'companion_employee_ids' => 'nullable|array|max:50',
+            'companion_employee_ids.*' => 'integer|min:1|distinct',
             'remark' => 'nullable|string|max:500',
         ]);
         return response()->json(['message' => '已拣配并移至待发区。', 'data' => $workstations->pickAndStage($data, $actor)]);
@@ -163,7 +262,7 @@ class ShipmentPackingController extends Controller
 
     public function dispatchWorkstation(Request $request, int $id, \App\Services\Erp\ShipmentWorkstationService $workstations)
     {
-        $actor = $this->authorize($request, 'sales_order.shipment.packing.execute');
+        $actor = $this->authorizeAny($request, ['sales_order.shipment.dispatch', 'sales_order.shipment.packing.execute'], '没有确认发运的权限。');
         $data = $request->validate([
             'expected_version' => 'required|integer|min:1',
             'client_command_id' => 'required|string|max:100',
@@ -176,7 +275,7 @@ class ShipmentPackingController extends Controller
             'tracking_no' => 'nullable|string|max:120',
             'companion_employee_ids' => 'nullable|array|max:50',
             'companion_employee_ids.*' => 'integer|min:1|distinct',
-        ]);
+        ] + ProductionMediaService::rules());
         return response()->json(['message' => '已确认发运并完成正式出库。', 'data' => $workstations->dispatchFromWorkstation($id, $data, $actor)]);
     }
 
@@ -239,7 +338,7 @@ class ShipmentPackingController extends Controller
         return response()->json(['data' => $page] + ($counts === null ? [] : ['counts' => $counts]) + ($summary === null ? [] : ['summary' => [
             'total' => (int) $summary->sum(), 'water_test' => (int) ($summary['water_test'] ?? 0),
             'packing' => (int) ($summary['packing'] ?? 0), 'loading' => (int) ($summary['loading'] ?? 0),
-        ]]));
+        ], 'station_counts' => app(ShipmentWorkstationService::class)->stationCounts($actor)]));
     }
 
     public function operation(Request $request, int $id, ShipmentPackingApplicationService $service, ShipmentOutboundApplicationService $outbound)
@@ -470,6 +569,24 @@ class ShipmentPackingController extends Controller
         $auth = app(AuthContextService::class); $actor = $auth->currentUser($request);
         abort_unless($actor, 401, '未登录或登录已过期。');
         abort_unless($auth->isSuperAdmin($actor) || array_intersect(['sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality'], $auth->permissionCodes($actor)), 403, '没有包装作业查看权限。');
+        return $actor;
+    }
+
+    private function authorizeStation(Request $request, string $station): object
+    {
+        return $this->authorizeAny($request, match ($station) {
+            'pick' => ['sales_order.shipment.post', 'sales_order.shipment.view', 'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.view', 'inventory.outbound.execute'],
+            'dispatch' => ['sales_order.shipment.dispatch', 'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.view'],
+            'water_test', 'pack' => ['sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality', 'sales_order.shipment.packing.view'],
+            default => abort(404),
+        }, '没有该发货工位的查看权限。');
+    }
+
+    private function authorizeAny(Request $request, array $codes, string $message): object
+    {
+        $auth = app(AuthContextService::class); $actor = $auth->currentUser($request);
+        abort_unless($actor, 401, '未登录或登录已过期。');
+        abort_unless($auth->isSuperAdmin($actor) || array_intersect($codes, $auth->permissionCodes($actor)), 403, $message);
         return $actor;
     }
 

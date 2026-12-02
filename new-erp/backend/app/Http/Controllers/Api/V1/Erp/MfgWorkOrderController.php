@@ -30,6 +30,14 @@ class MfgWorkOrderController extends Controller
         return response()->json(['data' => $query->detail($id, $amounts)]);
     }
 
+    public function updateSupervisorNote(Request $request, int $id, int $operationId, \App\Services\Erp\OperationNoteService $notes)
+    {
+        [$user] = $this->user($request, 'production.work_order.edit');
+        $data = $request->validate(['content' => 'present|nullable|string|max:1000']);
+        return response()->json(['message' => '主管备注已保存。',
+            'data' => $notes->saveWorkOrderSupervisorNote($id, $operationId, (string) ($data['content'] ?? ''), $user)]);
+    }
+
     public function preview(Request $request, WorkOrderQueryService $query)
     {
         [, $amounts] = $this->user($request, 'production.work_order.create');

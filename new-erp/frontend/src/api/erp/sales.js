@@ -2,6 +2,8 @@ import api from './master'
 
 export const listSalesOrders = params => api.get('/v1/erp/sales/orders', { params })
 export const getSalesOrder = (id, params) => api.get(`/v1/erp/sales/orders/${id}`, { params })
+export const getSalesOrderOperationNotes = orderId => api.get(`/v1/erp/sales/orders/${orderId}/operation-notes`)
+export const updateSalesOrderLineOperationNotes = (orderId, lineId, data) => api.put(`/v1/erp/sales/orders/${orderId}/lines/${lineId}/operation-notes`, data)
 export const getSalesOrderLegacyHistory = (id, params) => api.get(`/v1/erp/sales/orders/${id}/legacy-history`, { params })
 export const saveSalesOrder = data => data.id
   ? api.put(`/v1/erp/sales/orders/${data.id}`, data)

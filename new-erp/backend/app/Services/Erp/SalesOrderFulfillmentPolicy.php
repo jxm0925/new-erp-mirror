@@ -199,6 +199,16 @@ final class SalesOrderFulfillmentPolicy
                 $result['bom_adjustment_reason'] = trim((string) ($line['bom_adjustment_reason'] ?? ''));
                 $result['bom_replacements'] = $replacements;
             }
+            // 未提交备注的旧客户端保持原哈希；新备注按工序键排序后纳入命令内容。
+            if (! empty($line['operation_notes'])) {
+                $notes = array_map(fn (array $note) => [
+                    'operation_key' => trim((string) $note['operation_key']),
+                    'content' => trim((string) ($note['content'] ?? '')),
+                ], $line['operation_notes']);
+                usort($notes, fn (array $a, array $b) => $a['operation_key'] <=> $b['operation_key']);
+                $result['operation_notes'] = $notes;
+                $result['operation_note_reason'] = trim((string) ($line['operation_note_reason'] ?? ''));
+            }
             return $result;
         }, $decisions);
         return hash('sha256', json_encode([

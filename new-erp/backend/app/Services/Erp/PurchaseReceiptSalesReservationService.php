@@ -12,7 +12,7 @@ class PurchaseReceiptSalesReservationService
 
     public function reservePostedReceipt(PurchaseReceipt $receipt, InventoryTransaction $transaction, ?int $actorId): void
     {
-        // 两个采购过账入口均在原事务内调用；入库、预留和待发明细任一失败必须一起回滚。
+        // 入库与预留保持强事务；自动加入发货的预期业务冲突只回滚下面的保存点。
         if (DB::transactionLevel() < 1) throw new \LogicException('采购入库自动占用必须与库存过账在同一事务内执行。');
         $scopes = [];
         $lines = $receipt->items()->with(['orderItem.request', 'orderItem.requestItem.request', 'orderItem.planItem.request', 'orderItem.planItem.requestItem.request'])
@@ -47,6 +47,7 @@ class PurchaseReceiptSalesReservationService
         $changedOrders = [];
         $serialLinesByOrder = [];
         $claimedSerialIds = [];
+        $plannedAnonymousByBalance = [];
         // 必须先完成全单显式归属，才能兜底，避免前一到货行抢走后一行的销售专用份额。
         foreach ([true, false] as $explicit) {
             foreach ($candidates as $candidate) {
@@ -79,18 +80,22 @@ class PurchaseReceiptSalesReservationService
                     }
                     $changedOrders[(int) $reservation->source_order_id] = true;
                     // 2026-12-01 重设计：采购到货序列号设备同样按本次入库 SN 自动加入订单发货单（直接待移待发区）。
+                    // 兼容 optional 序列号物料：优先取本收货行 SN，不足时可补同库存批次可用 SN，再结合无编号可用容量截取可自动带入数量（含 0 SN 纯数量批次）。
                     $trackingMode = $reservation->item?->serialTrackingMode() ?? 'none';
                     $needSerialCount = (int) round((float) $reservation->reserved_qty);
-                    if ($trackingMode !== 'none' && $needSerialCount > 0 && abs((float) $reservation->reserved_qty - $needSerialCount) <= 0.00000001) {
-                        $pickedSerials = InventorySerial::query()
-                            ->whereIn('source_receipt_item_id', $chargeScopeIds ?: [0])
-                            ->where('inventory_balance_id', $reservation->inventory_balance_id)
-                            ->where('item_id', $reservation->item_id)
-                            ->where('serial_status', 'available')
-                            ->when($claimedSerialIds !== [], fn ($q) => $q->whereNotIn('id', $claimedSerialIds))
-                            ->orderBy('id')->limit($needSerialCount)->lockForUpdate()->pluck('id')->map(fn ($id) => (int) $id)->all();
-                        if (($trackingMode === 'required' && count($pickedSerials) === $needSerialCount)
-                            || ($trackingMode === 'optional' && count($pickedSerials) > 0)) {
+                    if ($trackingMode !== 'none' && (float) $reservation->reserved_qty > 0) {
+                        $pickedSerials = [];
+                        if ($needSerialCount > 0 && abs((float) $reservation->reserved_qty - $needSerialCount) <= 0.00000001) {
+                            $scopeList = implode(',', array_map('intval', $chargeScopeIds ?: [0]));
+                            $pickedSerials = InventorySerial::query()
+                                ->where('inventory_balance_id', $reservation->inventory_balance_id)
+                                ->where('item_id', $reservation->item_id)
+                                ->where('serial_status', 'available')
+                                ->when($claimedSerialIds !== [], fn ($q) => $q->whereNotIn('id', $claimedSerialIds))
+                                ->orderByRaw("CASE WHEN source_receipt_item_id IN ({$scopeList}) THEN 0 ELSE 1 END ASC")
+                                ->orderBy('id')->limit($needSerialCount)->lockForUpdate()->pluck('id')->map(fn ($id) => (int) $id)->all();
+                        }
+                        if ($trackingMode === 'required' && count($pickedSerials) === $needSerialCount && $needSerialCount > 0) {
                             $claimedSerialIds = array_merge($claimedSerialIds, $pickedSerials);
                             $serialLinesByOrder[(int) $reservation->source_order_id][] = [
                                 'sales_order_fulfillment_id' => (int) $reservation->sales_order_fulfillment_id,
@@ -99,6 +104,29 @@ class PurchaseReceiptSalesReservationService
                                 'inventory_serial_ids' => $pickedSerials,
                                 'remark' => '采购入库自动加入待发（'.$receipt->receipt_no.'）',
                             ];
+                        } elseif ($trackingMode === 'optional') {
+                            $sourceBalance = InventoryBalance::query()->whereKey($reservation->inventory_balance_id)->lockForUpdate()->first();
+                            $identified = $sourceBalance ? InventorySerial::query()->where('inventory_balance_id', $sourceBalance->id)
+                                ->whereNotIn('serial_status', ['shipped', 'returned', 'production_consumed', 'packing_consumed', 'adjusted_out', 'sales_return_scrapped', 'sales_return_rejected'])
+                                ->count() : 0;
+                            $anonymousAllocated = $sourceBalance ? \App\Models\Erp\SalesShipmentLine::query()
+                                ->whereHas('reservation', fn ($q) => $q->where('inventory_balance_id', $sourceBalance->id)->where('reservation_status', 'converted_to_shipment'))
+                                ->current()->get()->sum(fn ($allocated) => max(0, (float) $allocated->base_qty - count($allocated->serial_snapshot['inventory_serial_ids'] ?? []))) : 0;
+                            $anonymousCap = $sourceBalance ? max(0.0, (float) $sourceBalance->quantity_on_hand - $identified - $anonymousAllocated
+                                - ($plannedAnonymousByBalance[$sourceBalance->id] ?? 0)) : 0.0;
+                            $autoBaseQty = round(min((float) $reservation->reserved_qty, count($pickedSerials) + $anonymousCap), 8);
+                            if ($autoBaseQty > 0.00000001) {
+                                $usedSn = array_slice($pickedSerials, 0, (int) floor($autoBaseQty + 0.00000001));
+                                $plannedAnonymousByBalance[$sourceBalance->id] = ($plannedAnonymousByBalance[$sourceBalance->id] ?? 0) + $autoBaseQty - count($usedSn);
+                                $claimedSerialIds = array_merge($claimedSerialIds, $usedSn);
+                                $serialLinesByOrder[(int) $reservation->source_order_id][] = [
+                                    'sales_order_fulfillment_id' => (int) $reservation->sales_order_fulfillment_id,
+                                    'inventory_reservation_id' => (int) $reservation->id,
+                                    'base_qty' => $autoBaseQty,
+                                    'inventory_serial_ids' => $usedSn,
+                                    'remark' => '采购入库自动加入待发（'.$receipt->receipt_no.'）',
+                                ];
+                            }
                         }
                     }
                 }
@@ -106,10 +134,21 @@ class PurchaseReceiptSalesReservationService
         }
         $shipments = app(SalesShipmentApplicationService::class);
         foreach (array_keys($changedOrders) as $orderId) {
-            if (! empty($serialLinesByOrder[$orderId])) {
-                $shipments->attachAutoLines($orderId, $serialLinesByOrder[$orderId], $operator, '采购入库自动加入待发（'.$receipt->receipt_no.'）');
+            // 嵌套事务（Savepoint）隔离：采购过账与销售库存占用绝不因下游发货单状态/换算偶发异常而整笔回滚；失败时保留预留并记日志供人工补救。
+            try {
+                DB::transaction(function () use ($shipments, $orderId, $serialLinesByOrder, $operator, $receipt): void {
+                    if (! empty($serialLinesByOrder[$orderId])) {
+                        $shipments->attachAutoLines($orderId, $serialLinesByOrder[$orderId], $operator, '采购入库自动加入待发（'.$receipt->receipt_no.'）');
+                    }
+                    $shipments->issueForOrderWithReservedItems(SalesOrder::findOrFail($orderId), $operator);
+                }, 1);
+            } catch (\Illuminate\Validation\ValidationException|\DomainException|\App\Exceptions\Erp\WorkOrderDomainException $e) {
+                \Illuminate\Support\Facades\Log::warning('采购入库过账自动加入发货单降级跳过，保留订单预留供拣配/补救加入', [
+                    'purchase_receipt_id' => (int) $receipt->id,
+                    'sales_order_id' => (int) $orderId,
+                    'error' => $e->getMessage(),
+                ]);
             }
-            $shipments->issueForOrderWithReservedItems(SalesOrder::findOrFail($orderId), $operator);
         }
     }
 

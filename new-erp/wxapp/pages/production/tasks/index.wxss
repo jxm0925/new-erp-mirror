@@ -1,4 +1,5 @@
 @import "../shared.wxss";
+@import "../final.wxss";
 
 .tasks-page {
   min-height: 100vh;
@@ -587,4 +588,28 @@
   color: #d81e06;
   font-weight: 800;
   font-size: 24rpx;
+}
+
+.tasks-page.f-page {
+  padding: 20rpx;
+}
+.tasks-tabs {
+  gap: 4rpx;
+}
+.tasks-tab {
+  padding: 12rpx 4rpx;
+  font-size: 22rpx;
+  min-width: 0;
+}
+.tasks-tab-count {
+  margin-left: 3rpx;
+}
+.f-card .wo-task-item {
+  margin-top: 12rpx;
+  border: 1rpx solid #e2e8f0;
+  border-radius: 16rpx;
+  padding: 12rpx;
+}
+.f-card .wo-action-btn {
+  flex-shrink: 0;
 }

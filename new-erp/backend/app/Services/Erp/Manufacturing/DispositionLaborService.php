@@ -16,9 +16,19 @@ final class DispositionLaborService
 
     public static function assertNotTiming(int $employeeId): void
     {
+        // 所有开始入口持同一账号锁；使用当前读，避免等待账号锁后仍读到旧事务快照而跨表双开。
+        DB::table('erp_legacy_admin_users')->where('legacy_id', $employeeId)->lockForUpdate()->firstOrFail();
         foreach (Session::where('employee_legacy_id', $employeeId)->where('status', 'active')->lockForUpdate()->get() as $session) {
             if ($session->started_at->copy()->addHours(4)->lte(now())) self::close($session, 'paused');
             else abort(422, '本人有正在计时的退料、拆解或报废作业，请先暂停。');
+        }
+        if (DB::table('erp_shipment_pick_labor_sessions')->where('employee_legacy_id', $employeeId)->where('status', 'ACTIVE')->lockForUpdate()->first(['id'])) {
+            abort(422, '本人有正在计时的拣配作业，请先暂停。');
+        }
+        foreach (['erp_mfg_labor_sessions' => '生产工序', 'erp_shipment_packing_labor_sessions' => '试水、打包或装车', 'erp_mfg_cutting_run_sessions' => '集中开料'] as $table => $label) {
+            $status = $table === 'erp_shipment_packing_labor_sessions' ? 'ACTIVE' : 'active';
+            abort_if(DB::table($table)->where('employee_legacy_id', $employeeId)->where('status', $status)->lockForUpdate()->first(['id']),
+                422, '本人有正在计时的'.$label.'作业，请先暂停。');
         }
     }
 
@@ -68,6 +78,7 @@ final class DispositionLaborService
         $elsewhere = Session::where('employee_legacy_id', $me)->where('status', 'active')->where('disposition_id', '!=', $id)->exists()
             || DB::table('erp_mfg_labor_sessions')->where('employee_legacy_id', $me)->where('status', 'active')->exists()
             || DB::table('erp_shipment_packing_labor_sessions')->where('employee_legacy_id', $me)->where('status', 'ACTIVE')->exists()
+            || DB::table('erp_shipment_pick_labor_sessions')->where('employee_legacy_id', $me)->where('status', 'ACTIVE')->exists()
             || DB::table('erp_mfg_cutting_run_sessions')->where('employee_legacy_id', $me)->where('status', 'active')->exists();
         $perPage = min(100, max(1, (int) ($filters['per_page'] ?? 10)));
         $page = max(1, (int) ($filters['page'] ?? 1));
@@ -89,9 +100,6 @@ final class DispositionLaborService
             abort_if($row->resolved_at, 422, '该工单处置已经办结，不能新增处置工时。');
             abort_unless($row->status === 'terminating', 422, '请先由接单人选择取消、拆解退料或报废，再开始处置计时。');
             self::assertNotTiming($me);
-            abort_if(DB::table('erp_mfg_labor_sessions')->where('employee_legacy_id', $me)->where('status', 'active')->exists()
-                || DB::table('erp_shipment_packing_labor_sessions')->where('employee_legacy_id', $me)->where('status', 'ACTIVE')->exists()
-                || DB::table('erp_mfg_cutting_run_sessions')->where('employee_legacy_id', $me)->where('status', 'active')->exists(), 422, '本人还有生产、包装或集中开料正在计时，请先暂停。');
             Session::create(['disposition_id' => $row->id, 'work_order_id' => $row->work_order_id, 'employee_legacy_id' => $me,
                 'employee_name' => $this->actorName($actor), 'activity' => $activity, 'status' => 'active', 'started_at' => now()]);
         });

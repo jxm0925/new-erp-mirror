@@ -367,6 +367,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
         <div class="card-title">
           <i class="el-icon-goods" /> 订单商品明细
           <span class="title-sub-count">共 {{ (order.lines || []).length }} 项商品</span>
+          <el-button v-if="canViewOperationNotes" type="text" size="mini" icon="el-icon-edit" class="operation-note-link" @click="openOperationNotes">工序备注</el-button>
           <span v-if="totalLineFilesCount" class="title-sub-count title-sub-count--blue">图纸资料 {{ totalLineFilesCount }} 份</span>
         </div>
         <el-button
@@ -778,6 +779,43 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
     <!-- 附件预览弹窗组件 (保持测试契约) -->
     <sales-order-attachment-preview-dialog :visible.sync="previewVisible" :file="previewFile" />
 
+    <el-dialog title="工序备注" :visible.sync="operationNotes.visible" width="min(820px, calc(100vw - 32px))" append-to-body :close-on-click-modal="false" :show-close="!operationNotes.saving" :close-on-press-escape="!operationNotes.saving" @closed="closeOperationNotes">
+      <div v-loading="operationNotes.loading" class="order-operation-notes">
+        <el-radio-group v-if="operationNotes.lines.length > 1" v-model="operationNotes.lineId" size="small" :disabled="operationNotes.saving" class="operation-note-lines">
+          <el-radio-button v-for="line in operationNotes.lines" :key="line.sales_order_line_id" :label="line.sales_order_line_id">{{ line.line_no }} · {{ line.product_name }}{{ line.sku_name ? ' / ' + line.sku_name : '' }}</el-radio-button>
+        </el-radio-group>
+        <h4 v-else-if="activeNoteLine">{{ activeNoteLine.product_name }}{{ activeNoteLine.sku_name ? ' / ' + activeNoteLine.sku_name : '' }}</h4>
+        <el-alert v-if="operationNotes.error" :title="operationNotes.error" type="error" :closable="false" />
+        <template v-if="activeNoteLine">
+          <el-table :data="activeNoteLine.operations" border size="small" class="operation-note-table">
+            <el-table-column prop="operation_name" label="工序" width="90" />
+            <el-table-column prop="progress_text" label="车间进度" width="120" />
+            <el-table-column label="销售备注" min-width="200">
+              <template slot-scope="{ row }">
+                <el-input v-if="canEditOperationNotes && row.editable" v-model="row.content" type="textarea" :autosize="{ minRows: 1, maxRows: 5 }" maxlength="1000" :disabled="operationNotes.saving" :aria-label="`${row.operation_name}销售备注`" placeholder="选填，如有特殊要求写这里" />
+                <div v-else class="operation-note-content" :class="{ 'operation-note-muted': !row.editable }">{{ row.note && row.note.content || '无' }}<span v-if="!row.editable">（已完工，不能修改）</span></div>
+                <div v-if="row.note && row.note.is_modified" class="operation-note-history">
+                  <el-tag size="mini" type="warning">已修改</el-tag>
+                  <span>原内容：{{ row.note.previous_content || '无' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-form v-if="canEditActiveNotes" label-position="top" size="small" class="operation-note-reason">
+            <el-form-item label="修改原因" required>
+              <el-input v-model="activeNoteLine.reason" type="textarea" :rows="2" maxlength="500" show-word-limit :disabled="operationNotes.saving" placeholder="请填写修改原因" />
+            </el-form-item>
+            <p class="operation-note-tip">保存后：正在做或还没做的工序立即显示新备注，并标“销售已修改”和原内容</p>
+          </el-form>
+        </template>
+        <el-empty v-else-if="!operationNotes.loading && !operationNotes.error" description="暂无可查看的工序备注" />
+      </div>
+      <span slot="footer">
+        <el-button size="small" :disabled="operationNotes.saving" @click="operationNotes.visible = false">关闭</el-button>
+        <el-button v-if="canEditActiveNotes" type="success" size="small" :loading="operationNotes.saving" :disabled="operationNotes.loading" @click="saveOperationNotes">保存</el-button>
+      </span>
+    </el-dialog>
+
     <!-- 订单变更详情弹窗 -->
     <el-dialog title="订单变更详情" :visible.sync="changeDetailVisible" width="900px" class="order-change-detail-dialog" append-to-body>
       <div v-if="selectedChange" class="change-detail-readonly">
@@ -833,7 +871,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
 <script>
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { erpDateTime } from '../../../utils/dateTime'
-import { confirmSalesOrder, previewShortCloseSalesOrder, shortCloseSalesOrder, deleteSalesOrderAttachment, deleteSalesOrderDraft, downloadSalesOrderAttachment, getSalesOrder, listSalesOrderChanges, adjustSalesOrderPriority } from '@/api/erp/sales'
+import { confirmSalesOrder, previewShortCloseSalesOrder, shortCloseSalesOrder, deleteSalesOrderAttachment, deleteSalesOrderDraft, downloadSalesOrderAttachment, getSalesOrder, listSalesOrderChanges, adjustSalesOrderPriority, getSalesOrderOperationNotes, updateSalesOrderLineOperationNotes } from '@/api/erp/sales'
 import { createPendingShipment } from '@/api/erp/shipment-packing'
 import SalesOrderCancellationDialog from '@/components/sales/SalesOrderCancellationDialog.vue'
 import CancellationDispositions from '@/components/production/CancellationDispositions.vue'
@@ -863,6 +901,8 @@ export default {
     attachmentsOpen: false,
     activeTab: 'info',
     order: {},
+    operationNotes: { visible: false, loading: false, saving: false, lines: [], lineId: null, orderId: null, error: '' },
+    operationNotesSequence: 0,
     workOrders: [],
     workOrderLoading: false,
     previewVisible: false,
@@ -887,6 +927,13 @@ export default {
     initialSectionOpened: false
   } },
   computed: {
+    canViewOperationNotes() {
+      return !this.order.is_legacy_history && this.order.order_status === 'confirmed'
+        && (this.order.lines || []).some(line => !['service', 'no_delivery', 'fee', 'auxiliary', 'deduction'].includes(line.line_type))
+    },
+    canEditOperationNotes() { return this.canViewOperationNotes && this.$can(['sales_order.edit', 'sales_order.production_confirm']) },
+    activeNoteLine() { return this.operationNotes.lines.find(line => line.sales_order_line_id === this.operationNotes.lineId) },
+    canEditActiveNotes() { return this.canEditOperationNotes && this.activeNoteLine?.operations.some(op => op.editable) },
     isPageRouteActive() { return !!this.embeddedOrderId || this.$route.path === this.pageRoute.path },
     canViewInvoice() { return !this.order.is_legacy_history && this.$can('sales_order.view') },
     hasShippedQty() { return (this.order.lines || []).some(line => Number(line.shipped_qty || 0) > 0) },
@@ -1029,7 +1076,7 @@ export default {
     await this.load()
   },
   activated() { if (this.order.id) this.load() },
-  beforeDestroy() { this.loadSequence += 1 },
+  beforeDestroy() { this.loadSequence += 1; this.operationNotesSequence += 1 },
   watch: {
     $route(route) {
       if (!this.embeddedOrderId && route.path === this.pageRoute.path) {
@@ -1037,10 +1084,51 @@ export default {
         if (route.query.confirm_production === '1') this.load()
       }
     },
-    'pageRoute.params.id'(next, previous) { if (next !== previous) this.load() },
+    'pageRoute.params.id'(next, previous) { if (next !== previous) { this.closeOperationNotes(); this.load() } },
     activeTab(tab) { if (tab === 'aftersales') this.loadAftersalesTab() }
   },
   methods: {
+    closeOperationNotes() {
+      this.operationNotesSequence += 1
+      this.operationNotes.visible = false
+    },
+    async openOperationNotes() {
+      if (!this.canViewOperationNotes) return
+      const sequence = ++this.operationNotesSequence
+      const orderId = this.order.id
+      this.operationNotes = { visible: true, loading: true, saving: false, lines: [], lineId: null, orderId, error: '' }
+      try {
+        const { data } = await getSalesOrderOperationNotes(orderId)
+        if (sequence !== this.operationNotesSequence || orderId !== this.order.id) return
+        this.operationNotes.lines = (data.data || []).map(line => ({ ...line, reason: '', operations: this.editableNoteRows(line.operations) }))
+        this.operationNotes.lineId = this.operationNotes.lines[0]?.sales_order_line_id || null
+      } catch (error) {
+        if (sequence === this.operationNotesSequence) this.operationNotes.error = error.userMessage || '工序备注加载失败，请关闭后重试'
+      } finally {
+        if (sequence === this.operationNotesSequence) this.operationNotes.loading = false
+      }
+    },
+    editableNoteRows(operations) { return (operations || []).map(op => ({ ...op, content: op.note?.content || '' })) },
+    async saveOperationNotes() {
+      const dialog = this.operationNotes
+      const line = this.activeNoteLine
+      if (dialog.loading || dialog.saving || !this.canEditActiveNotes || dialog.orderId !== this.order.id) return
+      const notes = line.operations.filter(op => op.editable && op.content.trim() !== (op.note?.content || '').trim())
+        .map(op => ({ operation_key: op.operation_key, content: op.content.trim() }))
+      if (!notes.length) return this.$message.info('当前商品行的备注没有变化')
+      if (!line.reason.trim()) return this.$message.warning('请填写修改原因')
+      const sequence = this.operationNotesSequence
+      dialog.saving = true; dialog.error = ''
+      try {
+        const { data } = await updateSalesOrderLineOperationNotes(dialog.orderId, line.sales_order_line_id, { notes, reason: line.reason.trim() })
+        if (sequence !== this.operationNotesSequence || dialog.orderId !== this.order.id) return
+        line.operations = this.editableNoteRows(data.data)
+        line.reason = ''
+        this.$message.success('工序备注已保存')
+      } catch (error) {
+        if (sequence === this.operationNotesSequence) dialog.error = error.userMessage || '工序备注保存失败'
+      } finally { dialog.saving = false }
+    },
     returnToList() { if (this.embeddedOrderId) this.$emit('close'); else this.$router.push('/sales/orders') },
     async prepareShipment() {
       if (this.creatingPendingShipment) return
@@ -1525,6 +1613,49 @@ export default {
 </script>
 
 <style scoped>
+.operation-note-link {
+  color: #008b4b;
+}
+.order-operation-notes,
+.order-operation-notes * {
+  min-width: 0;
+  box-sizing: border-box;
+}
+.operation-note-lines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.operation-note-lines ::v-deep .el-radio-button__inner {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-left: 1px solid #dcdfe6;
+  border-radius: 4px;
+}
+.operation-note-content,
+.operation-note-history {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.operation-note-muted,
+.operation-note-history,
+.operation-note-tip {
+  color: #94a3b8;
+  font-size: 12px;
+}
+.operation-note-history {
+  margin-top: 6px;
+}
+.operation-note-history .el-tag {
+  margin-right: 6px;
+}
+.operation-note-reason {
+  margin-top: 12px;
+}
+.operation-note-reason .el-form-item {
+  margin-bottom: 8px;
+}
 .legacy-shipping-file {
   display: inline-block;
   margin-right: 12px;

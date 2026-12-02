@@ -1,6 +1,7 @@
 const production = require('../../../services/production');
 const packing = require('../../../services/packing');
 const view = require('../../../utils/warehouse-page');
+const display = require('../../../utils/production-display');
 
 const PACK_STATUS = { READY: '待作业', WAITING: '等待前序', IN_PROGRESS: '作业中', WAIT_QUALITY: '待质检', COMPLETED: '已完成', CANCELLED: '已取消' };
 function packMinutes(m) { const v = Number(m || 0); return v >= 60 ? `${Math.floor(v / 60)}时${Math.round(v % 60)}分` : `${Math.round(v)}分`; }
@@ -13,6 +14,8 @@ function decoratePack(row, tab) {
   const salesOrderNo = (row.order_info && row.order_info.sales_order_no) || row.sales_order_no || '';
   return {
     id: row.id,
+    station: row.shipment_operation_type === 'water_test' ? 'water_test' : (row.shipment_operation_type === 'loading' ? 'dispatch' : 'pack'),
+    shipmentId: row.shipment_id,
     title: row.operation_name,
     statusLabel: tab === 'mine' && row.status === 'COMPLETED' ? '待出库' : PACK_STATUS[row.status] || row.status,
     timing: Boolean(my.timing),
@@ -32,31 +35,8 @@ const REVIEW_TAB = { key: 'review', label: '待审核' };
 
 function tabsFor(counts, tab) {
   return (counts && counts.review > 0) || tab === 'review'
-    ? [TABS[0], TABS[1], REVIEW_TAB, TABS[2], TABS[3]]
+    ? TABS.concat([REVIEW_TAB])
     : TABS;
-}
-
-// 订单进度：主工单、子工单拉平成一列，子工单标出上级工单号。
-function progressWorkOrders(workOrders, parentNo = '', rows = []) {
-  (workOrders || []).forEach(wo => {
-    rows.push({
-      id: wo.id,
-      work_order_no: wo.work_order_no,
-      name: wo.name,
-      status_label: wo.status_label,
-      planned_text: wo.planned_text,
-      operation_progress: wo.operation_progress,
-      parentNo,
-      units: wo.units || [],
-      operations: (wo.operations || []).map(op => Object.assign({}, op, {
-        key: `${op.id}-${op.lane}`,
-        timingText: (op.timing_names || []).join('、'),
-        materialText: (op.materials || []).map(m => `${m.name} ${view.quantity(m.received_qty)}/${view.quantity(m.required_qty)}${m.unit_name || ''}`).join('；'),
-      })),
-    });
-    progressWorkOrders(wo.children, wo.work_order_no, rows);
-  });
-  return rows;
 }
 
 function buildSpecText(obj) {
@@ -112,12 +92,16 @@ function decorate(row, tab, canExecute) {
     doneText: view.quantity(row.done_qty),
     percent: planned > 0 ? Math.min(100, Math.round(done / planned * 100)) : 0,
     dueText: String(row.planned_finish_date || '').slice(5, 10),
+    order_info: display.orderInfo(row.order_info),
+    flags: display.flags(row.order_info, row),
+    opNote: row.current_op_note || row.sales_note || null,
+    myHours: view.quantity(row.my_labor_hours || 0),
     canClaim,
     buttonText: !canExecute || tab === 'done' || (tab === 'available' && !canClaim)
       ? '查看'
       : (tab === 'available'
-        ? (row.lane === 'rework' ? '接返工' : '去接单')
-        : (row.timing ? '继续报工' : (row.here_qty ? (row.lane === 'rework' ? '开始返工' : '去报工') : '查看'))),
+        ? '接单开始'
+        : (row.timing || row.my_role ? '继续作业' : (row.here_qty ? '开始作业' : '查看'))),
   });
 }
 
@@ -149,6 +133,9 @@ function buildGroups(rows, expandedMap) {
         item_code: card.item_code,
         sku_name: card.sku_name,
         specText: card.specText,
+        order_info: card.order_info,
+        flags: card.flags,
+        stock_reason_text: card.stock_reason_text,
         customer_name: card.customer_name,
         sales_order_no: card.sales_order_no,
         planned_qty: card.planned_qty,
@@ -292,6 +279,7 @@ function reviewMedia(media, photos) {
 }
 
 function decorateReview(row, kind) {
+  row = Object.assign({}, row, { order_info: display.orderInfo(row.order_info) });
   if (kind === 'scrap') {
     return Object.assign({}, row, {
       key: `s${row.id}`,
@@ -342,9 +330,6 @@ Page({
     canExecute: false,
     progressScope: 'sales',
     progressRows: [],
-    progressExpandedId: 0,
-    progressDetail: null,
-    progressDetailError: '',
   },
   onLoad(options) {
     const user = wx.getStorageSync('erp_user') || {};
@@ -359,13 +344,12 @@ Page({
   },
   onShow() { if (this.mediaReturning) { this.mediaReturning = false; return; } this.load(); },
   onHide() { if (this.mediaActive) this.mediaReturning = true; },
-  onUnload() { this.detailRequest = null; this.sequence = (this.sequence || 0) + 1; },
+  onUnload() { this.sequence = (this.sequence || 0) + 1; },
   mediaActivity(event) { this.mediaActive = event.detail.active; },
   onPullDownRefresh() { this.load().finally(() => wx.stopPullDownRefresh()); },
   load() {
     const sequence = this.sequence = (this.sequence || 0) + 1;
-    this.detailRequest = null;
-    this.setData({ loading: true, error: '', progressDetail: null, progressDetailError: '' });
+    this.setData({ loading: true, error: '' });
     if (this.data.tab === 'review') return this.loadReviews(sequence);
     if (this.data.tab === 'progress') return this.loadProgress(sequence);
     const packs = this.loadPacks(sequence);
@@ -408,48 +392,22 @@ Page({
       if (sequence !== this.sequence) return;
       const paged = view.rows(response);
       if (paged.page > paged.lastPage && paged.lastPage >= 1) { this.setData({ page: paged.lastPage }); return this.loadProgress(sequence); }
-      const expandedId = this.data.progressExpandedId;
-      const keep = expandedId && paged.rows.some(row => row.id === expandedId);
       this.setData({
-        progressRows: paged.rows, rows: [], groups: [], packs: [], reviews: [],
+        progressRows: paged.rows.map(display.progressRow), rows: [], groups: [], packs: [], reviews: [],
         page: paged.page, lastPage: paged.lastPage, total: paged.total,
-        progressExpandedId: keep ? expandedId : 0,
-        progressDetail: keep ? this.data.progressDetail : null,
         loading: false,
       });
-      if (keep) this.loadProgressDetail(expandedId);
     }).catch(error => { if (sequence === this.sequence) this.setData({ loading: false, error: view.errorText(error) }); });
   },
   pickProgressScope(event) {
     const scope = event.currentTarget.dataset.scope;
     if (scope === this.data.progressScope) return;
-    this.setData({ progressScope: scope, page: 1, progressRows: [], progressExpandedId: 0, progressDetail: null, progressDetailError: '' });
+    this.setData({ progressScope: scope, page: 1, progressRows: [] });
     this.load();
   },
-  toggleProgress(event) {
-    const id = Number(event.currentTarget.dataset.id);
-    if (this.data.progressExpandedId === id) {
-      this.detailRequest = null;
-      this.setData({ progressExpandedId: 0, progressDetail: null, progressDetailError: '' });
-      return;
-    }
-    this.loadProgressDetail(id);
+  openProgress(event) {
+    wx.navigateTo({ url: '/pages/production/order-progress/index?id=' + Number(event.currentTarget.dataset.id) + '&scope=' + this.data.progressScope });
   },
-  loadProgressDetail(id) {
-    if (this.data.tab !== 'progress' || this.data.loading) return;
-    const request = this.detailRequest = {};
-    const scope = this.data.progressScope;
-    const isCurrent = () => request === this.detailRequest && this.data.tab === 'progress'
-      && scope === this.data.progressScope && id === this.data.progressExpandedId;
-    this.setData({ progressExpandedId: id, progressDetail: null, progressDetailError: '' });
-    return production.orderProgressDetail(id, scope).then(response => {
-      if (!isCurrent()) return;
-      const body = response.data || {};
-      const lines = (body.lines || []).map(line => ({ key: `${line.id || 0}-${line.name}`, name: line.name, workOrders: progressWorkOrders(line.work_orders) }));
-      this.setData({ progressDetail: { lines } });
-    }).catch(error => { if (isCurrent()) this.setData({ progressDetail: null, progressDetailError: view.errorText(error) }); });
-  },
-  retryProgressDetail() { if (this.data.progressExpandedId) this.loadProgressDetail(this.data.progressExpandedId); },
   loadPacks(sequence) {
     const can = view.permissions();
     const tab = this.data.tab;
@@ -465,7 +423,11 @@ Page({
       this.setData({ packs: paged.rows.map(row => decoratePack(row, tab)), packPage: paged.page, packLastPage: paged.lastPage, packCounts: response.counts || this.data.packCounts });
     }).catch(error => { if (sequence === this.sequence) this.setData({ packs: [], packCounts: { mine: 0, available: 0 }, packLastPage: 1, packError: view.errorText(error) }); });
   },
-  openPack(event) { wx.navigateTo({ url: `/pages/production/shipment-packing/index?operation_id=${Number(event.currentTarget.dataset.id)}` }); },
+  openPack(event) {
+    const row = this.data.packs.find(item => Number(item.id) === Number(event.currentTarget.dataset.id));
+    if (!row) return;
+    wx.navigateTo({ url: '/pages/production/shipment-station/index?station=' + row.station + '&id=' + (row.station === 'water_test' ? row.id : row.shipmentId) + '&operation_id=' + row.id });
+  },
   loadReviews(sequence) {
     return production.reviews().then(response => {
       if (sequence !== this.sequence) return;
@@ -513,7 +475,7 @@ Page({
   pickTab(event) {
     const tab = event.currentTarget.dataset.tab;
     if (tab === this.data.tab) return;
-    this.setData({ tab, page: 1, packPage: 1, packLastPage: 1, packError: '', packs: [], rows: [], groups: [], reviews: [], progressRows: [], progressExpandedId: 0, progressDetail: null, progressDetailError: '' });
+    this.setData({ tab, page: 1, packPage: 1, packLastPage: 1, packError: '', packs: [], rows: [], groups: [], reviews: [], progressRows: [] });
     this.load();
   },
   keywordInput(event) { this.setData({ keyword: event.detail.value }); },

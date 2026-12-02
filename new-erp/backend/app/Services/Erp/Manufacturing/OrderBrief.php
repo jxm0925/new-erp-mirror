@@ -14,6 +14,61 @@ use Illuminate\Support\Facades\DB;
  */
 class OrderBrief
 {
+    private array $orders = [];
+    private array $lines = [];
+    private array $salespeople = [];
+    private array $snapshots = [];
+    private array $resolved = [];
+    private array $noteChanges = [];
+
+    /** 列表按本页订单批量取数，请求结束即释放缓存，销售变更在下一请求实时可见。 */
+    public function preload(array $orderIds): void
+    {
+        $ids = array_values(array_diff(array_unique(array_filter(array_map('intval', $orderIds))), array_keys($this->orders)));
+        if ($ids === []) return;
+        foreach ($ids as $id) $this->orders[$id] = null;
+        $orders = DB::table('erp_sales_orders')->whereIn('id', $ids)->get();
+        foreach ($orders as $order) $this->orders[(int) $order->id] = $order;
+        foreach (DB::table('erp_sales_order_lines')->whereIn('sales_order_id', $ids)->get() as $line) $this->lines[(int) $line->id] = $line;
+        $this->salespeople += app(ErpUserProjectionService::class)->many($orders->pluck('sales_user_legacy_id')->filter()->all());
+        foreach (\App\Models\Erp\OperationNote::query()->whereIn('sales_order_id', $ids)->where('note_source', 'sales')->where('is_modified', true)->orderBy('id')->get() as $note) {
+            $this->noteChanges[(int) $note->sales_order_id][] = app(\App\Services\Erp\OperationNoteService::class)->presentNote($note);
+        }
+        foreach (MfgWorkOrder::query()->whereIn('sales_order_id', $ids)->whereNotNull('order_info_snapshot')->orderBy('id')
+            ->get(['sales_order_id', 'sales_order_line_id', 'order_info_snapshot']) as $wo) {
+            $this->snapshots[(int) $wo->sales_order_id][(int) $wo->sales_order_line_id] ??= $wo->order_info_snapshot;
+        }
+    }
+
+    public function preloadWorkOrders(\Illuminate\Support\Collection $wos): void
+    {
+        $all = $wos->keyBy('id');
+        $parents = [];
+        $frontier = $all;
+        for ($depth = 0; $depth < 6 && $frontier->isNotEmpty(); $depth++) {
+            $unresolved = $frontier->filter(fn ($wo) => ! $wo->sales_order_id);
+            if ($unresolved->isEmpty()) break;
+            $links = MfgWorkOrderLink::query()->whereIn('child_work_order_id', $unresolved->keys())->pluck('parent_work_order_id', 'child_work_order_id');
+            foreach ($unresolved as $wo) $parents[(int) $wo->id] = $links[$wo->id] ?? $wo->rework_of_work_order_id;
+            $ids = array_values(array_diff(array_filter(array_values($parents)), $all->keys()->all()));
+            $frontier = $ids === [] ? collect() : MfgWorkOrder::query()->whereIn('id', $ids)->get()->keyBy('id');
+            $all = $all->union($frontier);
+        }
+        $legacyNumbers = $wos->filter(fn ($wo) => ! $wo->sales_order_id && $wo->sales_order_no)->pluck('sales_order_no')->unique()->all();
+        $legacyIds = $legacyNumbers === [] ? collect() : DB::table('erp_sales_orders')->whereIn('sales_order_no', $legacyNumbers)->pluck('id', 'sales_order_no');
+        foreach ($wos as $wo) {
+            $cur = $wo;
+            $result = [null, null];
+            for ($depth = 0; $depth < 6 && $cur; $depth++) {
+                if ($cur->sales_order_id) { $result = [(int) $cur->sales_order_id, $cur->sales_order_line_id ? (int) $cur->sales_order_line_id : null]; break; }
+                $cur = $all->get($parents[(int) $cur->id] ?? 0);
+            }
+            if (! $result[0] && isset($legacyIds[$wo->sales_order_no])) $result = [(int) $legacyIds[$wo->sales_order_no], null];
+            $this->resolved[(int) $wo->id] = $result;
+        }
+        $this->preload(array_column($this->resolved, 0));
+    }
+
     /** 比对是否被修改的字段 => 页面叫法 */
     public const WATCHED = [
         'customer_name' => '客户', 'contact_name' => '联系人', 'contact_phone' => '联系电话', 'address' => '收货地址',
@@ -32,6 +87,7 @@ class OrderBrief
             // 第一次读到（或老工单）：以现在的内容为准存一份，之后销售再改就能比出来。
             $snapshot = $this->watched($info) + ['sales_order_id' => $orderId, 'taken_at' => now()->toDateTimeString()];
             MfgWorkOrder::query()->whereKey($wo->id)->update(['order_info_snapshot' => json_encode($snapshot, JSON_UNESCAPED_UNICODE)]);
+            $wo->setAttribute('order_info_snapshot', $snapshot);
         }
         $changed = [];
         foreach (self::WATCHED as $key => $label) {
@@ -42,39 +98,60 @@ class OrderBrief
         return $info + ['changed' => $changed, 'snapshot_at' => $snapshot['taken_at'] ?? null];
     }
 
-    /** 发货单：按发货单关联的订单取；有工单的行用工单的快照比对。 */
+    /** 发货单与订单进度：按订单取实时信息；若该订单已有工单快照则复用最早快照比对销售变更。 */
     public function forSalesOrder(int $orderId, ?int $lineId = null): ?array
     {
         $info = $this->current($orderId, $lineId);
-        return $info ? $info + ['changed' => [], 'snapshot_at' => null] : null;
+        if (! $info) return null;
+        $snapshots = $this->snapshots[$orderId] ?? [];
+        // 商品行备注必须和同一行快照比，不能拿另一商品的备注制造虚假的修改提醒。
+        $snapshot = $lineId ? ($snapshots[$lineId] ?? null) : (reset($snapshots) ?: null);
+        if (! is_array($snapshot) || (int) ($snapshot['sales_order_id'] ?? 0) !== $orderId) {
+            return $info + ['changed' => [], 'snapshot_at' => null];
+        }
+        $changed = [];
+        foreach (self::WATCHED as $key => $label) {
+            if ($lineId === null && $key === 'line_remark') continue;
+            $before = trim((string) ($snapshot[$key] ?? ''));
+            $after = trim((string) ($info[$key] ?? ''));
+            if ($before !== $after) {
+                $changed[] = ['field' => $key, 'label' => $label, 'before' => $before !== '' ? $before : '（空）', 'after' => $after !== '' ? $after : '（空）'];
+            }
+        }
+        return $info + ['changed' => $changed, 'snapshot_at' => $snapshot['taken_at'] ?? null];
     }
 
     /** @return array{0: ?int, 1: ?int} [订单 ID, 订单行 ID] */
     public function resolve(MfgWorkOrder $wo): array
     {
-        $cur = $wo;
-        for ($i = 0; $i < 6 && $cur; $i++) {
-            if ($cur->sales_order_id) return [(int) $cur->sales_order_id, $cur->sales_order_line_id ? (int) $cur->sales_order_line_id : null];
-            $parentId = MfgWorkOrderLink::query()->where('child_work_order_id', $cur->id)->value('parent_work_order_id')
-                ?: $cur->rework_of_work_order_id;
-            $cur = $parentId ? MfgWorkOrder::query()->find($parentId) : null;
-        }
-        if ($wo->sales_order_no) {
-            $id = DB::table('erp_sales_orders')->where('sales_order_no', $wo->sales_order_no)->value('id');
-            if ($id) return [(int) $id, null];
-        }
-        return [null, null];
+        if (! isset($this->resolved[(int) $wo->id])) $this->preloadWorkOrders(collect([$wo]));
+        return $this->resolved[(int) $wo->id];
     }
 
     private function current(int $orderId, ?int $lineId): ?array
     {
-        $o = DB::table('erp_sales_orders')->where('id', $orderId)->first();
+        $this->preload([$orderId]);
+        $o = $this->orders[$orderId] ?? null;
         if (! $o) return null;
-        $line = $lineId ? DB::table('erp_sales_order_lines')->where('id', $lineId)->first(['id', 'line_no', 'remark', 'product_name', 'sku_name', 'order_qty', 'unit_name_snapshot']) : null;
-        $sales = $o->sales_user_legacy_id ? app(ErpUserProjectionService::class)->one($o->sales_user_legacy_id) : null;
+        $line = $lineId ? ($this->lines[$lineId] ?? null) : null;
+        if ($line && (int) $line->sales_order_id !== $orderId) $line = null;
+        $sales = $this->salespeople[$o->sales_user_legacy_id] ?? null;
         $text = fn ($v) => ($v = trim((string) $v)) !== '' ? $v : null;
+        $electric = ($line ? $text($line->electric ?? null) : null) ?? $text($o->electric ?? null);
+        $hasLinePump = $line && $line->need_pump !== null;
+        $needPump = $hasLinePump ? (bool) $line->need_pump : (bool) ($o->need_pump ?? false);
+        $pumpLabel = $needPump ? '需控原水泵' : ($hasLinePump ? '无需控制原水泵' : null);
+        $due = $o->required_delivery_date ? substr((string) $o->required_delivery_date, 0, 10) : null;
+        $delayDate = $o->delay_date ? substr((string) $o->delay_date, 0, 10) : null;
+        $isDelay = (bool) (($o->is_delay ?? false) || ($o->delay ?? false));
+        $effectiveDue = ($isDelay && $delayDate) ? $delayDate : $due;
+        $daysDiff = $effectiveDue ? (int) now()->startOfDay()->diffInDays(\Carbon\Carbon::parse($effectiveDue)->startOfDay(), false) : null;
+        $fundingStatus = (string) ($o->shipment_funding_status ?? 'blocked');
+        $fundingReady = $fundingStatus === 'passed';
+
         return [
             'sales_order_id' => (int) $o->id, 'sales_order_no' => $o->sales_order_no,
+            'platform_name' => $text($o->sales_channel_name_snapshot ?? null) ?? $text($o->platform ?? null),
             'salesperson_name' => $sales['display_name'] ?? null,
             'customer_name' => $text($o->customer_name_snapshot ?? null) ?? $text($o->customer_name),
             'contact_name' => $text($o->contact_name_snapshot ?? null) ?? $text($o->contact_name),
@@ -83,7 +160,25 @@ class OrderBrief
             'order_remark' => $text($o->order_remark) ?? $text($o->remark),
             'customer_remark' => $text($o->customer_remark),
             'logistics_requirement' => $text($o->logistics_requirement),
-            'required_delivery_date' => $o->required_delivery_date ? substr((string) $o->required_delivery_date, 0, 10) : null,
+            'required_delivery_date' => $due,
+            'due_short' => $due ? substr($due, 5) : null,
+            'due_left_text' => $daysDiff === null ? null : ($daysDiff < 0 ? '已超期 '.abs($daysDiff).' 天' : ($daysDiff === 0 ? '今天到期' : "还剩 {$daysDiff} 天")),
+            'is_overdue' => $daysDiff !== null && $daysDiff < 0,
+            'priority' => (int) ($o->priority ?? 3),
+            'is_urgent' => (bool) (($o->is_urgent ?? false) || ($o->quickly ?? false) || ((int) ($o->priority ?? 3) <= 2)),
+            'is_delay' => $isDelay,
+            'delay_date' => $delayDate,
+            'delay_short' => $delayDate ? substr($delayDate, 5) : null,
+            'is_customized' => (bool) (($line && ($line->is_customized ?? false)) || ($o->is_customized ?? false)),
+            'is_special_customized' => (bool) (($line && ($line->is_special_customized ?? false)) || ($o->is_special_customized ?? false)),
+            'electric' => $electric,
+            'need_pump' => $needPump,
+            'pump_label' => $pumpLabel,
+            'config_summary' => implode(' · ', array_filter([$electric, $pumpLabel])) ?: ($line ? $text($line->sku_name ?? null) : null),
+            'shipment_funding_status' => $fundingStatus,
+            'operation_note_changes' => array_values(array_filter($this->noteChanges[$orderId] ?? [], fn ($note) => ! $lineId || (int) ($note['sales_order_line_id'] ?? 0) === $lineId)),
+            'funding_ready' => $fundingReady,
+            'funding_label' => $fundingReady ? ($o->payment_status === 'paid' ? '款已收齐' : '已放行') : '待放行',
             'line_no' => $line && $line->line_no !== null ? (int) $line->line_no : null,
             'line_remark' => $line ? $text($line->remark) : null,
         ];

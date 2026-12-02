@@ -3,11 +3,38 @@
     <div class="packing-head">
       <h3>发货作业</h3>
       <div class="packing-actions">
-        <el-button v-if="editable && $can('sales_order.shipment.packing.configure')" size="small" type="success" icon="el-icon-setting" :disabled="busy" @click="openPlan">{{ pendingPlan ? '查询原方案结果' : '设置发货作业及包裹' }}</el-button>
+        <div v-if="editable && $can('sales_order.shipment.packing.configure')" class="packing-remedy">
+          <el-button size="small" icon="el-icon-setting" :disabled="busy" @click="openPlan">{{ pendingPlan ? '查询原方案结果' : '设置发货作业及包裹' }}</el-button>
+          <small>正常由小程序现场合包，仅补救使用</small>
+        </div>
         <el-button size="small" icon="el-icon-refresh" :disabled="busy" @click="load">刷新</el-button>
       </div>
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
+    <div v-if="stageNotes.length" class="packing-stage-notes">
+      <h4>工序备注</h4>
+      <el-table :data="stageNotes" size="small" border>
+        <el-table-column prop="label" label="阶段" width="80" />
+        <el-table-column label="销售备注" min-width="180">
+          <template slot-scope="{ row }">
+            <div v-for="note in row.sales_notes" :key="note.id" class="packing-note-content">
+              <span v-if="row.sales_notes.length > 1" class="packing-note-muted">{{ noteLineName(note) }}： </span>{{ note.content || '无' }}
+              <div v-if="note.is_modified" class="packing-note-history"><el-tag type="warning" size="mini">销售已修改</el-tag> 原内容：{{ note.previous_content || '无' }}</div>
+            </div>
+            <span v-if="!row.sales_notes.length" class="packing-note-muted">无</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="主管备注" min-width="180">
+          <template slot-scope="{ row }"><div class="packing-note-content">{{ row.supervisor_note && row.supervisor_note.content || '无' }}</div></template>
+        </el-table-column>
+        <el-table-column v-if="canEditSupervisorNotes" label="操作" width="130">
+          <template slot-scope="{ row }">
+            <el-button v-if="row.editable" type="text" size="mini" icon="el-icon-edit" :disabled="loading || busy" @click="openStageNote(row)">主管备注</el-button>
+            <span v-else class="packing-note-muted">已有完工作业</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
     <div v-for="line in blockedProductionLines" :key="'continuation-' + line.shipment_line_id" class="packing-continuation">
       <strong>{{ line.product_name || line.item_name }}</strong>
       <p v-for="message in line.production_blockers" :key="message">{{ message }}</p>
@@ -18,9 +45,20 @@
       <el-table-column label="产品及数量" min-width="175"><template slot-scope="{ row }"><div v-for="content in row.contents" :key="content.id">{{ content.product_name || content.item_name }} · {{ qty(content.base_qty) }} · {{ content.packaging_scheme_name }}</div></template></el-table-column>
       <el-table-column label="接单人" min-width="100"><template slot-scope="{ row }">{{ ownerName(row) }}</template></el-table-column>
       <el-table-column label="状态" width="100"><template slot-scope="{ row }"><el-tag size="mini" :type="row.status === 'COMPLETED' ? 'success' : 'warning'">{{ statusText(row.status) }}</el-tag></template></el-table-column>
-      <el-table-column label="操作" min-width="145"><template slot-scope="{ row }"><el-button type="text" icon="el-icon-view" @click="openOperation(row)">查看作业</el-button><el-button v-if="row.allowed_actions.claim && $can('sales_order.shipment.packing.execute')" type="text" :disabled="busy" @click="execute(row, 'claim')">接单</el-button></template></el-table-column>
+      <el-table-column label="销售备注" min-width="180"><template slot-scope="{ row }"><div class="packing-note-content">{{ row.operation_notes && row.operation_notes.sales_note && row.operation_notes.sales_note.content || '无' }}</div></template></el-table-column>
+      <el-table-column label="主管备注" min-width="180"><template slot-scope="{ row }"><div class="packing-note-content">{{ operationSupervisorContent(row) || '无' }}</div></template></el-table-column>
+      <el-table-column label="操作" :min-width="canEditSupervisorNotes ? 260 : 145"><template slot-scope="{ row }"><div class="packing-note-actions"><el-button type="text" icon="el-icon-view" @click="openOperation(row)">查看作业</el-button><el-button v-if="row.allowed_actions.claim && $can('sales_order.shipment.packing.execute')" type="text" :disabled="busy" @click="execute(row, 'claim')">接单</el-button><el-button v-if="canEditOperationNote(row)" type="text" icon="el-icon-edit" :disabled="loading || busy" @click="openOperationNote(row)">主管备注</el-button></div></template></el-table-column>
     </el-table>
     <div class="packing-pager"><el-pagination background :current-page="page" :page-size="10" :total="total" layout="total, prev, pager, next" @current-change="changePage" /></div>
+
+    <el-dialog :title="`主管备注 · ${supervisorNote.title}`" :visible.sync="supervisorNote.visible" append-to-body width="min(520px, calc(100vw - 32px))" custom-class="shipment-packing-dialog" :close-on-click-modal="false" :show-close="!supervisorNote.saving" :close-on-press-escape="!supervisorNote.saving">
+      <el-form label-position="top" size="small" class="packing-note-form">
+        <el-form-item label="销售备注（只读）"><div class="packing-note-content">{{ supervisorNote.salesContent || '无' }}</div></el-form-item>
+        <el-form-item label="主管备注"><el-input v-model="supervisorNote.content" type="textarea" :rows="4" maxlength="1000" show-word-limit :disabled="supervisorNote.saving" placeholder="选填，如有特殊要求写这里" /></el-form-item>
+      </el-form>
+      <el-alert v-if="supervisorNote.error" :title="supervisorNote.error" type="error" :closable="false" />
+      <span slot="footer"><el-button size="small" :disabled="supervisorNote.saving" @click="supervisorNote.visible = false">取消</el-button><el-button size="small" type="success" :loading="supervisorNote.saving" @click="saveSupervisorNote">保存</el-button></span>
+    </el-dialog>
 
     <el-dialog title="设置发货作业及包裹" :visible.sync="planOpen" append-to-body width="min(1100px, calc(100vw - 32px))" top="5vh" custom-class="shipment-packing-dialog" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy">
       <div v-if="pendingPlan" class="packing-notice">上次保存结果待确认，当前内容已锁定。</div>
@@ -207,7 +245,7 @@
 </template>
 
 <script>
-import { getShipmentPacking, configureShipmentPacking, listPackingOperations, getPackingOperation, actPackingOperation, listPackingPeople, listPackingMaterials, listPackingIdentities, listPackingRoutings, pendingPackingCommand, listShipmentReworkOperations } from '@/api/erp/shipment-packing'
+import { getShipmentPacking, configureShipmentPacking, listPackingOperations, getPackingOperation, actPackingOperation, listPackingPeople, listPackingMaterials, listPackingIdentities, listPackingRoutings, pendingPackingCommand, listShipmentReworkOperations, saveShipmentSupervisorNotes } from '@/api/erp/shipment-packing'
 import PackingLaborPanel from './PackingLaborPanel.vue'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 
@@ -225,6 +263,8 @@ export default {
   components: { PackingLaborPanel, SystemRecordPicker },
   props: { shipmentId: { type: Number, default: 0 }, shipmentStatus: String, executionOnly: { type: Boolean, default: false } },
   data: () => ({ loading: false, busy: false, error: '', page: 1, total: 0, operations: [], requirements: [], packingVersion: 1, loadSequence: 0,
+    operationNotes: { stages: {}, operation_supervisor_notes: {} },
+    supervisorNote: { visible: false, saving: false, shipmentId: 0, title: '', target: {}, salesContent: '', content: '', error: '' },
     planOpen: false, planReady: false, planPackages: [], lockedPackages: [], planError: '', pendingPlan: false, routeSelections: {}, routeSequence: 0, routePicker: { visible: false, line: null, keyword: '', page: 1, rows: [], total: 0, current: null, loading: false, error: '' }, operationOpen: false, activeOperation: {}, operationError: '', pendingOperation: false, laborLoading: false, laborSequence: 0,
     peopleOpen: false, peopleRows: [], peopleSelected: {}, peopleShareError: '', peopleTree: [], peopleTotal: 0, peopleQuery: { keyword: '', department_id: 0, page: 1 },
     materialsOpen: false, materialRows: [], materialTree: [], materialTotal: 0, materialDrafts: {}, materialError: '', materialQuery: { keyword: '', category_id: 0, page: 1 },
@@ -232,6 +272,12 @@ export default {
     operationSerialIds: [], inspectionOpen: false, inspectionError: '', inspection: { result: 'passed', reason: '', warehouse_id: null, warehouse_name: '', location_id: null, location_name: '', return_operation_id: null, return_operation_name: '' },
     repairLocator: { visible: false, type: 'warehouses' }, reworkPicker: { visible: false, loading: false, keyword: '', page: 1, total: 0, rows: [], error: '' }, reworkSequence: 0 }),
   computed: {
+    stageNotes () { return Object.values(this.operationNotes.stages || {}) },
+    canEditSupervisorNotes () {
+      return !this.executionOnly && this.shipmentId > 0 && !!this.shipmentStatus
+        && !['shipped', 'completed', 'cancelled'].includes(this.shipmentStatus)
+        && this.$can(['sales_order.shipment.post', 'sales_order.shipment.packing.configure', 'production.work_order.edit'])
+    },
     packingContext () { return `${this.executionOnly ? 'execution' : 'shipment'}:${this.shipmentId}` },
     materialApplication () { return this.activeOperation.outbound?.materials },
     materialApplicationPending () { return this.materialApplication?.status === 'pending' },
@@ -252,9 +298,45 @@ export default {
     inspectionNeedsReturn () { return (this.activeOperation.serial_results || []).some(row => this.operationSerialIds.includes(row.inventory_serial_id) && row.requires_return_operation) },
     repairLocatorValue () { const row = this.inspection; return this.repairLocator.type === 'warehouses' ? (row.warehouse_id ? [{ id: row.warehouse_id, warehouse_name: row.warehouse_name }] : []) : (row.location_id ? [{ id: row.location_id, location_name: row.location_name }] : []) }
   },
-  watch: { packingContext: { immediate: true, handler () { this.loadSequence++; this.page = 1; this.operations = []; this.total = 0; this.requirements = []; this.packingVersion = 1; this.operationOpen = false; this.activeOperation = {}; this.operationError = ''; this.pendingOperation = false; this.planOpen = false; this.planPackages = []; this.routeSelections = {}; this.planError = ''; this.pendingPlan = false; this.error = ''; this.loading = false; this.resetSelectors(); this.load() } }, planOpen(value) { if (!value) { this.routeSequence++; this.routePicker.visible = false } } },
+  watch: { packingContext: { immediate: true, handler () { this.loadSequence++; this.page = 1; this.operations = []; this.total = 0; this.requirements = []; this.operationNotes = { stages: {}, operation_supervisor_notes: {} }; this.supervisorNote.visible = false; this.packingVersion = 1; this.operationOpen = false; this.activeOperation = {}; this.operationError = ''; this.pendingOperation = false; this.planOpen = false; this.planPackages = []; this.routeSelections = {}; this.planError = ''; this.pendingPlan = false; this.error = ''; this.loading = false; this.resetSelectors(); this.load() } }, planOpen(value) { if (!value) { this.routeSequence++; this.routePicker.visible = false } } },
   beforeDestroy () { this.loadSequence++; this.resetSelectors() },
   methods: {
+    noteLineName (note) {
+      const line = this.requirements.find(line => line.sales_order_line_id === note.sales_order_line_id)
+      return line?.product_name || line?.item_name || note.operation_name
+    },
+    operationSupervisorContent (row) {
+      // 具体作业清空后不能回退到阶段备注；空字符串也是有效的已保存内容。
+      const note = this.operationNotes.operation_supervisor_notes?.[`packing_operation:${row.id}`] || row.operation_notes?.supervisor_note
+      return note?.content || ''
+    },
+    canEditOperationNote (row) {
+      return this.canEditSupervisorNotes && !['COMPLETED', 'CANCELLED'].includes(row.status)
+    },
+    openStageNote (stage) {
+      if (!this.canEditSupervisorNotes || !stage.editable) return
+      this.supervisorNote = { visible: true, saving: false, shipmentId: this.shipmentId, title: stage.label, target: { stage_key: stage.stage_key },
+        salesContent: stage.sales_notes.map(note => `${this.noteLineName(note)}：${note.content || '无'}`).join('\n'), content: stage.supervisor_note?.content || '', error: '' }
+    },
+    openOperationNote (row) {
+      if (!this.canEditOperationNote(row)) return
+      this.supervisorNote = { visible: true, saving: false, shipmentId: this.shipmentId, title: `${row.operation_name} · ${row.package_no || ''}`, target: { packing_operation_id: row.id },
+        salesContent: row.operation_notes?.sales_note?.content || '', content: this.operationSupervisorContent(row), error: '' }
+    },
+    async saveSupervisorNote () {
+      const form = this.supervisorNote
+      if (form.saving || !this.canEditSupervisorNotes || form.shipmentId !== this.shipmentId) return
+      form.saving = true; form.error = ''
+      try {
+        await saveShipmentSupervisorNotes(form.shipmentId, { ...form.target, content: form.content.trim() || null })
+        if (this._isDestroyed || form !== this.supervisorNote || form.shipmentId !== this.shipmentId) return
+        form.visible = false
+        this.$message.success('主管备注已保存')
+        await this.load()
+      } catch (error) {
+        if (!this._isDestroyed && form === this.supervisorNote && form.shipmentId === this.shipmentId) form.error = error.userMessage || '主管备注保存失败'
+      } finally { form.saving = false }
+    },
     usageText (snapshot) { const area = snapshot?.area_usage; if (area) return `木板 ${area.board_length_mm}×${area.board_width_mm} mm：用料 ${area.used_area_m2} m²，扣 ${Number(area.consumed_boards)} 张，${area.remnant === 'loss' ? '损耗 ' + area.loss_area_m2 + ' m²' : '余板回库'}${snapshot.remark ? '；' + snapshot.remark : ''}`; const d = snapshot?.dimensions || {}; const size = [['length_mm', '长'], ['width_mm', '宽'], ['thickness_mm', '厚']].filter(([key]) => d[key]).map(([key, label]) => `${label}${d[key]} mm`).join(' × '); return [size, snapshot?.remark].filter(Boolean).join('；') || '—' },
     isPublicSnapshot (value) { return value === true || value === 1 || value === '1' },
     resetSelectors () { this.operationSequence = (this.operationSequence || 0) + 1; this.peopleSequence = (this.peopleSequence || 0) + 1; this.materialSequence = (this.materialSequence || 0) + 1; this.identitySequence = (this.identitySequence || 0) + 1; this.laborSequence++; this.routeSequence++; this.reworkSequence++; this.routePicker.visible = false; this.reworkPicker.visible = false; this.repairLocator.visible = false; this.operationSerialIds = []; this.laborLoading = false; this.peopleOpen = false; this.peopleShareError = ''; this.materialsOpen = false; this.identityOpen = false; this.inspectionOpen = false },
@@ -274,6 +356,7 @@ export default {
         this.operations = executionOnly ? result.data : result.operations.data
         this.total = executionOnly ? result.total : result.operations.total
         this.requirements = executionOnly ? [] : result.requirements
+        this.operationNotes = executionOnly ? { stages: {}, operation_supervisor_notes: {} } : (result.operation_notes || { stages: {}, operation_supervisor_notes: {} })
         this.packingVersion = executionOnly ? 1 : result.packing_version
         this.pendingPlan = !executionOnly && Boolean(pendingPackingCommand('configure', this.shipmentId))
       } catch (e) { if (sequence === this.loadSequence) this.error = e.userMessage || '包装作业读取失败' } finally { if (sequence === this.loadSequence) this.loading = false }
@@ -506,6 +589,51 @@ export default {
 </script>
 
 <style scoped>
+.packing-stage-notes {
+  margin: 12px 0 16px;
+}
+.packing-stage-notes h4 {
+  margin: 0 0 8px;
+}
+.packing-stage-notes,
+.packing-stage-notes *,
+.packing-note-form,
+.packing-note-form *,
+.packing-remedy {
+  min-width: 0;
+  box-sizing: border-box;
+}
+.packing-note-content {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.packing-note-muted,
+.packing-note-history,
+.packing-remedy small {
+  color: #94a3b8;
+  font-size: 12px;
+}
+.packing-note-history {
+  margin-top: 4px;
+}
+.packing-note-content + .packing-note-content {
+  margin-top: 8px;
+}
+.packing-remedy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.packing-note-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+}
+.packing-note-actions .el-button--text {
+  margin-left: 0;
+}
 .packing-panel,
 .packing-panel * {
   box-sizing: border-box;

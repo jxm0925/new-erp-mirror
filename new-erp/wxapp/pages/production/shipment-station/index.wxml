@@ -1,0 +1,551 @@
+<import src="../final-info.wxml" />
+<template name="station-timer">
+  <view class="f-card">
+    <view class="f-heading"><text>{{stationName}}工时</text><text wx:if="{{detail.canPeople}}" class="f-link" bindtap="openPeople">协同人员 ›</text></view>
+    <view class="station-clock {{detail.my.timing ? 'running' : ''}}">
+      <view><view class="f-muted">本人本次计时</view><view class="station-clock-value mono">{{clockText}}</view></view>
+      <button wx:if="{{detail.canPause}}" class="mt-btn ghost mt-btn-mini" disabled="{{busy || pending}}" bindtap="pauseStation">暂停</button>
+      <text wx:elif="{{detail.canStart && detail.my.is_participant}}" class="f-link" bindtap="startStation">继续计时 ›</text>
+      <text wx:elif="{{!detail.my.is_participant}}" class="f-muted">{{detail.canStart ? '点底部开始' : detail.completed ? '作业已结束' : '未计时'}}</text>
+    </view>
+    <view wx:for="{{laborPeople}}" wx:key="employee_legacy_id" class="f-row"><text class="f-key">{{item.role === 'OWNER' ? '负责人' : '协同'}}</text><view class="f-value">{{item.name}} · {{item.timeText}} <text wx:if="{{item.is_timing}}" class="f-tag red">计时中</text></view></view>
+    <view wx:if="{{!laborPeople.length && companions.length}}" class="f-row"><text class="f-key">协同</text><view class="f-value"><text wx:for="{{companions}}" wx:key="legacy_id">{{index ? '、' : ''}}{{item.nickname || item.username}}</text></view></view>
+  </view>
+</template>
+<template name="station-order">
+  <view wx:if="{{station === 'dispatch' && detail.order_info}}" class="f-card">
+    <view class="f-heading"><text>收货信息</text><text wx:if="{{detail.order_info.contact_phone}}" class="f-link" data-phone="{{detail.order_info.contact_phone}}" bindtap="callPhone">拨打 ›</text></view>
+    <view class="station-contact">{{detail.order_info.contact_name}} {{detail.order_info.contact_phone}}</view>
+    <view class="station-address">{{detail.order_info.address}} <text wx:if="{{detail.order_info.addressChanged}}" class="f-tag soft-red">销售已改</text></view>
+    <template is="final-order-notes" data="{{info: detail.order_info, customerRemark: true}}" />
+    <view class="f-muted station-order-meta">{{detail.order_info.customer_name}} · {{detail.order_info.sales_order_no}} · 销售 {{detail.order_info.salesperson_name}}</view>
+  </view>
+  <template wx:else is="final-order-card" data="{{info: detail.order_info}}" />
+</template>
+<view class="f-page has-footer station-detail">
+  <view wx:if="{{error}}" class="mt-error" bindtap="load">{{error}}（点此重试）</view>
+  <view wx:if="{{loading && !detail}}" class="mt-empty">正在读取作业…</view>
+  <block wx:if="{{detail}}">
+    <view class="f-hero"><template is="final-flags" data="{{flags: detail.flags}}" /><view class="f-title">{{detail.title}}</view><view class="f-subtitle">{{detail.shipment_no}} · {{station === 'pick' ? '拣配 → 待发区' : station === 'water_test' ? '试水 → 打包' : station === 'pack' ? '打包 → 发货' : '确认后正式出库'}}</view></view>
+    <template wx:if="{{detail.my.timing}}" is="station-timer" data="{{detail, stationName, clockText, laborPeople, companions, busy, pending}}" />
+    <template is="final-changes" data="{{changes: detail.changes}}" />
+    <template is="final-must-know" data="{{notice: detail.notice}}" />
+    <template wx:if="{{!detail.my.timing || station === 'dispatch'}}" is="station-order" data="{{detail, station}}" />
+    <view wx:if="{{operationError}}" class="mt-error">{{operationError}}</view>
+    <view wx:if="{{pending}}" class="f-card"><text>上次操作结果待确认</text><button class="mt-btn ghost mt-btn-mini" disabled="{{busy}}" bindtap="recover">重试原操作</button></view>
+
+    <view wx:if="{{station === 'pick'}}" class="f-card">
+      <view class="f-heading">待拣配</view>
+      <view class="station-unit"><view class="station-unit-main"><view class="f-bold">{{detail.item_name}}</view><view class="f-muted">{{detail.sku_name}}</view><view class="f-muted">应拣 {{detail.base_qty}} {{detail.unit_name}} · {{detail.source_location_text}}</view></view><text class="f-red">{{detail.serial_nos.length ? pickedSerials.length : (pickCodeMatched ? pickQty || 0 : 0)}}/{{detail.base_qty}}</text></view>
+      <view wx:if="{{detail.batch_no}}" class="f-muted">批次 {{detail.batch_no}}</view>
+      <view class="station-input-row"><input class="station-input" value="{{pickCode}}" bindinput="pickInput" bindconfirm="verifyPick" placeholder="扫描或输入货品条码 / 批次 / SN" disabled="{{busy || pending || detail.completed}}" /><button class="mt-btn ghost mt-btn-mini" bindtap="scanPick" disabled="{{busy || pending || detail.completed}}">扫码</button><button class="mt-btn ghost mt-btn-mini" bindtap="verifyPick" disabled="{{busy || pending || detail.completed}}">核对</button></view>
+      <view wx:if="{{!detail.serial_nos.length}}" class="f-row"><text class="f-key">核对数量</text><input class="station-input" type="digit" value="{{pickQty}}" bindinput="pickQtyInput" placeholder="填写实际数量" disabled="{{busy || pending || detail.completed}}" /><text>{{detail.unit_name}}</text></view>
+      <view wx:if="{{pickCodeMatched}}" class="f-green">已核对：{{matchedPickCode}}</view>
+      <view wx:for="{{pickedSerials}}" wx:key="*this" class="station-unit"><text class="mono">{{item}}</text><text class="f-link" data-sn="{{item}}" bindtap="removePicked">移除</text></view>
+      <view class="f-heading station-section">移到待发区</view>
+      <view class="station-input-row"><view class="station-input station-unit-main" bindtap="openStaging">{{staging.label || '选择待发区库位'}}</view><text class="f-link" bindtap="scanStaging">扫码更换</text></view>
+      <picker wx:if="{{detail.staging_locations.length}}" range="{{detail.staging_locations}}" range-key="label" bindchange="chooseStaging"><view class="f-link station-section">选择常用待发库位 ›</view></picker>
+    </view>
+
+    <view wx:if="{{station === 'water_test'}}" class="f-card">
+      <view class="f-heading"><text>逐台试水</text><view class="station-unit-tools"><text class="f-link" bindtap="toggleAllSerials">{{operation.allSerialsSelected ? '取消全选' : '全选'}}</text><text class="f-link" bindtap="scanWater">扫码选择</text></view></view>
+      <view wx:for="{{operation.serialResults}}" wx:key="inventory_serial_id">
+        <view class="station-unit {{item.canSelect ? '' : 'muted'}}" data-id="{{item.inventory_serial_id}}" bindtap="toggleSerial">
+          <view class="station-check {{item.selected ? 'on' : ''}}"><van-icon wx:if="{{item.selected}}" name="success" color="#fff" size="22rpx" /></view>
+          <text class="mono station-unit-main">{{item.serial_no}}</text><text class="f-muted">{{item.statusLabel}}</text>
+        </view>
+        <view wx:if="{{item.repair}}" class="f-muted">返修：{{item.repair.label || item.repair.state}} {{item.repair.operation_name}}</view>
+        <view wx:if="{{item.can_repair_return || item.canReplace}}" class="f-actions">
+          <button wx:if="{{item.can_repair_return}}" class="mt-btn ghost mt-btn-mini" data-id="{{item.shipment_line_id}}" bindtap="openRepairReturn" disabled="{{busy || pending}}">返修合格返回试水</button>
+          <button wx:if="{{item.canReplace}}" class="mt-btn ghost mt-btn-mini" data-id="{{item.shipment_line_id}}" bindtap="openReplacement" disabled="{{busy || pending}}">更换设备</button>
+        </view>
+      </view>
+      <view wx:if="{{!operation.serialResults.length}}" class="f-muted">{{operation.productText}} · {{operation.qtyText}}</view>
+      <production-media value="{{workMedia}}" label="试水照片 / 视频" readonly="{{detail.completed || (!canExecute && !canQuality) || pending || busy}}" bind:change="workMediaChanged" bind:busy="mediaBusy" bind:activity="mediaActivity" />
+      <production-media wx:if="{{operation.media.length}}" value="{{operation.media}}" label="已登记影像" readonly="{{true}}" bind:activity="mediaActivity" />
+    </view>
+
+    <block wx:if="{{station === 'pack'}}">
+      <view wx:if="{{activeOperations.length > 1 || (operation.id && readyLines.length)}}" class="f-card">
+        <view class="f-heading">包裹作业</view>
+        <view class="station-options"><view wx:for="{{activeOperations}}" wx:key="id" class="station-option {{selectedOperationId === item.id ? 'on' : ''}}" data-id="{{item.id}}" bindtap="chooseActiveOperation">{{item.package_no}} · {{item.operation_name}}{{item.timing ? ' · 计时中' : ''}}</view></view>
+        <text wx:if="{{readyLines.length && operation.id && !detail.my.timing}}" class="f-link" bindtap="newPackage">选择其他商品建包 ›</text>
+      </view>
+      <view wx:if="{{!operation.id}}" class="f-card">
+        <view class="f-heading"><text>装进这个包裹</text><text wx:if="{{readyLines.length}}" class="f-link" bindtap="selectAllLines">{{lineIds.length === readyLines.length ? '取消全选' : '全选'}}</text></view>
+        <view wx:if="{{!readyLines.length}}" class="f-muted">暂无待合包商品</view>
+        <view wx:for="{{readyLines}}" wx:key="shipment_line_id" class="station-unit" data-id="{{item.shipment_line_id}}" bindtap="toggleLine">
+          <view class="station-check {{item.selected ? 'on' : ''}}"><van-icon wx:if="{{item.selected}}" name="success" size="22rpx" color="#fff" /></view>
+          <view class="station-unit-main"><view>{{item.item_name}} × {{item.qtyText}}{{item.unit_name}}</view><view wx:if="{{item.serialText}}" class="f-muted mono">{{item.serialText}}</view></view><text class="{{item.water_test_passed ? 'f-green' : 'f-muted'}}">{{item.water_test_passed ? '试水合格' : '待发区'}}</text>
+        </view>
+        <view class="f-heading station-section">包装方案</view>
+        <view class="station-segment"><view wx:for="{{schemes}}" wx:key="id" class="station-segment-item {{schemeId === item.id ? 'on' : ''}}" data-id="{{item.id}}" bindtap="chooseScheme">{{item.name}}</view></view>
+        <view wx:if="{{lineIds.length && !schemes.length}}" class="f-red">所选商品没有共同包装方案，请分开打包</view>
+        <view class="f-row"><text class="f-key">协同</text><view class="f-value"><text wx:for="{{companions}}" wx:key="legacy_id">{{index ? '、' : ''}}{{item.nickname || item.username}}</text></view><text wx:if="{{detail.canPeople}}" class="f-link" bindtap="openPeople">修改 ›</text></view>
+      </view>
+      <view wx:else class="f-card">
+        <view class="f-heading"><text>包裹 {{operation.package_no}}</text><text class="f-tag {{operation.statusTag}}">{{operation.statusLabel}}</text></view>
+        <view wx:for="{{operation.contents}}" wx:key="id" class="f-row"><text class="f-key">内容</text><view class="f-value">{{item.product_name || item.item_name}} × {{item.qtyText}}<view wx:if="{{item.serialText}}" class="f-muted mono">{{item.serialText}}</view></view></view>
+        <view wx:for="{{operation.contents}}" wx:key="id" wx:if="{{item.packaging_scheme_name}}" class="f-row"><text class="f-key">方案</text><text class="f-value">{{item.packaging_scheme_name}}</text></view>
+        <view class="f-row"><text class="f-key">包装材料</text><view class="f-value">{{operation.outbound.materials ? operation.outbound.materials.statusLabel : (operation.materials.length ? '已领用（仓库已确认）' : '待领用')}}<text wx:if="{{operation.allowed_actions.materials}}" class="f-link" bindtap="openMaterials"> {{operation.materials.length ? '再领' : '去领料'}} ›</text></view></view>
+        <view wx:if="{{operation.outbound.materials && operation.outbound.materials.can_withdraw}}" class="f-actions"><button class="mt-btn ghost mt-btn-mini" data-kind="materials" data-action="withdraw_outbound" bindtap="changeOutbound">撤回领料申请</button></view>
+        <view wx:if="{{operation.kitting}}" class="f-row"><text class="f-key">齐套核对</text><view class="f-value"><text class="{{operation.kitting.confirmed ? 'f-green' : 'f-amber'}}">{{operation.kitting.confirmed ? '东西齐了' : '待核对'}}</text><text wx:if="{{operation.kitting.can_confirm}}" class="f-link" bindtap="confirmKitting"> 确认齐套 ›</text></view></view>
+        <view wx:if="{{operation.kitting && !operation.kitting.confirmed}}">
+          <view wx:for="{{operation.kitting.materials}}" wx:key="item_id" class="f-row"><text class="f-key">{{item.item_name}}</text><text class="f-value">已领 {{item.receivedText}} / 应领 {{item.requiredText}}<text wx:if="{{item.hasShortage}}" class="f-red"> · 差 {{item.shortageText}}</text></text></view>
+          <view wx:if="{{operation.kitting.products_pending || operation.kitting.materials_pending}}" class="f-amber">仓库正在处理领用申请</view>
+          <text wx:if="{{operation.kitting.can_request_products}}" class="f-link" bindtap="toggleKittingShortages">{{showKittingShortages ? '收起缺项' : '产品有缺项，申请补齐'}} ›</text>
+          <view wx:if="{{showKittingShortages}}" wx:for="{{operation.kitting.products}}" wx:key="content_id" class="station-input-row"><text class="station-unit-main">{{item.item_name}}（应有 {{item.requiredText}}{{item.unit_name}}）</text><input class="station-input station-qty" type="digit" data-id="{{item.content_id}}" value="{{productShortages[item.content_id]}}" bindinput="kittingQuantity" placeholder="缺少数量" /><button class="mt-btn ghost mt-btn-mini" data-id="{{item.content_id}}" bindtap="requestProduct">申请</button></view>
+        </view>
+        <button wx:if="{{operation.allowed_actions.claim && !operation.allowed_actions.start}}" class="mt-btn ghost mt-btn-mini" data-action="claim" bindtap="runAction" disabled="{{busy || pending}}">接单备料</button>
+        <view wx:if="{{operation.materials.length}}" class="station-section">
+          <text class="f-link" bindtap="toggleMaterialsSection">已领材料 {{operation.materials.length}} 项 {{showMaterials ? '收起' : '展开'}} ›</text>
+          <view wx:if="{{showMaterials}}" wx:for="{{operation.materials}}" wx:key="id" class="f-row"><text class="f-key">{{item.item_name}}</text><view class="f-value">{{item.base_qty}} {{item.usageText}}<view wx:if="{{item.usageRemark}}" class="f-muted">{{item.usageRemark}}</view></view></view>
+        </view>
+      </view>
+    </block>
+
+    <view wx:if="{{station === 'dispatch'}}" class="f-card">
+      <view class="f-heading"><text>本次发运</text><text class="f-tag {{(detail.order_info && detail.order_info.funding_ready) ? 'green' : 'amber'}}">{{(detail.order_info && detail.order_info.funding_ready) ? detail.order_info.funding_label || '款已收齐' : '待放行'}}</text></view>
+      <view wx:for="{{detail.ready_packages}}" wx:key="id" class="station-unit" data-id="{{item.id}}" data-kind="package" bindtap="toggleDispatchItem">
+        <view class="station-check {{item.selected ? 'on' : ''}}"><van-icon wx:if="{{item.selected}}" name="success" color="#fff" size="22rpx" /></view><view class="station-unit-main"><view>包裹 {{item.package_no}}</view><view class="f-muted">{{item.contents_text}}</view><view wx:if="{{!item.ready}}" class="f-amber">开始装车时核对齐套</view></view>
+      </view>
+      <view wx:for="{{detail.direct_lines}}" wx:key="shipment_line_id" class="station-unit" data-id="{{item.shipment_line_id}}" data-kind="line" bindtap="toggleDispatchItem"><view class="station-check {{item.selected ? 'on' : ''}}"><van-icon wx:if="{{item.selected}}" name="success" color="#fff" size="22rpx" /></view><view class="station-unit-main">{{item.item_name}} × {{item.base_qty}}{{item.unit_name}}</view><text class="f-muted">免打包直发</text></view>
+      <view wx:if="{{detail.completed}}" class="f-muted">本单暂无待发运物品</view>
+      <view class="station-segment"><view class="station-segment-item {{dispatchMode === 'dispatch' ? 'on' : ''}}" data-mode="dispatch" bindtap="chooseDispatchMode">公司发货</view><view class="station-segment-item {{dispatchMode === 'pickup' ? 'on' : ''}}" data-mode="pickup" bindtap="chooseDispatchMode">客户自提</view></view>
+      <view wx:if="{{dispatchMode === 'dispatch'}}">
+        <input class="station-input" value="{{carrierName}}" data-field="carrierName" bindinput="dispatchInput" placeholder="物流公司" maxlength="120" />
+        <view class="station-input-row"><input class="station-input" value="{{trackingNo}}" data-field="trackingNo" bindinput="dispatchInput" placeholder="扫描或输入运单号" maxlength="120" /><button class="mt-btn ghost mt-btn-mini" bindtap="scanTracking">扫码</button></view>
+      </view>
+      <production-media value="{{workMedia}}" label="装车照片" readonly="{{!canExecute || detail.completed || busy || pending}}" bind:change="workMediaChanged" bind:busy="mediaBusy" bind:activity="mediaActivity" />
+      <production-media wx:if="{{detail.savedMedia.length}}" value="{{detail.savedMedia}}" label="已登记装车影像" readonly="{{true}}" bind:activity="mediaActivity" />
+      <view wx:if="{{detail.order_info && !(detail.order_info && detail.order_info.funding_ready)}}" class="f-muted">尾款未收齐，财务放行后可发运</view>
+    </view>
+
+    <template wx:if="{{detail.my.timing && station !== 'dispatch'}}" is="station-order" data="{{detail, station}}" />
+    <template wx:if="{{!detail.my.timing}}" is="station-timer" data="{{detail, stationName, clockText, laborPeople, companions, busy, pending}}" />
+    <workshop-reference wx:if="{{operation.workshop_reference}}" reference="{{operation.workshop_reference}}" bind:activity="mediaActivity" />
+  </block>
+</view>
+<view wx:if="{{detail && !detail.completed && (pending || detail.canStart || detail.my.timing || (station === 'dispatch' && canExecute) || (operation.allowed_actions && (operation.allowed_actions.complete || operation.allowed_actions.inspect)) || operation.waterInspection)}}" class="mt-footer">
+  <button wx:if="{{pending}}" class="mt-btn" disabled="{{busy}}" bindtap="recover">重试原操作</button>
+  <block wx:elif="{{station === 'water_test' && (operation.waterInspection || operation.allowed_actions.inspect)}}">
+    <button class="mt-btn ghost side" data-result="failed" bindtap="openInspection" disabled="{{busy || mediaBusy}}">登记不合格</button>
+    <button class="mt-btn" bindtap="completeStation" disabled="{{busy || mediaBusy}}">试水合格{{operationSerialIds.length ? '（' + operationSerialIds.length + ' 台）' : ''}}</button>
+  </block>
+  <button wx:elif="{{detail.canStart}}" class="mt-btn" bindtap="startStation" disabled="{{busy || mediaBusy || (station === 'pack' && !operation.id && !readyLines.length)}}">{{detail.my.is_participant ? '继续计时' : station === 'water_test' ? '开始计时（加入试水）' : '开始' + stationName + '（开始计时）'}}</button>
+  <button wx:elif="{{station === 'water_test' && operation.allowed_actions.complete}}" class="mt-btn" bindtap="completeStation" disabled="{{busy || mediaBusy}}">提交试水结果（待质检）</button>
+  <button wx:elif="{{station === 'pack' && operation.allowed_actions.complete}}" class="mt-btn" bindtap="completeStation" disabled="{{busy || mediaBusy}}">完成打包（结束计时）</button>
+  <button wx:elif="{{(detail.my.timing && station === 'pick') || (station === 'dispatch' && canExecute && !detail.canStart)}}" class="mt-btn" bindtap="completeStation" disabled="{{busy || mediaBusy || (station === 'dispatch' && !(detail.order_info && detail.order_info.funding_ready))}}">{{station === 'pick' ? '拣配并移至待发区（结束计时）' : dispatchMode === 'pickup' ? '确认提货（结束计时）' : '确认发运（结束计时）'}}</button>
+</view>
+<warehouse-locator open="{{stagingOpen}}" value="{{staging}}" location-purpose="shipping_staging" bind:confirm="stagingChosen" bind:cancel="closeStaging" />
+<view wx:if="{{repairReturnOpen}}" class="packing-overlay packing-selector-overlay" catchtouchmove="stop">
+  <view class="packing-dialog">
+    <view class="packing-dialog-accent"></view>
+    <view class="packing-dialog-head">
+      <view class="packing-dialog-head-left">
+        <view class="packing-dialog-title">返修合格返回</view>
+        <view class="packing-dialog-sub">选择成品入库库位并自动转回当前发货单待发区</view>
+      </view>
+      <view class="packing-close-btn" bindtap="closeRepairReturn"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
+    </view>
+    <scroll-view scroll-y class="packing-dialog-body">
+      <view class="packing-info-banner">
+        <text class="mono" style="font-weight:700;color:#1f2329;">{{repairReturnSerial.serial_no}}</text> 已在车间完成返修。确认返回后将先入成品库位，再自动移转至当前发货单待发区重新试水。
+      </view>
+      <view class="packing-select-card" bindtap="openFinishedLocator">
+        <view class="packing-select-left">
+          <van-icon name="location-o" size="34rpx" color="#d81e06" />
+          <text class="{{finishedLocator.location_id ? 'packing-select-val' : 'packing-select-placeholder'}}">{{finishedLocator.location_id ? finishedLocator.warehouse_name + ' / ' + finishedLocator.location_name : '点击选择成品仓库和库位'}}</text>
+        </view>
+        <van-icon name="arrow" size="28rpx" color="#94a3b8" />
+      </view>
+      <textarea class="packing-textarea" value="{{repairReturnReason}}" bindinput="repairReturnInput" maxlength="500" placeholder="填写返修合格说明（如：更换密封圈后试压合格）"/>
+      <view wx:if="{{repairReturnError}}" class="packing-error">{{repairReturnError}}</view>
+    </scroll-view>
+    <view class="packing-dialog-footer">
+      <view class="packing-btn-cancel" bindtap="closeRepairReturn">取消</view>
+      <view class="packing-btn-confirm {{busy ? 'disabled' : ''}}" bindtap="saveRepairReturn">确认返回</view>
+    </view>
+  </view>
+</view>
+<warehouse-locator open="{{finishedLocatorOpen}}" value="{{finishedLocator}}" location-purpose="finished" bind:confirm="chooseFinishedLocator" bind:cancel="closeFinishedLocator"/>
+
+<!-- 配置协同人员弹窗（组件化重构） -->
+<view wx:if="{{peopleOpen}}" class="packing-overlay packing-selector-overlay" catchtouchmove="stop">
+  <view class="packing-dialog packing-people-dialog">
+    <view class="packing-dialog-accent"></view>
+    <view class="packing-dialog-head">
+      <view class="packing-dialog-head-left">
+        <view class="packing-dialog-title">配置协同人员</view>
+        <view class="packing-dialog-sub">选择本工序协同人员，已记录工时保留</view>
+      </view>
+      <view class="packing-close-btn" bindtap="closePeople"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
+    </view>
+    <scroll-view scroll-y class="packing-dialog-body">
+      <view class="packing-people-body-inner">
+      <!-- 自定义部门下拉组件（替代微信原生 picker） -->
+      <production-select wx:if="{{operation.id}}"
+        options="{{departments}}"
+        label-key="name"
+        value="{{departmentIndex}}"
+        icon="cluster-o"
+        prefix="所属部门："
+        placeholder="全部部门"
+        bind:change="chooseDepartment"
+      />
+
+      <!-- 搜索栏 -->
+      <view class="packing-search-box">
+        <van-icon name="search" size="32rpx" color="#94a3b8" />
+        <input class="packing-search-input" value="{{peopleKeyword}}" bindinput="peopleInput" placeholder="搜索员工姓名 / 账号" confirm-type="search" bindconfirm="searchPeople"/>
+        <view wx:if="{{peopleKeyword}}" class="packing-search-clear" bindtap="clearPeopleKeyword">
+          <van-icon name="clear" size="30rpx" color="#cbd5e1" />
+        </view>
+        <view class="packing-search-btn" bindtap="searchPeople">查询</view>
+      </view>
+
+      <!-- 员工列表 -->
+      <view wx:if="{{!peopleRows.length}}" class="packing-empty-box">
+        <van-empty image="search" description="未找到符合条件的人员" />
+      </view>
+      <view class="collab-list">
+        <view
+          wx:for="{{peopleRows}}"
+          wx:for-item="person"
+          wx:key="legacy_id"
+          class="collab-person-item {{person.selected ? 'active' : ''}} {{person.legacy_id === operation.owner_legacy_id ? 'is-owner' : ''}}"
+          data-id="{{person.legacy_id}}"
+          bindtap="togglePerson"
+        >
+          <view class="collab-checkbox {{person.selected ? 'checked' : ''}}">
+            <van-icon wx:if="{{person.selected}}" name="success" size="26rpx" color="#ffffff" />
+          </view>
+          <view class="collab-avatar {{person.selected ? 'active' : ''}}">{{person.avatarText || '工'}}</view>
+          <view class="collab-person-info">
+            <view class="collab-person-top">
+              <text class="collab-person-name">{{person.nickname || person.username}}</text>
+              <van-tag wx:if="{{person.legacy_id === operation.owner_legacy_id}}" color="#fff7ed" text-color="#d97706" round>主责接单人</van-tag>
+              <van-tag wx:elif="{{person.selected}}" color="#fff1f0" text-color="#d81e06" round>已选协同</van-tag>
+            </view>
+            <view class="collab-person-meta">账号：{{person.username}}<text wx:if="{{person.department_name}}"> · {{person.department_name}}</text></view>
+          </view>
+        </view>
+      </view>
+
+      <!-- 分页器 -->
+      <view class="packing-pager">
+        <view class="packing-page-btn {{peoplePage <= 1 ? 'disabled' : ''}}" data-delta="-1" bindtap="turnPeople">
+          <van-icon name="arrow-left" size="24rpx" color="{{peoplePage <= 1 ? '#cbd5e1' : '#d81e06'}}" />
+          <text>上一页</text>
+        </view>
+        <text class="packing-page-num">{{peoplePage}} / {{peopleLast}}</text>
+        <view class="packing-page-btn {{peoplePage >= peopleLast ? 'disabled' : ''}}" data-delta="1" bindtap="turnPeople">
+          <text>下一页</text>
+          <van-icon name="arrow" size="24rpx" color="{{peoplePage >= peopleLast ? '#cbd5e1' : '#d81e06'}}" />
+        </view>
+      </view>
+
+      <!-- 已选协同与计件分摊卡片 -->
+      <view class="collab-card">
+        <view class="collab-card-head">
+          <view class="collab-card-title-wrap">
+            <text class="collab-card-title">已选协同人员</text>
+            <van-tag color="#fff1f0" text-color="#d81e06" round>{{selectedPeople.length}} 人</van-tag>
+          </view>
+          <text wx:if="{{selectedPeople.length}}" class="collab-card-hint">点击标签可移除</text>
+        </view>
+        <view wx:if="{{selectedPeople.length}}" class="collab-selected-list">
+          <view wx:for="{{selectedPeople}}" wx:for-item="person" wx:key="legacy_id" class="collab-selected-pill" data-id="{{person.legacy_id}}" bindtap="togglePerson">
+            <text>{{person.nickname || person.username}}</text>
+            <van-icon name="cross" size="22rpx" color="#d81e06" />
+          </view>
+        </view>
+        <view wx:else class="collab-empty-hint">暂未勾选协同人员，由主责接单人独立完成</view>
+      </view>
+      <view wx:if="{{peopleError}}" class="packing-error">{{peopleError}}</view>
+      </view>
+    </scroll-view>
+    <view class="packing-dialog-footer">
+      <view class="packing-btn-cancel" bindtap="closePeople">取消</view>
+      <view class="packing-btn-confirm {{busy ? 'disabled' : ''}}" bindtap="savePeople">{{pending ? '重试原操作' : '确认协同人员'}}</view>
+    </view>
+  </view>
+</view>
+
+<!-- 包装材料出库申请 -->
+<view wx:if="{{materialsOpen}}" class="packing-overlay packing-selector-overlay" catchtouchmove="stop">
+  <view class="packing-dialog">
+    <view class="packing-dialog-accent"></view>
+    <view class="packing-dialog-head">
+      <view class="packing-dialog-head-left">
+        <view class="packing-dialog-title">申请包装材料出库</view>
+        <view class="packing-dialog-sub">选择本次包装用料和数量，提交库管审核</view>
+      </view>
+      <view class="packing-close-btn" bindtap="closeMaterials"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
+    </view>
+    <scroll-view scroll-y class="packing-dialog-body">
+      <view wx:if="{{operation.material_requirements.length}}" class="packing-info-banner">
+        <view wx:for="{{operation.material_requirements}}" wx:for-item="requirement" wx:key="item_id">
+          工艺定额：{{requirement.item_name}} × <text style="font-weight:700;color:#d81e06;">{{requirement.required_base_qty}}</text>
+        </view>
+      </view>
+
+      <!-- 自定义分类下拉组件（替代微信原生 picker） -->
+      <production-select
+        options="{{categories}}"
+        label-key="category_name"
+        value="{{categoryIndex}}"
+        icon="apps-o"
+        prefix="物料分类："
+        placeholder="全部分类"
+        bind:change="chooseCategory"
+      />
+
+      <view class="packing-search-box">
+        <van-icon name="search" size="32rpx" color="#94a3b8" />
+        <input class="packing-search-input" value="{{materialKeyword}}" bindinput="materialInput" placeholder="物料编码 / 名称 / 规格型号" confirm-type="search" bindconfirm="searchMaterials"/>
+        <view class="packing-search-btn" bindtap="searchMaterials">查询</view>
+      </view>
+
+      <view wx:for="{{materialRows}}" wx:for-item="material" wx:key="id" class="packing-source">
+        <view class="packing-source-info">
+          <view class="packing-source-title">{{material.item_name}} <text class="packing-muted mono">{{material.item_code}}</text></view>
+          <view wx:if="{{material.spec}}" class="packing-muted">规格型号：{{material.spec}}</view>
+          <view class="packing-muted">{{material.warehouse_name}} / {{material.location_name}} · 批次 {{material.batch_no}}</view>
+          <view class="packing-source-avail">可用 <text style="color:#059669;font-weight:700;">{{material.quantity_available}}</text> {{material.unit_name}}</view>
+        </view>
+        <view class="packing-add-btn {{material.selected ? 'disabled' : ''}}" data-id="{{material.id}}" bindtap="chooseMaterial">{{material.selected ? '已添加' : '+ 添加'}}</view>
+      </view>
+
+      <view class="packing-pager">
+        <view class="packing-page-btn {{materialPage <= 1 ? 'disabled' : ''}}" data-delta="-1" bindtap="turnMaterials">
+          <van-icon name="arrow-left" size="24rpx" color="{{materialPage <= 1 ? '#cbd5e1' : '#d81e06'}}" />
+          <text>上一页</text>
+        </view>
+        <text class="packing-page-num">{{materialPage}} / {{materialLast}}</text>
+        <view class="packing-page-btn {{materialPage >= materialLast ? 'disabled' : ''}}" data-delta="1" bindtap="turnMaterials">
+          <text>下一页</text>
+          <van-icon name="arrow" size="24rpx" color="{{materialPage >= materialLast ? '#cbd5e1' : '#d81e06'}}" />
+        </view>
+      </view>
+
+      <view class="packing-section-title">已选库存来源 ({{materialDrafts.length}})</view>
+      <view wx:for="{{materialDrafts}}" wx:for-item="material" wx:key="id" class="collab-card" style="margin-bottom:16rpx;">
+        <view class="collab-card-head">
+          <text class="collab-card-title">{{material.item_name}} · {{material.batch_no}}</text>
+          <text class="tk-link red" data-id="{{material.id}}" bindtap="removeMaterial">移除</text>
+        </view>
+        <view class="packing-field">
+          <text class="packing-field-label">申请出库数量</text>
+          <view class="collab-pct-box">
+            <input class="collab-pct-input" type="digit" value="{{material.base_qty}}" disabled="{{material.physical || material.serial_tracking_mode === 'required' || busy || pending}}" data-id="{{material.id}}" bindinput="quantityInput" placeholder="0"/>
+            <text class="collab-pct-unit">{{material.unit_name}}</text>
+          </view>
+        </view>
+        <view class="packing-usage-dimensions">
+          <input class="packing-box-input" type="digit" placeholder="实际长 mm（选填）" value="{{material.usage_dimensions.length_mm}}" data-id="{{material.id}}" data-axis="length_mm" bindinput="usageDimensionInput" disabled="{{busy || pending}}"/>
+          <input class="packing-box-input" type="digit" placeholder="实际宽 mm（选填）" value="{{material.usage_dimensions.width_mm}}" data-id="{{material.id}}" data-axis="width_mm" bindinput="usageDimensionInput" disabled="{{busy || pending}}"/>
+          <input class="packing-box-input" type="digit" placeholder="实际厚 mm（选填）" value="{{material.usage_dimensions.thickness_mm}}" data-id="{{material.id}}" data-axis="thickness_mm" bindinput="usageDimensionInput" disabled="{{busy || pending}}"/>
+        </view>
+        <view wx:if="{{!material.physical}}" class="packing-area">
+          <view class="packing-chip-btn {{material.area.enabled ? 'active' : ''}}" data-id="{{material.id}}" bindtap="areaToggle">{{material.area.enabled ? '✓ 按木板裁切面积核算' : '按木板裁切面积核算'}}</view>
+          <block wx:if="{{material.area.enabled}}">
+            <view class="packing-usage-dimensions">
+              <input class="packing-box-input" type="digit" placeholder="整板长 mm" value="{{material.area.board_length_mm}}" data-id="{{material.id}}" data-field="board_length_mm" bindinput="areaInput" disabled="{{busy || pending}}"/>
+              <input class="packing-box-input" type="digit" placeholder="整板宽 mm" value="{{material.area.board_width_mm}}" data-id="{{material.id}}" data-field="board_width_mm" bindinput="areaInput" disabled="{{busy || pending}}"/>
+            </view>
+            <textarea class="packing-textarea packing-area-text" placeholder="裁切块，每行：长*宽*块数，例如 1200*600*2" value="{{material.area.pieces_text}}" data-id="{{material.id}}" data-field="pieces_text" bindinput="areaInput" disabled="{{busy || pending}}"/>
+            <view class="packing-field">
+              <view class="packing-chip-btn {{material.area.remnant === 'return' ? 'active' : ''}}" data-id="{{material.id}}" data-value="return" bindtap="areaRemnant">余板回库</view>
+              <view class="packing-chip-btn {{material.area.remnant === 'loss' ? 'active' : ''}}" data-id="{{material.id}}" data-value="loss" bindtap="areaRemnant">余板算损耗</view>
+            </view>
+            <view class="packing-muted">{{material.area.text}}</view>
+          </block>
+        </view>
+        <input class="packing-box-input" style="margin-top:12rpx;" placeholder="实际用料备注（选填）" value="{{material.usage_remark}}" data-id="{{material.id}}" bindinput="usageRemarkInput" maxlength="500" disabled="{{busy || pending}}"/>
+        <view wx:if="{{material.physical || material.serial_tracking_mode !== 'none'}}" class="packing-select-card" style="margin-top:12rpx;" data-id="{{material.id}}" bindtap="openIdentities">
+          <view class="packing-select-left">
+            <van-icon name="qr" size="32rpx" color="#d81e06" />
+            <text class="packing-select-val">{{material.physical ? '选择实物板料' : '选择序列号'}}（已选 {{material.identities.length}} 件）</text>
+          </view>
+          <van-icon name="arrow" size="28rpx" color="#94a3b8" />
+        </view>
+      </view>
+      <view wx:if="{{materialError}}" class="packing-error">{{materialError}}</view>
+    </scroll-view>
+    <view class="packing-dialog-footer">
+      <view class="packing-btn-cancel" bindtap="closeMaterials">取消</view>
+      <view class="packing-btn-confirm {{busy ? 'disabled' : ''}}" bindtap="saveMaterials">{{pending ? '查询原操作结果' : '提交出库申请'}}</view>
+    </view>
+  </view>
+</view>
+
+<!-- 选择实物板料 / 序列号弹窗 -->
+<view wx:if="{{identityOpen}}" class="packing-overlay packing-identity-overlay" catchtouchmove="stop">
+  <view class="packing-dialog">
+    <view class="packing-dialog-accent"></view>
+    <view class="packing-dialog-head">
+      <view class="packing-dialog-head-left">
+        <view class="packing-dialog-title">{{identityMaterial.physical ? '选择实物板料' : '选择序列号'}}</view>
+        <view class="packing-dialog-sub">勾选本次申请出库的实物或序列号</view>
+      </view>
+      <view class="packing-close-btn" bindtap="closeIdentities"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
+    </view>
+    <scroll-view scroll-y class="packing-dialog-body">
+      <view class="packing-search-box">
+        <van-icon name="search" size="32rpx" color="#94a3b8" />
+        <input class="packing-search-input" value="{{identityKeyword}}" bindinput="identityInput" placeholder="搜索实物编号 / 序列号" confirm-type="search" bindconfirm="searchIdentities"/>
+        <view class="packing-search-btn" bindtap="searchIdentities">查询</view>
+      </view>
+      <view class="collab-list">
+        <view wx:for="{{identityRows}}" wx:for-item="identity" wx:key="id" class="collab-person-item {{identity.selected ? 'active' : ''}}" data-id="{{identity.id}}" bindtap="toggleIdentity">
+          <view class="collab-checkbox {{identity.selected ? 'checked' : ''}}">
+            <van-icon wx:if="{{identity.selected}}" name="success" size="26rpx" color="#ffffff" />
+          </view>
+          <view class="collab-person-info">
+            <view class="collab-person-name mono">{{identity.physical_no || identity.serial_no}}</view>
+            <view wx:if="{{identityMaterial.physical}}" class="collab-person-meta">{{identity.length_mm}} × {{identity.width_mm}} × {{identity.thickness_mm}} mm</view>
+          </view>
+        </view>
+      </view>
+      <view class="packing-pager">
+        <view class="packing-page-btn {{identityPage <= 1 ? 'disabled' : ''}}" data-delta="-1" bindtap="turnIdentities">
+          <van-icon name="arrow-left" size="24rpx" color="{{identityPage <= 1 ? '#cbd5e1' : '#d81e06'}}" />
+          <text>上一页</text>
+        </view>
+        <text class="packing-page-num">{{identityPage}} / {{identityLast}}</text>
+        <view class="packing-page-btn {{identityPage >= identityLast ? 'disabled' : ''}}" data-delta="1" bindtap="turnIdentities">
+          <text>下一页</text>
+          <van-icon name="arrow" size="24rpx" color="{{identityPage >= identityLast ? '#cbd5e1' : '#d81e06'}}" />
+        </view>
+      </view>
+      <view class="collab-card">
+        <view class="collab-card-head">
+          <text class="collab-card-title">已选择 {{selectedIdentities.length}} 件</text>
+        </view>
+        <view wx:if="{{selectedIdentities.length}}" class="collab-selected-list">
+          <view wx:for="{{selectedIdentities}}" wx:for-item="identity" wx:key="id" class="collab-selected-pill" data-id="{{identity.id}}" bindtap="toggleIdentity">
+            <text class="mono">{{identity.physical_no || identity.serial_no}}</text>
+            <van-icon name="cross" size="22rpx" color="#d81e06" />
+          </view>
+        </view>
+      </view>
+    </scroll-view>
+    <view class="packing-dialog-footer">
+      <view class="packing-btn-cancel" bindtap="closeIdentities">取消</view>
+      <view class="packing-btn-confirm" bindtap="confirmIdentities">确认选择</view>
+    </view>
+  </view>
+</view>
+
+<!-- 试水检验 / 作业质检弹窗 -->
+<view wx:if="{{inspectionOpen}}" class="packing-overlay packing-selector-overlay" catchtouchmove="stop">
+  <view class="packing-dialog">
+    <view class="packing-dialog-accent"></view>
+    <view class="packing-dialog-head">
+      <view class="packing-dialog-head-left">
+        <view class="packing-dialog-title">{{operation.shipment_operation_type === 'water_test' ? '试水检验并完工' : '作业质检'}}</view>
+        <view class="packing-dialog-sub">{{operationSerialIds.length ? '本次检验设备：' + operationSerialIds.length + ' 台' : '请确认本次质检结论'}}</view>
+      </view>
+      <view class="packing-close-btn" bindtap="closeInspection"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
+    </view>
+    <scroll-view scroll-y class="packing-dialog-body">
+      <radio-group bindchange="inspectionChange" class="packing-radio-group">
+        <label class="packing-radio-card {{inspectionResult === 'passed' ? 'active-pass' : ''}}">
+          <radio value="passed" checked="{{inspectionResult === 'passed'}}" color="#059669"/>
+          <view class="packing-radio-info">
+            <text class="packing-radio-title">检验合格</text>
+            <text class="packing-radio-desc">设备流转至下一道发货/打包工序</text>
+          </view>
+        </label>
+        <label class="packing-radio-card {{inspectionResult === 'failed' ? 'active-fail' : ''}}">
+          <radio value="failed" checked="{{inspectionResult === 'failed'}}" color="#d81e06"/>
+          <view class="packing-radio-info">
+            <text class="packing-radio-title">不合格，转返修</text>
+            <text class="packing-radio-desc">移入返修库位并退回对应生产工序返修</text>
+          </view>
+        </label>
+      </radio-group>
+      <block wx:if="{{inspectionResult === 'failed' && operation.serialResults.length}}">
+        <view class="packing-select-card" bindtap="openRepairLocator">
+          <view class="packing-select-left">
+            <van-icon name="location-o" size="34rpx" color="#d81e06" />
+            <text class="{{repairLocator.location_id ? 'packing-select-val' : 'packing-select-placeholder'}}">{{repairLocator.location_id ? repairLocator.warehouse_name + ' / ' + repairLocator.location_name : '选择返修仓库和库位'}}</text>
+          </view>
+          <van-icon name="arrow" size="28rpx" color="#94a3b8" />
+        </view>
+        <view wx:if="{{inspectionNeedsReturn}}" class="packing-select-card" bindtap="openReworkOperations">
+          <view class="packing-select-left">
+            <van-icon name="replay" size="34rpx" color="#d81e06" />
+            <text class="{{returnOperation ? 'packing-select-val' : 'packing-select-placeholder'}}">{{returnOperation ? returnOperation.operation_name : '选择退回返工工序'}}</text>
+          </view>
+          <van-icon name="arrow" size="28rpx" color="#94a3b8" />
+        </view>
+      </block>
+      <textarea class="packing-textarea" value="{{inspectionReason}}" bindinput="inspectionInput" maxlength="500" placeholder="填写检验说明（不合格时必填原因）"/>
+      <production-media value="{{inspectionMedia}}" label="质检图片 / 视频（选填）" readonly="{{busy || pending}}" bind:change="inspectionMediaChanged" bind:busy="mediaBusy" bind:activity="mediaActivity" />
+      <view wx:if="{{inspectionError}}" class="packing-error">{{inspectionError}}</view>
+    </scroll-view>
+    <view class="packing-dialog-footer">
+      <view class="packing-btn-cancel" bindtap="closeInspection">取消</view>
+      <view class="packing-btn-confirm {{busy || pending || mediaBusy ? 'disabled' : ''}}" bindtap="saveInspection">{{operation.shipment_operation_type === 'water_test' ? (inspectionResult === 'passed' ? '合格并完工' : '不合格，转返修') : '确认检验结果'}}</view>
+    </view>
+  </view>
+</view>
+<warehouse-locator open="{{repairLocatorOpen}}" value="{{repairLocator}}" location-purpose="repair" bind:confirm="chooseRepairLocator" bind:cancel="closeRepairLocator"/>
+
+<!-- 选择返工工序弹窗 -->
+<view wx:if="{{reworkOpen}}" class="packing-overlay packing-identity-overlay" catchtouchmove="stop">
+  <view class="packing-dialog">
+    <view class="packing-dialog-accent"></view>
+    <view class="packing-dialog-head">
+      <view class="packing-dialog-head-left">
+        <view class="packing-dialog-title">选择返工工序</view>
+        <view class="packing-dialog-sub">选择设备退回重做的起始生产工序</view>
+      </view>
+      <view class="packing-close-btn" bindtap="closeReworkOperations"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
+    </view>
+    <scroll-view scroll-y class="packing-dialog-body">
+      <view class="packing-search-box">
+        <van-icon name="search" size="32rpx" color="#94a3b8" />
+        <input class="packing-search-input" value="{{reworkKeyword}}" bindinput="reworkInput" placeholder="搜索工序名称" confirm-type="search" bindconfirm="searchReworkOperations"/>
+        <view class="packing-search-btn" bindtap="searchReworkOperations">查询</view>
+      </view>
+      <view class="collab-list">
+        <view wx:for="{{reworkRows}}" wx:key="id" class="collab-person-item {{returnOperation && returnOperation.id === item.id ? 'active' : ''}}" data-id="{{item.id}}" bindtap="chooseReworkOperation">
+          <view class="collab-person-info">
+            <view class="collab-person-name">工序 {{item.sequence}} · {{item.operation_name}}</view>
+          </view>
+          <van-icon name="arrow" size="28rpx" color="#94a3b8" />
+        </view>
+      </view>
+      <view class="packing-pager">
+        <view class="packing-page-btn {{reworkPage <= 1 ? 'disabled' : ''}}" data-delta="-1" bindtap="turnReworkOperations">
+          <van-icon name="arrow-left" size="24rpx" color="{{reworkPage <= 1 ? '#cbd5e1' : '#d81e06'}}" />
+          <text>上一页</text>
+        </view>
+        <text class="packing-page-num">{{reworkPage}} / {{reworkLast}}</text>
+        <view class="packing-page-btn {{reworkPage >= reworkLast ? 'disabled' : ''}}" data-delta="1" bindtap="turnReworkOperations">
+          <text>下一页</text>
+          <van-icon name="arrow" size="24rpx" color="{{reworkPage >= reworkLast ? '#cbd5e1' : '#d81e06'}}" />
+        </view>
+      </view>
+      <view wx:if="{{reworkError}}" class="packing-error">{{reworkError}}</view>
+    </scroll-view>
+  </view>
+</view>
+<view wx:if="{{replacementOpen}}" class="packing-overlay packing-selector-overlay" catchtouchmove="stop">
+  <view class="packing-dialog">
+    <view class="packing-dialog-head"><view class="packing-dialog-title">更换设备 · {{replacementLine.serial_no}}</view><text class="f-link" bindtap="closeReplacement">关闭</text></view>
+    <scroll-view scroll-y class="packing-dialog-body">
+      <view class="station-input-row"><input class="station-input" value="{{replacementKeyword}}" data-field="replacementKeyword" bindinput="replacementInput" bindconfirm="searchReplacements" placeholder="搜索替换设备 SN" /><button class="mt-btn ghost mt-btn-mini" bindtap="scanReplacement">扫码</button><button class="mt-btn ghost mt-btn-mini" bindtap="searchReplacements">查询</button></view>
+      <view wx:for="{{replacementRows}}" wx:key="id" class="station-unit" data-id="{{item.id}}" bindtap="chooseReplacement"><view class="station-check {{replacementSerial && replacementSerial.id === item.id ? 'on' : ''}}"></view><view class="station-unit-main"><view class="mono">{{item.serial_no}}</view><view class="f-muted">{{item.warehouse_name}} · {{item.location_name}} · {{item.batch_no}}</view></view></view>
+      <view class="mt-pager"><button class="mt-btn ghost mt-btn-mini" data-delta="-1" bindtap="turnReplacements" disabled="{{replacementPage <= 1}}">上一页</button><text>{{replacementPage}} / {{replacementLast}}</text><button class="mt-btn ghost mt-btn-mini" data-delta="1" bindtap="turnReplacements" disabled="{{replacementPage >= replacementLast}}">下一页</button></view>
+      <view wx:if="{{replacementSerial}}" class="f-green">已选 {{replacementSerial.serial_no}}</view>
+      <textarea class="packing-textarea" value="{{replacementReason}}" data-field="replacementReason" bindinput="replacementInput" placeholder="填写换机原因" maxlength="500" />
+      <view wx:if="{{replacementError}}" class="packing-error">{{replacementError}}</view>
+    </scroll-view>
+    <view class="packing-dialog-footer"><button class="mt-btn ghost side" bindtap="closeReplacement" disabled="{{busy}}">取消</button><button class="mt-btn" bindtap="saveReplacement" disabled="{{busy || pending}}">确认换机</button></view>
+  </view>
+</view>
+<production-dialog id="prodDialog" />

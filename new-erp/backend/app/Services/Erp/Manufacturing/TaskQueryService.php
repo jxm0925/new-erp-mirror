@@ -51,13 +51,16 @@ final class TaskQueryService
         $perPage = min(50, max(1, (int) ($filters['per_page'] ?? 10)));
         if ($tab === 'done') {
             $page = $this->taskQuery($me, 'done', $filters, 'normal')->paginate($perPage);
-            $page->getCollection()->transform(fn ($op) => $this->taskRow($op, 'normal', $me, $canExecute));
+            $page->getCollection()->loadMissing('workOrder.item');
+            $notes = app(\App\Services\Erp\OperationNoteService::class)->batchForWorkOrders($page->getCollection()->pluck('workOrder')->unique('id'));
+            $page->getCollection()->transform(fn ($op) => $this->taskRow($op, 'normal', $me, $canExecute, $notes));
         } else {
             $page = DB::query()->fromSub($this->laneUnion($me, $tab, $filters), 't')
                 ->orderBy('rp')->orderBy('rw')->orderBy('is_child')->orderBy('w')->orderBy('s')->orderBy('lane')
                 ->paginate($perPage);
-            $ops = MfgWorkOrderOperation::query()->whereIn('id', collect($page->items())->pluck('id')->all() ?: [0])->get()->keyBy('id');
-            $page->setCollection($page->getCollection()->map(fn ($r) => $this->taskRow($ops[$r->id], $r->lane, $me, $canExecute))->values());
+            $ops = MfgWorkOrderOperation::query()->with('workOrder.item')->whereIn('id', collect($page->items())->pluck('id')->all() ?: [0])->get()->keyBy('id');
+            $notes = app(\App\Services\Erp\OperationNoteService::class)->batchForWorkOrders($ops->pluck('workOrder')->unique('id'));
+            $page->setCollection($page->getCollection()->map(fn ($r) => $this->taskRow($ops[$r->id], $r->lane, $me, $canExecute, $notes))->values());
         }
         $hasApprove = $super || in_array('production.scrap.approve', $permissions, true);
         return $page->toArray() + ['permissions' => ['execute' => $canExecute], 'counts' => [
@@ -81,12 +84,20 @@ final class TaskQueryService
         $reports = $reports->filter(fn ($r) => $mine($wos->get($r->work_order_id)))->values();
         $plans = app(MaterialReturnService::class)->pendingPlans($me, $hasApprovePermission);
         if ($countOnly) return array_merge($reports->pluck('id')->all(), array_column($plans, 'id'));
+        $planWos = MfgWorkOrder::query()->whereIn('id', array_column($plans, 'work_order_id'))->get()->keyBy('id');
+        $wos = $wos->union($planWos);
+        app(OrderBrief::class)->preloadWorkOrders($wos->values());
+        $plans = array_map(fn ($plan) => $plan + ['order_info' => ($w = $wos->get($plan['work_order_id'] ?? 0)) ? app(OrderBrief::class)->forWorkOrder($w) : null], $plans);
         $opNames = MfgWorkOrderOperation::query()->whereIn('id', $reports->pluck('work_order_operation_id')->all() ?: [0])->pluck('operation_name', 'id');
-        return ['scraps' => $reports->map(fn ($r) => ['id' => $r->id, 'serial_no' => $r->serial_no, 'work_order_id' => $r->work_order_id,
-                'work_order_no' => $wos->get($r->work_order_id)?->work_order_no, 'product_name' => ($w = $wos->get($r->work_order_id)) ? ($w->product_name ?: $w->item_name) : null,
-                'operation_name' => $opNames[$r->work_order_operation_id] ?? null, 'reason_tags' => $r->reason_tags ?: [], 'reason' => $r->reason, 'photos' => $r->photos ?: [],
-                'media' => \App\Services\Erp\ProductionMediaService::forRead($r->media ?: [], $r->photos ?: []),
-                'reporter_name' => $r->reporter_name, 'created_at' => $r->created_at?->toDateTimeString()])->values()->all(),
+        return ['scraps' => $reports->map(function ($r) use ($wos, $opNames) {
+                $w = $wos->get($r->work_order_id);
+                return ['id' => $r->id, 'serial_no' => $r->serial_no, 'work_order_id' => $r->work_order_id,
+                    'work_order_no' => $w?->work_order_no, 'product_name' => $w ? ($w->product_name ?: $w->item_name) : null,
+                    'order_info' => $w ? app(OrderBrief::class)->forWorkOrder($w) : null,
+                    'operation_name' => $opNames[$r->work_order_operation_id] ?? null, 'reason_tags' => $r->reason_tags ?: [], 'reason' => $r->reason, 'photos' => $r->photos ?: [],
+                    'media' => \App\Services\Erp\ProductionMediaService::forRead($r->media ?: [], $r->photos ?: []),
+                    'reporter_name' => $r->reporter_name, 'created_at' => $r->created_at?->toDateTimeString()];
+            })->values()->all(),
             'plans' => $plans];
     }
 
@@ -182,8 +193,20 @@ final class TaskQueryService
         $opMaterials = MfgWorkOrderMaterial::query()->where('work_order_operation_id', $op->id)->orderBy('id')->get();
         $compItems = Item::query()->whereIn('id', $opMaterials->pluck('component_item_id')->unique()->all() ?: [0])->get(['id', 'spec', 'model', 'material_grade'])->keyBy('id');
         $bomLines = collect(data_get($wo->bom_snapshot, 'items', []))->keyBy('id');
+        $noteSvc = app(\App\Services\Erp\OperationNoteService::class);
+        $noteBatch = $noteSvc->batchForWorkOrders(collect([$wo]));
+        $curSalesNote = $noteSvc->matchSalesNoteForMfgOp($noteBatch, (int) $wo->id, $op);
+        $curSupNote = $noteSvc->matchSupervisorNoteForMfgOp($noteBatch, (int) $op->id);
+        $allSalesNotes = $noteSvc->allSalesNotesForWorkOrder($noteBatch, (int) $wo->id);
+        $orderInfo = app(OrderBrief::class)->forWorkOrder($wo);
         return [
             'id' => $op->id, 'operation_name' => $op->operation_name, 'title' => TaskService::laneTitle($op->operation_name, $lane), 'lane' => $lane,
+            'sales_note' => $curSalesNote,
+            'supervisor_note' => $curSupNote,
+            'all_operation_notes' => $allSalesNotes,
+            'must_know' => ['sales_note' => $curSalesNote, 'supervisor_note' => $curSupNote,
+                'electric' => $orderInfo['electric'] ?? null, 'need_pump' => $orderInfo['need_pump'] ?? null,
+                'config_summary' => $orderInfo['config_summary'] ?? null],
             'blocked_unit_ids' => $blocked, 'production_unit_ids' => CancellationProductionService::productionUnitIds((int) $wo->id),
             'sales_demand_unit_ids' => CancellationProductionService::salesDemandUnitIds((int) $wo->id),
             'stage_name' => $op->stage_name, 'status' => $op->status,
@@ -194,7 +217,7 @@ final class TaskQueryService
             'rework_of_work_order_no' => $wo->rework_of_work_order_id ? MfgWorkOrder::query()->whereKey($wo->rework_of_work_order_id)->value('work_order_no') : null,
             'rework_note' => $wo->rework_of_work_order_id ? $wo->remark : null,
             // 订单信息：销售员、客户、电话、地址、各种备注（销售改过的标出来）；试水返修的说明
-            'order_info' => app(OrderBrief::class)->forWorkOrder($wo),
+            'order_info' => $orderInfo,
             'workshop_reference' => app(WorkshopReferenceService::class)->forWorkOrder($wo, $op->routing_operation_id ? (int) $op->routing_operation_id : null),
             'shipment_repair' => collect(WorkOrderQueryService::shipmentRepairs($wo))->first(fn ($r) => $r['state'] === 'repairing' && (int) $r['current_operation_id'] === (int) $op->id),
             'pending_repair_returns' => $canExecute && \App\Services\Erp\ShipmentSerialApplicationService::ownsRepairTask($opId, $actor)
@@ -303,6 +326,7 @@ final class TaskQueryService
                 'start' => $canExecute && $runnable && ! $myActive && $here > 0 && (($mine && ($mine['role'] === 'owner' || $laneStarted)) || (! $owner && $canDo)),
                 'pause' => $canExecute && (bool) $myActive,
                 'cutting' => $hasCutting && $canExecute && $mine && in_array($wo->status, ['released', 'in_progress'], true),
+                'shared_cutting' => ($hasCutting || $isPrep) && ($canExecute || $super || in_array('production.work_order.edit', $permissions, true)) && $canDo,
                 'report' => $canExecute && $runnable && $mine && $here > 0,
                 'prepare' => $isPrep && $canExecute && $runnable && $here > 0 && ($mine || (! $owner && $canDo)),
                 'semi_order' => $canOrderSemi,
@@ -563,9 +587,9 @@ final class TaskQueryService
         return $query;
     }
 
-    private function taskRow(MfgWorkOrderOperation $op, string $lane, int $me, bool $canExecute): array
+    private function taskRow(MfgWorkOrderOperation $op, string $lane, int $me, bool $canExecute, array $noteBatch): array
     {
-        $wo = MfgWorkOrder::query()->with('item:id,item_type,spec,model,material_grade')->findOrFail($op->work_order_id);
+        $wo = $op->workOrder;
         $specInfo = WorkOrderQueryService::itemSpecInfo($wo->item, $wo);
         $parentLink = MfgWorkOrderLink::query()->where('child_work_order_id', $wo->id)->first();
         $parentWo = $parentLink ? MfgWorkOrder::query()->with('item:id,item_type,spec,model,material_grade')->find($parentLink->parent_work_order_id) : null;
@@ -609,8 +633,17 @@ final class TaskQueryService
             ->whereNotIn('id', CancellationProductionService::blockedUnitIds((int) $wo->id))->whereIn('current_operation_id', $before)->count();
         $pendingReturns = $lane === 'rework' ? \App\Services\Erp\ShipmentSerialApplicationService::pendingTaskReturns((int) $op->id)->count() : 0;
         if ($pendingReturns) $why = $pendingReturns.' 台返修已合格，进入任务确认返回试水。';
+        $noteSvc = app(\App\Services\Erp\OperationNoteService::class);
+        $curSalesNote = $noteSvc->matchSalesNoteForMfgOp($noteBatch, (int) $wo->id, $op);
+        $myMinutes = round((float) MfgLaborSession::query()->where('work_order_operation_id', $op->id)
+            ->where('lane', $lane)->where('employee_legacy_id', $me)->where('status', '!=', 'active')->sum('labor_minutes'), 1);
         return [
             'id' => $op->id, 'key' => $op->id.'-'.$lane, 'lane' => $lane, 'operation_name' => $op->operation_name, 'title' => TaskService::laneTitle($op->operation_name, $lane),
+            'order_info' => app(OrderBrief::class)->forWorkOrder($wo),
+            'sales_note' => $curSalesNote,
+            'current_op_note' => $curSalesNote,
+            'my_labor_hours' => $myMinutes > 0 ? round($myMinutes / 60, 1) : 0,
+            'stock_reason_text' => $wo->source_type === 'stock' ? ($wo->remark ?: '常备库存补货') : null,
             'stage_name' => $op->stage_name, 'status' => $op->status,
             'work_status' => $op->work_status, 'work_status_label' => $pendingReturns ? '待返回试水' : (TaskService::WORK_STATUS_LABELS[$op->work_status] ?? $op->work_status),
             'pending_repair_return_count' => $pendingReturns,

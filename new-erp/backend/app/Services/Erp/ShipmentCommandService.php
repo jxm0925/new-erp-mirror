@@ -23,7 +23,7 @@ final class ShipmentCommandService
         };
         try {
             return DB::transaction(function () use ($action, $shipmentId, $actorId, $commandId, $hash, $mutation, $replay): array {
-                $fromOrder = in_array($action, ['create_shipment', 'plan_shipment'], true);
+                $fromOrder = in_array($action, ['create_shipment', 'plan_shipment', 'workstation_pick_and_stage'], true);
                 $orderId = $fromOrder ? $shipmentId : SalesShipment::query()->whereKey($shipmentId)->value('sales_order_id');
                 SalesOrder::query()->whereKey($orderId)->lockForUpdate()->firstOrFail();
                 $shipment = $fromOrder ? null : SalesShipment::query()->lockForUpdate()->findOrFail($shipmentId);

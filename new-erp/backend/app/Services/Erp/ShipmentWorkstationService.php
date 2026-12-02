@@ -38,16 +38,51 @@ final class ShipmentWorkstationService
         $keyword = trim((string) ($filters['keyword'] ?? ''));
         $me = (int) $actor->legacy_id;
 
-        return match ($station) {
-            'pick' => $this->pickStation($keyword, $page, $perPage),
+        $res = match ($station) {
+            'pick' => $this->pickStation($keyword, $page, $perPage, $me),
             'water_test' => $this->waterTestStation($keyword, $page, $perPage, $me),
-            'pack' => $this->packStation($keyword, $page, $perPage),
+            'pack' => $this->packStation($keyword, $page, $perPage, $me),
             'dispatch' => $this->dispatchStation($keyword, $page, $perPage, $me),
+            default => $this->fail('不支持的工位类型。'),
+        };
+        if (! empty($filters['include_counts'])) {
+            $res['station_counts'] = $this->stationCounts($actor);
+        }
+        return $res;
+    }
+
+    /** 四工位实时待办计数（供小程序 Hub 与四工位页签徽标展示）。 */
+    public function stationCounts(object $actor): array
+    {
+        return [
+            'pick' => SalesShipmentLine::query()->current()
+                ->where('line_status', 'pending_outbound')
+                ->whereHas('shipment', fn ($q) => $q->whereIn('shipment_status', ['draft', 'pending_outbound', 'prepared', 'partially_shipped']))
+                ->count(),
+            'water_test' => ShipmentPackingOperation::query()
+                ->where('shipment_operation_type_snapshot', 'water_test')
+                ->whereNotIn('status', ['COMPLETED', 'CANCELLED'])
+                ->whereHas('shipment', fn ($q) => $q->whereIn('shipment_status', ['prepared', 'partially_shipped', 'outbound_posted']))
+                ->count(),
+            'pack' => count($this->stationShipmentIds('pack')),
+            'dispatch' => count($this->stationShipmentIds('dispatch')),
+        ];
+    }
+
+    /** 四工位单据详情（F5 未开始 / F6 计时中）。 */
+    public function workstationDetail(string $station, int $id, object $actor): array
+    {
+        $me = (int) $actor->legacy_id;
+        return match ($station) {
+            'pick' => $this->pickDetail($id, $me),
+            'water_test' => $this->waterTestDetail($id, $me),
+            'pack' => $this->packDetail($id, $me),
+            'dispatch' => $this->dispatchDetail($id, $me),
             default => $this->fail('不支持的工位类型。'),
         };
     }
 
-    /** 仓管扫码拣配并一步移至待发区：可选先锁 SN 加入发货单，再同一事务移至待发区并生成前置作业。 */
+    /** 仓管扫码拣配并一步移至待发区：可选先锁 SN 加入发货单，再同一事务移至待发区并生成前置作业（全链路接入命令账本幂等重放）。 */
     public function pickAndStage(array $payload, object $actor): array
     {
         $operator = (string) (($actor->nickname ?? null) ?: ($actor->username ?? '操作人'));
@@ -56,19 +91,21 @@ final class ShipmentWorkstationService
         $stagingLocationId = (int) ($payload['staging_location_id'] ?? 0);
         if ($stagingLocationId <= 0) $this->fail('请选择待发库位。');
 
-        return DB::transaction(function () use ($payload, $actor, $operator, $commandId, $stagingLocationId): array {
+        $shipmentId = (int) ($payload['shipment_id'] ?? 0);
+        $orderId = (int) ($payload['sales_order_id'] ?? 0);
+        if ($orderId <= 0 && $shipmentId > 0) {
+            $orderId = (int) SalesShipment::query()->whereKey($shipmentId)->value('sales_order_id');
+        }
+        if ($orderId <= 0) $this->fail('缺少销售订单或发货单编号。');
+
+        return $this->commands->run('workstation_pick_and_stage', $orderId, $payload, $actor, function () use ($payload, $actor, $operator, $commandId, $stagingLocationId, $orderId, $shipmentId): array {
             $lineIds = array_values(array_unique(array_map('intval', (array) ($payload['shipment_line_ids'] ?? []))));
-            $shipmentId = (int) ($payload['shipment_id'] ?? 0);
+            $subPrefix = substr($commandId, 0, 90);
 
             if (! empty($payload['lines'])) {
-                $orderId = (int) ($payload['sales_order_id'] ?? 0);
-                if ($orderId <= 0 && $shipmentId > 0) {
-                    $orderId = (int) SalesShipment::query()->whereKey($shipmentId)->value('sales_order_id');
-                }
-                if ($orderId <= 0) $this->fail('缺少销售订单编号。');
                 $beforeIds = SalesShipmentLine::query()->whereHas('shipment', fn ($q) => $q->where('sales_order_id', $orderId))->pluck('id')->all();
                 $shipment = $this->shipments->create($orderId, [
-                    'client_command_id' => $commandId.'-add',
+                    'client_command_id' => $subPrefix.'-add',
                     'lines' => $payload['lines'],
                     'remark' => $payload['remark'] ?? '小程序扫码拣配移待发区',
                 ], $operator, $actor);
@@ -79,19 +116,30 @@ final class ShipmentWorkstationService
 
             if ($shipmentId <= 0) $this->fail('缺少发货单编号。');
             $shipment = SalesShipment::query()->lockForUpdate()->findOrFail($shipmentId);
+            if ((int) $shipment->sales_order_id !== $orderId) $this->fail('发货单不属于所选销售订单。');
             if ($lineIds === []) {
                 $lineIds = $shipment->lines()->where('line_status', 'pending_outbound')->orderBy('id')->pluck('id')->map(fn ($id) => (int) $id)->all();
             }
             if ($lineIds === []) $this->fail('没有待移至待发区的明细。');
 
+            // 移库前记录原仓库/库位；移库后再惰性创建会把待发区误记成取货来源。
+            app(ShipmentPickTaskService::class)->ensureForLines($shipment->lines()->current()->whereIn('id', $lineIds)->get());
+
             $shipment = $this->shipments->postOutbound($shipment, $operator, [
-                'client_command_id' => $commandId.'-stage',
+                'client_command_id' => $subPrefix.'-stage',
                 'expected_version' => (int) $shipment->business_version,
                 'staging_location_id' => $stagingLocationId,
                 'line_ids' => $lineIds,
             ], $actor);
 
             $locked = SalesShipment::query()->lockForUpdate()->findOrFail($shipment->id);
+            app(ShipmentPickTaskService::class)->completeForStagedLines(
+                $locked,
+                $lineIds,
+                $stagingLocationId,
+                (array) ($payload['companion_employee_ids'] ?? []),
+                $actor
+            );
             $packageIds = $this->packing->appendLinePackages($locked, $lineIds, $actor);
 
             return [
@@ -101,7 +149,7 @@ final class ShipmentWorkstationService
                 'package_ids' => $packageIds,
                 'business_version' => (int) $locked->fresh()->business_version,
             ];
-        }, 5);
+        });
     }
 
     /**
@@ -111,6 +159,7 @@ final class ShipmentWorkstationService
     public function startPacking(int $shipmentId, array $payload, object $actor): array
     {
         return $this->commands->run('workstation_start_packing', $shipmentId, $payload, $actor, function (SalesShipment $shipment) use ($payload, $actor): array {
+            if (! in_array($shipment->shipment_status, ['prepared', 'partially_shipped'], true)) $this->fail('发货单尚未就绪或已经完结，不能开始打包。');
             if ((int) ($payload['expected_version'] ?? 0) !== (int) $shipment->business_version) {
                 $this->fail('发货单已变化，请刷新后重试。');
             }
@@ -184,24 +233,19 @@ final class ShipmentWorkstationService
             $actorId = (int) $actor->legacy_id;
             DB::table('erp_legacy_admin_users')->where('legacy_id', $actorId)->lockForUpdate()->first();
             \App\Services\Erp\Manufacturing\DispositionLaborService::assertNotTiming($actorId);
-            if (ShipmentPackingLaborSession::query()->where('employee_legacy_id', $actorId)->where('status', 'ACTIVE')->lockForUpdate()->first()) {
-                $this->fail('本人已有正在计时的包装作业，请先暂停原作业。');
-            }
-            if (\App\Models\Erp\MfgLaborSession::query()->where('employee_legacy_id', $actorId)->where('status', 'active')->exists()) {
-                $this->fail('本人有正在计时的生产工序，请先在生产任务里暂停。');
-            }
-            if ($no = \App\Services\Erp\Manufacturing\CuttingRunService::activeFor($actorId)) {
-                $this->fail("本人在集中开料 {$no} 还在计时，请先暂停。");
-            }
 
-            // 合包迁移：将原仅用于前置试水的单台包裹标记为 cancelled（保留其已完成试水作业与工时提成事实）。
+            // 合包迁移：将原仅用于前置试水的单台包裹平滑迁入新合包包裹，严禁复制重复的 packing_contents 行：
+            // 1）复用已有 content 记录并把 package_id 指向新包裹（满足 ShipmentDirectSourcePolicy 数量守恒与单包裹全链路完结证明）；
+            // 2）把旧包裹上已 COMPLETED 的试水作业一并迁至新包裹（加前缀区分 chain_key 防止多台同型号试水在同包裹触发唯一索引冲突，原参与人、工时、逐台判定 100% 保留）；
+            // 3）将旧包裹剩余未完成作业置 CANCELLED，空壳旧包裹置 cancelled。
             $oldPackageIds = array_values(array_unique($oldPackageIds));
+            $existingContentsByLine = collect();
             if ($oldPackageIds !== []) {
-                // 确认旧包裹里不包含未被本次选中的其他有效明细，避免拆坏既有合包。
                 $unselected = ShipmentPackingContent::query()->where('shipment_id', $shipment->id)
                     ->whereIn('package_id', $oldPackageIds)->whereNotIn('shipment_line_id', $lineIds)->current()->exists();
                 if ($unselected) $this->fail('所选设备与其他未选设备在同一旧包裹中，请一并勾选或先在发货单拆包。');
-                $shipment->packages()->whereIn('id', $oldPackageIds)->where('package_status', '!=', 'shipped')->update(['package_status' => 'cancelled']);
+                $existingContentsByLine = ShipmentPackingContent::query()->where('shipment_id', $shipment->id)
+                    ->whereIn('package_id', $oldPackageIds)->whereIn('shipment_line_id', $lineIds)->lockForUpdate()->get()->groupBy('shipment_line_id');
             }
 
             // 新建包裹与明细，生成打包及后续发货工序。
@@ -216,35 +260,72 @@ final class ShipmentWorkstationService
                 'package_status' => 'packing',
             ]);
 
+            if ($oldPackageIds !== []) {
+                $completedPreOps = ShipmentPackingOperation::query()->where('shipment_id', $shipment->id)
+                    ->whereIn('package_id', $oldPackageIds)->where('status', 'COMPLETED')->lockForUpdate()->get();
+                foreach ($completedPreOps as $preOp) {
+                    $preOp->update([
+                        'package_id' => $parcel->id,
+                        'chain_key' => substr('m'.$preOp->id.'_'.$preOp->chain_key, 0, 100),
+                    ]);
+                }
+                ShipmentPackingOperation::query()->where('shipment_id', $shipment->id)
+                    ->whereIn('package_id', $oldPackageIds)->where('status', '!=', 'COMPLETED')->update(['status' => 'CANCELLED']);
+                $shipment->packages()->whereIn('id', $oldPackageIds)->where('package_status', '!=', 'shipped')->update(['package_status' => 'cancelled']);
+            }
+
             $groups = [];
             foreach ($lines as $line) {
                 $info = $resolvedNodesByLine[$line->id];
                 $packNode = $info['nodes']->first(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') === 'packing');
-                $content = ShipmentPackingContent::create([
-                    'shipment_id' => $shipment->id,
-                    'package_id' => $parcel->id,
-                    'shipment_line_id' => $line->id,
-                    'sales_order_line_id' => $line->sales_order_line_id,
-                    'item_id' => $line->item_id,
-                    'packaging_scheme_id' => $info['scheme_id'],
-                    'packaging_scheme_name_snapshot' => $packNode['packaging_scheme_name'] ?? null,
-                    'base_qty' => CuttingDecimal::value((string) $line->base_qty, 8, true),
-                    'serial_snapshot' => ['inventory_serial_ids' => array_map('intval', $line->serial_snapshot['inventory_serial_ids'] ?? [])],
-                    'source_snapshot' => $line->packing_source_snapshot,
-                    'routing_snapshot' => $info['route'],
-                ]);
+                $schemeName = $packNode['packaging_scheme_name'] ?? null;
+                $migrated = $existingContentsByLine->get($line->id, collect());
+                if ($migrated->isNotEmpty()) {
+                    $lineContents = $migrated;
+                    foreach ($lineContents as $content) {
+                        $content->update([
+                            'package_id' => $parcel->id,
+                            'packaging_scheme_id' => $info['scheme_id'],
+                            'packaging_scheme_name_snapshot' => $schemeName,
+                            'routing_snapshot' => $info['route'],
+                        ]);
+                    }
+                } else {
+                    $lineContents = collect([ShipmentPackingContent::create([
+                        'shipment_id' => $shipment->id,
+                        'package_id' => $parcel->id,
+                        'shipment_line_id' => $line->id,
+                        'sales_order_line_id' => $line->sales_order_line_id,
+                        'item_id' => $line->item_id,
+                        'packaging_scheme_id' => $info['scheme_id'],
+                        'packaging_scheme_name_snapshot' => $schemeName,
+                        'base_qty' => CuttingDecimal::value((string) $line->base_qty, 8, true),
+                        'serial_snapshot' => ['inventory_serial_ids' => array_map('intval', $line->serial_snapshot['inventory_serial_ids'] ?? [])],
+                        'source_snapshot' => $line->packing_source_snapshot,
+                        'routing_snapshot' => $info['route'],
+                    ])]);
+                }
                 $chainKey = hash('sha256', json_encode([
                     'routing_id' => (int) ($info['route']['routing_id'] ?? 0),
                     'scheme_id' => (int) ($info['scheme_id'] ?? 0),
                     'ops' => $info['nodes']->pluck('routing_operation_id')->all(),
                 ], JSON_THROW_ON_ERROR));
                 $groups[$chainKey] ??= ['route' => $info['route'], 'nodes' => $info['nodes'], 'ids' => [], 'qty' => '0'];
-                $groups[$chainKey]['ids'][] = (int) $content->id;
-                $groups[$chainKey]['qty'] = bcadd($groups[$chainKey]['qty'], (string) $content->base_qty, 8);
+                foreach ($lineContents as $content) {
+                    $groups[$chainKey]['ids'][] = (int) $content->id;
+                    $groups[$chainKey]['qty'] = bcadd($groups[$chainKey]['qty'], (string) $content->base_qty, 8);
+                }
             }
 
             $packingOperation = null;
-            $companions = $this->resolveCompanions((array) ($payload['companion_employee_ids'] ?? []), $actorId);
+            $packingOpIds = collect($groups)->flatMap(fn ($g) => $g['nodes']->filter(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') === 'packing')->pluck('operation_id'))->filter()->map('intval')->unique()->values()->all();
+            $companions = $this->resolveCompanions(
+                (array) ($payload['companion_employee_ids'] ?? []),
+                $actorId,
+                $packingOpIds,
+                ['sales_order.shipment.packing.execute'],
+                ['production_worker']
+            );
             foreach ($groups as $chainKey => $group) {
                 foreach ($group['nodes'] as $index => $node) {
                     $isFirstPacking = $index === 0 && ($node['shipment_operation_type'] ?? 'packing') === 'packing';
@@ -333,7 +414,7 @@ final class ShipmentWorkstationService
             }
 
             $actorId = (int) $actor->legacy_id;
-            $companions = $this->resolveCompanions((array) ($payload['companion_employee_ids'] ?? []), $actorId);
+            $rawCompanionIds = (array) ($payload['companion_employee_ids'] ?? []);
 
             // 免打包小件/配件直接发运：若尚未入包，在同事务自动建包并挂入 loading 作业（如有）。
             if ($directLineIds !== []) {
@@ -399,21 +480,37 @@ final class ShipmentWorkstationService
                 $packageIds[] = (int) $parcel->id;
             }
 
-            // 校验并自动完成所选包裹上的 loading（发货/装车）工序，记录负责人和同伴供提成分摊。
+            // 校验并自动完成所选包裹上的 loading（发货/装车）工序，同时按实际装车工序校验同伴资格并记录参与人（供提成分摊）。
             $loadingOps = ShipmentPackingOperation::query()->where('shipment_id', $shipment->id)
                 ->whereIn('package_id', $packageIds)
                 ->where('shipment_operation_type_snapshot', 'loading')
                 ->where('status', '!=', 'CANCELLED')
                 ->lockForUpdate()->get();
 
+            $loadingOpIds = $loadingOps->pluck('operation_id')->filter()->map('intval')->unique()->values()->all();
+            $companions = $this->resolveCompanions(
+                $rawCompanionIds,
+                $actorId,
+                $loadingOpIds,
+                ['sales_order.shipment.packing.execute', 'sales_order.shipment.dispatch'],
+                ['production_worker', 'warehouse']
+            );
+
+            $media = app(ProductionMediaService::class)->normalize($payload['media'] ?? [], $actor, 'loading');
             $now = now();
             foreach ($loadingOps as $op) {
                 if (! $this->canOperateLoading($op, $actor)) {
                     $this->fail('你不在「'.$op->operation_name_snapshot.'」工序配置的可操作人员中，不能确认发运该包裹。');
                 }
+                // 确认发运时同步结算关闭该装车工序上的活跃计时（对应 F6 ④ 确认发运结束计时）。
+                foreach ($op->laborSessions()->where('status', 'ACTIVE')->lockForUpdate()->get() as $session) {
+                    $mins = round(max(0, $session->started_at->diffInSeconds($now, false)) / 60, 2);
+                    $session->update(['status' => 'COMPLETED', 'ended_at' => $now, 'actual_labor_minutes' => number_format($mins, 2, '.', '')]);
+                }
+                if ($media !== []) $op->media = array_merge($op->media ?? [], $media);
                 if ($op->status !== 'COMPLETED') {
                     $op->fill([
-                        'owner_legacy_id' => $actorId,
+                        'owner_legacy_id' => $op->owner_legacy_id ?: $actorId,
                         'claimed_at' => $op->claimed_at ?: $now,
                         'started_at' => $op->started_at ?: $now,
                         'completed_at' => $now,
@@ -421,10 +518,16 @@ final class ShipmentWorkstationService
                         'status' => 'COMPLETED',
                         'business_version' => (int) $op->business_version + 1,
                     ])->save();
-                    $this->packing->recordParticipant($op, $actor, 'OWNER', $actorId);
+                    if (! $op->participants()->where('role', 'OWNER')->where('is_active', true)->exists()) {
+                        $this->packing->recordParticipant($op, $actor, 'OWNER', $actorId);
+                    } elseif (! $op->participants()->where('employee_legacy_id', $actorId)->where('is_active', true)->exists()) {
+                        $this->packing->recordParticipant($op, $actor, 'COLLABORATOR', $actorId);
+                    }
                     foreach ($companions as $companion) {
                         $this->packing->recordParticipant($op, $companion, 'COLLABORATOR', $actorId);
                     }
+                } elseif ($media !== []) {
+                    $op->save();
                 }
             }
 
@@ -448,7 +551,154 @@ final class ShipmentWorkstationService
         });
     }
 
-    private function pickStation(string $keyword, int $page, int $perPage): array
+    /**
+     * 发运工位开始装车（开始即接单并开启装车计时，对应 F5 ④ → F6 ④）：
+     * 多包裹同时装车时在首条 loading 作业开启本人 ACTIVE 计时会话（遵守 erp_packing_labor_one_active_employee_uq 唯一约束），全部包裹同步登记负责人与协同人。
+     */
+    public function startLoading(int $shipmentId, array $payload, object $actor): array
+    {
+        return $this->commands->run('workstation_start_loading', $shipmentId, $payload, $actor, function (SalesShipment $shipment) use ($payload, $actor): array {
+            if ((int) ($payload['expected_version'] ?? 0) !== (int) $shipment->business_version) $this->fail('发货单已变化，请刷新后重试。');
+            if (! in_array($shipment->shipment_status, ['prepared', 'partially_shipped', 'outbound_posted'], true)) $this->fail('发货单尚未就绪或已经完结，不能开始装车。');
+            $packageIds = array_values(array_unique(array_map('intval', (array) ($payload['package_ids'] ?? []))));
+            $directLineIds = array_values(array_unique(array_map('intval', (array) ($payload['shipment_line_ids'] ?? []))));
+            $actorId = (int) $actor->legacy_id;
+            DB::table('erp_legacy_admin_users')->where('legacy_id', $actorId)->lockForUpdate()->first();
+            app(ShipmentPickTaskService::class)->assertNoActiveTimer($actorId);
+
+            if ($directLineIds !== []) {
+                $this->packing->freezeRequirements($shipment);
+                $directLines = $shipment->lines()->current()->whereIn('id', $directLineIds)->orderBy('id')->lockForUpdate()->get();
+                if ($directLines->count() !== count($directLineIds)) $this->fail('所选明细不属于本发货单或已撤销。');
+                foreach ($directLines as $line) {
+                    if ($line->line_status !== 'prepared' || $this->packing->requiresRouteSelection($line)
+                        || $this->shipmentNodes($line->packing_routing_snapshot)->contains(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') !== 'loading')) {
+                        $this->fail('免打包明细须已移至待发区并具备有效的直接发货路线。');
+                    }
+                    $exists = ShipmentPackingContent::query()->current()->where('shipment_id', $shipment->id)->where('shipment_line_id', $line->id)->first();
+                    if ($exists) {
+                        $packageIds[] = (int) $exists->package_id;
+                        continue;
+                    }
+                    $addedPkgIds = $this->packing->appendLinePackages($shipment, [(int) $line->id], $actor);
+                    $packageIds = array_merge($packageIds, $addedPkgIds);
+                }
+                $packageIds = array_values(array_unique($packageIds));
+            }
+            if ($packageIds === []) {
+                $packageIds = collect($this->packing->dispatchablePackages($shipment))
+                    ->filter(fn ($p) => $p['package_status'] !== 'shipped' && $p['ready'])
+                    ->pluck('id')->map('intval')->all();
+            }
+            if ($packageIds === []) $this->fail('当前没有可开始装车的就绪包裹。');
+            $packages = $shipment->packages()->whereIn('id', $packageIds)->whereNotIn('package_status', ['shipped', 'cancelled'])->lockForUpdate()->get();
+            if ($packages->count() !== count($packageIds)) $this->fail('所选包裹不属于本单、已发出或已取消。');
+            $this->packing->assertReady($shipment, $packageIds);
+
+            $loadingOps = ShipmentPackingOperation::query()->where('shipment_id', $shipment->id)
+                ->whereIn('package_id', $packageIds)
+                ->where('shipment_operation_type_snapshot', 'loading')
+                ->whereNotIn('status', ['COMPLETED', 'CANCELLED'])
+                ->orderBy('id')->lockForUpdate()->get();
+            if ($loadingOps->isEmpty()) $this->fail('所选包裹没有待装车工序或已完成发运。');
+            if (array_diff($packageIds, $loadingOps->pluck('package_id')->map('intval')->all()) !== []) $this->fail('每个所选包裹都必须具有未完成的装车工序。');
+
+            foreach ($loadingOps as $op) {
+                if (! $this->canOperateLoading($op, $actor)) {
+                    $this->fail('你不在「'.$op->operation_name_snapshot.'」工序配置的可操作人员中，不能开始装车。');
+                }
+            }
+            $companions = $this->resolveCompanions(
+                (array) ($payload['companion_employee_ids'] ?? []),
+                $actorId,
+                $loadingOps->pluck('operation_id')->filter()->map('intval')->unique()->values()->all(),
+                ['sales_order.shipment.packing.execute', 'sales_order.shipment.dispatch'],
+                ['production_worker', 'warehouse']
+            );
+
+            $now = now();
+            $primaryOp = $loadingOps->first();
+            foreach ($loadingOps as $op) {
+                if (! $op->owner_legacy_id) {
+                    $op->fill(['owner_legacy_id' => $actorId, 'claimed_at' => $now, 'started_at' => $op->started_at ?: $now, 'status' => 'IN_PROGRESS', 'business_version' => (int) $op->business_version + 1])->save();
+                    $this->packing->recordParticipant($op, $actor, 'OWNER', $actorId);
+                } else {
+                    if (! $op->participants()->where('employee_legacy_id', $actorId)->where('is_active', true)->exists()) {
+                        $this->packing->recordParticipant($op, $actor, 'COLLABORATOR', $actorId);
+                    }
+                    if ($op->status !== 'IN_PROGRESS') {
+                        $op->fill(['status' => 'IN_PROGRESS', 'started_at' => $op->started_at ?: $now, 'business_version' => (int) $op->business_version + 1])->save();
+                    }
+                }
+                foreach ($companions as $companion) {
+                    $this->packing->recordParticipant($op, $companion, 'COLLABORATOR', $actorId);
+                }
+            }
+
+            // 装车前由现场明确核对所选内容；免打包件沿用同一齐套服务，不能绕过正式出库校验。
+            if (! empty($payload['confirm_kitting'])) {
+                $kitting = app(ShipmentPackingKittingService::class);
+                foreach ($loadingOps as $op) {
+                    if (! $kitting->applies($op)) continue;
+                    $state = $kitting->projection($op, $actorId);
+                    if (! $state['confirmed']) $kitting->confirm($op, ['kitting_fingerprint' => $state['fingerprint']], $actor);
+                }
+            }
+
+            ShipmentPackingLaborSession::create([
+                'operation_id' => $primaryOp->id,
+                'employee_legacy_id' => $actorId,
+                'status' => 'ACTIVE',
+                'started_at' => $now,
+            ]);
+
+            return $this->dispatchDetail((int) $shipment->id, $actorId) + ['selected_package_ids' => $packageIds];
+        });
+    }
+
+    /** 暂停本人在该发货单装车工序上的活跃计时。 */
+    public function pauseLoading(int $shipmentId, array $payload, object $actor): array
+    {
+        return $this->commands->run('workstation_pause_loading', $shipmentId, $payload, $actor, function (SalesShipment $shipment) use ($actor): array {
+            $actorId = (int) $actor->legacy_id;
+            $opIds = ShipmentPackingOperation::query()->where('shipment_id', $shipment->id)
+                ->where('shipment_operation_type_snapshot', 'loading')->pluck('id')->all();
+            $session = ShipmentPackingLaborSession::query()->whereIn('operation_id', $opIds ?: [0])
+                ->where('employee_legacy_id', $actorId)->where('status', 'ACTIVE')->lockForUpdate()->first();
+            if (! $session) $this->fail('本人没有正在计时的装车作业。');
+            $now = now();
+            $mins = round(max(0, $session->started_at->diffInSeconds($now, false)) / 60, 2);
+            $session->update(['status' => 'PAUSED', 'ended_at' => $now, 'actual_labor_minutes' => number_format($mins, 2, '.', '')]);
+            return $this->dispatchDetail((int) $shipment->id, $actorId);
+        });
+    }
+
+    public function loadingCollaborators(int $shipmentId, array $payload, object $actor): array
+    {
+        return $this->commands->run('workstation_loading_collaborators', $shipmentId, $payload, $actor, function (SalesShipment $shipment) use ($payload, $actor): array {
+            if ((int) $payload['expected_version'] !== (int) $shipment->business_version) $this->fail('发货单已变化，请刷新后重试。');
+            if (! in_array($shipment->shipment_status, ['prepared', 'partially_shipped', 'outbound_posted'], true)) $this->fail('当前发货单不能再调整装车协同人。');
+            $actorId = (int) $actor->legacy_id;
+            $packageIds = array_values(array_unique(array_map('intval', $payload['package_ids'])));
+            $ops = $shipment->packingOperations()->whereIn('package_id', $packageIds)->where('shipment_operation_type_snapshot', 'loading')
+                ->whereNotIn('status', ['COMPLETED', 'CANCELLED'])->orderBy('id')->lockForUpdate()->get();
+            if ($ops->isEmpty() || array_diff($packageIds, $ops->pluck('package_id')->map('intval')->all()) !== []) $this->fail('所选包裹没有待装车工序。');
+            if ($ops->contains(fn ($op) => (int) $op->owner_legacy_id !== $actorId)) $this->fail('请由所选包裹的装车负责人维护协同人员。');
+            $people = $this->resolveCompanions((array) $payload['employee_legacy_ids'], $actorId,
+                $ops->pluck('operation_id')->filter()->map('intval')->unique()->all(), self::executionPermissions('dispatch'), ['warehouse', 'production_worker']);
+            $ids = $people->pluck('legacy_id')->map('intval')->all();
+            foreach ($ops as $op) {
+                $removed = $op->participants()->where('role', 'COLLABORATOR')->where('is_active', true)->whereNotIn('employee_legacy_id', $ids)->pluck('employee_legacy_id');
+                if ($op->laborSessions()->whereIn('employee_legacy_id', $removed)->where('status', 'ACTIVE')->exists()) $this->fail('仍在计时的协同人须先暂停自己的作业。');
+                $op->participants()->where('role', 'COLLABORATOR')->whereNotIn('employee_legacy_id', $ids)->update(['is_active' => false]);
+                foreach ($people as $person) $this->packing->recordParticipant($op, $person, 'COLLABORATOR', $actorId);
+                $op->increment('business_version');
+            }
+            return $this->dispatchDetail((int) $shipment->id, $actorId);
+        });
+    }
+
+    private function pickStation(string $keyword, int $page, int $perPage, int $actorId = 0): array
     {
         $query = SalesShipmentLine::query()->current()
             ->where('line_status', 'pending_outbound')
@@ -457,37 +707,62 @@ final class ShipmentWorkstationService
             ->when($keyword !== '', function ($q) use ($keyword) {
                 $like = '%'.$keyword.'%';
                 $q->where(fn ($w) => $w->whereHas('shipment', fn ($s) => $s->where('shipment_no', 'like', $like)
-                    ->orWhereHas('order', fn ($o) => $o->where('sales_order_no', 'like', $like)))
+                    ->orWhereHas('order', fn ($o) => $o->where('sales_order_no', 'like', $like)->orWhere('customer_name', 'like', $like)))
                     ->orWhereHas('orderLine', fn ($l) => $l->where('item_name', 'like', $like)->orWhere('product_name', 'like', $like)));
             })
             ->orderBy('shipment_id')->orderBy('id');
 
         $paginator = $query->paginate($perPage, ['*'], 'page', $page);
-        $serialIds = $paginator->getCollection()->flatMap(fn ($l) => $l->serial_snapshot['inventory_serial_ids'] ?? [])->unique()->values()->all();
+        $lines = $paginator->getCollection();
+        $this->preloadStationNotes($lines->pluck('shipment')->filter()->unique('id'));
+        $tasksByLine = app(ShipmentPickTaskService::class)->ensureForLines($lines);
+        $serialIds = $lines->flatMap(fn ($l) => $l->serial_snapshot['inventory_serial_ids'] ?? [])->unique()->values()->all();
         $serialNos = InventorySerial::query()->whereIn('id', $serialIds ?: [0])->pluck('serial_no', 'id');
+        $warehouseNames = DB::table('erp_warehouses')->whereIn('id', $lines->pluck('warehouse_id')->filter()->unique()->all() ?: [0])->pluck('warehouse_name', 'id');
+        $locationNames = DB::table('erp_locations')->whereIn('id', $lines->pluck('location_id')->filter()->unique()->all() ?: [0])->pluck('location_name', 'id');
+        $brief = app(\App\Services\Erp\Manufacturing\OrderBrief::class);
+        $noteSvc = app(OperationNoteService::class);
+        $pickSvc = app(ShipmentPickTaskService::class);
 
-        $paginator->setCollection($paginator->getCollection()->map(fn ($line) => [
-            'shipment_line_id' => (int) $line->id,
-            'shipment_id' => (int) $line->shipment_id,
-            'shipment_no' => $line->shipment?->shipment_no,
-            'shipment_version' => (int) ($line->shipment?->business_version ?? 0),
-            'sales_order_id' => (int) ($line->shipment?->sales_order_id ?? 0),
-            'sales_order_no' => $line->shipment?->order?->sales_order_no,
-            'customer_name' => $line->shipment?->order?->customer_name,
-            'item_id' => (int) $line->item_id,
-            'item_name' => $line->orderLine?->product_name ?: ($line->orderLine?->item_name ?: $line->item?->item_name),
-            'base_qty' => (string) $line->base_qty,
-            'warehouse_id' => (int) $line->warehouse_id,
-            'location_id' => (int) $line->location_id,
-            'batch_no' => $line->batch_no,
-            'serial_nos' => collect($line->serial_snapshot['inventory_serial_ids'] ?? [])->map(fn ($id) => $serialNos[$id] ?? null)->filter()->values()->all(),
-        ]));
+        $paginator->setCollection($lines->map(function ($line) use ($tasksByLine, $serialNos, $warehouseNames, $locationNames, $brief, $noteSvc, $pickSvc, $actorId): array {
+            $task = $tasksByLine->get($line->id);
+            $pickProj = $task ? $pickSvc->projection($task, $actorId) : null;
+            $shipment = $line->shipment;
+            $orderInfo = $shipment?->sales_order_id ? $brief->forSalesOrder((int) $shipment->sales_order_id, $line->sales_order_line_id ? (int) $line->sales_order_line_id : null) : null;
+            $notes = $shipment ? $noteSvc->forShipmentStation($shipment, 'pick', array_filter([(int) $line->sales_order_line_id]), null, $task) : ['sales_note' => null, 'supervisor_note' => null];
+            $srcLoc = trim(($warehouseNames[$line->warehouse_id] ?? '').(($locationNames[$line->location_id] ?? null) ? ' · '.$locationNames[$line->location_id] : ''), ' ·');
+            return [
+                'pick_task_id' => $task ? (int) $task->id : null,
+                'shipment_line_id' => (int) $line->id,
+                'shipment_id' => (int) $line->shipment_id,
+                'shipment_no' => $shipment?->shipment_no,
+                'shipment_version' => (int) ($shipment?->business_version ?? 0),
+                'sales_order_id' => (int) ($shipment?->sales_order_id ?? 0),
+                'sales_order_no' => $shipment?->order?->sales_order_no,
+                'customer_name' => $orderInfo['customer_name'] ?? $shipment?->order?->customer_name,
+                'order_info' => $orderInfo,
+                'operation_notes' => $notes,
+                'item_id' => (int) $line->item_id,
+                'item_code' => $line->item?->item_code,
+                'item_name' => $line->orderLine?->product_name ?: ($line->orderLine?->item_name ?: $line->item?->item_name),
+                'sku_name' => $line->orderLine?->sku_name,
+                'unit_name' => $line->orderLine?->item_base_unit_name_snapshot ?: ($line->orderLine?->unit_name_snapshot ?: '件'),
+                'base_qty' => (string) $line->base_qty,
+                'warehouse_id' => (int) $line->warehouse_id,
+                'location_id' => (int) $line->location_id,
+                'source_location_text' => $srcLoc ?: '默认库位',
+                'batch_no' => $line->batch_no,
+                'serial_nos' => collect($line->serial_snapshot['inventory_serial_ids'] ?? [])->map(fn ($id) => $serialNos[$id] ?? null)->filter()->values()->all(),
+                'labor_summary' => $this->formatLaborSummary($pickProj['participants'] ?? [], $pickProj['my']['timing'] ?? false),
+                'pick_task' => $pickProj,
+            ];
+        }));
         return $paginator->toArray();
     }
 
     private function waterTestStation(string $keyword, int $page, int $perPage, int $actorId): array
     {
-        $query = ShipmentPackingOperation::query()
+        $query = ShipmentPackingOperation::query()->with('shipment')
             ->where('shipment_operation_type_snapshot', 'water_test')
             ->whereNotIn('status', ['COMPLETED', 'CANCELLED'])
             ->whereHas('shipment', fn ($q) => $q->whereIn('shipment_status', ['prepared', 'partially_shipped', 'outbound_posted']))
@@ -504,104 +779,318 @@ final class ShipmentWorkstationService
             ->orderBy('shipment_id')->orderBy('id');
 
         $paginator = $query->paginate($perPage, ['*'], 'page', $page);
-        $paginator->setCollection($paginator->getCollection()->map(fn ($op) => $this->packing->projection($op, $actorId)));
+        $this->preloadStationNotes($paginator->getCollection()->pluck('shipment')->filter()->unique('id'));
+        $paginator->setCollection($paginator->getCollection()->map(function ($op) use ($actorId) {
+            $proj = $this->packing->projection($op, $actorId);
+            $proj['labor_summary'] = $this->formatLaborSummary($proj['participants'] ?? [], $proj['my']['timing'] ?? false);
+            return $proj;
+        }));
         return $paginator->toArray();
     }
 
-    private function packStation(string $keyword, int $page, int $perPage): array
+    /** 工位资格先算完整 ID 集合，再交给数据库标准分页；计数和列表共用同一条件。 */
+    private function stationShipmentQuery(string $station, string $keyword = '')
     {
-        $query = SalesShipment::query()
-            ->whereIn('shipment_status', ['prepared', 'partially_shipped'])
-            ->whereHas('lines', fn ($q) => $q->current()->where('line_status', 'prepared'))
-            ->with(['order', 'lines' => fn ($q) => $q->current()->where('line_status', 'prepared')->with('orderLine')])
+        return SalesShipment::query()
+            ->whereIn('shipment_status', $station === 'pack' ? ['prepared', 'partially_shipped'] : ['prepared', 'partially_shipped', 'outbound_posted'])
+            ->when($station === 'pack', fn ($q) => $q->whereHas('lines', fn ($l) => $l->current()->where('line_status', 'prepared')))
             ->when($keyword !== '', function ($q) use ($keyword) {
                 $like = '%'.$keyword.'%';
                 $q->where(fn ($w) => $w->where('shipment_no', 'like', $like)
                     ->orWhereHas('order', fn ($o) => $o->where('sales_order_no', 'like', $like)->orWhere('customer_name', 'like', $like)));
-            })
-            ->orderByDesc('id');
+            });
+    }
 
-        $paginator = $query->paginate($perPage, ['*'], 'page', $page);
-        $paginator->setCollection($paginator->getCollection()->map(function (SalesShipment $shipment): array {
-            $readyLines = [];
-            foreach ($shipment->lines as $line) {
-                $nodes = $this->shipmentNodes($line->packing_routing_snapshot);
-                $packingNodes = $nodes->filter(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') === 'packing')->values();
-                if ($packingNodes->isEmpty()) continue;
-                $hasOpenPacking = ShipmentPackingOperation::query()->where('shipment_id', $shipment->id)
-                    ->where('shipment_operation_type_snapshot', 'packing')->where('status', '!=', 'CANCELLED')
-                    ->whereIn('id', function ($sub) use ($shipment, $line) {
-                        $sub->select('op.id')->from('erp_shipment_packing_operations as op')
-                            ->join('erp_shipment_packing_contents as c', 'c.package_id', '=', 'op.package_id')
-                            ->where('c.shipment_id', $shipment->id)->where('c.shipment_line_id', $line->id)
-                            ->whereRaw('JSON_CONTAINS(op.packing_content_ids, CAST(c.id AS JSON))');
-                    })->exists();
-                if ($hasOpenPacking) continue;
-                $schemes = $packingNodes->map(fn ($n) => [
-                    'id' => (int) ($n['packaging_scheme_id'] ?? 0),
-                    'name' => $n['packaging_scheme_name'] ?? ($n['operation_name'] ?? '默认包装'),
-                ])->unique('id')->values()->all();
-                $readyLines[] = [
-                    'shipment_line_id' => (int) $line->id,
-                    'item_name' => $line->orderLine?->product_name ?: $line->orderLine?->item_name,
-                    'base_qty' => (string) $line->base_qty,
-                    'serial_ids' => $line->serial_snapshot['inventory_serial_ids'] ?? [],
-                    'schemes' => $schemes,
-                    'default_scheme_id' => count($schemes) === 1 ? $schemes[0]['id'] : null,
-                ];
+    private function loadStationShipments($query)
+    {
+        return $query->with(['order', 'lines' => fn ($q) => $q->current()->where('line_status', 'prepared')->with('orderLine'),
+            'packingContents' => fn ($q) => $q->current(), 'packingOperations' => fn ($q) => $q->where('status', '!=', 'CANCELLED')]);
+    }
+
+    private function stationShipmentIds(string $station, string $keyword = ''): array
+    {
+        $ids = [];
+        // 内部批量筛选不受页面大小限制；不为统计加载工时、备注等详情投影。
+        $this->loadStationShipments($this->stationShipmentQuery($station, $keyword))->chunkById(100, function ($shipments) use ($station, &$ids): void {
+            foreach ($shipments as $shipment) {
+                $eligible = $station === 'pack'
+                    ? ($this->activePackingOperations($shipment)->isNotEmpty() || $this->readyPackingLines($shipment)->isNotEmpty())
+                    : ($this->directDispatchLines($shipment)->isNotEmpty() || $this->readyDispatchPackageIds($shipment) !== []);
+                if ($eligible) $ids[] = (int) $shipment->id;
             }
-            return [
-                'shipment_id' => (int) $shipment->id,
-                'shipment_no' => $shipment->shipment_no,
-                'business_version' => (int) $shipment->business_version,
-                'sales_order_no' => $shipment->order?->sales_order_no,
-                'customer_name' => $shipment->order?->customer_name,
-                'ready_lines' => $readyLines,
-            ];
-        }));
+        });
+        return $ids;
+    }
+
+    private function activePackingOperations(SalesShipment $shipment): Collection
+    {
+        $contentIds = $shipment->packingContents->pluck('id')->all();
+        return $shipment->packingOperations->filter(fn ($op) => $op->shipment_operation_type_snapshot === 'packing'
+            && ! in_array($op->status, ['COMPLETED', 'CANCELLED'], true)
+            && array_intersect($op->packing_content_ids ?? [], $contentIds) !== [])->sortBy('id')->values();
+    }
+
+    private function readyPackingLines(SalesShipment $shipment): Collection
+    {
+        $contentsByLine = $shipment->packingContents->groupBy('shipment_line_id');
+        return $shipment->lines->filter(function ($line) use ($shipment, $contentsByLine): bool {
+            $nodes = $this->shipmentNodes($line->packing_routing_snapshot);
+            if (! $nodes->contains(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') === 'packing')) return false;
+            $contentIds = $contentsByLine->get($line->id, collect())->pluck('id')->all();
+            $ops = $shipment->packingOperations->filter(fn ($op) => $op->status !== 'CANCELLED'
+                && array_intersect($op->packing_content_ids ?? [], $contentIds) !== []);
+            if ($ops->contains('shipment_operation_type_snapshot', 'packing')) return false;
+            $waterNodes = $nodes->where('shipment_operation_type', 'water_test');
+            foreach ($waterNodes as $node) {
+                $water = $ops->where('shipment_operation_type_snapshot', 'water_test')
+                    ->where('routing_operation_id', $node['routing_operation_id']);
+                if ($water->isEmpty() || ! $water->every(fn ($op) => $op->status === 'COMPLETED')) return false;
+            }
+            return true;
+        })->values();
+    }
+
+    private function directDispatchLines(SalesShipment $shipment): Collection
+    {
+        $packedLineIds = $shipment->packingContents->pluck('shipment_line_id')->all();
+        return $shipment->lines->filter(function ($line) use ($packedLineIds): bool {
+            if (in_array((int) $line->id, $packedLineIds, true)) return false;
+            // 路线未确定的明细必须先配置，不能把缺失路线当作免打包。
+            if ($this->packing->requiresRouteSelection($line)) return false;
+            return ! $this->shipmentNodes($line->packing_routing_snapshot)
+                ->contains(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') !== 'loading');
+        })->values();
+    }
+
+    private function readyDispatchPackageIds(SalesShipment $shipment): array
+    {
+        $ids = [];
+        foreach ($shipment->packages()->whereNotIn('package_status', ['cancelled', 'shipped'])->pluck('id') as $id) {
+            try {
+                $this->packing->assertReady($shipment, [(int) $id]);
+                $ids[] = (int) $id;
+            } catch (ValidationException) {
+                // 前置工序未完成的包裹留在上游；齐套核对在装车时完成，正式发运仍会再次校验。
+            }
+        }
+        return $ids;
+    }
+
+    private function packStation(string $keyword, int $page, int $perPage, int $actorId = 0): array
+    {
+        $paginator = $this->loadStationShipments(SalesShipment::query()->whereIn('id', $this->stationShipmentIds('pack', $keyword)))
+            ->orderByDesc('id')->paginate($perPage, ['*'], 'page', $page);
+        $this->preloadStationNotes($paginator->getCollection());
+        $paginator->setCollection($paginator->getCollection()->map(fn ($shipment) => $this->packShipmentRow($shipment, $actorId)));
         return $paginator->toArray();
+    }
+
+    private function packShipmentRow(SalesShipment $shipment, int $actorId): array
+    {
+        $lines = $this->readyPackingLines($shipment);
+        $serialNos = InventorySerial::query()->whereIn('id', $lines->flatMap(fn ($l) => $l->serial_snapshot['inventory_serial_ids'] ?? [])->unique()->all())->pluck('serial_no', 'id');
+        $readyLines = $lines->map(function ($line) use ($serialNos): array {
+            $nodes = $this->shipmentNodes($line->packing_routing_snapshot);
+            $schemes = $nodes->filter(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') === 'packing')
+                ->map(fn ($n) => ['id' => (int) ($n['packaging_scheme_id'] ?? 0), 'name' => $n['packaging_scheme_name'] ?? ($n['operation_name'] ?? '默认包装')])
+                ->unique('id')->values()->all();
+            $serialIds = $line->serial_snapshot['inventory_serial_ids'] ?? [];
+            return ['shipment_line_id' => (int) $line->id, 'sales_order_line_id' => (int) $line->sales_order_line_id,
+                'item_name' => $line->orderLine?->product_name ?: $line->orderLine?->item_name,
+                'unit_name' => $line->orderLine?->item_base_unit_name_snapshot ?: ($line->orderLine?->unit_name_snapshot ?: '件'),
+                'base_qty' => (string) $line->base_qty, 'serial_ids' => $serialIds,
+                'serial_nos' => collect($serialIds)->map(fn ($id) => $serialNos[$id] ?? null)->filter()->values()->all(),
+                'water_test_passed' => $nodes->contains('shipment_operation_type', 'water_test'),
+                'schemes' => $schemes, 'default_scheme_id' => count($schemes) === 1 ? $schemes[0]['id'] : null];
+        })->all();
+        $activePackOps = $this->activePackingOperations($shipment)
+            ->map(fn ($op) => $this->packing->projection($op->setRelation('shipment', $shipment), $actorId))->all();
+        $orderInfo = app(\App\Services\Erp\Manufacturing\OrderBrief::class)->forSalesOrder((int) $shipment->sales_order_id);
+        $firstPackOp = $activePackOps[0] ?? null;
+        return ['shipment_id' => (int) $shipment->id, 'shipment_no' => $shipment->shipment_no,
+            'business_version' => (int) $shipment->business_version, 'sales_order_id' => (int) $shipment->sales_order_id,
+            'sales_order_no' => $shipment->order?->sales_order_no, 'customer_name' => $orderInfo['customer_name'] ?? $shipment->order?->customer_name,
+            'order_info' => $orderInfo, 'operation_notes' => app(OperationNoteService::class)->forShipmentStation($shipment, 'packing'),
+            'ready_lines' => $readyLines, 'active_packing_operations' => $activePackOps,
+            'labor_summary' => $this->formatLaborSummary($firstPackOp['participants'] ?? [], $firstPackOp['my']['timing'] ?? false)];
     }
 
     private function dispatchStation(string $keyword, int $page, int $perPage, int $actorId): array
     {
-        $query = SalesShipment::query()
-            ->whereIn('shipment_status', ['prepared', 'partially_shipped', 'outbound_posted'])
-            ->with(['order', 'lines' => fn ($q) => $q->current()->where('line_status', 'prepared')->with('orderLine')])
-            ->when($keyword !== '', function ($q) use ($keyword) {
-                $like = '%'.$keyword.'%';
-                $q->where(fn ($w) => $w->where('shipment_no', 'like', $like)
-                    ->orWhereHas('order', fn ($o) => $o->where('sales_order_no', 'like', $like)->orWhere('customer_name', 'like', $like)));
-            })
-            ->orderByDesc('id');
-
-        $paginator = $query->paginate($perPage, ['*'], 'page', $page);
-        $paginator->setCollection($paginator->getCollection()->map(function (SalesShipment $shipment): array {
-            $packages = collect($this->packing->dispatchablePackages($shipment))
-                ->filter(fn ($p) => $p['package_status'] !== 'shipped' && $p['ready'])->values()->all();
-            $packedLineIds = ShipmentPackingContent::query()->where('shipment_id', $shipment->id)
-                ->whereHas('package', fn ($q) => $q->where('package_status', '!=', 'cancelled'))
-                ->pluck('shipment_line_id')->map(fn ($id) => (int) $id)->unique()->all();
-            $directLines = $shipment->lines->filter(function ($line) use ($packedLineIds) {
-                if (in_array((int) $line->id, $packedLineIds, true)) return false;
-                $nodes = $this->shipmentNodes($line->packing_routing_snapshot);
-                return ! $nodes->contains(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') !== 'loading');
-            })->map(fn ($line) => [
-                'shipment_line_id' => (int) $line->id,
-                'item_name' => $line->orderLine?->product_name ?: $line->orderLine?->item_name,
-                'base_qty' => (string) $line->base_qty,
-            ])->values()->all();
-
-            return [
-                'shipment_id' => (int) $shipment->id,
-                'shipment_no' => $shipment->shipment_no,
-                'business_version' => (int) $shipment->business_version,
-                'sales_order_no' => $shipment->order?->sales_order_no,
-                'customer_name' => $shipment->order?->customer_name,
-                'ready_packages' => $packages,
-                'direct_lines' => $directLines,
-            ];
-        }));
+        $paginator = $this->loadStationShipments(SalesShipment::query()->whereIn('id', $this->stationShipmentIds('dispatch', $keyword)))
+            ->orderByDesc('id')->paginate($perPage, ['*'], 'page', $page);
+        $this->preloadStationNotes($paginator->getCollection());
+        $paginator->setCollection($paginator->getCollection()->map(fn ($shipment) => $this->dispatchShipmentRow($shipment, $actorId)));
         return $paginator->toArray();
+    }
+
+    private function preloadStationNotes(Collection $shipments): void
+    {
+        app(OperationNoteService::class)->preloadShipments($shipments);
+        app(\App\Services\Erp\Manufacturing\OrderBrief::class)->preload($shipments->pluck('sales_order_id')->filter()->all());
+    }
+
+    private function pickDetail(int $id, int $actorId): array
+    {
+        // 列表返回 pick_task_id；不能把任务 ID 与发货行 ID 混用，否则同号时可能打开另一条业务。
+        $task = \App\Models\Erp\ShipmentPickTask::query()->findOrFail($id);
+        $line = SalesShipmentLine::query()->with(['shipment.order', 'orderLine', 'item'])->findOrFail($task->shipment_line_id);
+        $shipment = $line->shipment;
+        $orderInfo = $shipment?->sales_order_id ? app(\App\Services\Erp\Manufacturing\OrderBrief::class)->forSalesOrder((int) $shipment->sales_order_id, $line->sales_order_line_id ? (int) $line->sales_order_line_id : null) : null;
+        $notes = $shipment ? app(OperationNoteService::class)->forShipmentStation($shipment, 'pick', array_filter([(int) $line->sales_order_line_id]), null, $task) : ['sales_note' => null, 'supervisor_note' => null];
+        $pickProj = app(ShipmentPickTaskService::class)->projection($task, $actorId);
+        $serialIds = $line->serial_snapshot['inventory_serial_ids'] ?? [];
+        $serialNos = $serialIds === [] ? [] : InventorySerial::query()->whereIn('id', $serialIds)->pluck('serial_no')->all();
+        $whName = $line->warehouse_id ? DB::table('erp_warehouses')->where('id', $line->warehouse_id)->value('warehouse_name') : null;
+        $locName = $line->location_id ? DB::table('erp_locations')->where('id', $line->location_id)->value('location_name') : null;
+        $stagingLocations = DB::table('erp_locations as l')->join('erp_warehouses as w', 'w.id', '=', 'l.warehouse_id')
+            ->where('l.location_purpose', 'shipping_staging')->whereIn('l.status', ['enabled', 'active'])->whereIn('w.status', ['enabled', 'active'])
+            ->orderByRaw('l.warehouse_id = ? DESC', [(int) $line->warehouse_id])->orderBy('l.id')
+            ->limit(10)->get(['l.id', 'l.location_code', 'l.location_name', 'w.warehouse_name'])
+            ->map(fn ($r) => ['id' => (int) $r->id, 'location_code' => $r->location_code, 'label' => $r->warehouse_name.' · '.$r->location_name.' ('.$r->location_code.')'])->all();
+
+        return [
+            'station' => 'pick',
+            'pick_task_id' => (int) $task->id,
+            'shipment_id' => (int) $line->shipment_id,
+            'shipment_line_id' => (int) $line->id,
+            'shipment_no' => $shipment?->shipment_no,
+            'shipment_version' => (int) ($shipment?->business_version ?? 0),
+            'sales_order_id' => (int) ($shipment?->sales_order_id ?? 0),
+            'order_info' => $orderInfo,
+            'operation_notes' => $notes,
+            'item_id' => (int) $line->item_id,
+            'item_code' => $line->item?->item_code,
+            'item_name' => $line->orderLine?->product_name ?: ($line->orderLine?->item_name ?: $line->item?->item_name),
+            'sku_name' => $line->orderLine?->sku_name,
+            'unit_name' => $line->orderLine?->item_base_unit_name_snapshot ?: ($line->orderLine?->unit_name_snapshot ?: '件'),
+            'base_qty' => (string) $line->base_qty,
+            'batch_no' => $line->batch_no,
+            'serial_nos' => $serialNos,
+            'source_location_text' => trim(($whName ?: '').($locName ? ' · '.$locName : ''), ' ·') ?: '默认库位',
+            'staging_locations' => $stagingLocations,
+            'default_staging_location_id' => $stagingLocations[0]['id'] ?? null,
+            'pick_task' => $pickProj,
+        ];
+    }
+
+    private function waterTestDetail(int $operationId, int $actorId): array
+    {
+        $op = ShipmentPackingOperation::query()->where('shipment_operation_type_snapshot', 'water_test')->with('shipment')->findOrFail($operationId);
+        return ['station' => 'water_test'] + $this->packing->projection($op, $actorId);
+    }
+
+    private function packDetail(int $shipmentId, int $actorId): array
+    {
+        $shipment = $this->loadStationShipments(SalesShipment::query())->findOrFail($shipmentId);
+        $this->preloadStationNotes(collect([$shipment]));
+        return ['station' => 'pack'] + $this->packShipmentRow($shipment, $actorId);
+    }
+
+    private function dispatchDetail(int $shipmentId, int $actorId): array
+    {
+        $shipment = $this->loadStationShipments(SalesShipment::query())->findOrFail($shipmentId);
+        $this->preloadStationNotes(collect([$shipment]));
+        return ['station' => 'dispatch'] + $this->dispatchShipmentRow($shipment, $actorId);
+    }
+
+    private function dispatchShipmentRow(SalesShipment $shipment, int $actorId): array
+    {
+        $eligiblePackageIds = $this->readyDispatchPackageIds($shipment);
+        $packages = collect($this->packing->dispatchablePackages($shipment))
+            ->filter(fn ($p) => in_array((int) $p['id'], $eligiblePackageIds, true))->values()->all();
+        $directLines = $this->directDispatchLines($shipment)->map(fn ($line) => [
+            'shipment_line_id' => (int) $line->id,
+            'item_name' => $line->orderLine?->product_name ?: $line->orderLine?->item_name,
+            'unit_name' => $line->orderLine?->item_base_unit_name_snapshot ?: ($line->orderLine?->unit_name_snapshot ?: '件'),
+            'base_qty' => (string) $line->base_qty,
+        ])->values()->all();
+
+        $loadingLabor = $this->loadingLaborProjection($shipment, array_column($packages, 'id'), $actorId);
+        $laborSummary = $this->formatLaborSummary($loadingLabor['participants'] ?? [], $loadingLabor['my']['timing'] ?? false);
+        $packedLabor = DB::table('erp_shipment_packing_labor_sessions as labor')
+            ->join('erp_shipment_packing_operations as op', 'op.id', '=', 'labor.operation_id')
+            ->leftJoin('erp_legacy_admin_users as emp', 'emp.legacy_id', '=', 'labor.employee_legacy_id')
+            ->where('op.shipment_id', $shipment->id)->where('op.shipment_operation_type_snapshot', 'packing')->where('op.status', '!=', 'CANCELLED')
+            ->whereNotNull('labor.ended_at')->groupBy('labor.employee_legacy_id', 'emp.nickname', 'emp.username')
+            ->selectRaw('emp.nickname, emp.username, SUM(labor.actual_labor_minutes) as minutes')->get();
+        $packText = $packedLabor->isEmpty() ? '' : '打包 '.round((float) $packedLabor->sum('minutes') / 60, 1).'h（'.$packedLabor->map(fn ($p) => $p->nickname ?: $p->username)->filter()->implode('、').'） · ';
+        $laborSummary['text'] = $packText.'装车 '.$laborSummary['text'];
+        return [
+            'sales_order_id' => (int) $shipment->sales_order_id,
+            'sales_order_no' => $shipment->order?->sales_order_no,
+            'customer_name' => $shipment->order?->customer_name,
+            'shipment_id' => (int) $shipment->id,
+            'shipment_no' => $shipment->shipment_no,
+            'business_version' => (int) $shipment->business_version,
+            'carrier_name' => $shipment->carrier_name_snapshot,
+            'tracking_no' => $shipment->tracking_no,
+            'order_info' => $shipment->sales_order_id ? app(\App\Services\Erp\Manufacturing\OrderBrief::class)->forSalesOrder((int) $shipment->sales_order_id) : null,
+            'operation_notes' => app(OperationNoteService::class)->forShipmentStation($shipment, 'loading'),
+            'ready_packages' => $packages,
+            'direct_lines' => $directLines,
+            'loading_labor' => $loadingLabor,
+            'labor_summary' => $laborSummary,
+        ];
+    }
+
+    private function loadingLaborProjection(SalesShipment $shipment, array $packageIds, int $actorId): array
+    {
+        $ops = ShipmentPackingOperation::query()->with(['participants', 'laborSessions'])
+            ->where('shipment_id', $shipment->id)
+            ->when($packageIds !== [], fn ($q) => $q->whereIn('package_id', $packageIds))
+            ->where('shipment_operation_type_snapshot', 'loading')
+            ->where('status', '!=', 'CANCELLED')
+            ->get();
+        if ($ops->isEmpty()) {
+            return ['participants' => [], 'my' => ['is_participant' => false, 'timing' => false, 'started_at' => null, 'closed_minutes' => 0]];
+        }
+        $sessions = $ops->flatMap->laborSessions;
+        $closedByEmp = $sessions->whereNotNull('ended_at')->groupBy('employee_legacy_id')
+            ->map(fn ($rows) => round((float) $rows->sum('actual_labor_minutes'), 2));
+        $activeByEmp = $sessions->where('status', 'ACTIVE')->keyBy('employee_legacy_id');
+        $byEmp = [];
+        foreach ($ops->flatMap->participants->where('is_active', true) as $p) {
+            $eid = (int) $p->employee_legacy_id;
+            $act = $activeByEmp->get($eid);
+            $byEmp[$eid] ??= [
+                'employee_legacy_id' => $eid,
+                'name' => $p->employee_name_snapshot,
+                'role' => $p->role,
+                'is_active' => true,
+                'actual_labor_minutes' => number_format((float) ($closedByEmp[$eid] ?? 0), 2, '.', ''),
+                'is_timing' => $act !== null,
+                'started_at' => $act?->started_at?->toIso8601String(),
+            ];
+        }
+        $myAct = $activeByEmp->get($actorId);
+        return [
+            'media' => $ops->flatMap(fn ($op) => $op->media ?? [])->unique('path')->values()->all(),
+            'can_start' => $ops->contains(fn ($op) => $op->status !== 'COMPLETED'),
+            'operations' => $ops->map(fn ($op) => ['id' => (int) $op->id, 'package_id' => (int) $op->package_id, 'owner_id' => (int) $op->owner_legacy_id, 'status' => $op->status])->all(),
+            'operation_ids' => $ops->pluck('id')->map('intval')->all(),
+            'participants' => array_values($byEmp),
+            'my' => [
+                'is_participant' => isset($byEmp[$actorId]),
+                'role' => $byEmp[$actorId]['role'] ?? null,
+                'timing' => $myAct !== null,
+                'started_at' => $myAct?->started_at?->toIso8601String(),
+                'active_package_id' => $myAct ? (int) $ops->firstWhere('id', $myAct->operation_id)?->package_id : null,
+                'closed_minutes' => (float) ($closedByEmp[$actorId] ?? 0),
+            ],
+        ];
+    }
+
+    private function formatLaborSummary(array $participants, bool $myTiming): array
+    {
+        if ($participants === []) return ['timing' => false, 'text' => '未开始'];
+        $anyTiming = $myTiming || collect($participants)->contains(fn ($p) => ! empty($p['is_timing']));
+        $parts = collect($participants)->map(function ($p): string {
+            $mins = (float) ($p['actual_labor_minutes'] ?? 0);
+            $hm = $mins >= 60 ? round($mins / 60, 1).'h' : ((int) round($mins)).'m';
+            return ($p['name'] ?? '').($mins > 0 ? ' '.$hm : (! empty($p['is_timing']) ? ' 计时中' : ''));
+        })->filter()->values()->all();
+        return ['timing' => $anyTiming, 'text' => $parts !== [] ? implode(' · ', $parts) : '已接单'];
     }
 
     private function canOperateLoading(ShipmentPackingOperation $op, object $actor): bool
@@ -612,13 +1101,73 @@ final class ShipmentWorkstationService
         return $workers === [] || in_array((int) $actor->legacy_id, $workers, true);
     }
 
-    private function resolveCompanions(array $ids, int $actorId): Collection
+    /**
+     * 校验协同同伴资格（防无资格账号混入提成分摊）：
+     * 1）必须是在职启用账号；
+     * 2）具备对应操作权限（打包需包装执行权限；发运需包装执行或发货权限）；
+     * 3）属于有效业务员档案（生产工人或仓管员）；
+     * 4）若目标工序配置了指定可操作人员白名单，则必须在列。
+     */
+    public function resolveCompanions(array $ids, int $actorId, array $operationIds = [], array $anyPermCodes = [], array $staffTypes = ['production_worker']): Collection
     {
         $clean = array_values(array_unique(array_filter(array_map('intval', $ids), fn ($id) => $id > 0 && $id !== $actorId)));
         if ($clean === []) return collect();
-        $users = DB::table('erp_legacy_admin_users')->whereIn('legacy_id', $clean)->whereNull('deleted_at')
-            ->whereIn(DB::raw('LOWER(TRIM(status))'), ['normal', 'active'])->get();
-        if ($users->count() !== count($clean)) $this->fail('所选协同同伴必须是在职的启用账号。');
+        $users = $this->eligiblePeople($operationIds, $anyPermCodes, $staffTypes)->whereIn('legacy_id', $clean)
+            ->orderBy('legacy_id')->lockForUpdate()->get();
+        if ($users->count() !== count($clean)) $this->fail('所选协同人员须在职、具备本工位执行权限及有效业务员档案，并在配置的工序人员范围内。');
+        return $users;
+    }
+
+    public static function executionPermissions(string $station): array
+    {
+        return match ($station) {
+            'pick' => ['sales_order.shipment.post', 'sales_order.shipment.packing.execute', 'inventory.outbound.execute'],
+            'dispatch' => ['sales_order.shipment.dispatch', 'sales_order.shipment.packing.execute'],
+            default => ['sales_order.shipment.packing.execute'],
+        };
+    }
+
+    public function workstationPeople(array $filters, object $actor): \Illuminate\Contracts\Pagination\LengthAwarePaginator
+    {
+        $keyword = trim((string) ($filters['keyword'] ?? ''));
+        return $this->eligiblePeople(
+            array_filter([(int) ($filters['operation_id'] ?? 0)]),
+            self::executionPermissions($filters['station']),
+            $filters['station'] === 'pack' ? ['production_worker'] : ['warehouse', 'production_worker']
+        )->where('legacy_id', '!=', $actor->legacy_id)
+            ->when($keyword !== '', fn ($q) => $q->where(fn ($names) => $names
+                ->where('username', 'like', '%'.$keyword.'%')->orWhere('nickname', 'like', '%'.$keyword.'%')))
+            ->orderBy('legacy_id')->paginate(min(100, max(1, (int) ($filters['per_page'] ?? 10))),
+                ['legacy_id', 'username', 'nickname'], 'page', max(1, (int) ($filters['page'] ?? 1)));
+    }
+
+    /** 候选列表与提交共用资格条件，先筛选再分页，不能分页后剔除无权限人员。 */
+    private function eligiblePeople(array $operationIds, array $permissions, array $staffTypes): \Illuminate\Database\Query\Builder
+    {
+        $users = DB::table('erp_legacy_admin_users')->whereNull('deleted_at')
+            ->whereIn(DB::raw('LOWER(TRIM(status))'), ['normal', 'active']);
+        if ($permissions !== []) {
+            $permitted = DB::table('erp_rbac_user_roles as ur')->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
+                ->join('erp_rbac_role_permissions as rp', 'rp.role_id', '=', 'r.id')
+                ->join('erp_rbac_permissions as p', 'p.id', '=', 'rp.permission_id')
+                ->where('r.enabled', true)->where('p.enabled', true)->whereIn('p.code', $permissions)->select('ur.user_legacy_id');
+            $admins = DB::table('erp_rbac_user_roles as ur')->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
+                ->where('r.enabled', true)->where('r.code', 'admin')->select('ur.user_legacy_id');
+            $users->where(fn ($q) => $q->whereIn('legacy_id', $permitted)->orWhereIn('legacy_id', $admins)
+                ->orWhere('username', 'admin')->orWhereJsonContains('auth_group_names', 'Admin group'));
+        }
+        if ($staffTypes !== []) {
+            $staff = app(BusinessStaffService::class);
+            $staff->ensureBackfilled();
+            $users->where(function ($types) use ($staffTypes, $staff): void {
+                foreach ($staffTypes as $type) $types->orWhere(fn ($q) => $staff->applyActive($q, $type));
+            });
+        }
+        foreach (array_unique(array_filter(array_map('intval', $operationIds))) as $opId) {
+            $users->where(fn ($q) => $q
+                ->whereNotExists(fn ($configured) => $configured->selectRaw('1')->from('erp_production_operation_workers')->where('operation_id', $opId))
+                ->orWhereIn('legacy_id', ProductionOperationWorker::query()->where('operation_id', $opId)->select('employee_legacy_id')));
+        }
         return $users;
     }
 

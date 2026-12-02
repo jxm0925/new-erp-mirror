@@ -225,14 +225,19 @@ final class WorkOrderQueryService
         $minutes = MfgLaborSession::query()->where('work_order_id', $wo->id)->selectRaw('work_order_operation_id, is_rework, SUM(labor_minutes) AS m')
             ->groupBy('work_order_operation_id', 'is_rework')->get()->groupBy('work_order_operation_id');
         $ops = $wo->operations->keyBy('id');
-        return array_map(function ($op) use ($ops, $here, $rework, $owners, $timing, $minutes, $people, $personMinutes) {
+        $noteSvc = app(\App\Services\Erp\OperationNoteService::class);
+        $noteBatch = $noteSvc->batchForWorkOrders(collect([$wo]));
+        return array_map(function ($op) use ($wo, $ops, $here, $rework, $owners, $timing, $minutes, $people, $personMinutes, $noteSvc, $noteBatch) {
             $m = $minutes->get($op['id']) ?? collect();
             $normal = (float) $m->where('is_rework', false)->sum('m');
             $redo = (float) $m->where('is_rework', true)->sum('m');
             $o = $owners->get($op['id']) ?? collect();
-            $workStatus = $ops->get($op['id'])?->work_status ?: 'pending';
+            $opModel = $ops->get($op['id']);
+            $workStatus = $opModel?->work_status ?: 'pending';
             return $op + [
-                'status' => $ops->get($op['id'])?->status ?? 'pending', 'work_status' => $workStatus, 'work_status_label' => TaskService::WORK_STATUS_LABELS[$workStatus] ?? $workStatus,
+                'status' => $opModel?->status ?? 'pending', 'work_status' => $workStatus, 'work_status_label' => TaskService::WORK_STATUS_LABELS[$workStatus] ?? $workStatus,
+                'sales_note' => $opModel ? $noteSvc->matchSalesNoteForMfgOp($noteBatch, (int) $wo->id, $opModel) : null,
+                'supervisor_note' => $noteSvc->matchSupervisorNoteForMfgOp($noteBatch, (int) $op['id']),
                 'here_qty' => (int) ($here[$op['id']] ?? 0), 'rework_qty' => (int) ($rework[$op['id']] ?? 0),
                 'owner_name' => $o->firstWhere('lane', 'normal')?->employee_name, 'rework_owner_name' => $o->firstWhere('lane', 'rework')?->employee_name,
                 'collaborator_names' => ($people->get($op['id']) ?? collect())->where('is_active', true)->where('role', 'collaborator')

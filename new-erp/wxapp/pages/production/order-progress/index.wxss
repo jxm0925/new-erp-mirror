@@ -1,0 +1,26 @@
+@import "../shared.wxss";
+@import "../final.wxss";
+.progress-sticky {
+  position: fixed;
+  z-index: 20;
+  top: 0;
+  left: 20rpx;
+  right: 20rpx;
+  padding: 16rpx 20rpx;
+  background: #ffffff;
+  border-radius: 0 0 20rpx 20rpx;
+  box-shadow: 0 4rpx 14rpx rgba(15, 23, 42, .12);
+  font-size: 23rpx;
+  overflow-wrap: anywhere;
+}
+.progress-product {
+  flex: 1;
+  min-width: 0;
+}
+.progress-unit {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10rpx 20rpx;
+  padding-top: 8rpx;
+  font-size: 23rpx;
+}

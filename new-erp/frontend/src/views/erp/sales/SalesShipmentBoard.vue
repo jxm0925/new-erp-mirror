@@ -33,7 +33,10 @@
             <el-table-column label="可加入库存" min-width="100"><template slot-scope="{ row }">{{ qty(row.available_qty) }}</template></el-table-column>
             <el-table-column label="待备实物" min-width="90"><template slot-scope="{ row }">{{ qty(row.waiting_qty) }}</template></el-table-column>
           </el-table>
-          <el-button v-if="(detail.pending_lines || []).some(row => Number(row.available_qty) > 0) && $can('sales_order.shipment.create')" type="text" :disabled="busy || !!pendingAction" @click="openCreate(detail.order)">选择已备库存加入本单</el-button>
+          <div v-if="(detail.pending_lines || []).some(row => Number(row.available_qty) > 0) && $can('sales_order.shipment.create')" class="shipment-remedy">
+            <el-button type="text" :disabled="busy || !!pendingAction" @click="openCreate(detail.order)">选择已备库存加入本单</el-button>
+            <small>正常由系统自动带入，仅补救使用</small>
+          </div>
         </template>
         <h4 v-if="detail.pending_lines && currentShipmentLines(detail.lines).length">已加入的发货明细</h4>
         <el-table v-if="currentShipmentLines(detail.lines).length" :data="currentShipmentLines(detail.lines)" border size="small"><el-table-column label="产品" min-width="160"><template slot-scope="{ row }">{{ row.order_line && (row.order_line.item_name || row.order_line.product_name) }}</template></el-table-column><el-table-column prop="batch_no" label="来源批次" min-width="160" /><el-table-column prop="base_qty" label="本次发货基础数量" min-width="135" /><el-table-column prop="sales_qty" label="销售数量" min-width="100" /><el-table-column label="状态" min-width="100"><template slot-scope="{ row }">{{ lineStatusText(row.line_status) }}</template></el-table-column></el-table>
@@ -59,14 +62,13 @@
           <el-table-column label="更换设备" min-width="165"><template slot-scope="{ row }">{{ replacementSerialNo(row) }}</template></el-table-column>
           <el-table-column label="操作" min-width="150"><template slot-scope="{ row }"><el-button v-if="$can('sales_order.shipment.post') && row.allowed_actions && row.allowed_actions.repair_return" type="text" :disabled="busy || !!pendingAction" @click="openSerialAction(row, 'repair-return')">返修合格返回</el-button><el-button v-if="$can('sales_order.shipment.post') && row.allowed_actions && row.allowed_actions.replace" type="text" :disabled="busy || !!pendingAction" @click="openSerialAction(row, 'replace')">换机</el-button></template></el-table-column>
         </el-table>
-        <shipment-packing-panel v-if="detail.id && currentShipmentLines(detail.lines).length && $can('sales_order.shipment.packing.view')" class="shipment-packing-section" :shipment-id="Number(detail.id)" :shipment-status="detail.shipment_status" @refresh="refreshDetail" />
+        <shipment-packing-panel v-if="detail.id && $can('sales_order.shipment.packing.view')" class="shipment-packing-section" :shipment-id="Number(detail.id)" :shipment-status="detail.shipment_status" @refresh="refreshDetail" />
         <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon />
       </div>
       <div slot="footer" class="shipment-actions">
         <el-button size="small" :disabled="busy" @click="detailOpen = false">关闭</el-button>
         <el-button v-if="pendingAction" type="success" size="small" :loading="busy" @click="shipmentAction(pendingAction, {}, true)">重试原发货操作</el-button>
         <template v-else>
-          <el-button v-if="detail.shipment_status === 'draft' && currentShipmentLines(detail.lines).some(line => line.line_status === 'draft') && $can('sales_order.shipment.confirm')" size="small" type="success" :loading="busy" @click="shipmentAction('confirm')">确认发货安排</el-button>
           <el-button v-if="canPrepare && $can('sales_order.shipment.post')" size="small" type="success" :loading="busy" @click="openPrepare">移至待发区</el-button>
           <el-button v-if="['prepared', 'partially_shipped', 'outbound_posted'].includes(detail.shipment_status) && $can('sales_order.shipment.dispatch')" size="small" type="success" :loading="busy" @click="openDispatch">确认发货 / 提货</el-button>
           <el-button v-if="['draft', 'pending_outbound', 'prepared'].includes(detail.shipment_status) && $can('sales_order.shipment.cancel')" size="small" :loading="busy" @click="cancelShipment">取消发货单</el-button>
@@ -215,7 +217,7 @@ export default {
     async openDetail (id) { this.detailOpen = true; this.detailLoading = true; this.detailError = ''; this.detail = {}; this.pendingAction = ''; try { const { data } = await getShipment(id); this.detail = data.data; this.readPendingAction() } catch (e) { this.detailError = e.userMessage || '发货详情读取失败' } finally { this.detailLoading = false } },
     async refreshDetail () { if (!this.detail.id) return; const { data } = await getShipment(this.detail.id); this.detail = data.data; this.readPendingAction(); await this.load() },
     readPendingAction () {
-      const actions = ['confirm', 'post-outbound', 'dispatch', 'cancel', 'cancel-remaining']
+      const actions = ['post-outbound', 'dispatch', 'cancel', 'cancel-remaining']
       for (const batch of this.detail.dispatches || []) actions.push('dispatches/' + batch.id + '/tracking')
       for (const row of this.detail.serial_results || []) actions.push('serials/' + row.shipment_line_id + '/repair-return', 'serials/' + row.shipment_line_id + '/replace')
       this.pendingAction = actions.find(action => pendingProductionDecision('shipment_' + this.detail.id + '_' + action)) || ''
@@ -264,7 +266,7 @@ export default {
     },
     async shipmentAction (action, payload = {}, retry = false) {
       if (this.busy || this.pendingAction && !retry) return
-      const label = { confirm: '确认发货安排', 'post-outbound': '移至待发区', dispatch: payload.delivery_mode === 'pickup' ? '确认提货并出库' : '确认发货并出库', cancel: '取消发货单', 'cancel-remaining': '取消剩余未发' }[action] || (action.endsWith('/tracking') ? '补录运单号' : action.endsWith('/replace') ? '更换发货设备' : '返修合格返回')
+      const label = { 'post-outbound': '移至待发区', dispatch: payload.delivery_mode === 'pickup' ? '确认提货并出库' : '确认发货并出库', cancel: '取消发货单', 'cancel-remaining': '取消剩余未发' }[action] || (action.endsWith('/tracking') ? '补录运单号' : action.endsWith('/replace') ? '更换发货设备' : '返修合格返回')
       try {
         if (!retry) await this.$confirm('确认执行“' + label + '”？', label, { type: 'warning' })
         this.busy = true; this.detailError = ''
@@ -324,6 +326,18 @@ export default {
 </script>
 
 <style scoped>
+.shipment-remedy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.shipment-remedy small {
+  font-size: 12px;
+  color: #94a3b8;
+}
 .shipment-board,
 .shipment-board * { box-sizing: border-box; }
 .shipment-board { min-width: 0; padding: 20px; background: #f8fafc; }

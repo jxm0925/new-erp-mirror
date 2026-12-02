@@ -1,0 +1,40 @@
+<template name="final-flags">
+  <view wx:if="{{flags.length}}" class="f-flags"><text wx:for="{{flags}}" wx:key="text" class="f-tag {{item.tone}}">{{item.text}}</text></view>
+</template>
+<template name="final-order-notes">
+  <view wx:if="{{info.order_remark || info.logistics_requirement || (customerRemark && info.customer_remark)}}" class="f-order-notes">
+    <view wx:if="{{info.order_remark}}"><text class="f-bold">订单备注：</text>{{info.order_remark}}</view>
+    <view wx:if="{{customerRemark && info.customer_remark}}"><text class="f-bold">客户备注：</text>{{info.customer_remark}}</view>
+    <view wx:if="{{info.logistics_requirement}}"><text class="f-bold">物流要求：</text>{{info.logistics_requirement}}</view>
+  </view>
+</template>
+<template name="final-order-rows">
+  <view class="f-row"><text class="f-key">订单号</text><text class="f-value mono">{{info.sales_order_no}}{{info.platform_name ? '（' + info.platform_name + '）' : ''}}</text></view>
+  <view class="f-row"><text class="f-key">客户</text><text class="f-value">{{info.customer_name}}</text></view>
+  <view class="f-row"><text class="f-key">销售</text><text class="f-value">{{info.salesperson_name}}</text></view>
+  <view class="f-row"><text class="f-key">联系人</text><text class="f-value">{{info.contact_name}} {{info.contact_phone}}</text></view>
+  <view class="f-row"><text class="f-key">地址</text><view class="f-value">{{info.address}} <text wx:if="{{info.addressChanged}}" class="f-tag soft-red">销售已改</text></view></view>
+  <view wx:if="{{info.dueText}}" class="f-row"><text class="f-key">要求交期</text><text class="f-value f-{{info.dueTone}}">{{info.dueText}}</text></view>
+</template>
+<template name="final-order-card">
+  <view wx:if="{{info}}" class="f-card">
+    <view class="f-heading"><text>订单信息</text><text wx:if="{{info.contact_phone}}" class="f-link" data-phone="{{info.contact_phone}}" bindtap="callPhone">拨打电话 ›</text></view>
+    <template wx:if="{{showFlags}}" is="final-flags" data="{{flags: info.flags}}" />
+    <template is="final-order-rows" data="{{info}}" />
+    <template is="final-order-notes" data="{{info, customerRemark}}" />
+  </view>
+</template>
+<template name="final-changes">
+  <view wx:if="{{changes.length}}" class="f-changes"><view class="f-bold">销售修改了以下内容</view><view wx:for="{{changes}}" wx:key="text">{{item.text}}</view></view>
+</template>
+<template name="final-must-know">
+  <view wx:if="{{notice.visible}}" class="f-card f-must-know">
+    <view class="f-heading f-red">{{title || '本工序须知'}}</view>
+    <view wx:if="{{notice.sales_note && notice.sales_note.content}}" class="f-row"><text class="f-key">{{notice.operation_name}}备注</text><view class="f-value"><text class="f-bold">{{notice.sales_note.content}}</text><text wx:if="{{notice.sales_note.is_modified}}" class="f-tag soft-red">销售已修改</text><view wx:if="{{notice.sales_note.is_modified && notice.sales_note.previous_content}}" class="f-previous">{{notice.sales_note.previous_content}}</view></view></view>
+    <view wx:if="{{notice.supervisor_note && notice.supervisor_note.content}}" class="f-row"><text class="f-key">主管备注</text><text class="f-value">{{notice.supervisor_note.content}}</text></view>
+    <view wx:if="{{notice.config_summary}}" class="f-row"><text class="f-key">配置</text><text class="f-value">{{notice.config_summary}}</text></view>
+  </view>
+</template>
+<template name="final-steps">
+  <view wx:if="{{steps.length}}" class="f-steps"><view wx:for="{{steps}}" wx:key="key" class="f-step f-{{item.tone}}"><view class="f-step-bar {{item.tone}}"></view><view>{{item.name}}</view><view>{{item.doneText}}/{{item.totalText}}</view></view></view>
+</template>

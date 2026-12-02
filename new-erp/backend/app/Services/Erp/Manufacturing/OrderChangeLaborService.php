@@ -90,15 +90,19 @@ final class OrderChangeLaborService
             $scope = $session->unit_ids ?? MfgWorkOrderUnit::where('work_order_id', $session->work_order_id)
                 ->where('current_operation_id', $session->work_order_operation_id)->whereIn('status', TaskService::laneStatuses($session->lane))->pluck('id')->map(fn ($id) => (int) $id)->all();
             if ($unitIds !== null && !array_intersect($scope, $unitIds)) continue;
+            DB::table('erp_legacy_admin_users')->where('legacy_id', $session->employee_legacy_id)->lockForUpdate()->firstOrFail();
             $deadline = TaskService::sessionDeadline($session);
             TaskService::closeSession($session, 'paused', $at);
             $remaining = $unitIds === null ? [] : array_values(array_diff($scope, $unitIds));
-            if ($remaining && $at->lt($deadline)) MfgLaborSession::create([
-                'work_order_id' => $session->work_order_id, 'work_order_operation_id' => $session->work_order_operation_id,
-                'employee_legacy_id' => $session->employee_legacy_id, 'employee_name' => $session->employee_name,
-                'lane' => $session->lane, 'is_rework' => $session->is_rework, 'unit_ids' => $remaining,
-                'continuation_of_id' => $session->continuation_of_id ?: $session->id, 'status' => 'active', 'started_at' => $at,
-            ]);
+            if ($remaining && $at->lt($deadline)) {
+                DispositionLaborService::assertNotTiming((int) $session->employee_legacy_id);
+                MfgLaborSession::create([
+                    'work_order_id' => $session->work_order_id, 'work_order_operation_id' => $session->work_order_operation_id,
+                    'employee_legacy_id' => $session->employee_legacy_id, 'employee_name' => $session->employee_name,
+                    'lane' => $session->lane, 'is_rework' => $session->is_rework, 'unit_ids' => $remaining,
+                    'continuation_of_id' => $session->continuation_of_id ?: $session->id, 'status' => 'active', 'started_at' => $at,
+                ]);
+            }
         }
     }
 

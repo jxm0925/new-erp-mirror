@@ -659,9 +659,18 @@
                     <div v-if="row.rework_minutes" class="text-danger op-rework-owner" title="返工工时单独记，不算提成">返工 {{ hours(row.rework_minutes) }}</div>
                   </template>
                 </el-table-column>
-                <el-table-column v-if="canDispatch" label="操作" width="90" align="center">
+                <el-table-column label="销售备注" min-width="180">
+                  <template slot-scope="{ row }"><div class="operation-note-content">{{ row.sales_note && row.sales_note.content || '无' }}</div></template>
+                </el-table-column>
+                <el-table-column label="主管备注" min-width="180">
+                  <template slot-scope="{ row }"><div class="operation-note-content">{{ row.supervisor_note && row.supervisor_note.content || '无' }}</div></template>
+                </el-table-column>
+                <el-table-column v-if="canDispatch || canEditSupervisorNotes" label="操作" width="176" align="center">
                   <template slot-scope="{ row }">
-                    <a v-if="row.status !== 'done'" class="lk-text" @click="openDispatch(row)">{{ row.owner_name ? '改派' : '派工' }}</a>
+                    <div class="operation-note-actions">
+                      <a v-if="canDispatch && row.status !== 'done'" class="lk-text" @click="openDispatch(row)">{{ row.owner_name ? '改派' : '派工' }}</a>
+                      <el-button v-if="canEditSupervisorNotes && row.status !== 'done' && row.work_status !== 'done'" type="text" size="mini" icon="el-icon-edit" @click="openSupervisorNote(row)">主管备注</el-button>
+                    </div>
                   </template>
                 </el-table-column>
               </el-table>
@@ -1102,6 +1111,17 @@
       </span>
     </el-dialog>
 
+    <el-dialog :title="`主管备注 · ${supervisorNote.operationName}`" :visible.sync="supervisorNote.visible" width="min(520px, calc(100vw - 32px))" append-to-body :close-on-click-modal="false" :show-close="!supervisorNote.saving" :close-on-press-escape="!supervisorNote.saving">
+      <el-form label-position="top" size="small" class="supervisor-note-form">
+        <el-form-item label="销售备注（只读）"><div class="operation-note-content">{{ supervisorNote.salesContent || '无' }}</div></el-form-item>
+        <el-form-item label="主管备注"><el-input v-model="supervisorNote.content" type="textarea" :rows="4" maxlength="1000" show-word-limit :disabled="supervisorNote.saving" placeholder="选填，如有特殊要求写这里" /></el-form-item>
+      </el-form>
+      <span slot="footer">
+        <el-button size="small" :disabled="supervisorNote.saving" @click="supervisorNote.visible = false">取消</el-button>
+        <el-button size="small" type="success" class="btn-theme-create" :loading="supervisorNote.saving" @click="saveSupervisorNote">保存</el-button>
+      </span>
+    </el-dialog>
+
     <material-return-dialog
       :visible.sync="returnDialog.visible"
       :work-order-id="wo ? wo.id : 0"
@@ -1114,7 +1134,7 @@
 </template>
 
 <script>
-import { getWorkOrder, getWorkOrderOptions, updateWorkOrder, releaseWorkOrder, pauseWorkOrder, resumeWorkOrder, cancelWorkOrder, createSemiWorkOrder, receiveOperationMaterials, getOperationSerialOptions, swapUnitComponents, assignUnitComponent, settleWorkOrderScrap, cancelMaterialReturn, materialDeliveryAction, taskAction, listTaskPeople } from '../../../api/erp/production'
+import { getWorkOrder, getWorkOrderOptions, updateWorkOrder, releaseWorkOrder, pauseWorkOrder, resumeWorkOrder, cancelWorkOrder, createSemiWorkOrder, receiveOperationMaterials, getOperationSerialOptions, swapUnitComponents, assignUnitComponent, settleWorkOrderScrap, cancelMaterialReturn, materialDeliveryAction, taskAction, listTaskPeople, updateWorkOrderOperationSupervisorNote } from '../../../api/erp/production'
 import { HERO_PILL, qty, money, shortDate, bomLabel, errorText, isCancel, searchProductionUsers } from './mfg-helpers'
 import WorkOrderCuttingPanel from './WorkOrderCuttingPanel.vue'
 import CancellationDispositions from '@/components/production/CancellationDispositions.vue'
@@ -1141,6 +1161,7 @@ export default {
     loading: false,
     saving: false,
     wo: null,
+    supervisorNote: { visible: false, saving: false, workOrderId: null, operationId: null, operationName: '', salesContent: '', content: '' },
     owners: [],
     unitLimit: 50,
     serialReceive: { visible: false, opId: null, unitRows: [], rows: [], picked: {}, loading: false, error: '' },
@@ -1168,6 +1189,9 @@ export default {
     }
   }),
   computed: {
+    canEditSupervisorNotes() {
+      return !!this.wo && !['completed', 'closed', 'cancelled'].includes(this.wo.status) && this.$can('production.work_order.edit')
+    },
     priorityLocked() {
       const wo = this.wo
       return !!wo && (!!wo.sales_order_id || (wo.source_type === 'work_order' && !!wo.sales_order_no))
@@ -1264,6 +1288,7 @@ export default {
       this.ensureUnitOptions((kitting || []).flatMap(k => (k.materials || []).map(m => m.component_item_id)))
     },
     '$route.params.id'() {
+      this.supervisorNote.visible = false
       this.load()
     }
   },
@@ -1271,6 +1296,24 @@ export default {
     this.load()
   },
   methods: {
+    openSupervisorNote(row) {
+      if (!this.canEditSupervisorNotes || row.status === 'done' || row.work_status === 'done') return
+      this.supervisorNote = { visible: true, saving: false, workOrderId: this.wo.id, operationId: row.id, operationName: row.operation_name, salesContent: row.sales_note?.content || '', content: row.supervisor_note?.content || '' }
+    },
+    async saveSupervisorNote() {
+      const form = this.supervisorNote
+      if (form.saving || !this.canEditSupervisorNotes || form.workOrderId !== this.wo.id || Number(form.workOrderId) !== Number(this.$route.params.id)) return
+      form.saving = true
+      try {
+        await updateWorkOrderOperationSupervisorNote(form.workOrderId, form.operationId, { content: form.content.trim() || null })
+        if (this._isDestroyed || Number(form.workOrderId) !== Number(this.$route.params.id)) return
+        form.visible = false
+        this.$message.success('主管备注已保存')
+        await this.load()
+      } catch (error) {
+        if (!this._isDestroyed && Number(form.workOrderId) === Number(this.$route.params.id)) this.$message.error(errorText(error, '主管备注保存失败'))
+      } finally { form.saving = false }
+    },
     openDrawing(event, drawing) { if (drawing.technical_drawing) { event.preventDefault(); this.$refs.drawingFile.open(drawing) } },
     qty,
     money,
@@ -1659,6 +1702,26 @@ export default {
 </script>
 
 <style scoped>
+.operation-note-content {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.supervisor-note-form,
+.supervisor-note-form * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.operation-note-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  white-space: nowrap;
+}
+.operation-note-actions .el-button--text {
+  margin: 0;
+  color: #008b4b;
+}
 .field-hint { color: #909399; font-size: 12px; line-height: 1.6; }
 .work-order-detail-page {
   position: relative;

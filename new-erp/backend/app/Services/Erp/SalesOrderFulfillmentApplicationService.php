@@ -219,6 +219,7 @@ class SalesOrderFulfillmentApplicationService
                 'undetermined_base_qty' => $this->isPhysicalLine($line) ? $this->salesToBaseQuantity($line, $quantities['undetermined_qty']) : null,
                 ...$quantities,
                 'routing_summary' => $routing,
+                'editable_operations' => app(OperationNoteService::class)->lineOperations($order, $line),
                 'bom_summary' => ($bom['detail'] ?? null) ? array_intersect_key($bom['detail'], ['bom_no' => true, 'version' => true]) : null,
                 'bom_detail' => $bom['detail'] ?? null,
                 'bom_block_reason' => $bom['block_reason'] ?? null,
@@ -495,6 +496,9 @@ class SalesOrderFulfillmentApplicationService
                         'undetermined_qty' => $lineTotals['undetermined_qty'],
                     ]);
                 }
+
+                // 备注和履约在同一事务内保存；成功命令重放已在上方返回，不重复增加备注版本。
+                app(OperationNoteService::class)->saveFromProductionConfirm($order, $decisions, $operator, $operatorName);
 
                 $remainingAfterConfirmation = $order->lines->sum(function (SalesOrderLine $line) {
                     $confirmedSalesQty = SalesOrderFulfillment::where('sales_order_line_id', $line->id)

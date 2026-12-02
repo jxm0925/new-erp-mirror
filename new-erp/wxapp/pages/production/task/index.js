@@ -1,5 +1,6 @@
 const production = require('../../../services/production');
 const view = require('../../../utils/warehouse-page');
+const display = require('../../../utils/production-display');
 
 const pad = n => (n < 10 ? '0' : '') + n;
 function clock(seconds) {
@@ -95,7 +96,8 @@ Page({
     task.allowed = Object.assign({}, task.allowed, {
       report: Boolean(task.allowed.report && task.my?.role === 'owner'),
       prepare: Boolean(task.allowed.prepare && task.my?.role === 'owner'),
-      start: Boolean(task.allowed.start && task.my?.is_participant),
+      start: Boolean(task.allowed.start),
+      shared_cutting: Boolean(task.allowed.shared_cutting && (view.permissions()('production.task.execute') || view.permissions()('production.work_order.edit'))),
       delivery_sign: Boolean(task.allowed.delivery_sign && task.my?.is_participant),
     });
     const shareText = '';
@@ -103,6 +105,7 @@ Page({
     const unitShort = task.unit_short || '台';
     const noun = task.unit_word === '台设备' || !task.unit_word ? '设备' : (task.work_order.item_name || '件');
     const oi = task.order_info || {};
+    const notes = display.notices(oi, task.must_know || task, task.operation_name, (task.must_know && task.must_know.config_summary) || wo.special_requirement || wo.custom_description || buildSpecText(wo));
     const salesOrderNo = oi.sales_order_no || wo.sales_order_no || '';
     const salespersonName = oi.salesperson_name || wo.salesperson_name || '';
     const customerName = oi.customer_name || wo.customer_name || '';
@@ -171,12 +174,15 @@ Page({
     const refFilesCount = ((task.workshop_reference && task.workshop_reference.files) || []).length;
     const refNotesCount = ((task.workshop_reference && task.workshop_reference.notes) || []).length;
     const hasReference = refFilesCount > 0 || refNotesCount > 0;
-    const docsCount = refFilesCount + refNotesCount + (task.order_info ? 1 : 0);
+    const docsCount = refFilesCount + refNotesCount;
 
     this.setData({
       lane: task.lane || 'normal',
       task: Object.assign({}, task, {
         units,
+        order_info: display.orderInfo(task.order_info),
+        flags: display.flags(oi, wo), changes: notes.changes, notice: notes.mustKnow,
+        all_operation_notes: (task.all_operation_notes || []).filter(note => note.content),
         unitShort, noun, isRework: task.lane === 'rework',
         salesOrderNo, salespersonName, customerName,
         work_order: Object.assign({}, wo, {
@@ -653,7 +659,7 @@ Page({
   },
   callPhone(event) { const phone = event.currentTarget.dataset.phone; if (phone) wx.makePhoneCall({ phoneNumber: String(phone) }); },
   scrollOrder() {
-    this.setData({ workTab: 'docs' }, () => {
+    this.setData({ workTab: 'report' }, () => {
       wx.pageScrollTo({ selector: '.oi-anchor', duration: 200 });
     });
   },
@@ -734,7 +740,7 @@ Page({
       success: res => { if (res.confirm && !this.hidden && !this.data.loading && task === this.data.task) this.chooseCompletion(Object.assign({ action: 'prepare', unit_ids: ids, media: res.media || [], remark: String(res.content || '').trim() || null }, runPick ? { cutting_run_id: runPick } : {}), '已完成备料交接'); },
     });
   },
-  openSharedCutting() { wx.navigateTo({ url: '/pages/production/cutting-run/index' }); },
+  openSharedCutting() { if (!this.data.task.allowed.shared_cutting) return; wx.navigateTo({ url: '/pages/production/cutting-run/index' }); },
   pickRun(event) { const id = Number(event.currentTarget.dataset.id); this.setData({ runPick: this.data.runPick === id ? 0 : id }); },
   passCut() {
     const task = this.data.task;

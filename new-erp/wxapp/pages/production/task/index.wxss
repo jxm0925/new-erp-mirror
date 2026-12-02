@@ -1,3 +1,4 @@
+@import "../final.wxss";
 @import "../shared.wxss";
 
 .tk-v2-page {
@@ -1063,3 +1064,16 @@
 .ct-step-btn { width: 60rpx; height: 60rpx; line-height: 56rpx; text-align: center; border: 2rpx solid #cbd5e1; border-radius: 12rpx; font-size: 34rpx; color: #1f2329; background: #fff; }
 .ct-step-btn.off { color: #cbd5e1; }
 .ct-step-input { width: 110rpx; height: 60rpx; text-align: center; border: 2rpx solid #e2e8f0; border-radius: 12rpx; font-size: 28rpx; font-weight: 700; }
+
+.tk-v2-page.f-page {
+  padding: 20rpx;
+  padding-bottom: calc(180rpx + env(safe-area-inset-bottom));
+}
+.tk-v2-page .f-note-author {
+  font-size: 22rpx;
+  font-weight: 400;
+}
+.tk-v2-page .f-labor-card .tk-timer-v2 {
+  margin: 0 0 16rpx;
+  box-shadow: none;
+}

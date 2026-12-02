@@ -74,7 +74,7 @@ final class WarehouseWorkspaceController extends Controller
     {
         [$user, $permissions] = $this->context($request);
         // production.task.execute：车间开料登记余料回库位置，只能选工厂仓。
-        $allowed = ['inventory.post.repair', 'sales_return.receive', 'sales_order.shipment.post', 'sales_order.shipment.packing.execute',
+        $allowed = ['inventory.post.repair', 'sales_return.receive', 'sales_order.shipment.post', 'inventory.outbound.execute', 'sales_order.shipment.packing.execute',
             'sales_order.shipment.packing.quality', 'production.task.execute', 'inventory.balance.view', 'inventory.stocktake.view',
             'production.material_delivery.manage', 'production.material_return.approve', 'inventory.inbound.confirm', 'production.receipt.execute', 'inventory.stocktake.create'];
         $allowed = array_merge($allowed, ['inventory.transfer.view', 'inventory.transfer.create', 'inventory.transfer.post', 'inventory.physical.manage', 'production.work_order.edit']);
@@ -115,7 +115,7 @@ final class WarehouseWorkspaceController extends Controller
             $ids = InventoryTransferService::warehouseIds($user);
             if ($ids !== null) $query->whereIn($mode === 'warehouse' ? 'id' : 'warehouse_id', $ids);
         }
-        if (array_intersect(['sales_order.shipment.post', 'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality', 'production.task.execute', 'production.receipt.execute'], $permissions)
+        if (array_intersect(['sales_order.shipment.post', 'inventory.outbound.execute', 'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality', 'production.task.execute', 'production.receipt.execute'], $permissions)
             && ! array_intersect(['inventory.post.repair', 'sales_return.receive', 'inventory.balance.view', 'inventory.stocktake.view', 'inventory.stocktake.create',
                 'production.material_return.approve', 'inventory.inbound.confirm'], $permissions)) {
             if ($mode === 'warehouse') $query->where('management_scope', 'factory');

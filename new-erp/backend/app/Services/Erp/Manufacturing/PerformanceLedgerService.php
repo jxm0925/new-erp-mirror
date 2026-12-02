@@ -205,9 +205,12 @@ final class PerformanceLedgerService
                 'base' => (float) $unit['base'], 'done' => $done[$key] ?? [0, 0], 'info' => $this->unitInfo($unit, $end), 'name' => fn ($emp) => $this->name($key, 0, $emp)];
         }
         $packDone = [];
-        $packIds = array_map(fn ($t) => (int) substr($t['key'], 1), array_filter($targets, fn ($t) => $t['class'] === 'packing'));
+        $packIds = array_map(fn ($t) => (int) substr($t['key'], 1), array_filter($targets, fn ($t) => $t['class'] === 'packing' && str_starts_with($t['key'], 'P')));
         foreach (DB::table('erp_shipment_packing_operations')->whereIn('id', $packIds ?: [0])->where('status', 'COMPLETED')->whereNotNull('completed_at')->get(['id', 'completed_at']) as $op)
             $packDone['P'.$op->id] = substr((string) $op->completed_at, 0, 10);
+        $pickIds = array_map(fn ($t) => (int) substr($t['key'], 1), array_filter($targets, fn ($t) => $t['class'] === 'packing' && str_starts_with($t['key'], 'K')));
+        foreach (DB::table('erp_shipment_pick_tasks')->whereIn('id', $pickIds ?: [0])->where('status', 'COMPLETED')->whereNotNull('completed_at')->get(['id', 'completed_at']) as $tk)
+            $packDone['K'.$tk->id] = substr((string) $tk->completed_at, 0, 10);
         foreach ($targets as &$t) if ($t['class'] === 'packing') {
             $d = $packDone[$t['key']] ?? null;
             $t['done'] = [$d && $d >= $start && $d <= $end ? 1 : 0, $d && $d <= $end ? 1 : 0];
@@ -861,6 +864,7 @@ final class PerformanceLedgerService
     /** 发货包装作业：一道包装作业是一个结算单元，随发货单发货结算，提成按包裹里各订单行数量占比。 */
     private function loadPacking(array $shipDates): void
     {
+        $this->loadPicking($shipDates);
         $ops = DB::table('erp_shipment_packing_operations as op')->join('erp_sales_shipments as s', 's.id', '=', 'op.shipment_id')->leftJoin('erp_sales_orders as o', 'o.id', '=', 's.sales_order_id')
             ->where('op.status', '!=', 'CANCELLED')->where('s.shipment_status', '!=', 'cancelled')
             ->get(['op.id', 'op.shipment_id', 'op.operation_id', 'op.routing_operation_id', 'op.operation_name_snapshot', 'op.performance_rate_snapshot', 'op.packing_content_ids', 's.shipment_no', 'o.sales_order_no']);
@@ -907,6 +911,64 @@ final class PerformanceLedgerService
             }
             $this->packing[] = ['key' => $key, 'kind' => 'packing', 'output' => 1.0, 'events' => $events, 'shipment_no' => $op->shipment_no, 'order_no' => $op->sales_order_no,
                 'name' => $op->operation_name_snapshot, 'ops' => [0 => ['name' => $op->operation_name_snapshot, 'rate' => 'event']]];
+        }
+    }
+
+    /** 发货拣配工时归集（月度台账与订单统计同源对账；默认 performance_mode=none 提成为 0、工时如实入账）。 */
+    private function loadPicking(array $shipDates): void
+    {
+        $tasks = DB::table('erp_shipment_pick_tasks as t')
+            ->join('erp_sales_shipments as s', 's.id', '=', 't.shipment_id')
+            ->join('erp_sales_shipment_lines as sl', 'sl.id', '=', 't.shipment_line_id')
+            ->leftJoin('erp_sales_orders as o', 'o.id', '=', 't.sales_order_id')
+            ->where('t.status', '!=', 'CANCELLED')
+            ->where('s.shipment_status', '!=', 'cancelled')
+            ->whereNotIn('sl.line_status', ['cancelled', 'replaced'])
+            ->get(['t.*', 's.shipment_no', 'o.sales_order_no', 'sl.dispatched_at']);
+        if ($tasks->isEmpty()) return;
+
+        $sessions = DB::table('erp_shipment_pick_labor_sessions')->whereIn('pick_task_id', $tasks->pluck('id'))->whereNotNull('ended_at')
+            ->groupBy('pick_task_id', 'employee_legacy_id', DB::raw('DATE(ended_at)'))
+            ->selectRaw('pick_task_id, employee_legacy_id, DATE(ended_at) AS d, SUM(actual_labor_minutes) AS m')->get()->groupBy('pick_task_id');
+        $names = DB::table('erp_shipment_pick_participants')->whereIn('pick_task_id', $tasks->pluck('id'))->get()->groupBy('pick_task_id');
+
+        foreach ($tasks as $task) {
+            $active = $names->get($task->id, collect())->where('is_active', true);
+            if (! $sessions->has($task->id) && $active->isEmpty()) continue;
+            $key = 'K'.$task->id;
+            $this->labor[$key][0] = [];
+            foreach ($sessions->get($task->id, collect()) as $s) $this->labor[$key][0][(int) $s->employee_legacy_id][] = [$s->d, (float) $s->m];
+            foreach ($names->get($task->id, collect()) as $p) $this->shares[$key.'#names'][(int) $p->employee_legacy_id] = $p->employee_name_snapshot;
+            $owner = $active->first(fn ($p) => strtoupper((string) $p->role) === 'OWNER');
+            $activeIds = array_values(array_unique($active->pluck('employee_legacy_id')->map(fn ($v) => (int) $v)->all()));
+            $this->shareInfo[$key][0] = [
+                'type' => ProductionShareResolver::SOURCE_PICKING,
+                'id' => (int) $task->id,
+                'ids' => $activeIds ?: array_keys($this->labor[$key][0]),
+                'owner' => $owner ? (int) $owner->employee_legacy_id : null,
+                'labor' => null,
+            ];
+            $events = [];
+            $date = $shipDates[(int) $task->shipment_id] ?? null;
+            if ($date && $task->sales_order_line_id && isset($this->lines[(int) $task->sales_order_line_id])) {
+                $line = $this->lines[(int) $task->sales_order_line_id];
+                if (bccomp($line['qty'], '0', 8) > 0) {
+                    $qty = (string) ($task->picked_base_qty > 0 ? $task->picked_base_qty : $task->planned_base_qty);
+                    $rf = $task->performance_mode === 'rate' && $task->performance_rate_snapshot !== null && (float) $task->performance_rate_snapshot > 0
+                        ? bcadd((string) $task->performance_rate_snapshot, '0', 12) : '0';
+                    $events[] = [
+                        'date' => $task->dispatched_at ? substr((string) $task->dispatched_at, 0, 10) : $date,
+                        'line_id' => (int) $task->sales_order_line_id,
+                        'order_no' => $line['order_no'],
+                        'shipment_no' => $task->shipment_no,
+                        'qty' => 1.0,
+                        'lf' => bcdiv($qty, $line['qty'], 12),
+                        'rf' => $rf,
+                    ];
+                }
+            }
+            $this->packing[] = ['key' => $key, 'kind' => 'packing', 'output' => 1.0, 'events' => $events, 'shipment_no' => $task->shipment_no, 'order_no' => $task->sales_order_no,
+                'name' => '拣配', 'ops' => [0 => ['name' => '拣配', 'rate' => 'event']]];
         }
     }
 

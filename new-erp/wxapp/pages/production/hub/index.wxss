@@ -889,3 +889,13 @@ page {
   gap: 8rpx;
   text-align: center;
 }
+
+.shipment-station-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16rpx 8rpx;
+  margin-top: 20rpx;
+}
+.shipment-station-grid .module-stat {
+  min-width: 0;
+}

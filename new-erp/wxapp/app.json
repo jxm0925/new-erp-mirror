@@ -26,6 +26,8 @@
     "pages/production/cutting-run/index",
     "pages/production/work-order/index",
     "pages/production/shipment-packing/index",
+    "pages/production/shipment-station/index",
+    "pages/production/order-progress/index",
     "pages/logs/logs",
     "pages/my/index/index",
     "pages/suggests/index/index",

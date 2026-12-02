@@ -1,0 +1,29 @@
+<import src="../final-info.wxml" />
+<view class="f-page progress-page">
+  <view wx:if="{{error}}" class="mt-error" bindtap="load">{{error}}（点此重试）</view>
+  <view wx:if="{{loading && !detail}}" class="mt-empty">正在读取订单进度…</view>
+  <block wx:if="{{detail}}">
+    <view wx:if="{{stickyVisible && detail.order_info}}" class="progress-sticky">
+      <view class="f-between"><text class="f-bold">{{detail.order_info.customer_name}}</text><text class="f-{{detail.order_info.dueTone}}">交期 {{detail.order_info.due_short}}</text></view>
+      <view class="f-muted">{{detail.order_no}} · 销售 {{detail.order_info.salesperson_name}} · {{detail.order_info.contact_name}} <text data-phone="{{detail.order_info.contact_phone}}" bindtap="callPhone">{{detail.order_info.contact_phone}}</text></view>
+    </view>
+    <view id="order-card" wx:if="{{scope === 'sales'}}"><template is="final-order-card" data="{{info: detail.order_info, showFlags: true, customerRemark: true}}" /></view>
+    <view class="f-heading">{{scope === 'sales' ? '订单里的商品' : '备货生产进度'}}（{{detail.all_lines.length}} 项）</view>
+    <view wx:for="{{detail.all_lines}}" wx:for-item="line" wx:key="id" class="f-card">
+      <view class="f-between"><view class="progress-product"><text class="f-bold">{{line.name}}</text><text wx:if="{{line.spec}}" class="f-muted"> {{line.spec}}</text></view><text class="f-tag {{line.sourceTone}}">{{line.src_label}}</text></view>
+      <view>{{line.qty_text}} · <text class="f-{{line.stateTone}}">{{line.state_label}}</text><text wx:if="{{line.work_order_no}}" class="f-muted mono" data-id="{{line.work_order_id}}" bindtap="openWorkOrder"> · {{line.work_order_no}} ›</text></view>
+      <template is="final-steps" data="{{steps: line.steps}}" />
+      <view wx:if="{{line.operation_progress}}" class="f-muted">{{line.operation_progress}}</view>
+      <view wx:for="{{line.stockOperations}}" wx:for-item="op" wx:key="id" class="f-row">
+        <text class="f-key">{{op.name}}</text><text class="f-value">{{op.status_label}} {{op.owner_name}}</text><text wx:if="{{op.can_open}}" class="f-link" data-operation="{{op.id}}" data-lane="{{op.lane}}" bindtap="openUnit">进入工序 ›</text>
+      </view>
+      <view wx:for="{{line.units}}" wx:for-item="unit" wx:key="serial_no" class="progress-unit" data-operation="{{unit.operationId}}" data-lane="{{unit.lane}}" data-wo="{{unit.workOrderId}}" bindtap="openUnit"><text class="mono">{{unit.serial_no}}</text><text class="f-muted">{{unit.where_text}} {{unit.workOrderId ? '›' : ''}}</text></view>
+      <view wx:if="{{line.note && !(line.purchase_orders && line.purchase_orders.length)}}" class="f-muted">{{line.note}}</view>
+      <view wx:for="{{line.purchase_orders}}" wx:for-item="purchase" wx:key="id" class="f-muted">{{purchase.purchase_order_no}} · {{purchase.supplier_name}}{{purchase.expected_arrival_date ? ' · 预计到货 ' + purchase.expected_arrival_date : ''}}</view>
+    </view>
+    <view wx:if="{{detail.shipment_summary}}" class="f-card">
+      <view class="f-heading"><text>发货</text><text class="f-link mono">{{detail.shipment_summary.shipment_no}}</text></view>
+      <view>{{detail.shipment_summary.staged_text}}</view>
+    </view>
+  </block>
+</view>

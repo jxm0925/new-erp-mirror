@@ -56,15 +56,20 @@ class ErpHistoricalSalesSkuSeeder extends Seeder
                 if (! $sku) {
                     $sku = app(SkuAggregateApplicationService::class)->save(null, [
                         'product_id' => $products[$entry['product_key']]->id, 'sku_code' => null,
-                        'sku_name' => $this->skuName($row), 'spec_text' => $row['specification'],
+                        'sku_name' => $entry['sku_name'], 'spec_text' => $row['specification'],
                         'sales_unit_id' => $entry['unit']->id, 'sales_unit_snapshot' => $entry['unit']->unit_name,
                         'sale_price' => null, 'order_line_type' => 'physical', 'fulfillment_type' => 'physical',
                         'is_sale_item' => true, 'is_need_production' => false, 'is_need_bom' => false,
                         'status' => 'draft', 'image' => $entry['sku_image'], 'remark' => $entry['marker'],
                     ], $operator);
-                } elseif ($entry['sku_image'] && blank($sku->image) && ! $entry['identity_changed']) {
-                    // 原档案只补此空字段；通用编辑服务会归一其他配置并重走启停，不能用于历史资料补图。
-                    $sku->update(['image' => $entry['sku_image']]);
+                } elseif (! $entry['identity_changed']) {
+                    $changes = [];
+                    if ($entry['rename_seeded_spec']) {
+                        $changes['spec_text'] = $row['specification'];
+                        if ($sku->sku_name !== $entry['sku_name']) $changes['sku_name'] = $entry['sku_name'];
+                    }
+                    if ($entry['sku_image'] && blank($sku->image)) $changes['image'] = $entry['sku_image'];
+                    if ($changes) $sku->update($changes);
                 }
                 if ($entry['relation_action'] === 'create') {
                     app(SkuItemDefaultRelationService::class)->setPrimary((int) $sku->id, (int) $entry['item']->id,
@@ -85,6 +90,13 @@ class ErpHistoricalSalesSkuSeeder extends Seeder
         $counters = $this->counters($lock);
         $products = $query(Product::class)->orderBy('id')->get();
         $skus = $query(Sku::class)->orderBy('id')->get();
+        $seededSkus = [];
+        foreach ($skus as $sku) {
+            if (preg_match('/\['.self::BATCH.':sku:([a-f0-9]{64})\]/', (string) $sku->remark, $match)) {
+                if (isset($seededSkus[$match[1]])) throw new RuntimeException('历史成交 SKU 来源标记重复，须先人工核对。');
+                $seededSkus[$match[1]] = $sku;
+            }
+        }
         $units = $query(Unit::class)->orderBy('id')->get()->keyBy('id');
         $items = $query(Item::class)->whereIn('item_code', array_values(array_filter(array_column($rows, 'matched_item_code'))))->get()->keyBy('item_code');
         $relations = DB::table('erp_sku_item_relations')->when($lock, fn ($q) => $q->lockForUpdate())->get()->groupBy('sku_id');
@@ -103,7 +115,8 @@ class ErpHistoricalSalesSkuSeeder extends Seeder
         foreach ($rows as $row) {
             $sourceRow = $row['source_row'];
             $key = hash('sha256', $row['product_name']);
-            $marker = '['.self::BATCH.':sku:'.hash('sha256', $row['product_name']."\0".$row['specification']).']';
+            $hash = hash('sha256', $row['product_name']."\0".$row['specification']);
+            $marker = '['.self::BATCH.':sku:'.$hash.']';
             $item = $row['matched_item_code'] ? $items->get($row['matched_item_code']) : null;
             if ($row['matched_item_code'] && (! $item || $item->item_name !== $row['matched_item_name'] || $item->spec !== $row['matched_item_spec'])) {
                 $material = $materialRows[$row['matched_item_code']] ?? [];
@@ -138,13 +151,24 @@ class ErpHistoricalSalesSkuSeeder extends Seeder
             $productEntry = &$plan['products'][$key];
             if ($unit) $productEntry['units'][$unit->id] = true;
             $product = $productEntry['existing'];
-            $tagged = $skus->filter(fn ($s) => str_contains((string) $s->remark, $marker));
-            if ($tagged->count() > 1) throw new RuntimeException('历史成交 SKU 来源标记重复（第 '.$sourceRow.' 行）。');
             $candidates = $skus->filter(fn ($s) => $product && (int) $s->product_id === (int) $product->id
                 && (string) $s->spec_text === $row['specification'] && $s->line_type === 'physical');
-            $sku = $tagged->first() ?: ($candidates->count() === 1 ? $candidates->first() : null);
+            $prior = [];
+            foreach ($row['prior_spec_hashes'] ?? [] as $oldHash) {
+                if (isset($seededSkus[$oldHash])) $prior[] = $seededSkus[$oldHash];
+            }
+            $sku = $seededSkus[$hash] ?? ($candidates->count() === 1 ? $candidates->first() : null) ?? ($prior[0] ?? null);
+            // 旧版本可能已导入多个历史写法；保留其业务引用，重跑仅更新仍保持原始规格的本批档案。
+            if (count($prior) > (in_array($sku, $prior, true) ? 1 : 0)) {
+                $report['warnings'][] = '第 '.$sourceRow.' 行已有多个旧规格档案归入同一现行规格，请核对其业务引用后处理。';
+            }
+            $oldHash = $sku ? hash('sha256', $row['product_name']."\0".$sku->spec_text) : null;
+            $rename = $sku && $product && (int) $sku->product_id === (int) $product->id && $sku->line_type === 'physical'
+                && in_array($oldHash, $row['prior_spec_hashes'] ?? [], true) && ($seededSkus[$oldHash] ?? null) === $sku;
+            $skuName = $sku?->sku_name ?? $this->skuName($row);
+            if ($rename && $skuName === $this->skuName(array_replace($row, ['specification' => $sku->spec_text]))) $skuName = $this->skuName($row);
             $identityChanged = $sku && (! $product || (int) $sku->product_id !== (int) $product->id
-                || (string) $sku->spec_text !== $row['specification'] || $sku->line_type !== 'physical');
+                || ((string) $sku->spec_text !== $row['specification'] && ! $rename) || $sku->line_type !== 'physical');
             $report[$sku ? 'skus_reuse' : 'skus_create']++;
             if ($identityChanged) $report['warnings'][] = '第 '.$sourceRow.' 行已导入 SKU 的商品、规格或行类型已人工修改，整行配置与照片保持。';
             if (! $sku && $candidates->count() > 1) $report['warnings'][] = '第 '.$sourceRow.' 行同商品同规格有多份 SKU，将独立建立本批 SKU，保留原档案。';
@@ -168,18 +192,19 @@ class ErpHistoricalSalesSkuSeeder extends Seeder
             }
             $photo = $row['import_legacy_photo'] ? ($photos[$sourceRow] ?? []) : [];
             $skuImage = $item ? $this->existingItemImage($item, $sourceRow, $report['warnings']) : ($photo['sku'] ?? null);
-            $productImage = $photo['product'] ?? null;
+            $productImage = $item ? $skuImage : ($photo['product'] ?? null);
             foreach ($photo as $image) $report['asset_paths'][$image] = $image;
             if ($productImage && ! $productEntry['image'] && (! $product || blank($product->image))) {
                 $productEntry['image'] = $productImage;
                 $report['product_images_fill']++;
             }
             if ($skuImage && ! $identityChanged && (! $sku || blank($sku->image))) $report['sku_images_fill']++;
-            $plan['rows'][] = ['source' => $row, 'product_key' => $key, 'marker' => $marker, 'existing' => $sku,
-                'identity_changed' => $identityChanged, 'unit' => $unit, 'item' => $item, 'relation_action' => $action, 'sku_image' => $skuImage];
+            $plan['rows'][] = ['source' => $row, 'product_key' => $key, 'marker' => $marker, 'existing' => $sku, 'sku_name' => $skuName,
+                'identity_changed' => $identityChanged, 'rename_seeded_spec' => $rename, 'unit' => $unit, 'item' => $item, 'relation_action' => $action, 'sku_image' => $skuImage];
             $report['rows'][] = ['source_row' => $sourceRow, 'product_action' => $product ? 'reuse' : 'create',
                 'sku_action' => $sku ? 'reuse' : 'create', 'existing_sku_code' => $sku?->sku_code,
-                'sku_name' => $sku?->sku_name ?? $this->skuName($row), 'matched_item_code' => $row['matched_item_code'],
+                'sku_name' => $skuName,
+                'rename_seeded_spec' => $rename, 'matched_item_code' => $row['matched_item_code'],
                 'relation_action' => $action, 'identity_changed' => (bool) $identityChanged];
             unset($productEntry);
         }
@@ -193,12 +218,18 @@ class ErpHistoricalSalesSkuSeeder extends Seeder
         $data = $this->readJson(self::DATA);
         if (! preg_match('/^[a-f0-9]{64}$/D', $data['metadata']['source_sha256'] ?? '')) throw new RuntimeException('历史成交清单缺少固定来源工作簿 SHA256。');
         $rows = $data['rows'] ?? null;
-        if (! is_array($rows) || count($rows) !== 896) throw new RuntimeException('历史成交 SKU 包必须完整包含 896 行。');
-        $sourceRows = $identities = [];
+        if (! is_array($rows) || ! $rows || count($rows) !== ($data['metadata']['rows'] ?? null)) throw new RuntimeException('历史成交 SKU 清单条数与核对结果不符。');
+        $finished = $data['metadata']['confirmed_finished_products'] ?? [];
+        $sourceRows = $identities = $legacySkus = $materialCodes = [];
         foreach ($rows as $row) {
             if (! is_array($row) || ! is_int($row['source_row'] ?? null) || $row['source_row'] < 8 || $row['source_row'] > 903
                 || isset($sourceRows[$row['source_row']])) throw new RuntimeException('历史成交 SKU 来源行号缺失或重复。');
             $sourceRows[$row['source_row']] = true;
+            if (empty($row['legacy_product_ids']) || empty($row['legacy_sku_ids'])) throw new RuntimeException('历史成交 SKU 缺少核对过的旧商品或规格编号。');
+            foreach ($row['legacy_sku_ids'] as $id) {
+                if (! is_int($id) || $id < 1 || isset($legacySkus[$id])) throw new RuntimeException('有效旧规格编号缺失或重复：'.$id);
+                $legacySkus[$id] = true;
+            }
             foreach (['product_name' => 160, 'specification' => 255] as $field => $maximum) {
                 if (! is_string($row[$field] ?? null) || trim($row[$field]) === '' || mb_strlen($row[$field]) > $maximum) {
                     throw new RuntimeException('历史成交 SKU 字段缺失或超长：'.$field.'（第 '.$row['source_row'].' 行）。');
@@ -213,6 +244,15 @@ class ErpHistoricalSalesSkuSeeder extends Seeder
             if (! $row['matched_item_code'] && ($row['matched_item_name'] !== null || $row['matched_item_spec'] !== null)) {
                 throw new RuntimeException('未匹配历史成交 SKU 不得携带物料身份。');
             }
+            if ($code = $row['matched_item_code']) {
+                if (isset($materialCodes[$code]) || $row['product_name'] !== $row['matched_item_name']
+                    || $row['specification'] !== (filled($row['matched_item_spec']) ? $row['matched_item_spec'] : $row['matched_item_name'])) {
+                    throw new RuntimeException('销售物料重复或商品名称、规格与物料档案不一致：'.$code);
+                }
+                $materialCodes[$code] = true;
+            } elseif (! in_array($row['product_name'], $finished, true) || count($row['legacy_product_ids']) !== 1) {
+                throw new RuntimeException('未关联物料的销售规格必须属于已确认的成品：'.$row['product_name']);
+            }
             $identity = $row['product_name']."\0".$row['specification'];
             if (isset($identities[$identity])) throw new RuntimeException('历史成交商品与规格重复，不能按行号重复建档。');
             $identities[$identity] = true;
@@ -223,6 +263,7 @@ class ErpHistoricalSalesSkuSeeder extends Seeder
 
     private function skuName(array $row): string
     {
+        if ($row['matched_item_code']) return $row['matched_item_name'];
         $name = mb_stripos($row['specification'], $row['product_name']) !== false
             ? $row['specification'] : $row['product_name'].' '.$row['specification'];
         // 完整规格仍保存在 spec_text；名称字段只保留可供选择器直接辨认的前缀。

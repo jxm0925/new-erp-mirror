@@ -227,6 +227,25 @@
                 <div v-if="bomInputProblem(row)" class="text-danger small">{{ bomInputProblem(row) }}</div>
               </div>
 
+              <section v-if="isPhysical(row) && row.editable_operations.length" class="operation-notes">
+                <div class="operation-notes-head">
+                  <b>工序备注（车间做到这道工序时显示）</b>
+                  <el-button type="text" size="mini" :aria-expanded="row.notes_expanded ? 'true' : 'false'" @click="row.notes_expanded = !row.notes_expanded">
+                    {{ row.notes_expanded ? '收起' : `展开 · 已填 ${filledOperationNotes(row)} 条` }}
+                  </el-button>
+                </div>
+                <template v-if="row.notes_expanded">
+                  <div v-for="op in row.editable_operations" :key="op.operation_key" class="operation-note-row">
+                    <span>{{ op.operation_name }}</span>
+                    <div>
+                      <el-input v-model="op.content" size="small" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }" maxlength="1000" :aria-label="`${op.operation_name}工序备注`" placeholder="选填，如有特殊要求写这里" :disabled="!editable || submitting || loading || op.editable === false" />
+                      <small v-if="op.editable === false" class="text-muted">已完工，不可修改</small>
+                    </div>
+                  </div>
+                  <p class="operation-note-tip">不填的工序车间不显示；订单备注和物流要求全程显示</p>
+                </template>
+              </section>
+
               <production-confirmation-bom
                 v-if="!row.plan_locked && !confirmed && (row.bom_detail || bomConflict(row))"
                 key="current-bom"
@@ -258,7 +277,7 @@
             </div>
 
             <!-- 调整原因表单 -->
-            <div v-if="editable && hasManualAdjustment" class="adjust-reason-box">
+            <div v-if="editable && (hasManualAdjustment || hasExistingNoteChanges)" class="adjust-reason-box">
               <span class="font-medium text-main">业务调整原因 <em class="req-star">*</em></span>
               <el-input
                 v-model.trim="adjustmentReason"
@@ -266,7 +285,7 @@
                 :rows="2"
                 maxlength="500"
                 show-word-limit
-                placeholder="例如：客户指定全新批次生产，不使用现有在库库存"
+                placeholder="请说明备货数量调整或既有工序备注修改的原因"
               />
             </div>
             <div class="note-box">
@@ -388,10 +407,13 @@ export default {
       return this.lines.some(row => this.lineBlocked(row))
     },
     canSubmit () {
-      return this.$can('sales_order.production_confirm') && !this.loading && (!!this.pending || (this.editable && !this.blocked && this.lines.length > 0 && this.lines.some(row => Number(row.confirm_qty || 0) > 0) && this.lines.every(row => this.allocationValid(row) && !this.bomInputProblem(row)) && (!this.hasManualAdjustment || !!this.adjustmentReason)))
+      return this.$can('sales_order.production_confirm') && !this.loading && (!!this.pending || (this.editable && !this.blocked && this.lines.length > 0 && this.lines.some(row => Number(row.confirm_qty || 0) > 0) && this.lines.every(row => this.allocationValid(row) && !this.bomInputProblem(row)) && (!(this.hasManualAdjustment || this.hasExistingNoteChanges) || !!this.adjustmentReason.trim())))
     },
     hasManualAdjustment () {
       return this.lines.some(row => this.lineAdjusted(row))
+    },
+    hasExistingNoteChanges () {
+      return this.lines.some(row => this.changedOperationNotes(row).some(op => op.note))
     },
     baseGroups () {
       return this.preview.base_unit_groups || []
@@ -456,6 +478,9 @@ export default {
     async load (notify = false) {
       const sequence = ++this.loadSequence
       const orderId = this.confirmationOrderId
+      const noteDrafts = Number(this.order?.id) === Number(orderId)
+        ? Object.fromEntries(this.lines.map(row => [row.sales_order_line_id, row])) : {}
+      const noteReason = Object.keys(noteDrafts).length ? this.adjustmentReason : ''
       this.closeBomPicker()
       const drafts = Object.fromEntries(this.lines.filter(row => row.bom_draft).map(row => [row.sales_order_line_id, row.bom_draft]))
       if (Number(this.order?.id) !== Number(orderId)) {
@@ -496,9 +521,10 @@ export default {
           system_suggested_purchase_qty: Number(row.system_suggested_purchase_qty || 0),
           service_completed: row.service_completed !== false,
           ...pendingLines[row.sales_order_line_id],
-          bom_draft: row.plan_locked ? null : availableDrafts[row.sales_order_line_id] || null
+          bom_draft: row.plan_locked ? null : availableDrafts[row.sales_order_line_id] || null,
+          ...this.operationNotesDraft(row, pendingLines[row.sales_order_line_id], noteDrafts[row.sales_order_line_id])
         }))
-        this.adjustmentReason = this.pending?.adjustment_reason || ''
+        this.adjustmentReason = this.pending?.adjustment_reason || noteReason
         if (notify) this.$message.success('已按当前真实可用库存重新计算备货方案')
       } catch (error) {
         if (sequence === this.loadSequence) this.$message.error(error.userMessage || '订单生产确认数据加载失败')
@@ -507,6 +533,23 @@ export default {
       }
     },
     recalculate () { return this.load(true) },
+    operationNotesDraft (row, pendingLine, previousRow) {
+      const pendingNotes = pendingLine?.operation_notes || []
+      const edits = this.pending ? [] : this.changedOperationNotes(previousRow)
+      const operations = (row.editable_operations || []).map(op => {
+        const draft = pendingNotes.find(note => note.operation_key === op.operation_key)
+          || (op.editable !== false && edits.find(note => note.operation_key === op.operation_key))
+        return { ...op, content: draft ? draft.content : (op.note?.content || '') }
+      })
+      return {
+        editable_operations: operations,
+        notes_expanded: previousRow?.notes_expanded || operations.some(op => op.content.trim())
+      }
+    },
+    changedOperationNotes (row) {
+      return (row?.editable_operations || []).filter(op => op.editable !== false && op.content.trim() !== (op.note?.content || '').trim())
+    },
+    filledOperationNotes (row) { return row.editable_operations.filter(op => op.content.trim()).length },
     productionBaseQty (row) {
       return Number((Number(row.production_qty || 0) * Number(row.fulfillment_factor || 0)).toFixed(8))
     },
@@ -660,8 +703,9 @@ export default {
     },
     money (value) { return '¥' + displayMoney(value || 0) },
     validateAll (notify) {
-      const valid = this.lines.every(row => this.allocationValid(row) && !this.bomInputProblem(row)) && !this.blocked && (!this.hasManualAdjustment || !!this.adjustmentReason)
-      if (notify) this.$message[valid ? 'success' : 'warning'](valid ? '检查通过，可以提交确认' : (this.hasManualAdjustment && !this.adjustmentReason ? '手工修改系统建议后必须填写调整原因' : '存在分配数量不一致或库存不足的订单行'))
+      const needsReason = this.hasManualAdjustment || this.hasExistingNoteChanges
+      const valid = this.lines.every(row => this.allocationValid(row) && !this.bomInputProblem(row)) && !this.blocked && (!needsReason || !!this.adjustmentReason.trim())
+      if (notify) this.$message[valid ? 'success' : 'warning'](valid ? '检查通过，可以提交确认' : (needsReason && !this.adjustmentReason.trim() ? '调整数量或修改既有工序备注后必须填写原因' : '存在分配数量不一致或库存不足的订单行'))
       return valid
     },
     async submit () {
@@ -678,6 +722,13 @@ export default {
           if (!this.canSubmit || !this.validateAll(false)) return this.$message.warning('请先完成全部订单行的备货数量配置和资料检查')
           payload = buildSalesProductionConfirmation(this.order, this.lines, this.adjustmentReason,
             `sales-production-${orderId}-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`)
+          payload.lines.forEach(line => {
+            const row = this.lines.find(row => row.sales_order_line_id === line.sales_order_line_id)
+            const notes = this.changedOperationNotes(row)
+            if (!notes.length) return
+            line.operation_notes = notes.map(op => ({ operation_key: op.operation_key, content: op.content.trim() }))
+            line.operation_note_reason = this.adjustmentReason.trim() || null
+          })
           const actions = []
           if (this.summary.production) actions.push(`${payload.lines.some(line => line.bom_replacements?.length) ? '按本单BOM' : '按订单'}生成 ${this.summary.production} 张生产工单`)
           if (this.summary.production || this.summary.inventory || this.summary.purchase) actions.push('通知发货端按订单备货')
@@ -1068,6 +1119,48 @@ export default {
 }
 
 /* 调整原因与说明 */
+.operation-notes {
+  grid-column: 1 / -1;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fcfcfd;
+}
+.operation-notes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.operation-notes-head .el-button--text {
+  color: #008b4b;
+}
+.operation-note-row {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.operation-notes * {
+  min-width: 0;
+  box-sizing: border-box;
+}
+.operation-note-row > span {
+  padding-top: 6px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.operation-note-tip {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #94a3b8;
+}
 .adjust-reason-box {
   display: flex;
   flex-direction: column;
