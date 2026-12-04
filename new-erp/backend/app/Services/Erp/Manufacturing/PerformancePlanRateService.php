@@ -73,6 +73,12 @@ final class PerformancePlanRateService
         $operationId = (int) ($packingOp->operation_id ?? 0);
         $packingSnapshot = is_array($content->routing_snapshot ?? null) ? $content->routing_snapshot
             : json_decode((string) ($content->routing_snapshot ?? ''), true);
+        if (! empty($packingSnapshot['direct_accessory'])
+            || (! empty($packingSnapshot['mixed_accessory']) && ($packingOp->shipment_operation_type_snapshot ?? '') === 'packing')
+            || (($packingOp->shipment_operation_type_snapshot ?? '') === 'loading'
+            && ($operationId <= 0 || (empty($packingOp->routing_operation_id) && $packingOp->performance_rate_snapshot !== null
+                && bccomp((string) $packingOp->performance_rate_snapshot, '0', 8) === 0))))
+            return ['rate' => '0', 'source' => 'direct_accessory'];
         $occurrence = $this->packingOccurrence($packingOp, $packingSnapshot['operations'] ?? []);
         if ($operationId <= 0 || $occurrence === null) return ['rate' => null, 'source' => 'missing'];
         $linePlan = isset($content->performance_plan) && $content->performance_plan
@@ -84,10 +90,11 @@ final class PerformancePlanRateService
         $wo = null;
         if ($woByBatch && ! empty($content->batch_no)) $wo = $woByBatch((string) $content->batch_no, (int) ($content->item_id ?? 0));
         $snapshot = is_array($wo->routing_snapshot ?? null) ? $wo->routing_snapshot : (is_string($wo->routing_snapshot ?? null) ? json_decode($wo->routing_snapshot, true) : null);
-        $ops = $snapshot['operations'] ?? [];
+        $ops = ($wo ? $snapshot : $packingSnapshot)['operations'] ?? [];
         $index = $this->snapshotIndex($ops, $operationId, $occurrence, 'shipment');
         $op = $index !== null ? $ops[$index] : null;
-        return $op ? ['rate' => $op['performance_rate'] ?? null, 'source' => $op['performance_source'] ?? ($op['performance_rate'] !== null ? 'frozen' : 'missing')]
+        return $op ? ['rate' => $op['performance_rate'] ?? null, 'source' => ! $wo && ($op['performance_rate'] ?? null) !== null
+            ? 'frozen' : ($op['performance_source'] ?? (($op['performance_rate'] ?? null) !== null ? 'frozen' : 'missing'))]
             : ['rate' => null, 'source' => 'missing'];
     }
 

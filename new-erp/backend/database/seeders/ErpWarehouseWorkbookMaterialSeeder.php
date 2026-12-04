@@ -98,9 +98,10 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             'materials.*.photos.*.archive_path' => ['required', 'regex:~^xl/media/[^/\\\\]+\.(?:jpe?g|png|gif|webp)$~iD'],
             'materials.*.photos.*.sha256' => 'required|regex:/^[a-f0-9]{64}$/D',
             'materials.*.photos.*.size_bytes' => 'required|integer|min:1|max:5242880',
-            'materials.*.previous_identity' => 'sometimes|array:item_name,spec',
+            'materials.*.previous_identity' => 'sometimes|array:item_name,spec,brand',
             'materials.*.previous_identity.item_name' => 'required_with:materials.*.previous_identity|string|max:160',
             'materials.*.previous_identity.spec' => 'nullable|string|max:255',
+            'materials.*.previous_identity.brand' => 'nullable|string|max:100',
             'totals.materials' => 'required|integer|min:1', 'totals.placements' => 'required|integer|min:1',
             'totals.locations' => 'required|integer|min:1', 'totals.source_rows' => 'required|integer|min:1',
             'retired_placements' => 'present|array',
@@ -279,9 +280,12 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             'image_url' => $url, 'is_stock_item' => 1];
         if ($record = $matches->first()) {
             $correction = $row['previous_identity'] ?? null;
-            if ($correction && $record->item_name === $correction['item_name'] && (string) $record->spec === (string) $correction['spec']) {
-                // 仅修正已核对铭牌且仍精确匹配已知旧档案的型号；人工改过的资料由严格预检保留并停止。
-                $this->assertFields($record, array_replace($expected, $correction), '物料 '.$row['item_code']);
+            $needsCorrection = $record->item_name !== $expected['item_name'] || (string) $record->spec !== (string) $expected['spec']
+                || (string) $record->brand !== (string) $expected['brand'];
+            if ($needsCorrection && $correction && $record->item_name === $correction['item_name'] && (string) $record->spec === (string) $correction['spec']) {
+                $before = array_replace($expected, $correction);
+                if ($record->brand === $expected['brand']) $before['brand'] = $expected['brand'];
+                $this->assertFields($record, $before, '物料 '.$row['item_code']);
                 if ($write) $record = app(MasterDataApplicationService::class)->update('items', $record, array_intersect_key($expected, $correction), null);
             } else {
                 $this->assertFields($record, $expected, '物料 '.$row['item_code']);

@@ -1473,7 +1473,8 @@ export default {
       if (!this.canAdjustOrderShares || !row.share_adjustable || !row.share_source) return
       const eligible = (row.employees || []).filter(e => e.share_eligible !== false)
       const hasFixedOwner = Boolean(row.owner_legacy_id && row.owner_share_ratio !== null && row.owner_share_ratio !== undefined)
-      const ownerPct = hasFixedOwner ? Number((Number(row.owner_share_ratio) * 100).toFixed(2)) : 0
+      const lockedBps = hasFixedOwner ? Math.round(Number(row.owner_share_ratio) * 10000) : 0
+      const ownerPct = lockedBps / 100
       const rows = eligible.map(e => {
         const isOwner = Boolean(row.owner_legacy_id && Number(e.employee_legacy_id) === Number(row.owner_legacy_id))
         return {
@@ -1481,11 +1482,20 @@ export default {
           employee_name: e.employee_name,
           is_owner: isOwner,
           locked: hasFixedOwner && isOwner,
-          system_percent: String(Number((Number(e.system_share_ratio || 0) * 100).toFixed(2))),
-          percent: String(Number((Number(e.share_ratio || 0) * 100).toFixed(2))),
+          system_percent: String((hasFixedOwner && isOwner ? lockedBps : Math.round(Number(e.system_share_ratio || 0) * 10000)) / 100),
+          percent: String((hasFixedOwner && isOwner ? lockedBps : Math.round(Number(e.share_ratio || 0) * 10000)) / 100),
           labor_minutes: e.labor_minutes || 0,
         }
       })
+      // 逐人四舍五入的基点尾差由最后一名可编辑人员承接，负责人固定份额不变。
+      const editable = rows.filter(e => !e.locked)
+      const remainingBps = 10000 - rows.filter(e => e.locked).reduce((sum, e) => sum + Math.round(Number(e.system_percent) * 100), 0)
+      const sumEditableBps = editable.reduce((sum, e) => sum + Math.round(Number(e.system_percent) * 100), 0)
+      if (editable.length) {
+        const last = editable[editable.length - 1]
+        last.system_percent = String((Math.round(Number(last.system_percent) * 100) + remainingBps - sumEditableBps) / 100)
+      }
+      if (!row.share_adjustment) rows.forEach(e => { e.percent = e.system_percent })
       this.adjustDialog = {
         open: true,
         saving: false,
@@ -1500,7 +1510,7 @@ export default {
     },
     resetAdjustToRule() {
       this.adjustDialog.rows.forEach(r => {
-        if (!r.locked) r.percent = r.system_percent
+        r.percent = r.system_percent
       })
     },
     adjustPreviewMoney(percentText) {

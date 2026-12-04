@@ -177,7 +177,8 @@ final class ShipmentPickTaskService
         if ($lineIds === []) return;
         $lines = SalesShipmentLine::query()->where('shipment_id', $shipment->id)->whereIn('id', $lineIds)->get();
         $this->ensureForLines($lines);
-        $tasks = ShipmentPickTask::query()->where('shipment_id', $shipment->id)->whereIn('shipment_line_id', $lineIds)->lockForUpdate()->get();
+        $tasks = ShipmentPickTask::query()->where('shipment_id', $shipment->id)->whereIn('shipment_line_id', $lineIds)
+            ->whereNotIn('status', ['COMPLETED', 'CANCELLED'])->orderBy('id')->lockForUpdate()->get();
         $actorId = (int) $actor->legacy_id;
         $companions = $companionIds === [] ? collect() : app(ShipmentWorkstationService::class)->resolveCompanions(
             $companionIds,
@@ -209,6 +210,26 @@ final class ShipmentPickTaskService
                 'status' => 'COMPLETED',
                 'business_version' => (int) $task->business_version + 1,
             ])->save();
+        }
+    }
+
+    public function assertCanCancel(array $lineIds): void
+    {
+        $ids = ShipmentPickTask::query()->whereIn('shipment_line_id', $lineIds)->orderBy('id')->lockForUpdate()->pluck('id');
+        if (ShipmentPickLaborSession::query()->whereIn('pick_task_id', $ids)->where('status', 'ACTIVE')->lockForUpdate()->exists())
+            $this->fail('仍有正在计时的拣配作业，请先暂停后再取消发货单。');
+    }
+
+    /** 订单变更自动关闭计时；已发生劳动保留，不能随着待办消失。 */
+    public function cancelForLines(array $lineIds, ?\Carbon\CarbonInterface $at = null): void
+    {
+        $at ??= now();
+        $tasks = ShipmentPickTask::query()->whereIn('shipment_line_id', $lineIds)
+            ->whereNotIn('status', ['COMPLETED', 'CANCELLED'])->orderBy('id')->lockForUpdate()->get();
+        foreach ($tasks as $task) {
+            foreach ($task->laborSessions()->where('status', 'ACTIVE')->orderBy('id')->lockForUpdate()->get() as $session)
+                $this->closeSession($session, 'PAUSED', $at);
+            $task->update(['status' => 'CANCELLED', 'business_version' => (int) $task->business_version + 1]);
         }
     }
 

@@ -58,7 +58,8 @@ final class TaskService
             $this->assertRunnable($wo, $op);
             $me = (int) $this->actorId($actor);
             if ($this->owner($op, $lane)) $this->fail('claimed', '这道工序'.($lane === 'rework' ? '的返工' : '').'已经有人接了。');
-            if ($this->selectableUnits($op, $lane)->isEmpty())
+            if ($op->status === 'done') $this->fail('operation_done', '这道工序已经完成，不能再次认领。');
+            if ($lane === 'rework' && $this->selectableUnits($op, $lane)->isEmpty())
                 $this->fail('not_ready', $lane === 'rework' ? '这道工序现在没有要返工的'.$this->unitNoun($wo).'。' : '这道工序还没轮到：前道还没交过来，交过来后再接。');
             if (! $this->canDo($op, $me)) $this->fail('not_worker', '你不在这道工序“能做的人”里，请找主管派工。');
             $this->setParticipant($op, $me, $this->actorName($actor), 'owner', $actor, null, $lane);
@@ -641,7 +642,7 @@ final class TaskService
             'timing_paused' => $timingPaused] + $completed;
     }
 
-    private function lockTask(int $opId): array
+    public function lockTask(int $opId): array
     {
         $woId = MfgWorkOrderOperation::query()->whereKey($opId)->value('work_order_id');
         if (! $woId) $this->fail('not_found', '生产任务不存在。', 404);
@@ -656,6 +657,24 @@ final class TaskService
         $op = MfgWorkOrderOperation::query()->where('work_order_id', $wo->id)->lockForUpdate()->findOrFail($opId);
         if ($op->execution_context !== 'production') $this->fail('not_production', '这道不是车间工序，不能在这里报工。');
         return [$wo, $op, $order];
+    }
+
+    /** 自领料即认领备料，不启动计时；领料失败时与库存事务一起回滚。 */
+    public function claimForMaterial(MfgWorkOrder $wo, MfgWorkOrderOperation $op, object $actor): void
+    {
+        $me = (int) $this->actorId($actor);
+        DB::table('erp_legacy_admin_users')->where('legacy_id', $me)->lockForUpdate()->first();
+        $auth = app(AuthContextService::class);
+        $codes = $auth->permissionCodes($actor);
+        $manager = $auth->isSuperAdmin($actor) || in_array('production.work_order.edit', $codes, true);
+        $executor = $auth->isSuperAdmin($actor) || in_array('production.task.execute', $codes, true);
+        $owner = $this->owner($op);
+        if (! $owner && $executor && $this->canDo($op, $me)) {
+            $this->setParticipant($op, $me, $this->actorName($actor), 'owner', $actor);
+            $this->workOrders->log($wo, 'task_claimed', null, null, $this->actorName($actor).' 自领料认领'.$op->operation_name, $actor, ['lane' => 'normal']);
+        } elseif (! $manager && ! $this->participant($op, $me)) {
+            $this->fail('not_participant', '只有本工序接单人、协同人或符合工序资格的未接单员工可以自领料。');
+        }
     }
 
     private function assertRunnable(MfgWorkOrder $wo, MfgWorkOrderOperation $op): void

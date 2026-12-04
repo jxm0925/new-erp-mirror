@@ -322,7 +322,7 @@ final class TaskQueryService
             'semi_components' => $lane === 'normal' ? array_map(fn ($r) => array_merge($r, ['can_order' => $canOrderSemi && $r['max_order_qty'] > 0]),
                 $this->workOrders->semiRows($wo, (int) $op->id)) : [],
             'allowed' => [
-                'claim' => $canExecute && $runnable && ! $owner && $canDo && $here > 0,
+                'claim' => $canExecute && $runnable && ! $owner && $canDo && ($lane === 'normal' || $here > 0),
                 'start' => $canExecute && $runnable && ! $myActive && $here > 0 && (($mine && ($mine['role'] === 'owner' || $laneStarted)) || (! $owner && $canDo)),
                 'pause' => $canExecute && (bool) $myActive,
                 'cutting' => $hasCutting && $canExecute && $mine && in_array($wo->status, ['released', 'in_progress'], true),
@@ -670,7 +670,7 @@ final class TaskQueryService
             'timing' => MfgLaborSession::query()->where('work_order_operation_id', $op->id)->where('lane', $lane)->where('employee_legacy_id', $me)->where('status', 'active')->exists(),
             'paused' => $wo->status === 'paused', 'pause_reason' => $wo->pause_reason,
             'allowed' => ['claim' => $canExecute && $this->tasks->isRunnable($wo) && $op->status !== 'done'
-                && ! $owner && $units->isNotEmpty() && $this->tasks->canDo($op, $me)],
+                && ! $owner && ($lane === 'normal' || $units->isNotEmpty()) && $this->tasks->canDo($op, $me)],
         ];
     }
 

@@ -39,6 +39,7 @@
       <strong>{{ line.product_name || line.item_name }}</strong>
       <p v-for="message in line.production_blockers" :key="message">{{ message }}</p>
     </div>
+    <el-alert v-for="line in blockedRouteLines" :key="'route-blocker-' + line.shipment_line_id" :title="`商品 ${line.product_name || line.item_name}：尚未配置发货工艺路线，请先在「设置发货作业及包裹」中选择本次发货工艺版本，再安排打包或发运。`" type="warning" :closable="false" show-icon />
     <el-table :data="operations" border size="small" class="packing-table">
       <el-table-column prop="package_no" label="包裹编号" min-width="160" />
       <el-table-column prop="operation_name" label="工序" min-width="110"><template slot-scope="{ row }"><div>{{ row.operation_name }}</div><el-tag v-if="isPublicSnapshot(row.is_public_snapshot)" size="mini" type="success">公共工序</el-tag></template></el-table-column>
@@ -67,6 +68,7 @@
         <div v-for="line in openRequirements.filter(row => row.packing_required)" :key="'route-' + line.shipment_line_id" class="packing-route-entry">
           <strong>{{ line.product_name || line.item_name }} / {{ line.batch_no }}</strong>
           <p>来源版本：{{ routeLabel(line.packing_route) }}</p>
+          <el-alert v-if="line.requires_route_selection && !routeSelections[line.shipment_line_id]" title="尚未配置发货工艺路线，请选择本次发货工艺版本。" type="warning" :closable="false" show-icon />
           <template v-if="routeSelections[line.shipment_line_id]">
             <p>本次选用：{{ routeSelections[line.shipment_line_id].pending_snapshot ? '已提交，等待回读确认版本' : routeLabel(routeSelections[line.shipment_line_id].packing_route) }}</p>
             <el-input v-model.trim="routeSelections[line.shipment_line_id].reason" type="textarea" :rows="2" maxlength="500" :disabled="busy || pendingPlan" placeholder="请填写本次选用该包装版本的原因" />
@@ -149,7 +151,7 @@
         </el-table>
         <el-alert v-if="activeOperation.kitting.products_pending" title="产品缺项申请待仓库处理，交付后再核对齐套" type="warning" :closable="false" />
         <el-alert v-if="activeOperation.outbound && activeOperation.outbound.products && activeOperation.outbound.products.status === 'rejected'" :title="'产品领用被驳回：' + (activeOperation.outbound.products.review_reason || '')" type="warning" :closable="false" />
-        <el-button v-if="activeOperation.outbound && activeOperation.outbound.products && activeOperation.outbound.products.can_withdraw" size="small" :disabled="busy || pendingOperation" @click="execute(activeOperation, 'withdraw_outbound', {application_id: activeOperation.outbound.products.id})">撤回产品领用申请</el-button>
+        <el-button v-if="activeOperation.outbound && activeOperation.outbound.products && activeOperation.outbound.products.can_withdraw && $can('sales_order.shipment.packing.execute')" size="small" :disabled="busy || pendingOperation" @click="execute(activeOperation, 'withdraw_outbound', {application_id: activeOperation.outbound.products.id})">撤回产品领用申请</el-button>
         <el-button v-if="activeOperation.kitting.can_confirm && $can('sales_order.shipment.packing.execute')" size="small" type="success" :disabled="busy || pendingOperation" @click="confirmKitting">已核对，确认齐套</el-button>
       </template>
       <h4>实际用料</h4>
@@ -159,14 +161,14 @@
       <el-alert v-if="operationError" :title="operationError" type="error" :closable="false" />
       <div slot="footer" class="packing-actions">
         <el-button size="small" :disabled="busy" @click="operationOpen = false">关闭</el-button>
-        <el-button v-if="pendingOperation" type="success" size="small" :loading="busy" @click="execute(activeOperation, 'recover')">查询原操作结果</el-button>
+        <el-button v-if="pendingOperation && $can(['sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality'])" type="success" size="small" :loading="busy" @click="execute(activeOperation, 'recover')">查询原操作结果</el-button>
         <template v-else>
           <el-button v-if="allow('claim')" size="small" type="success" :loading="busy" @click="execute(activeOperation, 'claim')">接单</el-button>
           <el-button v-if="allow('collaborators')" size="small" :disabled="busy" @click="openPeople">选择协同人</el-button>
           <el-button v-if="allow('start')" size="small" type="success" :loading="busy" @click="execute(activeOperation, 'start')">开始我的作业</el-button>
           <el-button v-if="allow('pause')" size="small" :loading="busy" @click="execute(activeOperation, 'pause')">暂停我的作业</el-button>
           <el-button v-if="allow('materials')" size="small" :disabled="busy || materialApplicationPending" @click="openMaterials">申请用料出库</el-button>
-          <el-button v-if="materialApplication && materialApplication.can_withdraw" size="small" :disabled="busy" @click="withdrawMaterialApplication">撤回用料申请</el-button>
+          <el-button v-if="materialApplication && materialApplication.can_withdraw && $can('sales_order.shipment.packing.execute')" size="small" :disabled="busy" @click="withdrawMaterialApplication">撤回用料申请</el-button>
           <el-button v-if="allow('complete')" size="small" type="success" :disabled="materialApplicationPending" :loading="busy" @click="complete">完成工序</el-button>
           <el-button v-if="allow('inspect')" size="small" type="success" :disabled="busy" @click="openInspection">{{ activeOperation.shipment_operation_type === 'water_test' ? '试水检验' : '作业质检' }}</el-button>
         </template>
@@ -294,6 +296,7 @@ export default {
       }).filter(line => Number(line.base_qty) > 0)
     },
     blockedProductionLines () { return this.requirements.filter(line => line.production_ready === false) },
+    blockedRouteLines () { return this.requirements.filter(line => line.requires_route_selection) },
     editable () { return !this.executionOnly && ['draft', 'pending_outbound', 'prepared', 'partially_shipped', 'outbound_posted'].includes(this.shipmentStatus) },
     inspectionNeedsReturn () { return (this.activeOperation.serial_results || []).some(row => this.operationSerialIds.includes(row.inventory_serial_id) && row.requires_return_operation) },
     repairLocatorValue () { const row = this.inspection; return this.repairLocator.type === 'warehouses' ? (row.warehouse_id ? [{ id: row.warehouse_id, warehouse_name: row.warehouse_name }] : []) : (row.location_id ? [{ id: row.location_id, location_name: row.location_name }] : []) }

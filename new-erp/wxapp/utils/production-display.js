@@ -101,11 +101,15 @@ function stationRow(row, station) {
   const waterLines = (row.ready_lines || []).filter(item => item.water_test_passed);
   const waterQty = waterLines.reduce((sum, item) => sum + Number(item.base_qty || 0), 0);
   if (station === 'pack' && waterQty) tags.push({ text: `试水合格 ${view.quantity(waterQty)}/${view.quantity(waterQty)}`, tone: 'green' });
+  const routeBlockers = row.route_blockers || [];
+  const routeBlockedOnly = routeBlockers.length > 0 && (station === 'pack'
+    ? !(row.ready_lines || []).length && !ops.some(item => !['COMPLETED', 'CANCELLED'].includes(item.status))
+    : station === 'dispatch' && !(row.ready_packages || []).length && !(row.direct_lines || []).length);
   return Object.assign({}, row, {
     key: station === 'pick' ? row.pick_task_id : station === 'water_test' ? row.id : row.shipment_id,
-    order_info: info, flags: tags, title, station, operationName: station === 'dispatch' ? '发货' : names[station],
+    order_info: info, flags: tags, title: title || routeBlockers.map(item => item.item_name).join('、'), station, routeBlockers, routeBlockedOnly, operationName: station === 'dispatch' ? '发货' : names[station],
     labor: labor || {}, my, participants: labor && labor.participants || [],
-    buttonText: !stationExecute(station) ? '查看' : station === 'water_test' && !my.is_participant && row.allowed_actions && !row.allowed_actions.start ? '查看' : my.is_participant || op ? `继续${names[station]}` : `开始${names[station]}`,
+    buttonText: routeBlockedOnly ? '查看阻塞原因' : !stationExecute(station) ? '查看' : station === 'water_test' && !my.is_participant && row.allowed_actions && !row.allowed_actions.start ? '查看' : my.is_participant || op ? `继续${names[station]}` : `开始${names[station]}`,
   });
 }
 

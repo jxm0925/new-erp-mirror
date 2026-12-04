@@ -322,7 +322,7 @@
     "category_name": null,
     "duplicate_sheets": "all_named_rows_in_updated_workbook_included",
     "inventory_quantity_basis": "source_reference_only_no_inventory_posting",
-    "item_name_basis": "preserve_confirmed_names_apply_three_source_label_model_corrections",
+    "item_name_basis": "保留已确认的物料型号，按旧 ERP 同型号、包装核对记录和清点表明确标注的品牌补全水泵名称。",
     "spec_basis": "preserve_existing_specs_except_confirmed_model_corrections_new_specs_only_from_source_text",
     "excluded_sheets": [
       "Sheet2",
@@ -12228,7 +12228,7 @@
       "source_sheet": "11号2层",
       "source_row": 4,
       "source_name": "井用潜水泵（90QJ2-125/26S-1.5DY单相不锈钢）",
-      "item_name": "井用潜水泵（90QJ2-125/26S-1.5DY单相不锈钢）",
+      "item_name": "日井井用潜水泵（90QJ2-125/26S-1.5DY单相不锈钢）",
       "spec": "90QJ2-125/26S-1.5DY单相不锈钢",
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -12285,13 +12285,17 @@
           "source_photo_archive_path": "xl/media/image121.jpeg",
           "source_photo_sha256": "9ab5d3992de7566a649ca8695655a1f93359fb55507a7abfa744fb0e1b91e3d9"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "井用潜水泵（90QJ2-125/26S-1.5DY单相不锈钢）",
+        "spec": "90QJ2-125/26S-1.5DY单相不锈钢"
+      }
     },
     {
       "source_sheet": "11号2层",
       "source_row": 8,
       "source_name": "井用潜水泵（90QJ2-125/26-1.5DY单相）",
-      "item_name": "井用潜水泵（90QJ2-125/26-1.5DY单相）",
+      "item_name": "日井井用潜水泵（90QJ2-125/26-1.5DY单相）",
       "spec": "90QJ2-125/26-1.5DY单相",
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -12348,13 +12352,17 @@
           "source_photo_archive_path": "xl/media/image122.jpeg",
           "source_photo_sha256": "246a29aaed47fcfd2a99a385ebd83e95cc3ec4da5db6b9df86570a93cbcf04b6"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "井用潜水泵（90QJ2-125/26-1.5DY单相）",
+        "spec": "90QJ2-125/26-1.5DY单相"
+      }
     },
     {
       "source_sheet": "11号2层",
       "source_row": 12,
       "source_name": "井用潜水泵（90QJ2-85/19S-1.1DY单相不锈钢）",
-      "item_name": "井用潜水泵（90QJ2-85/19S-1.1DY单相不锈钢）",
+      "item_name": "日井井用潜水泵（90QJ2-85/19S-1.1DY单相不锈钢）",
       "spec": "90QJ2-85/19S-1.1DY单相不锈钢",
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -12411,13 +12419,17 @@
           "source_photo_archive_path": "xl/media/image123.jpeg",
           "source_photo_sha256": "5a001b56c7dc0deb74df10f1306f1fa83fede80abc599722279a98669e9da53e"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "井用潜水泵（90QJ2-85/19S-1.1DY单相不锈钢）",
+        "spec": "90QJ2-85/19S-1.1DY单相不锈钢"
+      }
     },
     {
       "source_sheet": "11号2层",
       "source_row": 16,
       "source_name": "井用潜水泵（90QJ2-45/11S-0.55DY单相不锈钢）",
-      "item_name": "井用潜水泵（90QJ2-45/11S-0.55DY单相不锈钢）",
+      "item_name": "日井井用潜水泵（90QJ2-45/11S-0.55DY单相不锈钢）",
       "spec": "90QJ2-45/11S-0.55DY单相不锈钢",
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -12474,13 +12486,17 @@
           "source_photo_archive_path": "xl/media/image124.jpeg",
           "source_photo_sha256": "a6952354873b728829d6b9a85df80349871095d6e768ea688e832f351cb2bd94"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "井用潜水泵（90QJ2-45/11S-0.55DY单相不锈钢）",
+        "spec": "90QJ2-45/11S-0.55DY单相不锈钢"
+      }
     },
     {
       "source_sheet": "11号2层",
       "source_row": 20,
       "source_name": "井用潜水泵（90QJ2-45/11-0.55DY单相）",
-      "item_name": "井用潜水泵（90QJ2-45/11-0.55DY单相）",
+      "item_name": "日井井用潜水泵（90QJ2-45/11-0.55DY单相）",
       "spec": "90QJ2-45/11-0.55DY单相",
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -12537,13 +12553,17 @@
           "source_photo_archive_path": "xl/media/image125.jpeg",
           "source_photo_sha256": "6bd5b89c6258db2a5f5002a5c3605433872c882d2ac5c24157e5ed0dab250642"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "井用潜水泵（90QJ2-45/11-0.55DY单相）",
+        "spec": "90QJ2-45/11-0.55DY单相"
+      }
     },
     {
       "source_sheet": "11号2层",
       "source_row": 24,
       "source_name": "井用潜水泵（90QJ2-60/14S-0.75DY单相不锈钢）",
-      "item_name": "井用潜水泵（90QJ2-60/14S-0.75DY单相不锈钢）",
+      "item_name": "日井井用潜水泵（90QJ2-60/14S-0.75DY单相不锈钢）",
       "spec": "90QJ2-60/14S-0.75DY单相不锈钢",
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -12600,13 +12620,17 @@
           "source_photo_archive_path": "xl/media/image126.jpeg",
           "source_photo_sha256": "0dd327ff2791f1c7512eb461e45ea3530c7834362700b7c7ccb9176e62885229"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "井用潜水泵（90QJ2-60/14S-0.75DY单相不锈钢）",
+        "spec": "90QJ2-60/14S-0.75DY单相不锈钢"
+      }
     },
     {
       "source_sheet": "11号2层",
       "source_row": 28,
       "source_name": "井用潜水泵（90QJ2-85/20S-1.1DY单相不锈钢）",
-      "item_name": "井用潜水泵（90QJ2-85/20S-1.1DY单相不锈钢）",
+      "item_name": "日井井用潜水泵（90QJ2-85/20S-1.1DY单相不锈钢）",
       "spec": "90QJ2-85/20S-1.1DY单相不锈钢",
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -12663,13 +12687,17 @@
           "source_photo_archive_path": "xl/media/image127.jpeg",
           "source_photo_sha256": "4fc161737f74b4331017a2287ee1936c1dbe109df48085db33c60d153b9ae0d6"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "井用潜水泵（90QJ2-85/20S-1.1DY单相不锈钢）",
+        "spec": "90QJ2-85/20S-1.1DY单相不锈钢"
+      }
     },
     {
       "source_sheet": "11号2层",
       "source_row": 32,
       "source_name": "井用潜水泵（90QJ2-85/20-1.1DY单相）",
-      "item_name": "井用潜水泵（90QJ2-85/20-1.1DY单相）",
+      "item_name": "日井井用潜水泵（90QJ2-85/20-1.1DY单相）",
       "spec": "90QJ2-85/20-1.1DY单相",
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -12726,7 +12754,11 @@
           "source_photo_archive_path": "xl/media/image129.jpeg",
           "source_photo_sha256": "b5456f54a0741a30c8dc080f5f4ac0676a08fe499c2131eb9b7708859bd75172"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "井用潜水泵（90QJ2-85/20-1.1DY单相）",
+        "spec": "90QJ2-85/20-1.1DY单相"
+      }
     },
     {
       "source_sheet": "11号3层",
@@ -13047,7 +13079,7 @@
       "source_sheet": "12号1+2层",
       "source_row": 8,
       "source_name": "不锈钢卧式多级离心泵（BW4-4)",
-      "item_name": "不锈钢卧式多级离心泵（BW4-4)",
+      "item_name": "新界不锈钢卧式多级离心泵（BW4-4)",
       "spec": "BW4-4",
       "unit_code": "EA",
       "category_code": "IC000004",
@@ -13104,13 +13136,21 @@
           "source_photo_archive_path": "xl/media/image166.jpeg",
           "source_photo_sha256": "f6e4c14983c1f325fa98e948216b4d316fd06e7e3e02f3eac86c83f5fc4a527d"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "不锈钢卧式多级离心泵（BW4-4)",
+        "spec": "BW4-4"
+      }
     },
     {
       "source_sheet": "12号1+2层",
       "source_row": 12,
       "source_name": "不锈钢立式多级离心泵（BLZ-15S)",
-      "item_name": "不锈钢立式多级离心泵（BLZ-15S)",
+      "item_name": "新界不锈钢立式多级离心泵（BLZ-15S）",
+      "previous_identity": {
+        "item_name": "不锈钢立式多级离心泵（BLZ-15S)",
+        "spec": "BLZ-15S"
+      },
       "spec": "BLZ-15S",
       "unit_code": "EA",
       "category_code": "IC000004",
@@ -13173,7 +13213,7 @@
       "source_sheet": "12号1+2层",
       "source_row": 16,
       "source_name": "不锈钢立式多级离心泵（BLZ-18S)",
-      "item_name": "不锈钢立式多级离心泵（BLZ-18S)",
+      "item_name": "新界不锈钢立式多级离心泵（BLZ-18S)",
       "spec": "BLZ-18S",
       "unit_code": "EA",
       "category_code": "IC000004",
@@ -13230,7 +13270,11 @@
           "source_photo_archive_path": "xl/media/image168.jpeg",
           "source_photo_sha256": "ed2482d184a6a1dfa2b80b173f802d4f9ef21ace33032e059d7cddf137f6031a"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "不锈钢立式多级离心泵（BLZ-18S)",
+        "spec": "BLZ-18S"
+      }
     },
     {
       "source_sheet": "12号1+2层",
@@ -14677,7 +14721,7 @@
       "source_sheet": "过道",
       "source_row": 40,
       "source_name": "RJM600SA冷热水不锈钢自吸泵",
-      "item_name": "RJM600SA冷热水不锈钢自吸泵",
+      "item_name": "日井RJM600SA冷热水不锈钢自吸泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -14734,13 +14778,17 @@
           "source_photo_archive_path": "xl/media/image214.jpeg",
           "source_photo_sha256": "682b17f02c202c7ecc06c00d342ef64329f9050c5a666a25e4513a4eec5e43f4"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "RJM600SA冷热水不锈钢自吸泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道",
       "source_row": 44,
       "source_name": "RJM800SA冷热水不锈钢自吸泵",
-      "item_name": "RJM800SA冷热水不锈钢自吸泵",
+      "item_name": "日井RJM800SA冷热水不锈钢自吸泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -14797,13 +14845,17 @@
           "source_photo_archive_path": "xl/media/image215.jpeg",
           "source_photo_sha256": "a6e8d41e377cae07ad63a67b406eee580b520b1f5720e6a8349767797f3442e2"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "RJM800SA冷热水不锈钢自吸泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道",
       "source_row": 48,
       "source_name": "W400永磁变频不锈钢多级离心泵",
-      "item_name": "W400永磁变频不锈钢多级离心泵",
+      "item_name": "日井W400永磁变频不锈钢多级离心泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -14860,13 +14912,17 @@
           "source_photo_archive_path": "xl/media/image216.jpeg",
           "source_photo_sha256": "142f38bb9cd022f0c9a38bfeb3cf61dc2890a43e7e48caf97f87d7c7ec13bf68"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "W400永磁变频不锈钢多级离心泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道",
       "source_row": 52,
       "source_name": "RJT4-40H不锈钢多级离心泵",
-      "item_name": "RJT4-40H不锈钢多级离心泵",
+      "item_name": "日井RJT4-40H不锈钢多级离心泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -14923,13 +14979,17 @@
           "source_photo_archive_path": "xl/media/image217.jpeg",
           "source_photo_sha256": "ea4bd86415e1bf601595ec9dc057fe349f161aed126d750cadb2a15ebd4814b2"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "RJT4-40H不锈钢多级离心泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道2",
       "source_row": 4,
       "source_name": "RSA70-600A不锈钢自动自吸泵",
-      "item_name": "RSA70-600A不锈钢自动自吸泵",
+      "item_name": "日井RSA70-600A不锈钢自动自吸泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -14986,13 +15046,17 @@
           "source_photo_archive_path": "xl/media/image218.jpeg",
           "source_photo_sha256": "c65b5aaf9734c2c16133e45743baa14eb0bdbfa484f8e59f32b101b9ae49fb82"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "RSA70-600A不锈钢自动自吸泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道2",
       "source_row": 8,
       "source_name": "RSA80-800A不锈钢自动自吸泵",
-      "item_name": "RSA80-800A不锈钢自动自吸泵",
+      "item_name": "日井RSA80-800A不锈钢自动自吸泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -15049,13 +15113,17 @@
           "source_photo_archive_path": "xl/media/image219.jpeg",
           "source_photo_sha256": "c4d97af1c69f6cdac8dbb61af4c9a7996836e2cc1c9af993d615f7eb53ca4ea8"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "RSA80-800A不锈钢自动自吸泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道2",
       "source_row": 12,
       "source_name": "R2-20永磁变频增压泵",
-      "item_name": "R2-20永磁变频增压泵",
+      "item_name": "日井R2-20永磁变频增压泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -15112,13 +15180,17 @@
           "source_photo_archive_path": "xl/media/image220.jpeg",
           "source_photo_sha256": "3403a7c089ca96f92398c74debc5f354bf0094ebef6ccebafdd05c2156fd836a"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "R2-20永磁变频增压泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道2",
       "source_row": 16,
       "source_name": "R2-30永磁变频增压泵",
-      "item_name": "R2-30永磁变频增压泵",
+      "item_name": "日井R2-30永磁变频增压泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -15175,13 +15247,17 @@
           "source_photo_archive_path": "xl/media/image221.jpeg",
           "source_photo_sha256": "0f8feb1b3604ee71b279a4baaae73cdc24f50f7919e077be6e39a98a462a3f54"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "R2-30永磁变频增压泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道2",
       "source_row": 20,
       "source_name": "1WZB45-802I恒压变频泵",
-      "item_name": "1WZB45-802I恒压变频泵",
+      "item_name": "日井1WZB45-802I恒压变频泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -15238,13 +15314,17 @@
           "source_photo_archive_path": "xl/media/image222.jpeg",
           "source_photo_sha256": "682cc484d1b6cbb3717a47d75467818c4c7c6747ee2015306b368ce9d427d9b6"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "1WZB45-802I恒压变频泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道2",
       "source_row": 24,
       "source_name": "1WZB40-602I恒压变频泵",
-      "item_name": "1WZB40-602I恒压变频泵",
+      "item_name": "日井1WZB40-602I恒压变频泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -15301,13 +15381,17 @@
           "source_photo_archive_path": "xl/media/image223.jpeg",
           "source_photo_sha256": "30f9548ed5817b5e2ce26bc10bf9441f86b763efa98a84d80f8678e79f5215bd"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "1WZB40-602I恒压变频泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道2",
       "source_row": 28,
       "source_name": "1WZB35-402I恒压变频泵",
-      "item_name": "1WZB35-402I恒压变频泵",
+      "item_name": "日井1WZB35-402I恒压变频泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -15364,13 +15448,17 @@
           "source_photo_archive_path": "xl/media/image224.jpeg",
           "source_photo_sha256": "a63cc10340be5124ab041d88c5d4d5803164c886c012cb752895f070c791c9ce"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "1WZB35-402I恒压变频泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道2",
       "source_row": 32,
       "source_name": "1.5WZB60-1500J恒压变频泵",
-      "item_name": "1.5WZB60-1500J恒压变频泵",
+      "item_name": "日井1.5WZB60-1500J恒压变频泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -15427,7 +15515,11 @@
           "source_photo_archive_path": "xl/media/image225.jpeg",
           "source_photo_sha256": "71df7dfc6e6f14670fbb8b8b4d18207019440318cd6703367af885132b998083"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "1.5WZB60-1500J恒压变频泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道2",
@@ -15559,7 +15651,7 @@
       "source_sheet": "过道2",
       "source_row": 44,
       "source_name": "RJ4-40H不锈钢多级离心泵",
-      "item_name": "RJ4-40H不锈钢多级离心泵",
+      "item_name": "日井RJ4-40H不锈钢多级离心泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -15616,13 +15708,17 @@
           "source_photo_archive_path": "xl/media/image228.jpeg",
           "source_photo_sha256": "b27540025612b362d7f910e8ecfea8ee5f9c2f688d9b0432e8bfd50ea31a10d7"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "RJ4-40H不锈钢多级离心泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道2",
       "source_row": 48,
       "source_name": "RJ3-301恒压变频多级离心泵",
-      "item_name": "RJ3-301恒压变频多级离心泵",
+      "item_name": "日井RJ3-301恒压变频多级离心泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -15679,13 +15775,17 @@
           "source_photo_archive_path": "xl/media/image229.jpeg",
           "source_photo_sha256": "566f38fffcf96a8e91e1b8201137b3cf8614072a5806a4d456ca9fc271e87022"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "RJ3-301恒压变频多级离心泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道2",
       "source_row": 52,
       "source_name": "RJ5-401恒压变频多级离心泵",
-      "item_name": "RJ5-401恒压变频多级离心泵",
+      "item_name": "日井RJ5-401恒压变频多级离心泵",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000002",
@@ -15742,7 +15842,11 @@
           "source_photo_archive_path": "xl/media/image230.jpeg",
           "source_photo_sha256": "5ba916c9556aef1505ed16827fb66908b4b2a38683565d2d7e8c5c2bc26af2e2"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "RJ5-401恒压变频多级离心泵",
+        "spec": null
+      }
     },
     {
       "source_sheet": "过道2",
@@ -16767,7 +16871,7 @@
         "source_has_no_photo"
       ],
       "item_code": "ITEM00000264",
-      "brand": null,
+      "brand": "新界",
       "status": "enabled",
       "location_codes": [
         "LOC000026"
@@ -16784,13 +16888,18 @@
           "source_photo_archive_path": null,
           "source_photo_sha256": null
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "新界单相YL-90S-2",
+        "spec": null,
+        "brand": null
+      }
     },
     {
       "source_sheet": "过道拆封水泵",
       "source_row": 16,
       "source_name": "立式多级离心泵 PL2-7",
-      "item_name": "立式多级离心泵 PL2-7",
+      "item_name": "新界立式多级离心泵 PL2-7",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000084",
@@ -16801,7 +16910,7 @@
         "source_has_no_photo"
       ],
       "item_code": "ITEM00000265",
-      "brand": null,
+      "brand": "新界",
       "status": "enabled",
       "location_codes": [
         "LOC000026"
@@ -16818,7 +16927,12 @@
           "source_photo_archive_path": null,
           "source_photo_sha256": null
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "立式多级离心泵 PL2-7",
+        "spec": null,
+        "brand": null
+      }
     },
     {
       "source_sheet": "过道拆封水泵",
@@ -16835,7 +16949,7 @@
         "source_has_no_photo"
       ],
       "item_code": "ITEM00000266",
-      "brand": null,
+      "brand": "新界",
       "status": "enabled",
       "location_codes": [
         "LOC000026"
@@ -16852,7 +16966,12 @@
           "source_photo_archive_path": null,
           "source_photo_sha256": null
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "新界PLD2-7",
+        "spec": null,
+        "brand": null
+      }
     },
     {
       "source_sheet": "过道拆封水泵",
@@ -16869,7 +16988,7 @@
         "source_has_no_photo"
       ],
       "item_code": "ITEM00000267",
-      "brand": null,
+      "brand": "新界",
       "status": "enabled",
       "location_codes": [
         "LOC000026"
@@ -16886,7 +17005,12 @@
           "source_photo_archive_path": null,
           "source_photo_sha256": null
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "新界PLD2-11",
+        "spec": null,
+        "brand": null
+      }
     },
     {
       "source_sheet": "库外架子（管）",

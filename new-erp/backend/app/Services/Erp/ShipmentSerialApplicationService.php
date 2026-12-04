@@ -11,6 +11,19 @@ use Illuminate\Validation\ValidationException;
 /** 发货失败仍是公司库存；返修沿用原台身份，换机另留原台到新台的关系。 */
 final class ShipmentSerialApplicationService
 {
+    public const REPAIR_RETURN_PERMISSIONS = ['sales_order.shipment.post', 'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality'];
+
+    public static function canReturnRepair(?ShipmentRework $repair): bool
+    {
+        return $repair && ! $repair->returned_at && ($repair->status === 'completed'
+            || ($repair->unit_id === null && $repair->status === 'in_progress'));
+    }
+
+    public static function canReturnAs(?object $actor): bool
+    {
+        $auth = app(AuthContextService::class);
+        return $actor && ($auth->isSuperAdmin($actor) || array_intersect(self::REPAIR_RETURN_PERMISSIONS, $auth->permissionCodes($actor)) !== []);
+    }
     public function __construct(private readonly SalesInventoryPosting $inventory, private readonly InventoryReservationService $reservations,
         private readonly ShipmentCommandService $commands, private readonly DocumentNumberService $numbers) {}
 
@@ -111,10 +124,11 @@ final class ShipmentSerialApplicationService
 
     public function repairReturn(SalesShipment $shipment, int $lineId, array $payload, object $actor, ?int $taskOperationId = null): array
     {
-        return $this->command('return_shipment_repair', $shipment, $payload, $actor, function ($locked) use ($lineId, $payload, $actor, $taskOperationId): array {
+        if ($taskOperationId === null) abort_unless(self::canReturnAs($actor), 403, '没有办理返修合格返回的权限。');
+        return $this->command('return_shipment_repair', $shipment, $payload + ['shipment_line_id' => $lineId], $actor, function ($locked) use ($lineId, $payload, $actor, $taskOperationId): array {
             $line = $locked->lines()->lockForUpdate()->findOrFail($lineId);
-            $repair = ShipmentRework::query()->where('shipment_line_id', $line->id)->where('status', 'completed')->whereNull('returned_at')->orderByDesc('id')->lockForUpdate()->first();
-            if (! $repair || ! $repair->unit_id) $this->fail('原设备的制造返工尚未全部合格，不能返回成品位。');
+            $repair = ShipmentRework::query()->where('shipment_line_id', $line->id)->whereNull('returned_at')->orderByDesc('id')->lockForUpdate()->first();
+            if (! self::canReturnRepair($repair)) $this->fail('原设备的制造返工尚未全部合格，不能返回成品位。');
             if ($taskOperationId !== null) {
                 abort_unless(self::ownsRepairTask($taskOperationId, $actor), 403, '只有本工序的返修接单人可以确认返回。');
                 if ((int) $repair->id !== (int) $payload['repair_id'] || ! self::pendingTaskReturns($taskOperationId)->where('repair.id', $repair->id)->exists())
@@ -136,8 +150,8 @@ final class ShipmentSerialApplicationService
                 InventorySerial::query()->whereIn('id', $ids)->update(['serial_status' => 'available', 'reserved_at' => null]);
                 if ($locked->shipment_status === 'cancelled' && $line->line_status !== 'cancelled') $this->reservations->restoreRepairedShipmentToOrder($line);
             }
-            $repair->update(['returned_at' => now()]);
-            MfgWorkOrderUnit::query()->whereKey($repair->unit_id)->update(['status' => 'stored', 'warehouse_id' => $line->warehouse_id, 'location_id' => $line->location_id]);
+            $repair->update(['status' => 'completed', 'completed_at' => $repair->completed_at ?: now(), 'returned_at' => now()]);
+            if ($repair->unit_id) MfgWorkOrderUnit::query()->whereKey($repair->unit_id)->update(['status' => 'stored', 'warehouse_id' => $line->warehouse_id, 'location_id' => $line->location_id]);
             if ($repairWo = MfgWorkOrder::query()->find($repair->work_order_id))
                 app(\App\Services\Erp\Manufacturing\WorkOrderService::class)->log($repairWo, 'shipment_repair_return', $repairWo->status, $repairWo->status,
                     (MfgWorkOrderUnit::query()->whereKey($repair->unit_id)->value('serial_no') ?: '').' 返修合格，已返回发货'.($active ? '，重新试水' : ''), $actor, [], (int) $repair->unit_id);
@@ -187,12 +201,13 @@ final class ShipmentSerialApplicationService
         });
     }
 
-    public function projection(SalesShipment $shipment): array
+    public function projection(SalesShipment $shipment, ?object $actor = null): array
     {
-        return $shipment->lines()->orderBy('id')->get()->flatMap(function ($line) use ($shipment) {
+        $canReturn = self::canReturnAs($actor);
+        return $shipment->lines()->orderBy('id')->get()->flatMap(function ($line) use ($shipment, $canReturn) {
             $repair = ShipmentRework::query()->where('shipment_line_id', $line->id)->orderByDesc('id')->first();
             $replacement = $shipment->lines()->where('replaces_line_id', $line->id)->first();
-            return InventorySerial::query()->with(['warehouse', 'location'])->whereIn('id', $line->serial_snapshot['inventory_serial_ids'] ?? [])->get()->map(function ($serial) use ($line, $repair, $replacement, $shipment) {
+            return InventorySerial::query()->with(['warehouse', 'location'])->whereIn('id', $line->serial_snapshot['inventory_serial_ids'] ?? [])->get()->map(function ($serial) use ($line, $repair, $replacement, $shipment, $canReturn) {
                 $result = DB::table('erp_shipment_serial_results as result')->join('erp_shipment_packing_operations as operation', 'operation.id', '=', 'result.operation_id')
                     ->where('result.shipment_line_id', $line->id)->where('result.round', $line->quality_round)->where('operation.shipment_operation_type_snapshot', 'water_test')
                     ->whereNotNull('result.quality_result')->orderByDesc('result.id')->value('result.quality_result');
@@ -200,7 +215,7 @@ final class ShipmentSerialApplicationService
                     'round' => (int) $line->quality_round, 'status' => match ($line->line_status) { 'draft', 'pending_outbound' => 'allocated', default => $line->line_status },
                     'quality_result' => $result, 'rework_id' => $repair?->id,
                     'replaced_by_serial_id' => $replacement?->serial_snapshot['inventory_serial_ids'][0] ?? null,
-                    'allowed_actions' => ['repair_return' => $repair && $repair->status === 'completed' && ! $repair->returned_at,
+                    'allowed_actions' => ['repair_return' => $canReturn && self::canReturnRepair($repair),
                         'replace' => $line->line_status === 'repair' && in_array($shipment->shipment_status, ['prepared', 'partially_shipped'], true)]] + $this->stockLocationProjection($serial);
             });
         })->values()->all();

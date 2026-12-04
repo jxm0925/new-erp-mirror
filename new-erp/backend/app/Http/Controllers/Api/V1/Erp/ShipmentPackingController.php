@@ -60,7 +60,7 @@ class ShipmentPackingController extends Controller
         ])->all() : null;
         return response()->json(['data' => ['shipment_id' => (int) $shipment->id, 'shipment_no' => $shipment->shipment_no,
             'shipment_version' => (int) $shipment->business_version, 'staged_at' => $shipment->staged_at,
-            'serial_results' => app(\App\Services\Erp\ShipmentSerialApplicationService::class)->projection($shipment),
+            'serial_results' => app(\App\Services\Erp\ShipmentSerialApplicationService::class)->projection($shipment, $actor),
             'dispatchable_packages' => $service->dispatchablePackages($shipment),
             'operation_notes' => app(OperationNoteService::class)->shipmentStageNotes($shipment),
             'packing_version' => (int) $shipment->packing_version, 'requirements' => $service->requirements($shipment),
@@ -141,6 +141,10 @@ class ShipmentPackingController extends Controller
         $data = $request->validate([
             'station' => 'required|in:pick,pack,dispatch',
             'operation_id' => 'nullable|integer|min:1|exists:erp_production_operations,id',
+            'shipment_id' => 'nullable|integer|min:1',
+            'shipment_line_ids' => 'nullable|array|max:200', 'shipment_line_ids.*' => 'integer|min:1|distinct',
+            'package_ids' => 'nullable|array|max:200', 'package_ids.*' => 'integer|min:1|distinct',
+            'packaging_scheme_id' => 'nullable|integer|min:1',
             'keyword' => 'nullable|string|max:100',
             'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100',
         ]);
@@ -237,6 +241,16 @@ class ShipmentPackingController extends Controller
             'lines.*.base_qty' => 'required_with:lines|numeric|min:0.00000001',
             'lines.*.inventory_serial_ids' => 'nullable|array|max:200',
             'lines.*.inventory_serial_ids.*' => 'integer|min:1|distinct',
+            'picked_serial_ids' => 'nullable|array|max:200',
+            'picked_serial_ids.*' => 'integer|min:1|distinct',
+            'picked_serial_nos' => 'nullable|array|max:200',
+            'picked_serial_nos.*' => 'string|max:120|distinct',
+            'line_serials' => 'nullable|array|max:200',
+            'line_serials.*.shipment_line_id' => 'required|integer|min:1|distinct',
+            'line_serials.*.picked_serial_ids' => 'nullable|array|max:200',
+            'line_serials.*.picked_serial_ids.*' => 'integer|min:1|distinct',
+            'line_serials.*.picked_serial_nos' => 'nullable|array|max:200',
+            'line_serials.*.picked_serial_nos.*' => 'string|max:120|distinct',
             'companion_employee_ids' => 'nullable|array|max:50',
             'companion_employee_ids.*' => 'integer|min:1|distinct',
             'remark' => 'nullable|string|max:500',
@@ -343,7 +357,24 @@ class ShipmentPackingController extends Controller
 
     public function operation(Request $request, int $id, ShipmentPackingApplicationService $service, ShipmentOutboundApplicationService $outbound)
     {
-        $actor = $this->authorizeExecutionRead($request);
+        $actor = $this->authorizeAny($request, ['sales_order.shipment.packing.view', 'sales_order.shipment.view',
+            'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality'], '没有包装作业查看权限。');
+        $auth = app(AuthContextService::class);
+        $codes = $auth->permissionCodes($actor);
+        $executionRead = ShipmentPackingOperation::query()->whereKey($id);
+        $this->applyOperationReadScope($executionRead, $actor);
+        if (! $auth->isSuperAdmin($actor) && array_intersect(['sales_order.shipment.packing.view', 'sales_order.shipment.view'], $codes)
+            && (! array_intersect(['sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality'], $codes) || ! $executionRead->exists())) {
+            $operation = ShipmentPackingOperation::query()->findOrFail($id);
+            $this->visibleShipment((int) $operation->shipment_id, $actor, true);
+            $data = $service->projection($operation, (int) $actor->legacy_id, $this->laborFilters($request));
+            // 只读角色保留完整详情，所有嵌套动作一并禁用，不能通过逐台/齐套投影重新露出写入口。
+            array_walk_recursive($data, function (&$value, $key): void { if (is_bool($value) && (str_starts_with((string) $key, 'can_'))) $value = false; });
+            $data['allowed_actions'] = array_fill_keys(array_keys($data['allowed_actions'] ?? []), false);
+            foreach ($data['serial_results'] as &$serial) $serial['allowed_actions'] = array_fill_keys(array_keys($serial['allowed_actions']), false);
+            unset($serial);
+            return response()->json(['data' => $data + ['shipment_progress_status' => SalesShipment::query()->whereKey($operation->shipment_id)->withProgress()->firstOrFail()->shipment_progress_status]]);
+        }
         $operation = $this->visibleOperation($id, $actor, true);
         $me = (int) $actor->legacy_id;
         $status = $outbound->operationStatus($operation, $me);
@@ -510,6 +541,17 @@ class ShipmentPackingController extends Controller
     private function visibleShipment(int $id, object $actor, bool $includeShared = false): SalesShipment
     {
         return SalesShipment::query()->whereHas('order', fn ($q) => app(SalesOrderVisibilityService::class)->apply($q, $actor, $includeShared))->findOrFail($id);
+    }
+
+    public function visibleRepairShipment(int $id, int $lineId, object $actor): SalesShipment
+    {
+        $operations = ShipmentPackingOperation::query()->where('shipment_id', $id)->whereExists(fn ($q) => $q
+            ->selectRaw('1')->from('erp_shipment_packing_contents as content')->where('content.shipment_line_id', $lineId)
+            ->whereColumn('content.package_id', 'erp_shipment_packing_operations.package_id')
+            ->whereRaw('JSON_CONTAINS(erp_shipment_packing_operations.packing_content_ids, CAST(content.id AS JSON))'));
+        $this->applyExecutionScope($operations, $actor);
+        abort_unless($operations->exists(), 403, '无权办理该设备的返修返回。');
+        return SalesShipment::query()->findOrFail($id);
     }
 
     private function visibleOperation(int $id, object $actor, bool $includeDispatch = false): ShipmentPackingOperation

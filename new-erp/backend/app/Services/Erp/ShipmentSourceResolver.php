@@ -103,6 +103,12 @@ class ShipmentSourceResolver
             if ($matches->count() > 1) $blockers[] = '该产品的默认包装工艺不唯一，请先核对工艺配置。';
             elseif ($matches->count() === 1) $route = app(ProductionMasterDataService::class)->snapshot($matches->first(), (int) $line->item_id);
         }
+        $effectiveRoute = $line->shipment->packingContents()->current()->where('shipment_line_id', $line->id)->orderBy('id')->first()?->routing_snapshot ?? $route;
+        $sourceLine = clone $line;
+        $sourceLine->packing_source_snapshot = $sources;
+        if (! app(ShipmentPackingApplicationService::class)->isDirectDispatchableAccessory($sourceLine)
+            && collect($effectiveRoute['operations'] ?? [])->where('execution_context', 'shipment')->isEmpty())
+            $blockers[] = ShipmentPackingApplicationService::MISSING_SHIPMENT_ROUTE;
         return ['routing_snapshot' => $route, 'source_rows' => $sources, 'production_ready' => $blockers === [],
             'blockers' => array_values(array_unique($blockers)), 'continuations' => $continuations];
     }

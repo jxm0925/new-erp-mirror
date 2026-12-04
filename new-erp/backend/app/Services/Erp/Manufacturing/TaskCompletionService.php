@@ -240,7 +240,7 @@ final class TaskCompletionService
             $shipment = $service->confirm($shipment, $this->actorName($actor), ['client_command_id' => $command.'-confirm', 'expected_version' => (int) $shipment->fresh()->business_version], $actor);
         $shipment = $service->postOutbound($shipment, $this->actorName($actor), ['client_command_id' => $command.'-stage',
             'expected_version' => (int) $shipment->fresh()->business_version, 'staging_location_id' => (int) $receipt->location_id, 'line_ids' => $lineIds], $actor);
-        $packageIds = app(ShipmentPackingApplicationService::class)->appendLinePackages(SalesShipment::query()->lockForUpdate()->findOrFail($shipment->id), $lineIds, $actor);
+        $packageIds = $shipment->packingContents()->current()->whereIn('shipment_line_id', $lineIds)->pluck('package_id')->unique()->values()->all();
         $shipment = SalesShipment::query()->findOrFail($shipment->id);
         if ($packageIds !== []) {
             // 交接建包后校验首道可接任务与所选去向一致；多包装方案且无前置试水时延后到打包工位现场选方案建包。

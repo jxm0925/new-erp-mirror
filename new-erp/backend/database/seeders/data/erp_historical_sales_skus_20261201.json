@@ -29,7 +29,9 @@
       "碳素钢卧式供水器",
       "智能控制供水器"
     ],
-    "material_sale_scope": "仅纳入已匹配且有历史销售订单明细的物料，零价明细按销售订单口径保留。"
+    "material_sale_scope": "仅纳入已匹配且有历史销售订单明细的物料，零价明细按销售订单口径保留。",
+    "material_product_basis": "商品按物料一级分类归集，SKU 名称取物料全名，每个物料编号保留独立 SKU。",
+    "products": 41
   },
   "rows": [
     {
@@ -380,14 +382,15 @@
       "legacy_sku_ids": [
         2082
       ],
-      "product_name": "粗丝压力表",
+      "product_name": "压力表",
       "specification": "粗丝压力表",
       "unit_name": null,
       "matched_item_code": "ITEM00000176",
       "matched_item_name": "粗丝压力表",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000076"
     },
     {
       "source_row": 33,
@@ -397,14 +400,15 @@
       "legacy_sku_ids": [
         2083
       ],
-      "product_name": "电接点压力表",
+      "product_name": "压力表",
       "specification": "电接点压力表",
       "unit_name": null,
       "matched_item_code": "ITEM00000179",
       "matched_item_name": "电接点压力表",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000076"
     },
     {
       "source_row": 34,
@@ -414,14 +418,15 @@
       "legacy_sku_ids": [
         2078
       ],
-      "product_name": "检修阀",
+      "product_name": "其他阀门",
       "specification": "检修阀",
       "unit_name": null,
       "matched_item_code": "ITEM00000030",
       "matched_item_name": "检修阀",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000066"
     },
     {
       "source_row": 35,
@@ -431,14 +436,15 @@
       "legacy_sku_ids": [
         2081
       ],
-      "product_name": "不锈钢三通",
+      "product_name": "通用管件",
       "specification": "不锈钢三通",
       "unit_name": null,
       "matched_item_code": "ITEM00000105",
       "matched_item_name": "不锈钢三通",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 45,
@@ -448,14 +454,15 @@
       "legacy_sku_ids": [
         4765
       ],
-      "product_name": "弹簧式安全阀（1寸6个压）",
+      "product_name": "安全阀",
       "specification": "1寸6个压",
       "unit_name": null,
       "matched_item_code": "ITEM00000121",
       "matched_item_name": "弹簧式安全阀（1寸6个压）",
       "matched_item_spec": "1寸6个压",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000067"
     },
     {
       "source_row": 50,
@@ -465,7 +472,7 @@
       "legacy_sku_ids": [
         2085
       ],
-      "product_name": "4分浮球",
+      "product_name": "浮球",
       "specification": "4分浮球",
       "unit_name": null,
       "matched_item_code": "ITEM00000248",
@@ -476,7 +483,8 @@
       "source_rows": [
         50,
         75
-      ]
+      ],
+      "material_product_category_code": "IC000058"
     },
     {
       "source_row": 51,
@@ -486,14 +494,15 @@
       "legacy_sku_ids": [
         4626
       ],
-      "product_name": "1寸浮球",
+      "product_name": "浮球",
       "specification": "1寸浮球",
       "unit_name": null,
       "matched_item_code": "ITEM00000246",
       "matched_item_name": "1寸浮球",
       "matched_item_spec": null,
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000058"
     },
     {
       "source_row": 54,
@@ -503,14 +512,15 @@
       "legacy_sku_ids": [
         2111
       ],
-      "product_name": "不锈钢堵帽（4分）",
+      "product_name": "通用管件",
       "specification": "4分",
       "unit_name": null,
       "matched_item_code": "ITEM00000113",
       "matched_item_name": "不锈钢堵帽（4分）",
       "matched_item_spec": "4分",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 59,
@@ -520,14 +530,15 @@
       "legacy_sku_ids": [
         4529
       ],
-      "product_name": "不锈钢堵帽（1寸）",
+      "product_name": "通用管件",
       "specification": "1寸",
       "unit_name": null,
       "matched_item_code": "ITEM00000112",
       "matched_item_name": "不锈钢堵帽（1寸）",
       "matched_item_spec": "1寸",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 65,
@@ -537,14 +548,15 @@
       "legacy_sku_ids": [
         4737
       ],
-      "product_name": "弹簧式安全阀（1寸4个压）",
+      "product_name": "安全阀",
       "specification": "1寸4个压",
       "unit_name": null,
       "matched_item_code": "ITEM00000120",
       "matched_item_name": "弹簧式安全阀（1寸4个压）",
       "matched_item_spec": "1寸4个压",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000067"
     },
     {
       "source_row": 74,
@@ -554,14 +566,15 @@
       "legacy_sku_ids": [
         4601
       ],
-      "product_name": "6分浮球",
+      "product_name": "浮球",
       "specification": "6分浮球",
       "unit_name": null,
       "matched_item_code": "ITEM00000247",
       "matched_item_name": "6分浮球",
       "matched_item_spec": null,
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000058"
     },
     {
       "source_row": 79,
@@ -571,7 +584,7 @@
       "legacy_sku_ids": [
         2026
       ],
-      "product_name": "二相压力开关",
+      "product_name": "压力开关",
       "specification": "二相压力开关",
       "unit_name": null,
       "matched_item_code": "ITEM00000001",
@@ -582,7 +595,8 @@
       "source_rows": [
         79,
         150
-      ]
+      ],
+      "material_product_category_code": "IC000061"
     },
     {
       "source_row": 80,
@@ -592,14 +606,15 @@
       "legacy_sku_ids": [
         2040
       ],
-      "product_name": "细丝压力表",
+      "product_name": "压力表",
       "specification": "细丝压力表",
       "unit_name": null,
       "matched_item_code": "ITEM00000175",
       "matched_item_name": "细丝压力表",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000076"
     },
     {
       "source_row": 81,
@@ -609,14 +624,15 @@
       "legacy_sku_ids": [
         2042
       ],
-      "product_name": "压力传感器（150CM）",
+      "product_name": "压力传感器",
       "specification": "150CM",
       "unit_name": null,
       "matched_item_code": "ITEM00000100",
       "matched_item_name": "压力传感器（150CM）",
       "matched_item_spec": "150CM",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000054"
     },
     {
       "source_row": 82,
@@ -626,14 +642,15 @@
       "legacy_sku_ids": [
         2027
       ],
-      "product_name": "三相压力开关",
+      "product_name": "压力开关",
       "specification": "三相压力开关",
       "unit_name": null,
       "matched_item_code": "ITEM00000241",
       "matched_item_name": "三相压力开关",
       "matched_item_spec": null,
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000061"
     },
     {
       "source_row": 83,
@@ -643,14 +660,15 @@
       "legacy_sku_ids": [
         2041
       ],
-      "product_name": "压力传感器（80CM）",
+      "product_name": "压力传感器",
       "specification": "80CM",
       "unit_name": null,
       "matched_item_code": "ITEM00000099",
       "matched_item_name": "压力传感器（80CM）",
       "matched_item_spec": "80CM",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000054"
     },
     {
       "source_row": 86,
@@ -660,14 +678,15 @@
       "legacy_sku_ids": [
         4118
       ],
-      "product_name": "净水器负压阀",
+      "product_name": "其他阀门",
       "specification": "净水器负压阀",
       "unit_name": null,
       "matched_item_code": "ITEM00000028",
       "matched_item_name": "净水器负压阀",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000066"
     },
     {
       "source_row": 91,
@@ -677,14 +696,15 @@
       "legacy_sku_ids": [
         2029
       ],
-      "product_name": "BD-A30高压开关",
+      "product_name": "高压开关",
       "specification": "BD-A30",
       "unit_name": null,
       "matched_item_code": "ITEM00000026",
       "matched_item_name": "BD-A30高压开关",
       "matched_item_spec": "BD-A30",
       "match_method": "清点表包装铭牌与成交型号一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000051"
     },
     {
       "source_row": 92,
@@ -694,14 +714,15 @@
       "legacy_sku_ids": [
         2166
       ],
-      "product_name": "波纹管（20CM）",
+      "product_name": "通用管件",
       "specification": "20CM",
       "unit_name": null,
       "matched_item_code": "ITEM00000102",
       "matched_item_name": "波纹管（20CM）",
       "matched_item_spec": "20CM",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 95,
@@ -711,14 +732,15 @@
       "legacy_sku_ids": [
         2030
       ],
-      "product_name": "力夫高压开关",
+      "product_name": "高压开关",
       "specification": "力夫高压开关",
       "unit_name": null,
       "matched_item_code": "ITEM00000177",
       "matched_item_name": "力夫高压开关",
       "matched_item_spec": null,
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000051"
     },
     {
       "source_row": 96,
@@ -728,14 +750,15 @@
       "legacy_sku_ids": [
         1272
       ],
-      "product_name": "上布水器",
+      "product_name": "布水器",
       "specification": "上布水器",
       "unit_name": null,
       "matched_item_code": "ITEM00000160",
       "matched_item_name": "上布水器",
       "matched_item_spec": null,
       "match_method": "清点表实物照片核实了对应类别、颜色、尺寸或配置",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000048"
     },
     {
       "source_row": 100,
@@ -745,14 +768,15 @@
       "legacy_sku_ids": [
         1288
       ],
-      "product_name": "卧式油压表（0-1MPA）",
+      "product_name": "油压表",
       "specification": "0-1MPA",
       "unit_name": null,
       "matched_item_code": "ITEM00000067",
       "matched_item_name": "卧式油压表（0-1MPA）",
       "matched_item_spec": "0-1MPA",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000041"
     },
     {
       "source_row": 101,
@@ -762,14 +786,15 @@
       "legacy_sku_ids": [
         1271
       ],
-      "product_name": "白色漏斗",
+      "product_name": "工具",
       "specification": "白色漏斗",
       "unit_name": null,
       "matched_item_code": "ITEM00000250",
       "matched_item_name": "白色漏斗",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000071"
     },
     {
       "source_row": 102,
@@ -779,14 +804,15 @@
       "legacy_sku_ids": [
         1289
       ],
-      "product_name": "卧式油压表（0-1.6MPA)",
+      "product_name": "油压表",
       "specification": "0-1.6MPA",
       "unit_name": null,
       "matched_item_code": "ITEM00000070",
       "matched_item_name": "卧式油压表（0-1.6MPA)",
       "matched_item_spec": "0-1.6MPA",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000041"
     },
     {
       "source_row": 103,
@@ -796,14 +822,15 @@
       "legacy_sku_ids": [
         2028
       ],
-      "product_name": "BD-A3低压开关",
+      "product_name": "低压开关",
       "specification": "BD-A3",
       "unit_name": null,
       "matched_item_code": "ITEM00000027",
       "matched_item_name": "BD-A3低压开关",
       "matched_item_spec": "BD-A3",
       "match_method": "清点表包装铭牌与成交型号一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000052"
     },
     {
       "source_row": 111,
@@ -813,14 +840,15 @@
       "legacy_sku_ids": [
         1273
       ],
-      "product_name": "下布水器",
+      "product_name": "布水器",
       "specification": "下布水器",
       "unit_name": null,
       "matched_item_code": "ITEM00000159",
       "matched_item_name": "下布水器",
       "matched_item_spec": null,
       "match_method": "清点表实物照片核实了对应类别、颜色、尺寸或配置",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000048"
     },
     {
       "source_row": 118,
@@ -830,7 +858,7 @@
       "legacy_sku_ids": [
         4435
       ],
-      "product_name": "立式油压表（0-0.6MPA）",
+      "product_name": "油压表",
       "specification": "0-0.6MPA",
       "unit_name": null,
       "matched_item_code": "ITEM00000068",
@@ -841,7 +869,8 @@
       "source_rows": [
         105,
         118
-      ]
+      ],
+      "material_product_category_code": "IC000041"
     },
     {
       "source_row": 119,
@@ -851,14 +880,15 @@
       "legacy_sku_ids": [
         4510
       ],
-      "product_name": "立式油压表（0-1MPA）",
+      "product_name": "油压表",
       "specification": "0-1MPA",
       "unit_name": null,
       "matched_item_code": "ITEM00000069",
       "matched_item_name": "立式油压表（0-1MPA）",
       "matched_item_spec": "0-1MPA",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000041"
     },
     {
       "source_row": 123,
@@ -868,14 +898,15 @@
       "legacy_sku_ids": [
         2036
       ],
-      "product_name": "面板流量计（5加仑）",
+      "product_name": "流量计",
       "specification": "5加仑",
       "unit_name": null,
       "matched_item_code": "ITEM00000076",
       "matched_item_name": "面板流量计（5加仑）",
       "matched_item_spec": "5加仑",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000044"
     },
     {
       "source_row": 132,
@@ -885,14 +916,15 @@
       "legacy_sku_ids": [
         2165
       ],
-      "product_name": "波纹管（10CM）",
+      "product_name": "通用管件",
       "specification": "10CM",
       "unit_name": null,
       "matched_item_code": "ITEM00000101",
       "matched_item_name": "波纹管（10CM）",
       "matched_item_spec": "10CM",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 143,
@@ -902,14 +934,15 @@
       "legacy_sku_ids": [
         1277
       ],
-      "product_name": "70L盐箱",
+      "product_name": "盐箱",
       "specification": "70L盐箱",
       "unit_name": null,
       "matched_item_code": "ITEM00000255",
       "matched_item_name": "70L盐箱",
       "matched_item_spec": null,
       "match_method": "清点表实物照片核实了对应类别、颜色、尺寸或配置",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000053"
     },
     {
       "source_row": 153,
@@ -919,14 +952,15 @@
       "legacy_sku_ids": [
         2043
       ],
-      "product_name": "吸盐阀",
+      "product_name": "其他阀门",
       "specification": "吸盐阀",
       "unit_name": null,
       "matched_item_code": "ITEM00000098",
       "matched_item_name": "吸盐阀",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000066"
     },
     {
       "source_row": 158,
@@ -936,14 +970,15 @@
       "legacy_sku_ids": [
         2032
       ],
-      "product_name": "管道流量计（LZS-25D)",
+      "product_name": "流量计",
       "specification": "LZS-25D",
       "unit_name": null,
       "matched_item_code": "ITEM00000079",
       "matched_item_name": "管道流量计（LZS-25D)",
       "matched_item_spec": "LZS-25D",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000044"
     },
     {
       "source_row": 163,
@@ -953,7 +988,7 @@
       "legacy_sku_ids": [
         4300
       ],
-      "product_name": "1号过滤袋（25微米）",
+      "product_name": "滤材",
       "specification": "25微米",
       "unit_name": null,
       "matched_item_code": "ITEM00000141",
@@ -965,7 +1000,8 @@
         163,
         165,
         167
-      ]
+      ],
+      "material_product_category_code": "IC000038"
     },
     {
       "source_row": 168,
@@ -975,7 +1011,7 @@
       "legacy_sku_ids": [
         4298
       ],
-      "product_name": "超滤膜（3方）",
+      "product_name": "滤材",
       "specification": "3方",
       "unit_name": null,
       "matched_item_code": "ITEM00000152",
@@ -986,7 +1022,8 @@
       "source_rows": [
         168,
         189
-      ]
+      ],
+      "material_product_category_code": "IC000038"
     },
     {
       "source_row": 169,
@@ -996,7 +1033,7 @@
       "legacy_sku_ids": [
         4299
       ],
-      "product_name": "超滤膜（5方）",
+      "product_name": "滤材",
       "specification": "5方",
       "unit_name": null,
       "matched_item_code": "ITEM00000151",
@@ -1007,7 +1044,8 @@
       "source_rows": [
         169,
         183
-      ]
+      ],
+      "material_product_category_code": "IC000038"
     },
     {
       "source_row": 172,
@@ -1017,7 +1055,7 @@
       "legacy_sku_ids": [
         4303
       ],
-      "product_name": "PP棉（20寸5微米）",
+      "product_name": "滤材",
       "specification": "20寸5微米",
       "unit_name": null,
       "matched_item_code": "ITEM00000150",
@@ -1029,7 +1067,8 @@
         164,
         172,
         178
-      ]
+      ],
+      "material_product_category_code": "IC000038"
     },
     {
       "source_row": 182,
@@ -1039,14 +1078,15 @@
       "legacy_sku_ids": [
         4762
       ],
-      "product_name": "1号过滤袋（5微米）",
+      "product_name": "滤材",
       "specification": "5微米",
       "unit_name": null,
       "matched_item_code": "ITEM00000144",
       "matched_item_name": "1号过滤袋（5微米）",
       "matched_item_spec": "5微米",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000038"
     },
     {
       "source_row": 190,
@@ -1056,7 +1096,7 @@
       "legacy_sku_ids": [
         4304
       ],
-      "product_name": "PP棉大胖（20寸）",
+      "product_name": "滤材",
       "specification": "20寸",
       "unit_name": null,
       "matched_item_code": "ITEM00000161",
@@ -1068,7 +1108,8 @@
         174,
         190,
         194
-      ]
+      ],
+      "material_product_category_code": "IC000038"
     },
     {
       "source_row": 193,
@@ -1078,14 +1119,15 @@
       "legacy_sku_ids": [
         4763
       ],
-      "product_name": "1号过滤袋（100微米）",
+      "product_name": "滤材",
       "specification": "100微米",
       "unit_name": null,
       "matched_item_code": "ITEM00000143",
       "matched_item_name": "1号过滤袋（100微米）",
       "matched_item_spec": "100微米",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000038"
     },
     {
       "source_row": 198,
@@ -1095,7 +1137,7 @@
       "legacy_sku_ids": [
         4905
       ],
-      "product_name": "反渗透膜（ULP31-4040）",
+      "product_name": "滤材",
       "specification": "ULP31-4040",
       "unit_name": null,
       "matched_item_code": "ITEM00000153",
@@ -1106,7 +1148,8 @@
       "source_rows": [
         195,
         198
-      ]
+      ],
+      "material_product_category_code": "IC000038"
     },
     {
       "source_row": 204,
@@ -1116,14 +1159,15 @@
       "legacy_sku_ids": [
         4764
       ],
-      "product_name": "1号过滤袋（200微米）",
+      "product_name": "滤材",
       "specification": "200微米",
       "unit_name": null,
       "matched_item_code": "ITEM00000146",
       "matched_item_name": "1号过滤袋（200微米）",
       "matched_item_spec": "200微米",
       "match_method": "品类及标明的规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000038"
     },
     {
       "source_row": 213,
@@ -1133,14 +1177,17 @@
       "legacy_sku_ids": [
         840
       ],
-      "product_name": "日井800W全自动自吸泵",
+      "product_name": "水泵",
       "specification": "日井800W全自动自吸泵",
       "unit_name": null,
       "matched_item_code": "ITEM00000216",
       "matched_item_name": "日井800W全自动自吸泵",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 214,
@@ -1150,14 +1197,17 @@
       "legacy_sku_ids": [
         839
       ],
-      "product_name": "日井600W全自动自吸泵",
+      "product_name": "水泵",
       "specification": "日井600W全自动自吸泵",
       "unit_name": null,
       "matched_item_code": "ITEM00000217",
       "matched_item_name": "日井600W全自动自吸泵",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 215,
@@ -1167,14 +1217,17 @@
       "legacy_sku_ids": [
         833
       ],
-      "product_name": "日井800W标准自吸泵",
+      "product_name": "水泵",
       "specification": "日井800W标准自吸泵",
       "unit_name": null,
       "matched_item_code": "ITEM00000215",
       "matched_item_name": "日井800W标准自吸泵",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 216,
@@ -1184,14 +1237,17 @@
       "legacy_sku_ids": [
         842
       ],
-      "product_name": "日井1500W全自动自吸泵",
+      "product_name": "水泵",
       "specification": "日井1500W全自动自吸泵",
       "unit_name": null,
       "matched_item_code": "ITEM00000219",
       "matched_item_name": "日井1500W全自动自吸泵",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 217,
@@ -1201,14 +1257,17 @@
       "legacy_sku_ids": [
         838
       ],
-      "product_name": "日井400W全自动自吸泵",
+      "product_name": "水泵",
       "specification": "日井400W全自动自吸泵",
       "unit_name": null,
       "matched_item_code": "ITEM00000220",
       "matched_item_name": "日井400W全自动自吸泵",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 221,
@@ -1218,14 +1277,17 @@
       "legacy_sku_ids": [
         832
       ],
-      "product_name": "日井600W标准自吸泵",
+      "product_name": "水泵",
       "specification": "日井600W标准自吸泵",
       "unit_name": null,
       "matched_item_code": "ITEM00000222",
       "matched_item_name": "日井600W标准自吸泵",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 222,
@@ -1235,14 +1297,18 @@
       "legacy_sku_ids": [
         4420
       ],
-      "product_name": "井用潜水泵（90QJ2-60/14S-0.75DY单相不锈钢）",
+      "product_name": "水泵",
       "specification": "90QJ2-60/14S-0.75DY单相不锈钢",
       "unit_name": null,
       "matched_item_code": "ITEM00000190",
-      "matched_item_name": "井用潜水泵（90QJ2-60/14S-0.75DY单相不锈钢）",
+      "matched_item_name": "日井井用潜水泵（90QJ2-60/14S-0.75DY单相不锈钢）",
       "matched_item_spec": "90QJ2-60/14S-0.75DY单相不锈钢",
       "match_method": "日井品牌及完整深井泵型号一致，保留 S 等型号后缀",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "previous_sales_name": "井用潜水泵（90QJ2-60/14S-0.75DY单相不锈钢）",
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 223,
@@ -1252,14 +1318,18 @@
       "legacy_sku_ids": [
         4465
       ],
-      "product_name": "井用潜水泵（90QJ2-85/20S-1.1DY单相不锈钢）",
+      "product_name": "水泵",
       "specification": "90QJ2-85/20S-1.1DY单相不锈钢",
       "unit_name": null,
       "matched_item_code": "ITEM00000191",
-      "matched_item_name": "井用潜水泵（90QJ2-85/20S-1.1DY单相不锈钢）",
+      "matched_item_name": "日井井用潜水泵（90QJ2-85/20S-1.1DY单相不锈钢）",
       "matched_item_spec": "90QJ2-85/20S-1.1DY单相不锈钢",
       "match_method": "日井品牌及完整深井泵型号一致，保留 S 等型号后缀",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "previous_sales_name": "井用潜水泵（90QJ2-85/20S-1.1DY单相不锈钢）",
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 224,
@@ -1269,14 +1339,17 @@
       "legacy_sku_ids": [
         835
       ],
-      "product_name": "日井1500W标准自吸泵",
+      "product_name": "水泵",
       "specification": "日井1500W标准自吸泵",
       "unit_name": null,
       "matched_item_code": "ITEM00000218",
       "matched_item_name": "日井1500W标准自吸泵",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 232,
@@ -1286,18 +1359,22 @@
       "legacy_sku_ids": [
         4408
       ],
-      "product_name": "RJ5-401恒压变频多级离心泵",
-      "specification": "RJ5-401恒压变频多级离心泵",
+      "product_name": "水泵",
+      "specification": "日井RJ5-401恒压变频多级离心泵",
       "unit_name": null,
       "matched_item_code": "ITEM00000239",
-      "matched_item_name": "RJ5-401恒压变频多级离心泵",
+      "matched_item_name": "日井RJ5-401恒压变频多级离心泵",
       "matched_item_spec": null,
       "match_method": "清点表铭牌核实了品牌、泵型号及成交行所列电压或功率",
       "import_legacy_photo": false,
       "source_rows": [
         232,
         265
-      ]
+      ],
+      "previous_sales_name": "RJ5-401恒压变频多级离心泵",
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 235,
@@ -1307,14 +1384,17 @@
       "legacy_sku_ids": [
         837
       ],
-      "product_name": "日井300W全自动自吸泵",
+      "product_name": "水泵",
       "specification": "日井300W全自动自吸泵",
       "unit_name": null,
       "matched_item_code": "ITEM00000221",
       "matched_item_name": "日井300W全自动自吸泵",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 241,
@@ -1324,14 +1404,17 @@
       "legacy_sku_ids": [
         836
       ],
-      "product_name": "日井200W全自动自吸泵",
+      "product_name": "水泵",
       "specification": "日井200W全自动自吸泵",
       "unit_name": null,
       "matched_item_code": "ITEM00000214",
       "matched_item_name": "日井200W全自动自吸泵",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 243,
@@ -1341,14 +1424,18 @@
       "legacy_sku_ids": [
         4514
       ],
-      "product_name": "井用潜水泵（90QJ2-125/26S-1.5DY单相不锈钢）",
+      "product_name": "水泵",
       "specification": "90QJ2-125/26S-1.5DY单相不锈钢",
       "unit_name": null,
       "matched_item_code": "ITEM00000185",
-      "matched_item_name": "井用潜水泵（90QJ2-125/26S-1.5DY单相不锈钢）",
+      "matched_item_name": "日井井用潜水泵（90QJ2-125/26S-1.5DY单相不锈钢）",
       "matched_item_spec": "90QJ2-125/26S-1.5DY单相不锈钢",
       "match_method": "日井品牌及完整深井泵型号一致，保留 S 等型号后缀",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "previous_sales_name": "井用潜水泵（90QJ2-125/26S-1.5DY单相不锈钢）",
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 247,
@@ -1360,7 +1447,8 @@
         4665,
         4848
       ],
-      "product_name": "新界水泵（BWI4-5  380V）",
+      "product_name": "水泵",
+      "product_category_name": "水泵",
       "specification": "BWI4-5  380V",
       "unit_name": null,
       "matched_item_code": "ITEM00000201",
@@ -1371,7 +1459,9 @@
       "source_rows": [
         247,
         886
-      ]
+      ],
+      "product_brand": "新界",
+      "material_product_category_code": "IC000001"
     },
     {
       "source_row": 248,
@@ -1383,18 +1473,22 @@
         1839,
         4406
       ],
-      "product_name": "不锈钢立式多级离心泵（BLZ-15S)",
+      "product_name": "水泵",
+      "product_category_name": "水泵",
+      "previous_sales_name": "不锈钢立式多级离心泵（BLZ-15S)",
       "specification": "BLZ-15S",
       "unit_name": null,
       "matched_item_code": "ITEM00000199",
-      "matched_item_name": "不锈钢立式多级离心泵（BLZ-15S)",
+      "matched_item_name": "新界不锈钢立式多级离心泵（BLZ-15S）",
       "matched_item_spec": "BLZ-15S",
       "match_method": "多个成交规格经核对对应同一物料，按物料编号合并。",
       "import_legacy_photo": false,
       "source_rows": [
         248,
         888
-      ]
+      ],
+      "product_brand": "新界",
+      "material_product_category_code": "IC000001"
     },
     {
       "source_row": 250,
@@ -1404,14 +1498,18 @@
       "legacy_sku_ids": [
         4418
       ],
-      "product_name": "井用潜水泵（90QJ2-125/26-1.5DY单相）",
+      "product_name": "水泵",
       "specification": "90QJ2-125/26-1.5DY单相",
       "unit_name": null,
       "matched_item_code": "ITEM00000186",
-      "matched_item_name": "井用潜水泵（90QJ2-125/26-1.5DY单相）",
+      "matched_item_name": "日井井用潜水泵（90QJ2-125/26-1.5DY单相）",
       "matched_item_spec": "90QJ2-125/26-1.5DY单相",
       "match_method": "日井品牌及完整深井泵型号一致，保留 S 等型号后缀",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "previous_sales_name": "井用潜水泵（90QJ2-125/26-1.5DY单相）",
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 251,
@@ -1421,14 +1519,18 @@
       "legacy_sku_ids": [
         4412
       ],
-      "product_name": "井用潜水泵（90QJ2-45/11-0.55DY单相）",
+      "product_name": "水泵",
       "specification": "90QJ2-45/11-0.55DY单相",
       "unit_name": null,
       "matched_item_code": "ITEM00000189",
-      "matched_item_name": "井用潜水泵（90QJ2-45/11-0.55DY单相）",
+      "matched_item_name": "日井井用潜水泵（90QJ2-45/11-0.55DY单相）",
       "matched_item_spec": "90QJ2-45/11-0.55DY单相",
       "match_method": "日井品牌及完整深井泵型号一致，保留 S 等型号后缀",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "previous_sales_name": "井用潜水泵（90QJ2-45/11-0.55DY单相）",
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 252,
@@ -1438,14 +1540,18 @@
       "legacy_sku_ids": [
         4419
       ],
-      "product_name": "井用潜水泵（90QJ2-45/11S-0.55DY单相不锈钢）",
+      "product_name": "水泵",
       "specification": "90QJ2-45/11S-0.55DY单相不锈钢",
       "unit_name": null,
       "matched_item_code": "ITEM00000188",
-      "matched_item_name": "井用潜水泵（90QJ2-45/11S-0.55DY单相不锈钢）",
+      "matched_item_name": "日井井用潜水泵（90QJ2-45/11S-0.55DY单相不锈钢）",
       "matched_item_spec": "90QJ2-45/11S-0.55DY单相不锈钢",
       "match_method": "日井品牌及完整深井泵型号一致，保留 S 等型号后缀",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "previous_sales_name": "井用潜水泵（90QJ2-45/11S-0.55DY单相不锈钢）",
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 261,
@@ -1455,14 +1561,18 @@
       "legacy_sku_ids": [
         4809
       ],
-      "product_name": "不锈钢卧式多级离心泵（BW4-4)",
+      "product_name": "水泵",
       "specification": "BW4-4",
       "unit_name": null,
       "matched_item_code": "ITEM00000198",
-      "matched_item_name": "不锈钢卧式多级离心泵（BW4-4)",
+      "matched_item_name": "新界不锈钢卧式多级离心泵（BW4-4)",
       "matched_item_spec": "BW4-4",
       "match_method": "清点表铭牌核实了品牌、泵型号及成交行所列电压或功率",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "previous_sales_name": "不锈钢卧式多级离心泵（BW4-4)",
+      "product_brand": "新界",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 264,
@@ -1472,14 +1582,18 @@
       "legacy_sku_ids": [
         4719
       ],
-      "product_name": "RJ3-301恒压变频多级离心泵",
-      "specification": "RJ3-301恒压变频多级离心泵",
+      "product_name": "水泵",
+      "specification": "日井RJ3-301恒压变频多级离心泵",
       "unit_name": null,
       "matched_item_code": "ITEM00000238",
-      "matched_item_name": "RJ3-301恒压变频多级离心泵",
+      "matched_item_name": "日井RJ3-301恒压变频多级离心泵",
       "matched_item_spec": null,
       "match_method": "清点表铭牌核实了品牌、泵型号及成交行所列电压或功率",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "previous_sales_name": "RJ3-301恒压变频多级离心泵",
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 268,
@@ -1489,14 +1603,18 @@
       "legacy_sku_ids": [
         4414
       ],
-      "product_name": "井用潜水泵（90QJ2-85/20-1.1DY单相）",
+      "product_name": "水泵",
       "specification": "90QJ2-85/20-1.1DY单相",
       "unit_name": null,
       "matched_item_code": "ITEM00000192",
-      "matched_item_name": "井用潜水泵（90QJ2-85/20-1.1DY单相）",
+      "matched_item_name": "日井井用潜水泵（90QJ2-85/20-1.1DY单相）",
       "matched_item_spec": "90QJ2-85/20-1.1DY单相",
       "match_method": "日井品牌及完整深井泵型号一致，保留 S 等型号后缀",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "previous_sales_name": "井用潜水泵（90QJ2-85/20-1.1DY单相）",
+      "product_brand": "日井",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     },
     {
       "source_row": 271,
@@ -2233,7 +2351,7 @@
       "legacy_sku_ids": [
         2066
       ],
-      "product_name": "铜卧式弹簧止回阀（6分）",
+      "product_name": "止回阀",
       "specification": "6分",
       "unit_name": null,
       "matched_item_code": "ITEM00000095",
@@ -2244,7 +2362,8 @@
       "source_rows": [
         325,
         339
-      ]
+      ],
+      "material_product_category_code": "IC000045"
     },
     {
       "source_row": 326,
@@ -2254,7 +2373,7 @@
       "legacy_sku_ids": [
         2076
       ],
-      "product_name": "不锈钢电磁阀（6分）",
+      "product_name": "电磁阀",
       "specification": "6分",
       "unit_name": null,
       "matched_item_code": "ITEM00000092",
@@ -2265,7 +2384,8 @@
       "source_rows": [
         326,
         330
-      ]
+      ],
+      "material_product_category_code": "IC000023"
     },
     {
       "source_row": 329,
@@ -2275,7 +2395,7 @@
       "legacy_sku_ids": [
         2067
       ],
-      "product_name": "铜闸阀（6分/DN20)",
+      "product_name": "闸阀",
       "specification": "6分/DN20",
       "unit_name": null,
       "matched_item_code": "ITEM00000116",
@@ -2286,7 +2406,8 @@
       "source_rows": [
         329,
         349
-      ]
+      ],
+      "material_product_category_code": "IC000072"
     },
     {
       "source_row": 331,
@@ -2296,7 +2417,7 @@
       "legacy_sku_ids": [
         2073
       ],
-      "product_name": "铜电磁阀（6分）",
+      "product_name": "电磁阀",
       "specification": "6分",
       "unit_name": null,
       "matched_item_code": "ITEM00000088",
@@ -2307,7 +2428,8 @@
       "source_rows": [
         331,
         332
-      ]
+      ],
+      "material_product_category_code": "IC000023"
     },
     {
       "source_row": 333,
@@ -2317,14 +2439,15 @@
       "legacy_sku_ids": [
         5091
       ],
-      "product_name": "不锈钢止回阀（1寸）",
+      "product_name": "止回阀",
       "specification": "1寸",
       "unit_name": null,
       "matched_item_code": "ITEM00000004",
       "matched_item_name": "不锈钢止回阀（1寸）",
       "matched_item_spec": "1寸",
       "match_method": "阀种、材质或独有结构及口径核对一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000045"
     },
     {
       "source_row": 334,
@@ -2334,14 +2457,15 @@
       "legacy_sku_ids": [
         4914
       ],
-      "product_name": "铜卧式弹簧止回阀（1寸）",
+      "product_name": "止回阀",
       "specification": "1寸",
       "unit_name": null,
       "matched_item_code": "ITEM00000094",
       "matched_item_name": "铜卧式弹簧止回阀（1寸）",
       "matched_item_spec": "1寸",
       "match_method": "阀种、材质或独有结构及口径核对一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000045"
     },
     {
       "source_row": 337,
@@ -2351,14 +2475,15 @@
       "legacy_sku_ids": [
         4812
       ],
-      "product_name": "铜卧式止回阀（DN32)",
+      "product_name": "止回阀",
       "specification": "DN32",
       "unit_name": null,
       "matched_item_code": "ITEM00000083",
       "matched_item_name": "铜卧式止回阀（DN32)",
       "matched_item_spec": "DN32",
       "match_method": "阀种、材质或独有结构及口径核对一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000045"
     },
     {
       "source_row": 343,
@@ -2368,7 +2493,7 @@
       "legacy_sku_ids": [
         2074
       ],
-      "product_name": "铜电磁阀（1寸）",
+      "product_name": "电磁阀",
       "specification": "1寸",
       "unit_name": null,
       "matched_item_code": "ITEM00000087",
@@ -2379,7 +2504,8 @@
       "source_rows": [
         342,
         343
-      ]
+      ],
+      "material_product_category_code": "IC000023"
     },
     {
       "source_row": 344,
@@ -2389,14 +2515,15 @@
       "legacy_sku_ids": [
         2072
       ],
-      "product_name": "铜电磁阀（4分）",
+      "product_name": "电磁阀",
       "specification": "4分",
       "unit_name": null,
       "matched_item_code": "ITEM00000089",
       "matched_item_name": "铜电磁阀（4分）",
       "matched_item_spec": "4分",
       "match_method": "阀种、材质或独有结构及口径核对一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000023"
     },
     {
       "source_row": 345,
@@ -2406,14 +2533,15 @@
       "legacy_sku_ids": [
         2064
       ],
-      "product_name": "铜闸阀（4分/DN15)",
+      "product_name": "闸阀",
       "specification": "4分/DN15",
       "unit_name": null,
       "matched_item_code": "ITEM00000117",
       "matched_item_name": "铜闸阀（4分/DN15)",
       "matched_item_spec": "4分/DN15",
       "match_method": "阀种、材质或独有结构及口径核对一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000072"
     },
     {
       "source_row": 351,
@@ -3693,14 +3821,15 @@
       "legacy_sku_ids": [
         4449
       ],
-      "product_name": "智能控制面板",
+      "product_name": "电子元器件",
       "specification": "智能控制面板",
       "unit_name": null,
       "matched_item_code": "ITEM00000207",
       "matched_item_name": "智能控制面板",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000021"
     },
     {
       "source_row": 494,
@@ -3710,7 +3839,7 @@
       "legacy_sku_ids": [
         2089
       ],
-      "product_name": "4.3寸反渗透面板",
+      "product_name": "电子元器件",
       "specification": "4.3寸反渗透面板",
       "unit_name": null,
       "matched_item_code": "ITEM00000208",
@@ -3721,7 +3850,8 @@
       "source_rows": [
         494,
         495
-      ]
+      ],
+      "material_product_category_code": "IC000021"
     },
     {
       "source_row": 509,
@@ -5400,14 +5530,15 @@
       "legacy_sku_ids": [
         1965
       ],
-      "product_name": "杀菌灯灯管（25W）",
+      "product_name": "紫外线杀菌灯",
       "specification": "25W",
       "unit_name": null,
       "matched_item_code": "ITEM00000125",
       "matched_item_name": "杀菌灯灯管（25W）",
       "matched_item_spec": "25W",
       "match_method": "商品类别和对应库存规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000014"
     },
     {
       "source_row": 623,
@@ -5417,14 +5548,15 @@
       "legacy_sku_ids": [
         1967
       ],
-      "product_name": "杀菌灯套管（25W）",
+      "product_name": "紫外线杀菌灯",
       "specification": "25W",
       "unit_name": null,
       "matched_item_code": "ITEM00000124",
       "matched_item_name": "杀菌灯套管（25W）",
       "matched_item_spec": "25W",
       "match_method": "商品类别和对应库存规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000014"
     },
     {
       "source_row": 635,
@@ -5434,7 +5566,7 @@
       "legacy_sku_ids": [
         1964
       ],
-      "product_name": "杀菌灯（55W）",
+      "product_name": "紫外线杀菌灯",
       "specification": "55W",
       "unit_name": null,
       "matched_item_code": "ITEM00000135",
@@ -5445,7 +5577,8 @@
       "source_rows": [
         633,
         635
-      ]
+      ],
+      "material_product_category_code": "IC000014"
     },
     {
       "source_row": 639,
@@ -5455,14 +5588,15 @@
       "legacy_sku_ids": [
         1969
       ],
-      "product_name": "杀菌灯套管（16W）",
+      "product_name": "紫外线杀菌灯",
       "specification": "16W",
       "unit_name": null,
       "matched_item_code": "ITEM00000127",
       "matched_item_name": "杀菌灯套管（16W）",
       "matched_item_spec": "16W",
       "match_method": "商品类别和对应库存规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000014"
     },
     {
       "source_row": 640,
@@ -5472,14 +5606,15 @@
       "legacy_sku_ids": [
         1968
       ],
-      "product_name": "杀菌灯灯管（16W）",
+      "product_name": "紫外线杀菌灯",
       "specification": "16W",
       "unit_name": null,
       "matched_item_code": "ITEM00000128",
       "matched_item_name": "杀菌灯灯管（16W）",
       "matched_item_spec": "16W",
       "match_method": "商品类别和对应库存规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000014"
     },
     {
       "source_row": 645,
@@ -6258,14 +6393,15 @@
       "legacy_sku_ids": [
         1926
       ],
-      "product_name": "按钮开关（三挡）",
+      "product_name": "电子元器件",
       "specification": "三挡",
       "unit_name": null,
       "matched_item_code": "ITEM00000010",
       "matched_item_name": "按钮开关（三挡）",
       "matched_item_spec": "三挡",
       "match_method": "新版清点表源名为三挡旋钮开关",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000021"
     },
     {
       "source_row": 703,
@@ -6275,7 +6411,7 @@
       "legacy_sku_ids": [
         1922
       ],
-      "product_name": "时间继电器",
+      "product_name": "电子元器件",
       "specification": "时间继电器",
       "unit_name": null,
       "matched_item_code": "ITEM00000025",
@@ -6286,7 +6422,8 @@
       "source_rows": [
         703,
         715
-      ]
+      ],
+      "material_product_category_code": "IC000021"
     },
     {
       "source_row": 704,
@@ -6296,14 +6433,15 @@
       "legacy_sku_ids": [
         1935
       ],
-      "product_name": "接线柱（6线柱）",
+      "product_name": "电子元器件",
       "specification": "6线柱",
       "unit_name": null,
       "matched_item_code": "ITEM00000015",
       "matched_item_name": "接线柱（6线柱）",
       "matched_item_spec": "6线柱",
       "match_method": "商品类别和对应库存规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000021"
     },
     {
       "source_row": 705,
@@ -6313,14 +6451,15 @@
       "legacy_sku_ids": [
         4488
       ],
-      "product_name": "交流接触器（1211）",
+      "product_name": "电子元器件",
       "specification": "1211",
       "unit_name": null,
       "matched_item_code": "ITEM00000049",
       "matched_item_name": "交流接触器（1211）",
       "matched_item_spec": "1211",
       "match_method": "商品类别和对应库存规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000021"
     },
     {
       "source_row": 710,
@@ -6330,14 +6469,15 @@
       "legacy_sku_ids": [
         1928
       ],
-      "product_name": "按钮开关（常开）",
+      "product_name": "电子元器件",
       "specification": "常开",
       "unit_name": null,
       "matched_item_code": "ITEM00000011",
       "matched_item_name": "按钮开关（常开）",
       "matched_item_spec": "常开",
       "match_method": "商品类别和对应库存规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000021"
     },
     {
       "source_row": 713,
@@ -6347,14 +6487,15 @@
       "legacy_sku_ids": [
         4267
       ],
-      "product_name": "交流接触器（2511）",
+      "product_name": "电子元器件",
       "specification": "2511",
       "unit_name": null,
       "matched_item_code": "ITEM00000050",
       "matched_item_name": "交流接触器（2511）",
       "matched_item_spec": "2511",
       "match_method": "商品类别和对应库存规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000021"
     },
     {
       "source_row": 714,
@@ -6364,14 +6505,15 @@
       "legacy_sku_ids": [
         1936
       ],
-      "product_name": "接线柱（8线柱）",
+      "product_name": "电子元器件",
       "specification": "8线柱",
       "unit_name": null,
       "matched_item_code": "ITEM00000016",
       "matched_item_name": "接线柱（8线柱）",
       "matched_item_spec": "8线柱",
       "match_method": "商品类别和对应库存规格一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000021"
     },
     {
       "source_row": 717,
@@ -6381,14 +6523,15 @@
       "legacy_sku_ids": [
         1959
       ],
-      "product_name": "控制柜胶圈",
+      "product_name": "密封件",
       "specification": "控制柜胶圈",
       "unit_name": null,
       "matched_item_code": "ITEM00000002",
       "matched_item_name": "控制柜胶圈",
       "matched_item_spec": null,
       "match_method": "成交名称与仓库正式物料名称一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000065"
     },
     {
       "source_row": 740,
@@ -6398,14 +6541,15 @@
       "legacy_sku_ids": [
         1244
       ],
-      "product_name": "超滤过滤器（5方）",
+      "product_name": "前置过滤器",
       "specification": "5方",
       "unit_name": null,
       "matched_item_code": "ITEM00000148",
       "matched_item_name": "超滤过滤器（5方）",
       "matched_item_spec": "5方",
       "match_method": "核对过滤器整机与滤芯类别、额定处理量和阀头配置",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000009"
     },
     {
       "source_row": 741,
@@ -6415,14 +6559,15 @@
       "legacy_sku_ids": [
         1243
       ],
-      "product_name": "超滤过滤器（3方）",
+      "product_name": "前置过滤器",
       "specification": "3方",
       "unit_name": null,
       "matched_item_code": "ITEM00000147",
       "matched_item_name": "超滤过滤器（3方）",
       "matched_item_spec": "3方",
       "match_method": "核对过滤器整机与滤芯类别、额定处理量和阀头配置",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000009"
     },
     {
       "source_row": 749,
@@ -6434,7 +6579,7 @@
         1880,
         1993
       ],
-      "product_name": "外丝（6分/DN20)",
+      "product_name": "通用管件",
       "specification": "6分/DN20",
       "unit_name": null,
       "matched_item_code": "ITEM00000275",
@@ -6447,7 +6592,8 @@
         771,
         772,
         828
-      ]
+      ],
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 750,
@@ -6457,14 +6603,15 @@
       "legacy_sku_ids": [
         1868
       ],
-      "product_name": "正三通（4分/DN15）",
+      "product_name": "通用管件",
       "specification": "4分/DN15",
       "unit_name": null,
       "matched_item_code": "ITEM00000285",
       "matched_item_name": "正三通（4分/DN15）",
       "matched_item_spec": "4分/DN15",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 752,
@@ -6476,7 +6623,7 @@
         1995,
         4402
       ],
-      "product_name": "弯头（6分/DN20）",
+      "product_name": "通用管件",
       "specification": "6分/DN20",
       "unit_name": null,
       "matched_item_code": "ITEM00000281",
@@ -6487,7 +6634,8 @@
       "source_rows": [
         752,
         818
-      ]
+      ],
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 758,
@@ -6497,14 +6645,15 @@
       "legacy_sku_ids": [
         1900
       ],
-      "product_name": "外丝（1寸/DN25)",
+      "product_name": "通用管件",
       "specification": "1寸/DN25",
       "unit_name": null,
       "matched_item_code": "ITEM00000274",
       "matched_item_name": "外丝（1寸/DN25)",
       "matched_item_spec": "1寸/DN25",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 760,
@@ -6514,14 +6663,15 @@
       "legacy_sku_ids": [
         1896
       ],
-      "product_name": "外丝弯头（4分/DN15）",
+      "product_name": "通用管件",
       "specification": "4分/DN15",
       "unit_name": null,
       "matched_item_code": "ITEM00000066",
       "matched_item_name": "外丝弯头（4分/DN15）",
       "matched_item_spec": "4分/DN15",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 761,
@@ -6531,7 +6681,7 @@
       "legacy_sku_ids": [
         1860
       ],
-      "product_name": "铜弯头（4分/DN15）",
+      "product_name": "通用管件",
       "specification": "4分/DN15",
       "unit_name": null,
       "matched_item_code": "ITEM00000064",
@@ -6542,7 +6692,8 @@
       "source_rows": [
         751,
         761
-      ]
+      ],
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 762,
@@ -6552,14 +6703,15 @@
       "legacy_sku_ids": [
         1865
       ],
-      "product_name": "外丝（4分/DN15)",
+      "product_name": "通用管件",
       "specification": "4分/DN15",
       "unit_name": null,
       "matched_item_code": "ITEM00000276",
       "matched_item_name": "外丝（4分/DN15)",
       "matched_item_spec": "4分/DN15",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 763,
@@ -6571,7 +6723,7 @@
         1867,
         1986
       ],
-      "product_name": "弯头（4分/DN15)",
+      "product_name": "通用管件",
       "specification": "4分/DN15",
       "unit_name": null,
       "matched_item_code": "ITEM00000282",
@@ -6582,7 +6734,8 @@
       "source_rows": [
         763,
         825
-      ]
+      ],
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 764,
@@ -6592,14 +6745,15 @@
       "legacy_sku_ids": [
         1890
       ],
-      "product_name": "活接（4分/DN15）",
+      "product_name": "通用管件",
       "specification": "4分/DN15",
       "unit_name": null,
       "matched_item_code": "ITEM00000273",
       "matched_item_name": "活接（4分/DN15）",
       "matched_item_spec": "4分/DN15",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 766,
@@ -6609,14 +6763,15 @@
       "legacy_sku_ids": [
         1891
       ],
-      "product_name": "活接（6分/DN20）",
+      "product_name": "通用管件",
       "specification": "6分/DN20",
       "unit_name": null,
       "matched_item_code": "ITEM00000272",
       "matched_item_name": "活接（6分/DN20）",
       "matched_item_spec": "6分/DN20",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 767,
@@ -6626,7 +6781,7 @@
       "legacy_sku_ids": [
         1861
       ],
-      "product_name": "铜直（6分/DN20)",
+      "product_name": "通用管件",
       "specification": "6分/DN20",
       "unit_name": null,
       "matched_item_code": "ITEM00000060",
@@ -6637,7 +6792,8 @@
       "source_rows": [
         748,
         767
-      ]
+      ],
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 768,
@@ -6649,7 +6805,7 @@
         1871,
         1994
       ],
-      "product_name": "正三通（6分/DN20）",
+      "product_name": "通用管件",
       "specification": "6分/DN20",
       "unit_name": null,
       "matched_item_code": "ITEM00000284",
@@ -6660,7 +6816,8 @@
       "source_rows": [
         768,
         817
-      ]
+      ],
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 770,
@@ -6670,14 +6827,15 @@
       "legacy_sku_ids": [
         1894
       ],
-      "product_name": "外丝弯头（6分/DN20)",
+      "product_name": "通用管件",
       "specification": "6分/DN20",
       "unit_name": null,
       "matched_item_code": "ITEM00000065",
       "matched_item_name": "外丝弯头（6分/DN20)",
       "matched_item_spec": "6分/DN20",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 773,
@@ -6687,14 +6845,15 @@
       "legacy_sku_ids": [
         1862
       ],
-      "product_name": "铜弯头（6分/DN20)",
+      "product_name": "通用管件",
       "specification": "6分/DN20",
       "unit_name": null,
       "matched_item_code": "ITEM00000063",
       "matched_item_name": "铜弯头（6分/DN20)",
       "matched_item_spec": "6分/DN20",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 797,
@@ -6912,14 +7071,15 @@
       "legacy_sku_ids": [
         2059
       ],
-      "product_name": "球形塑料止回阀（1寸/DN25）",
+      "product_name": "止回阀",
       "specification": "1寸/DN25",
       "unit_name": null,
       "matched_item_code": "ITEM00000258",
       "matched_item_name": "球形塑料止回阀（1寸/DN25）",
       "matched_item_spec": "1寸/DN25",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000045"
     },
     {
       "source_row": 812,
@@ -6929,14 +7089,15 @@
       "legacy_sku_ids": [
         1853
       ],
-      "product_name": "补芯（1寸变6分）",
+      "product_name": "通用管件",
       "specification": "1寸变6分",
       "unit_name": null,
       "matched_item_code": "ITEM00000296",
       "matched_item_name": "补芯（1寸变6分）",
       "matched_item_spec": "1寸变6分",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 813,
@@ -6946,14 +7107,15 @@
       "legacy_sku_ids": [
         1997
       ],
-      "product_name": "手开（6分/DN20）",
+      "product_name": "通用管件",
       "specification": "6分/DN20",
       "unit_name": null,
       "matched_item_code": "ITEM00000289",
       "matched_item_name": "手开（6分/DN20）",
       "matched_item_spec": "6分/DN20",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 820,
@@ -6963,14 +7125,15 @@
       "legacy_sku_ids": [
         2058
       ],
-      "product_name": "球形塑料止回阀（6分/DN20）",
+      "product_name": "止回阀",
       "specification": "6分/DN20",
       "unit_name": null,
       "matched_item_code": "ITEM00000259",
       "matched_item_name": "球形塑料止回阀（6分/DN20）",
       "matched_item_spec": "6分/DN20",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000045"
     },
     {
       "source_row": 821,
@@ -6980,14 +7143,15 @@
       "legacy_sku_ids": [
         1855
       ],
-      "product_name": "补芯（1.2寸变1寸）",
+      "product_name": "通用管件",
       "specification": "1.2寸变1寸",
       "unit_name": null,
       "matched_item_code": "ITEM00000295",
       "matched_item_name": "补芯（1.2寸变1寸）",
       "matched_item_spec": "1.2寸变1寸",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 822,
@@ -6997,14 +7161,15 @@
       "legacy_sku_ids": [
         2012
       ],
-      "product_name": "手开（1.2寸/DN32）",
+      "product_name": "通用管件",
       "specification": "1.2寸/DN32",
       "unit_name": null,
       "matched_item_code": "ITEM00000300",
       "matched_item_name": "手开（1.2寸/DN32）",
       "matched_item_spec": "1.2寸/DN32",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 824,
@@ -7014,14 +7179,15 @@
       "legacy_sku_ids": [
         2004
       ],
-      "product_name": "活接（1寸/DN25）",
+      "product_name": "通用管件",
       "specification": "1寸/DN25",
       "unit_name": null,
       "matched_item_code": "ITEM00000271",
       "matched_item_name": "活接（1寸/DN25）",
       "matched_item_spec": "1寸/DN25",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 827,
@@ -7031,14 +7197,15 @@
       "legacy_sku_ids": [
         1852
       ],
-      "product_name": "补芯（6分变4分）",
+      "product_name": "通用管件",
       "specification": "6分变4分",
       "unit_name": null,
       "matched_item_code": "ITEM00000297",
       "matched_item_name": "补芯（6分变4分）",
       "matched_item_spec": "6分变4分",
       "match_method": "按管件类型及实际英寸、DN 或管外径核对；保留连接方式",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000070"
     },
     {
       "source_row": 847,
@@ -7218,14 +7385,15 @@
       "legacy_sku_ids": [
         1258
       ],
-      "product_name": "1054不锈钢滤瓶",
+      "product_name": "滤瓶",
       "specification": "1054不锈钢滤瓶",
       "unit_name": null,
       "matched_item_code": "ITEM00000211",
       "matched_item_name": "1054不锈钢滤瓶",
       "matched_item_spec": null,
       "match_method": "不锈钢滤瓶类别与罐体型号一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000015"
     },
     {
       "source_row": 874,
@@ -7235,14 +7403,15 @@
       "legacy_sku_ids": [
         1257
       ],
-      "product_name": "0844不锈钢滤瓶",
+      "product_name": "滤瓶",
       "specification": "0844不锈钢滤瓶",
       "unit_name": null,
       "matched_item_code": "ITEM00000195",
       "matched_item_name": "0844不锈钢滤瓶",
       "matched_item_spec": null,
       "match_method": "不锈钢滤瓶类别与罐体型号一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000015"
     },
     {
       "source_row": 875,
@@ -7252,14 +7421,15 @@
       "legacy_sku_ids": [
         1260
       ],
-      "product_name": "1265不锈钢滤瓶",
+      "product_name": "滤瓶",
       "specification": "1265不锈钢滤瓶",
       "unit_name": null,
       "matched_item_code": "ITEM00000209",
       "matched_item_name": "1265不锈钢滤瓶",
       "matched_item_spec": null,
       "match_method": "不锈钢滤瓶类别与罐体型号一致",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "material_product_category_code": "IC000015"
     },
     {
       "source_row": 885,
@@ -7269,14 +7439,17 @@
       "legacy_sku_ids": [
         4849
       ],
-      "product_name": "新界（BMI4-4 220V)",
+      "product_name": "水泵",
       "specification": "BMI4-4 220V",
       "unit_name": null,
       "matched_item_code": "ITEM00000182",
       "matched_item_name": "新界（BMI4-4 220V)",
       "matched_item_spec": "BMI4-4 220V",
       "match_method": "清点表铭牌核实了品牌、泵型号及成交行所列电压或功率",
-      "import_legacy_photo": false
+      "import_legacy_photo": false,
+      "product_brand": "新界",
+      "material_product_category_code": "IC000001",
+      "product_category_name": "水泵"
     }
   ]
 }

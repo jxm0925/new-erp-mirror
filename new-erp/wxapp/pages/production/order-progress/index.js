@@ -8,13 +8,14 @@ function workOrders(lines) {
   (lines || []).forEach(line => visit(line.work_orders));
   return rows;
 }
-function unitLink(unit, orders, fallbackId) {
+function unitLink(unit, orders, fallbackId, canOpenWorkOrder) {
   const wo = orders.find(row => (row.units || []).some(u => u.serial_no === unit.serial_no));
   const source = wo && wo.units.find(u => u.serial_no === unit.serial_no);
   const op = source && (wo.operations || []).find(o => o.can_open === true && o.name === source.operation_name);
   return Object.assign({}, unit, {
     workOrderId: wo ? wo.id : fallbackId,
     operationId: op ? op.id : 0,
+    canOpenWorkOrder: canOpenWorkOrder && Boolean(wo ? wo.can_open_work_order === true : fallbackId),
     lane: op ? op.lane : 'normal',
     where_text: unit.where_text || (source ? [source.operation_name, source.worker_names || source.status_label].filter(Boolean).join(' · ') : ''),
   });
@@ -39,15 +40,18 @@ Page({
       const orders = workOrders(detail.lines);
       const allLines = this.data.scope === 'stock' ? orders.map(wo => ({
         id: wo.id, name: wo.name, qty_text: wo.planned_text, src_label: '备货', state_label: wo.status_label,
-        work_order_id: wo.id, work_order_no: wo.work_order_no,
+        work_order_id: wo.id, work_order_no: wo.work_order_no, can_open_work_order: wo.can_open_work_order,
         steps: (wo.operations || []).filter(op => op.lane === 'normal'), units: wo.units || [], operation_progress: wo.operation_progress,
       })) : detail.all_lines || [];
       const lines = allLines.map(line => Object.assign({}, line, {
+        canOpenWorkOrder: detail.can_open_work_order === true && line.can_open_work_order === true
+          && !orders.some(wo => wo.id === line.work_order_id && wo.can_open_work_order !== true),
+        fulfillmentParts: line.fulfillment_parts || [],
         sourceTone: ({ '自产': 'soft-red', '现货': 'green', '外购': 'amber', '服务': 'gray', '备货': 'gray' })[line.src_label] || 'gray',
         stateTone: ({ grn: 'green', amb: 'amber' })[line.state_cls] || line.state_cls || 'muted',
         steps: this.data.scope === 'stock' ? [] : display.steps(line.steps),
         stockOperations: this.data.scope === 'stock' ? line.steps : [],
-        units: (line.units || []).map(unit => unitLink(unit, orders, line.work_order_id)),
+        units: (line.units || []).map(unit => unitLink(unit, orders, line.work_order_id, detail.can_open_work_order === true && line.can_open_work_order === true)),
       }));
       this.setData({ detail: Object.assign({}, detail, { order_info: display.orderInfo(detail.order_info), all_lines: lines }), loading: false }, () => {
         if (this.data.scope === 'sales') wx.createSelectorQuery().in(this).select('#order-card').boundingClientRect(rect => {
@@ -61,7 +65,12 @@ Page({
   openUnit(event) {
     const d = event.currentTarget.dataset;
     if (Number(d.operation)) wx.navigateTo({ url: '/pages/production/task/index?id=' + Number(d.operation) + '&lane=' + (d.lane || 'normal') });
-    else if (Number(d.wo)) wx.navigateTo({ url: '/pages/production/work-order/index?id=' + Number(d.wo) });
+    else if (this.data.detail && this.data.detail.can_open_work_order === true && d.canOpenWorkOrder === true && Number(d.wo)) wx.navigateTo({ url: '/pages/production/work-order/index?id=' + Number(d.wo) });
   },
-  openWorkOrder(event) { const id = Number(event.currentTarget.dataset.id); if (id) wx.navigateTo({ url: '/pages/production/work-order/index?id=' + id }); },
+  openWorkOrder(event) {
+    const id = Number(event.currentTarget.dataset.id);
+    const detail = this.data.detail;
+    if (!detail || detail.can_open_work_order !== true || !(detail.all_lines || []).some(line => line.work_order_id === id && line.canOpenWorkOrder)) return;
+    if (id) wx.navigateTo({ url: '/pages/production/work-order/index?id=' + id });
+  },
 });

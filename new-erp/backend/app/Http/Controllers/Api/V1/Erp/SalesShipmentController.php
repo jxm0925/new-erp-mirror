@@ -89,14 +89,14 @@ class SalesShipmentController extends Controller
 
     public function show(Request $request, int $id)
     {
-        $this->authorizePermission($request, 'sales_order.shipment.view');
+        $actor = $this->authorizePermission($request, 'sales_order.shipment.view');
         $query = SalesShipment::query()->withProgress()->with([
             'order.lines', 'lines.orderLine.item', 'lines.reservation', 'packages', 'logs', 'dispatches',
         ])->whereKey($id);
         $this->applySalesOrderVisibility($query, $request, true);
         $shipment = $query->firstOrFail();
         $shipment->setAttribute('pending_lines', app(PendingShipmentLines::class)->forShipment($shipment));
-        $shipment->setAttribute('serial_results', app(\App\Services\Erp\ShipmentSerialApplicationService::class)->projection($shipment));
+        $shipment->setAttribute('serial_results', app(\App\Services\Erp\ShipmentSerialApplicationService::class)->projection($shipment, $actor));
         $shipment->setAttribute('dispatchable_packages', app(\App\Services\Erp\ShipmentPackingApplicationService::class)->dispatchablePackages($shipment));
         return $this->costSafeJson(['data' => $shipment]);
     }
@@ -245,9 +245,14 @@ class SalesShipmentController extends Controller
 
     public function repairReturn(Request $request, int $id, int $lineId, \App\Services\Erp\ShipmentSerialApplicationService $service)
     {
-        $actor = $this->authorizePermission($request, 'sales_order.shipment.post');
+        $auth = app(AuthContextService::class);
+        $actor = $auth->currentUser($request);
+        abort_unless($actor, 401, '未登录或登录已过期。');
+        abort_unless($service::canReturnAs($actor), 403, '没有办理返修合格返回的权限。');
+        $shipment = $auth->isSuperAdmin($actor) || in_array('sales_order.shipment.post', $auth->permissionCodes($actor), true)
+            ? $this->visibleShipment($request, $id) : app(ShipmentPackingController::class)->visibleRepairShipment($id, $lineId, $actor);
         $data = $this->command($request) + $request->validate(['finished_location_id' => 'required|integer|min:1', 'reason' => 'required|string|max:500']);
-        return response()->json(['message' => '原设备返修合格已返回', 'data' => $service->repairReturn($this->visibleShipment($request, $id), $lineId, $data, $actor)]);
+        return response()->json(['message' => '原设备返修合格已返回', 'data' => $service->repairReturn($shipment, $lineId, $data, $actor)]);
     }
 
     public function replaceSerial(Request $request, int $id, int $lineId, \App\Services\Erp\ShipmentSerialApplicationService $service)

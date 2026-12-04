@@ -32,7 +32,7 @@ final class MfgOrderProgressController extends Controller
         $canExecute = $this->auth->isSuperAdmin($user)
             || in_array('production.task.execute', $this->auth->permissionCodes($user), true);
 
-        return response()->json(['data' => $progress->show($id, $canExecute ? (int) $user->legacy_id : null, $scope)]);
+        return response()->json(['data' => $progress->show($id, $canExecute ? (int) $user->legacy_id : null, $scope, $user)]);
     }
 
     private function employee(Request $request): object

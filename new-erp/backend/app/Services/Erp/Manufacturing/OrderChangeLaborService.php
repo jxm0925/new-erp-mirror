@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\DB;
 final class OrderChangeLaborService
 {
     private const PHASES = ['before_change' => '变更前生产', 'after_change_stock' => '变更后继续备货',
-        'after_change_other' => '变更后生产', 'material_return' => '退料', 'dismantle' => '拆解退料', 'scrap' => '报废处理'];
+        'after_change_other' => '变更后生产', 'material_return' => '退料', 'dismantle' => '拆解退料', 'scrap' => '报废处理', 'cancelled_picking' => '取消拣配'];
 
     public static function hasActualWork(array $ids, ?array $unitIds = null): bool
     {
@@ -138,10 +138,14 @@ final class OrderChangeLaborService
                 'totals' => $this->totals($segments)];
             array_push($all, ...$segments);
         }
+        $picking = $this->cancelledPicking()->where('shipment.sales_order_id', $orderId)->orderBy('s.id')->get()
+            ->map(fn ($session) => $this->pickingSegment($session))->all();
+        array_push($all, ...$picking);
         usort($all, fn ($a, $b) => [$a['started_at'], $a['trace_key']] <=> [$b['started_at'], $b['trace_key']]);
         $perPage = min(100, max(1, (int) ($filters['per_page'] ?? 10)));
         $page = max(1, (int) ($filters['page'] ?? 1));
         return ['totals' => $this->totals($all), 'changes' => array_values($groups),
+            'cancelled_labor' => ['minutes' => round(array_sum(array_column($picking, 'labor_minutes')), 2), 'rows' => $picking],
             'segments' => array_slice($all, ($page - 1) * $perPage, $perPage), 'segments_page' => $page,
             'segments_total' => count($all), 'segments_per_page' => $perPage,
             'rule' => '以全部审核完成、订单正式生效的时刻切分实际作业时段。暂停等待不计；共同工时按冻结参与编号分摊，集中开料另按实际领用份额分摊。继续备货工时截至该编号首次正式入库，尚未入库时以本次生产完成为止；后续其他订单返修不算本次变更。同一原始时段只记一次公司劳动，不重复计酬。'];
@@ -190,7 +194,47 @@ final class OrderChangeLaborService
             }
             $out[$kind]['minutes'] = round($out[$kind]['minutes'], 2);
         }
+        foreach ($this->cancelledPicking()->where('s.started_at', '<=', $until)->where('s.ended_at', '>=', $from)
+            ->when($employeeId, fn ($q) => $q->where('s.employee_legacy_id', $employeeId))->orderBy('s.id')->get() as $session) {
+            $segment = $this->pickingSegment($session, $from, $until);
+            $out['cancelled_labor']['minutes'] += $segment['labor_minutes'];
+            $out['cancelled_labor']['rows'][] = $segment;
+        }
+        $out['cancelled_labor']['minutes'] = round($out['cancelled_labor']['minutes'], 2);
         return $out;
+    }
+
+    private function cancelledPicking()
+    {
+        return DB::table('erp_shipment_pick_labor_sessions as s')->join('erp_shipment_pick_tasks as t', 't.id', '=', 's.pick_task_id')
+            ->join('erp_sales_shipments as shipment', 'shipment.id', '=', 't.shipment_id')
+            ->join('erp_sales_shipment_lines as line', 'line.id', '=', 't.shipment_line_id')
+            ->join('erp_sales_orders as sales', 'sales.id', '=', 'shipment.sales_order_id')
+            ->leftJoin('erp_sales_order_lines as order_line', 'order_line.id', '=', 'line.sales_order_line_id')
+            ->leftJoin('erp_shipment_pick_participants as person', fn ($q) => $q->on('person.pick_task_id', '=', 't.id')->on('person.employee_legacy_id', '=', 's.employee_legacy_id'))
+            ->whereNotNull('s.ended_at')->where('s.status', '!=', 'ACTIVE')
+            ->where(fn ($q) => $q->where('t.status', 'CANCELLED')->orWhere('shipment.shipment_status', 'cancelled')
+                ->orWhere('line.line_status', 'cancelled')->orWhere('sales.order_status', 'cancelled'))
+            ->select(['s.*', 'shipment.sales_order_id', 'shipment.shipment_no', 't.shipment_id', 't.shipment_line_id', 't.sales_order_line_id',
+                'order_line.item_name', 'person.employee_name_snapshot as employee_name']);
+    }
+
+    private function pickingSegment(object $session, ?CarbonInterface $from = null, ?CarbonInterface $until = null): array
+    {
+        $start = Carbon::parse($session->started_at); $end = Carbon::parse($session->ended_at);
+        $duration = max(0, $start->diffInSeconds($end, false));
+        $sliceStart = $from && $from->gt($start) ? $from : $start;
+        $sliceEnd = $until && $until->lt($end) ? $until : $end;
+        $minutes = $duration > 0 ? (float) $session->actual_labor_minutes * max(0, $sliceStart->diffInSeconds($sliceEnd, false)) / $duration : 0.0;
+        return ['trace_key' => 'picking:'.$session->id, 'source_type' => 'picking', 'source_id' => (int) $session->id,
+            'sales_order_id' => (int) $session->sales_order_id, 'sales_order_line_id' => (int) $session->sales_order_line_id,
+            'shipment_id' => (int) $session->shipment_id, 'shipment_no' => $session->shipment_no, 'shipment_line_id' => (int) $session->shipment_line_id,
+            'work_order_id' => null, 'work_order_no' => null, 'disposition_id' => null, 'sales_order_change_id' => null, 'change_no' => null,
+            'item_name' => $session->item_name, 'operation_name' => '拣配', 'activity' => 'cancelled_picking', 'activity_label' => '取消拣配',
+            'phase' => 'cancelled_picking', 'phase_label' => '取消拣配', 'lane' => 'normal', 'active' => false,
+            'employee_legacy_id' => (int) $session->employee_legacy_id, 'employee_name' => $session->employee_name ?: '员工#'.$session->employee_legacy_id,
+            'started_at' => $sliceStart->toIso8601String(), 'ended_at' => $sliceEnd->toIso8601String(), 'labor_minutes' => round($minutes, 4),
+            'allocation_ratio' => 1.0, 'is_allocated' => false, 'shared_source' => false];
     }
 
     private function segments(Disposition $row, object $wo): array

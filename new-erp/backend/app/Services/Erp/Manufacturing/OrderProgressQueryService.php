@@ -203,8 +203,9 @@ final class OrderProgressQueryService
             ->all();
     }
 
-    public function show(int $id, ?int $executorId, string $scope = 'sales'): array
+    public function show(int $id, ?int $executorId, string $scope = 'sales', ?object $actor = null): array
     {
+        $canOpenWorkOrder = $actor && app(WorkOrderReadAccessService::class)->canView($actor, true);
         if ($scope === 'stock') {
             $roots = MfgWorkOrder::query()->where('source_type', 'stock')->whereKey($id)->get(self::WORK_ORDER_FIELDS);
             if ($roots->isEmpty()) throw new WorkOrderDomainException('not_found', '该备货工单不存在。', 404);
@@ -223,7 +224,7 @@ final class OrderProgressQueryService
         $operations = $workOrders->isEmpty() ? collect() : $this->operations($workOrders, $executorId, $cancelled);
         $units = $workOrders->isEmpty() ? collect() : $this->units($workOrders);
         $progress = $workOrders->isEmpty() ? [] : $this->operationProgress($workOrders);
-        $node = function (int $id, array $path = []) use (&$node, $workOrders, $children, $operations, $units, $progress): array {
+        $node = function (int $id, array $path = []) use (&$node, $workOrders, $children, $operations, $units, $progress, $canOpenWorkOrder): array {
             $wo = $workOrders[$id];
             $path[$id] = true;
             $childIds = array_values(array_filter($children[$id] ?? [], fn ($childId) => ! isset($path[$childId])));
@@ -231,6 +232,7 @@ final class OrderProgressQueryService
             return [
                 'id' => $wo->id,
                 'work_order_no' => $wo->work_order_no,
+                'can_open_work_order' => $canOpenWorkOrder,
                 'name' => $this->name($wo),
                 'status_label' => WorkOrderQueryService::STATUS_LABELS[$wo->status] ?? '待处理',
                 'planned_text' => $this->qty((float) $wo->planned_qty).' '.($wo->unit_name ?: '台'),
@@ -243,7 +245,7 @@ final class OrderProgressQueryService
 
         if ($scope === 'stock') {
             $result = [['id' => null, 'name' => $this->name($roots->first()), 'work_orders' => [$node((int) $roots->first()->id)]]];
-            return ['id' => $id, 'order_no' => $orderNo, 'lines' => $result];
+            return ['id' => $id, 'order_no' => $orderNo, 'lines' => $result, 'can_open_work_order' => $canOpenWorkOrder];
         }
 
         $byLine = $roots->toBase()->groupBy(fn ($wo) => (int) $wo->sales_order_line_id);
@@ -277,8 +279,10 @@ final class OrderProgressQueryService
         return [
             'id' => $order->id,
             'order_no' => $orderNo,
+            'can_open_work_order' => $canOpenWorkOrder,
             'order_info' => app(OrderBrief::class)->forSalesOrder((int) $order->id),
-            'all_lines' => $this->orderFullLines((int) $order->id, $roots, $units),
+            'all_lines' => array_map(fn ($line) => $line + ['can_open_work_order' => $canOpenWorkOrder && ! empty($line['work_order_id'])],
+                $this->orderFullLines((int) $order->id, $roots, $units)),
             'shipment_summary' => $shipSummary ? [
                 'shipment_id' => (int) $shipSummary->id,
                 'shipment_no' => $shipSummary->shipment_no,
@@ -308,8 +312,12 @@ final class OrderProgressQueryService
             'units' => $preloadedUnits ?? ($woIds === [] ? collect() : $this->units($woRoots->where('status', '!=', 'cancelled')->keyBy('id'))),
             'ship_lines' => DB::table('erp_sales_shipment_lines as sl')->join('erp_sales_shipments as s', 's.id', '=', 'sl.shipment_id')
                 ->whereIn('s.sales_order_id', $orderIds)->where('s.shipment_status', '!=', 'cancelled')->whereNotIn('sl.line_status', ['cancelled', 'replaced'])
-                ->get(['sl.sales_order_line_id', 'sl.line_status', 'sl.base_qty', 'sl.sales_qty'])->groupBy('sales_order_line_id'),
-            'fulfillments' => DB::table('erp_sales_order_fulfillments')->whereIn('sales_order_id', $orderIds)->where('demand_status', 'confirmed')
+                ->get(['sl.sales_order_line_id', 'sl.sales_order_fulfillment_id', 'sl.line_status', 'sl.dispatched_at', 'sl.base_qty', 'sl.sales_qty'])->groupBy('sales_order_line_id'),
+            'fulfillments' => DB::table('erp_sales_order_fulfillments')->whereIn('sales_order_id', $orderIds)
+                ->where(fn ($q) => $q->where('demand_status', 'confirmed')->orWhereExists(fn ($shipped) => $shipped->selectRaw('1')
+                    ->from('erp_sales_shipment_lines as dispatched')->whereColumn('dispatched.sales_order_fulfillment_id', 'erp_sales_order_fulfillments.id')
+                    ->whereNotIn('dispatched.line_status', ['cancelled', 'replaced'])
+                    ->where(fn ($fact) => $fact->whereNotNull('dispatched.dispatched_at')->orWhere('dispatched.line_status', 'shipped'))))
                 ->get()->groupBy('sales_order_line_id'),
             'purchases' => $purchaseLinks,
         ];
@@ -318,129 +326,95 @@ final class OrderProgressQueryService
     private function orderFullLines(int $orderId, Collection $woRoots, ?Collection $preloadedUnits = null, ?array $context = null): array
     {
         $context ??= $this->fullLineContext([$orderId], $woRoots, $preloadedUnits);
-        $orderLines = $context['lines']->get($orderId, collect());
         $wosByLine = $woRoots->where('status', '!=', 'cancelled')->groupBy('sales_order_line_id');
-        $woOps = $context['wo_ops'];
-        $unitsByWo = $context['units'];
-        $shipLinesByOrderLine = $context['ship_lines'];
-        $fulfillmentsByLine = $context['fulfillments'];
-        $purchases = $context['purchases'];
-
-        return $orderLines->map(function (SalesOrderLine $line) use ($wosByLine, $woOps, $unitsByWo, $shipLinesByOrderLine, $fulfillmentsByLine, $purchases, $orderId): array {
+        return $context['lines']->get($orderId, collect())->map(function (SalesOrderLine $line) use ($context, $wosByLine, $orderId): array {
             $name = $this->name($line);
-            $qtyText = $this->qty((float) $line->order_qty).' '.($line->unit_name_snapshot ?: '件');
-            $spec = trim(implode(' · ', array_filter([
-                $line->sku_name && $line->sku_name !== $name ? $line->sku_name : null,
-                $line->electric ?: null,
-                $line->need_pump === null ? null : ($line->need_pump ? '需控原水泵' : null),
-            ])));
-
+            $effective = \App\Services\Erp\SalesOrderFulfillmentPolicy::effectiveQuantity((float) $line->order_qty, (float) $line->cancelled_qty);
+            $cancelled = $effective <= 0.00000001 || $line->line_status === 'cancelled';
+            $unit = $line->unit_name_snapshot ?: '件';
+            $qtyText = $this->qty($effective).' '.$unit;
+            if ((float) $line->cancelled_qty > 0) $qtyText .= '（已取消 '.$this->qty((float) $line->cancelled_qty).'）';
+            $base = ['id' => (int) $line->id, 'name' => $name,
+                'spec' => trim(implode(' · ', array_filter([$line->sku_name && $line->sku_name !== $name ? $line->sku_name : null,
+                    $line->electric ?: null, $line->need_pump ? '需控原水泵' : null]))),
+                'qty_text' => $qtyText, 'effective_qty' => $effective, 'cancelled_qty' => (float) $line->cancelled_qty];
             if (! \App\Services\Erp\SalesOrderFulfillmentPolicy::isPhysical((string) $line->line_type)) {
-                return [
-                    'id' => (int) $line->id,
-                    'name' => $name,
-                    'spec' => $spec,
-                    'qty_text' => $qtyText,
-                    'src_label' => '服务',
-                    'state_label' => '不发货',
-                    'state_cls' => 'muted',
-                    'work_order_id' => null,
-                    'work_order_no' => null,
-                    'steps' => [],
-                    'units' => [],
-                    'note' => '虚拟服务项目，发货后由售后/实施安排',
-                ];
+                return $base + ['src_label' => '服务', 'state_label' => $cancelled ? '已取消' : '不发货', 'state_cls' => 'muted',
+                    'work_order_id' => null, 'work_order_no' => null, 'steps' => [], 'units' => [], 'fulfillment_parts' => [],
+                    'note' => $cancelled ? '该行需求已取消' : '虚拟服务项目，发货后由售后/实施安排'];
             }
-
             $lineWos = $wosByLine->get($line->id, collect());
-            $shipRows = $shipLinesByOrderLine->get($line->id, collect());
-            $shippedSales = (float) $shipRows->where('line_status', 'shipped')->sum('sales_qty');
-            $stagedSales = (float) $shipRows->whereIn('line_status', ['prepared', 'outbound_posted'])->sum('sales_qty');
-            $pendingPickSales = (float) $shipRows->where('line_status', 'pending_outbound')->sum('sales_qty');
-            $fulfillments = $fulfillmentsByLine->get($line->id, collect());
-
-            if ($lineWos->isNotEmpty() || $fulfillments->contains('fulfillment_type', 'production')) {
-                $firstWo = $lineWos->first();
-                $planned = (float) $lineWos->sum('planned_qty');
-                $steps = [];
-                $allOps = $lineWos->flatMap(fn ($wo) => $woOps->get($wo->id, collect()));
-                foreach ($allOps->groupBy(fn ($op) => $op->operation_id ?: $op->operation_name) as $sameOps) {
-                    $steps[] = ['name' => $sameOps->first()->operation_name, 'done' => (float) $sameOps->sum('completed_qty'),
-                        'active' => $sameOps->contains(fn ($op) => $op->status === 'in_progress' || $op->work_status === 'in_progress'),
-                        'total' => (float) $lineWos->whereIn('id', $sameOps->pluck('work_order_id'))->sum('planned_qty')];
-                }
-                $unitRows = [];
-                foreach ($lineWos as $wo) {
-                    foreach (($unitsByWo->get($wo->id) ?? []) as $u) {
-                        $where = trim(($u['operation_name'] ? $u['operation_name'].' · ' : '').($u['worker_names'] ?: $u['status_label']), ' ·');
-                        $unitRows[] = ['serial_no' => $u['serial_no'], 'where_text' => $where];
-                    }
-                }
-                $stateLabel = $shippedSales + 0.0001 >= (float) $line->order_qty ? '已发货'
-                    : ($stagedSales + 0.0001 >= (float) $line->order_qty ? '已在待发区'
-                    : ($firstWo ? (WorkOrderQueryService::STATUS_LABELS[$firstWo->status] ?? '生产中') : '待排产'));
-                $stateCls = $stateLabel === '已发货' || $stateLabel === '已在待发区' ? 'grn' : 'red';
-                return [
-                    'id' => (int) $line->id,
-                    'name' => $name,
-                    'spec' => $spec,
-                    'qty_text' => $qtyText,
-                    'src_label' => '自产',
-                    'state_label' => $stateLabel,
-                    'state_cls' => $stateCls,
-                    'work_order_id' => $firstWo ? (int) $firstWo->id : null,
-                    'work_order_no' => $firstWo?->work_order_no,
-                    'steps' => $steps,
-                    'units' => $unitRows,
-                    'note' => null,
-                ];
+            $firstWo = $lineWos->first();
+            $ships = $context['ship_lines']->get($line->id, collect());
+            $shippedRows = $ships->filter(fn ($row) => $row->dispatched_at !== null || $row->line_status === 'shipped');
+            $stagedRows = $ships->filter(fn ($row) => $row->dispatched_at === null && in_array($row->line_status, ['prepared', 'outbound_posted'], true));
+            $fulfillments = $context['fulfillments']->get($line->id, collect());
+            $purchases = $context['purchases']->get($orderId.':'.$line->item_id, collect())->unique('id')->values()
+                ->map(fn ($p) => ['id' => (int) $p->id, 'purchase_order_no' => $p->purchase_order_no,
+                    'supplier_name' => $p->supplier_name, 'expected_arrival_date' => $p->expected_arrival_date])->all();
+            $productionState = $firstWo ? (WorkOrderQueryService::STATUS_LABELS[$firstWo->status] ?? '生产中') : '待排产';
+            if ($lineWos->isNotEmpty() && $lineWos->every(fn ($wo) => in_array($wo->status, ['completed', 'closed'], true))) $productionState = '生产已完成';
+            $types = $fulfillments->groupBy('fulfillment_type');
+            if ($types->isEmpty()) $types->put($firstWo ? 'production' : ($line->fulfillment_type === 'purchase' ? 'purchase' : 'inventory'), collect());
+            $parts = [];
+            foreach (['production' => '自产', 'inventory' => '现货', 'purchase' => '外购'] as $type => $label) {
+                if (! $types->has($type)) continue;
+                $rows = $types->get($type);
+                $qty = $rows->isEmpty() ? $effective : (float) $rows->sum(fn ($f) => $f->demand_status !== 'confirmed'
+                    ? (float) $shippedRows->where('sales_order_fulfillment_id', $f->id)->sum('sales_qty')
+                    : ($f->sales_qty !== null ? (float) $f->sales_qty
+                        : (float) ($f->item_base_qty ?? $f->fulfillment_qty) / max(0.00000001, (float) ($f->fulfillment_factor_snapshot ?: $line->fulfillment_factor_snapshot))));
+                if ($types->count() === 1) $qty = min($qty, $effective);
+                $partShips = $types->count() === 1 ? $ships : $ships->whereIn('sales_order_fulfillment_id', $rows->pluck('id'));
+                $shipped = (float) $partShips->filter(fn ($row) => $row->dispatched_at !== null || $row->line_status === 'shipped')->sum('sales_qty');
+                $staged = (float) $partShips->filter(fn ($row) => $row->dispatched_at === null && in_array($row->line_status, ['prepared', 'outbound_posted'], true))->sum('sales_qty');
+                $pending = (float) $partShips->where('line_status', 'pending_outbound')->sum('sales_qty');
+                $state = match (true) {
+                    $cancelled => '已取消',
+                    $qty > 0 && $shipped + 0.00000001 >= $qty => '已发货',
+                    $shipped + $staged + 0.00000001 >= $qty && $staged > 0 => $shipped > 0 ? '剩余已在待发区' : '已在待发区',
+                    $shipped > 0 => '部分已发货',
+                    $staged > 0 => '部分在待发区',
+                    $pending > 0 => $type === 'purchase' ? '已到货待拣配' : '待仓管拣配',
+                    $type === 'production' => $productionState,
+                    $type === 'purchase' => ! empty($purchases[0]['expected_arrival_date']) ? '待到货 '.substr((string) $purchases[0]['expected_arrival_date'], 5, 5) : '待采购到货',
+                    default => '待备现货',
+                };
+                $parts[] = ['fulfillment_type' => $type, 'src_label' => $label, 'sales_qty' => $qty,
+                    'qty_text' => $this->qty($qty).' '.$unit, 'state_label' => $state,
+                    'shipped_qty' => $shipped, 'staged_qty' => $staged, 'pending_pick_qty' => $pending,
+                    'purchase_orders' => $type === 'purchase' ? $purchases : []];
             }
-
-            if ($fulfillments->contains('fulfillment_type', 'purchase') || $line->fulfillment_type === 'purchase') {
-                $linkedPurchases = $purchases->get($orderId.':'.$line->item_id, collect())->unique('id')->values();
-                $poLink = $linkedPurchases->first();
-                $stateLabel = $shippedSales + 0.0001 >= (float) $line->order_qty ? '已发货'
-                    : ($stagedSales > 0 ? '已在待发区'
-                    : ($pendingPickSales > 0 ? '已到货待拣配'
-                    : ($poLink && $poLink->expected_arrival_date ? '待到货 '.substr((string) $poLink->expected_arrival_date, 5, 5) : '待采购到货')));
-                $stateCls = in_array($stateLabel, ['已发货', '已在待发区'], true) ? 'grn' : 'amb';
-                $note = $poLink ? trim("采购单 {$poLink->purchase_order_no}".($poLink->supplier_name ? " · {$poLink->supplier_name}" : '')) : '采购履约跟进中';
-                return [
-                    'id' => (int) $line->id,
-                    'name' => $name,
-                    'spec' => $spec,
-                    'qty_text' => $qtyText,
-                    'src_label' => '外购',
-                    'purchase_orders' => $linkedPurchases->map(fn ($p) => ['id' => (int) $p->id, 'purchase_order_no' => $p->purchase_order_no,
-                        'supplier_name' => $p->supplier_name, 'expected_arrival_date' => $p->expected_arrival_date])->all(),
-                    'state_label' => $stateLabel,
-                    'state_cls' => $stateCls,
-                    'work_order_id' => null,
-                    'work_order_no' => null,
-                    'steps' => [],
-                    'units' => [],
-                    'note' => $note,
-                ];
+            $shipped = (float) $shippedRows->sum('sales_qty');
+            $staged = (float) $stagedRows->sum('sales_qty');
+            $state = match (true) {
+                $cancelled => '已取消',
+                $shipped + 0.00000001 >= $effective => '已发货',
+                $staged > 0 && $shipped + $staged + 0.00000001 >= $effective => $shipped > 0 ? '剩余已在待发区' : '已在待发区',
+                $shipped > 0 => '部分已发货',
+                $staged > 0 => '部分在待发区',
+                count($parts) === 1 => $parts[0]['state_label'],
+                default => '履约中',
+            };
+            $steps = [];
+            foreach ($lineWos->flatMap(fn ($wo) => $context['wo_ops']->get($wo->id, collect()))
+                ->groupBy(fn ($op) => $op->operation_id ?: $op->operation_name) as $sameOps) {
+                $steps[] = ['name' => $sameOps->first()->operation_name, 'done' => (float) $sameOps->sum('completed_qty'),
+                    'active' => $sameOps->contains(fn ($op) => $op->status === 'in_progress' || $op->work_status === 'in_progress'),
+                    'total' => (float) $lineWos->whereIn('id', $sameOps->pluck('work_order_id'))->sum('planned_qty')];
             }
-
-            $stateLabel = $shippedSales + 0.0001 >= (float) $line->order_qty ? '已发货'
-                : ($stagedSales > 0 ? '已在待发区'
-                : ($pendingPickSales > 0 ? '待仓管拣配' : '待备现货'));
-            $stateCls = in_array($stateLabel, ['已发货', '已在待发区'], true) ? 'grn' : 'amb';
-            return [
-                'id' => (int) $line->id,
-                'name' => $name,
-                'spec' => $spec,
-                'qty_text' => $qtyText,
-                'src_label' => '现货',
-                'state_label' => $stateLabel,
-                'state_cls' => $stateCls,
-                'work_order_id' => null,
-                'work_order_no' => null,
-                'steps' => [],
-                'units' => [],
-                'note' => $stagedSales > 0 ? '仓库已拣配移至待发区' : '按库存现货履约',
-            ];
+            $unitRows = [];
+            foreach ($lineWos as $wo) foreach ($context['units']->get($wo->id, []) as $u) {
+                $unitRows[] = ['serial_no' => $u['serial_no'],
+                    'where_text' => trim(($u['operation_name'] ? $u['operation_name'].' · ' : '').($u['worker_names'] ?: $u['status_label']), ' ·')];
+            }
+            $note = collect($parts)->map(fn ($part) => $part['src_label'].' '.$part['qty_text'].'：'.$part['state_label']
+                .($part['purchase_orders'] ? '（采购单 '.implode('、', array_column($part['purchase_orders'], 'purchase_order_no')).'）' : ''))->implode('；');
+            return $base + ['src_label' => implode('+', array_column($parts, 'src_label')), 'state_label' => $state,
+                'state_cls' => $cancelled ? 'muted' : (in_array($state, ['已发货', '已在待发区', '剩余已在待发区'], true) ? 'grn' : 'amb'),
+                'fulfillment_parts' => $parts, 'purchase_orders' => $types->has('purchase') ? $purchases : [],
+                'work_order_id' => $firstWo ? (int) $firstWo->id : null, 'work_order_no' => $firstWo?->work_order_no,
+                'steps' => $steps, 'units' => $unitRows, 'note' => $note];
         })->values()->all();
     }
 

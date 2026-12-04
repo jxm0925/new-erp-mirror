@@ -137,11 +137,13 @@ final class MaterialIssueService
     public function receive(int $workOrderId, int $operationId, ?int $units, ?string $remark, object $actor, array $selections = [], ?array $unitIds = null): MfgMaterialIssue
     {
         return DB::transaction(function () use ($workOrderId, $operationId, $units, $remark, $actor, $selections, $unitIds) {
-            $wo = MfgWorkOrder::query()->lockForUpdate()->findOrFail($workOrderId);
+            $tasks = app(TaskService::class);
+            [$wo, $op] = $tasks->lockTask($operationId);
+            if ((int) $wo->id !== $workOrderId) $this->fail('operation_invalid', '这道不是本工单的车间工序。');
             CancellationProductionService::assertProductionAllowed((int) $wo->id);
             if (! in_array($wo->status, ['released', 'in_progress', 'paused'], true)) $this->fail('status_invalid', '工单不在生产中，不能收料。');
-            $op = MfgWorkOrderOperation::query()->where('work_order_id', $wo->id)->lockForUpdate()->find($operationId);
-            if (! $op || $op->execution_context !== 'production') $this->fail('operation_invalid', '这道不是本工单的车间工序。');
+            if ($op->status === 'done') $this->fail('operation_done', '这道工序已经完成，不能继续自领料。');
+            $tasks->claimForMaterial($wo, $op, $actor);
             $materials = $this->receivable($op, true);
             if ($materials->isEmpty()) $this->fail('no_material', $op->operation_name.'没有需要收的料。');
             // 在本道之前就报废的设备不会再到本道，不再为它们收料。

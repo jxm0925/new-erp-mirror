@@ -13,7 +13,7 @@ final class WorkOrderReadAccessService
     public function canView(object $actor, bool $allowExecution = false): bool
     {
         return $this->auth->isSuperAdmin($actor) || (bool) array_intersect(
-            $allowExecution ? ['production.work_order.view', 'production.task.execute'] : ['production.work_order.view'],
+            $allowExecution ? ['production.work_order.view', 'production.task.view', 'production.task.execute'] : ['production.work_order.view'],
             $this->auth->permissionCodes($actor),
         );
     }

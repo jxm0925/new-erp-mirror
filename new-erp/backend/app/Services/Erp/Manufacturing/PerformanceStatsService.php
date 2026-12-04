@@ -326,9 +326,7 @@ final class PerformanceStatsService
             $ids = array_map('intval', json_decode((string) $op->packing_content_ids, true) ?: []);
             $mine = $contents->whereIn('id', $ids);
             if ($mine->isEmpty()) continue;
-            $mineQty = (string) $mine->sum(fn ($c) => (float) $c->base_qty);
             $allQty = (float) DB::table('erp_shipment_packing_contents')->whereIn('id', $ids ?: [0])->sum('base_qty');
-            $laborRatio = $allQty > 0 ? min(1.0, (float) $mineQty / $allQty) : 0.0;
             $people = [];
             $ownerId = null;
             $activeIds = [];
@@ -356,7 +354,7 @@ final class PerformanceStatsService
                     $rate = null;
                 }
                 $row = $this->operationRow($op->operation_name_snapshot, strtolower((string) $op->status), $rate === null ? null : $rate, $people,
-                    bcdiv($groupQty, $ctx['qty'], 12), $laborRatio * ($allQty > 0 ? (float) $groupQty / $allQty : 0), $ctx, [], $source);
+                    bcdiv($groupQty, $ctx['qty'], 12), $allQty > 0 ? min(1.0, (float) $groupQty / $allQty) : 0.0, $ctx, [], $source);
                 $rows[] = ['shipment_no' => $group->first()->shipment_no, 'packed_qty' => $this->num($groupQty)] + $row;
             }
         }
@@ -369,6 +367,7 @@ final class PerformanceStatsService
         $tasks = DB::table('erp_shipment_pick_tasks as t')
             ->join('erp_sales_shipments as s', 's.id', '=', 't.shipment_id')
             ->join('erp_sales_shipment_lines as sl', 'sl.id', '=', 't.shipment_line_id')
+            ->join('erp_sales_orders as o', 'o.id', '=', 's.sales_order_id')->where('o.order_status', '!=', 'cancelled')
             ->where('t.sales_order_line_id', $line->id)
             ->where('t.status', '!=', 'CANCELLED')
             ->where('s.shipment_status', '!=', 'cancelled')

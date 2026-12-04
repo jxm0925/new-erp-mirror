@@ -75,7 +75,7 @@ class SalesShipmentApplicationService
         return $shipment;
     }
 
-    /** 自动备货只带入无序列号物料；设备仍须由仓库选择真实编号。 */
+    /** 自动备货先占数量，设备身份由仓库现场扫码确定。 */
     public function issueForOrderWithReservedItems(SalesOrder $order, string $operator): ?SalesShipment
     {
         return DB::transaction(function () use ($order, $operator): ?SalesShipment {
@@ -101,7 +101,7 @@ class SalesShipmentApplicationService
             $lines = $order->lines->keyBy('id');
             $parentsByFulfillment = [];
             foreach ($parents as $parent) {
-                if ($parent->item?->serialTrackingMode() !== 'none' || in_array((int) $parent->id, $allocatedReservationIds, true)) continue;
+                if (in_array((int) $parent->id, $allocatedReservationIds, true)) continue;
                 $line = $lines->get($parent->source_order_line_id);
                 if (! $line || in_array($line->line_status, ['removed', 'replaced', 'cancelled'], true)
                     || (int) $parent->item_id !== (int) $line->item_id || ! SalesOrderFulfillmentPolicy::isPhysical((string) $line->line_type)) continue;
@@ -140,7 +140,7 @@ class SalesShipmentApplicationService
             }
             // 统一走人工追加入口的快照、预留切分、状态、包装冻结、版本和日志规则。
             // 整段持有订单及预留锁；重试只会看到剩余 active 数量，不会重复生成明细。
-            return $rows === [] ? $shipment : $this->createDraft((int) $order->id, ['shipment_id' => $shipment->id, 'lines' => $rows], $operator);
+            return $rows === [] ? $shipment : $this->createDraft((int) $order->id, ['shipment_id' => $shipment->id, 'lines' => $rows, 'allow_deferred_serials' => true], $operator);
         }, 5);
     }
 
@@ -298,8 +298,9 @@ class SalesShipmentApplicationService
                 }
                 $usedSerialIds = array_merge($usedSerialIds, $serialIds);
                 $trackingMode = $parents->first()->item?->serialTrackingMode() ?? 'none';
+                $deferred = ! empty($payload['allow_deferred_serials']) && $trackingMode !== 'none' && $serialIds === [];
                 if ($trackingMode === 'required'
-                    && (abs($baseQty - round($baseQty)) > 0.00000001 || count($serialIds) !== (int) round($baseQty))) {
+                    && (abs($baseQty - round($baseQty)) > 0.00000001 || (! $deferred && count($serialIds) !== (int) round($baseQty)))) {
                     throw ValidationException::withMessages([
                         'lines.'.$index.'.inventory_serial_ids' => '该物料必须逐件选择设备编号/序列号，且数量必须与本次发货基础数量一致。',
                     ]);
@@ -323,13 +324,15 @@ class SalesShipmentApplicationService
                 foreach ($parents as $parent) {
                     if ($remainingQty <= 0.00000001) break;
                     $sliceQty = min($remainingQty, (float) $parent->reserved_qty);
+                    if ($trackingMode === 'required' && abs($sliceQty - round($sliceQty)) > 0.00000001)
+                        throw ValidationException::withMessages(['lines' => '强制序列号库存必须按整台预留，请先核对来源数量。']);
                     $parentSerialIds = ($serialsByBalance->get($parent->inventory_balance_id) ?? collect())->pluck('id')->map(fn ($id) => (int) $id)->all();
                     if ($trackingMode === 'optional' && $serialIds !== []) {
                         $otherIdentities = $serialsByBalance->flatten(1)->count() - count($parentSerialIds);
                         $sliceQty = min($sliceQty, max(0, $remainingQty - $otherIdentities));
                         if ($sliceQty <= 0) continue;
                     }
-                    if ($trackingMode === 'required') {
+                    if ($trackingMode === 'required' && ! $deferred) {
                         $sliceQty = min($sliceQty, (float) count($parentSerialIds));
                         if ($sliceQty <= 0) continue;
                     }
@@ -341,7 +344,7 @@ class SalesShipmentApplicationService
                     // 新设备一台一行，分批发货和换机只处理该台；数量库存保留独立的无 SN 行。
                     $identityGroups = collect($sliceSerialIds)->map(fn ($id) => ['base_qty' => 1.0, 'serial_ids' => [(int) $id]]);
                     $quantityWithoutIdentity = round($sliceQty - count($sliceSerialIds), 8);
-                    if ($trackingMode === 'optional' && $quantityWithoutIdentity > 0.00000001) {
+                    if ($trackingMode === 'optional' && ! $deferred && $quantityWithoutIdentity > 0.00000001) {
                         $sourceBalance = \App\Models\Erp\InventoryBalance::query()->whereKey($parent->inventory_balance_id)->lockForUpdate()->firstOrFail();
                         $identified = InventorySerial::query()->where('inventory_balance_id', $sourceBalance->id)
                             ->whereNotIn('serial_status', ['shipped', 'returned', 'production_consumed', 'packing_consumed', 'adjusted_out', 'sales_return_scrapped', 'sales_return_rejected'])
@@ -350,6 +353,11 @@ class SalesShipmentApplicationService
                             ->current()->lockForUpdate()->get()->sum(fn ($allocated) => max(0, (float) $allocated->base_qty - count($allocated->serial_snapshot['inventory_serial_ids'] ?? [])));
                         if ($quantityWithoutIdentity > max(0, (float) $sourceBalance->quantity_on_hand - $identified - $anonymousAllocated) + 0.00000001)
                             throw ValidationException::withMessages(['serial_ids' => '该来源已有真实设备编号，请选择对应设备；不能把有编号的设备作为无编号数量发货。']);
+                    }
+                    // 强制 SN 待扫码也按单台占用；可选 SN 在实际扫码时再拆台，避免数量件膨胀成大量明细。
+                    while ($deferred && $trackingMode === 'required' && $quantityWithoutIdentity >= 1) {
+                        $identityGroups->push(['base_qty' => 1.0, 'serial_ids' => []]);
+                        $quantityWithoutIdentity = round($quantityWithoutIdentity - 1, 8);
                     }
                     if ($quantityWithoutIdentity > 0.00000001) $identityGroups->push(['base_qty' => $quantityWithoutIdentity, 'serial_ids' => []]);
                     if (bccomp($legacyShippedQty, '0', 8) > 0) {
@@ -376,7 +384,7 @@ class SalesShipmentApplicationService
                         'unit_id' => $line->item_base_unit_id ?: $line->unit_id,
                         'sales_qty' => $salesQty,
                         'base_qty' => $group['base_qty'],
-                        'serial_snapshot' => ['inventory_serial_ids' => $group['serial_ids']],
+                        'serial_snapshot' => ['inventory_serial_ids' => $group['serial_ids']] + ($deferred ? ['deferred_serial_selection' => true] : []),
                         'line_status' => $lineStatus,
                         'remark' => $row['remark'] ?? null,
                     ]);
@@ -442,12 +450,25 @@ class SalesShipmentApplicationService
             abort_if($shipment->order->order_status === 'cancelled', 422, '销售订单已取消，不能移至待发区。');
             $target = $this->location((int) ($payload['staging_location_id'] ?? 0), 'shipping_staging');
             foreach ($pending as $line) {
+                if (! $line->reservation()->where('reservation_status', 'converted_to_shipment')->lockForUpdate()->exists())
+                    throw ValidationException::withMessages(['stock' => '本次发货预留已失效，请重新安排后再移至待发区。']);
+                if ($line->item?->serialTrackingMode() === 'required' && empty($line->serial_snapshot['inventory_serial_ids']))
+                    throw ValidationException::withMessages(['serial_ids' => '请先选择或扫描本次发出的设备序列号后再移至待发区。']);
+                app(ShipmentPickSerialService::class)->assertAnonymousCapacity($line);
+            }
+            $this->packing->freezeRequirements($shipment);
+            $picks = app(ShipmentPickTaskService::class);
+            $picks->ensureForLines($pending);
+            foreach ($pending as $line) {
                 $this->inventory->moveSalesShipmentLine($line, (int) $target->id, 'stage', $actor);
                 $line->update(['line_status' => 'prepared', 'prepared_at' => now()]);
                 $this->packing->resetSerialRound($line);
             }
             $after = $shipment->lines()->where('line_status', 'shipped')->exists() ? 'partially_shipped' : 'prepared';
             $shipment->update(['shipment_status' => $after, 'staged_at' => $shipment->staged_at ?: now()]);
+            $picks->completeForStagedLines($shipment, $pending->modelKeys(), (int) $target->id,
+                (array) ($payload['companion_employee_ids'] ?? []), $actor);
+            $this->packing->appendLinePackages($shipment, $pending->modelKeys(), $actor);
             $this->log($shipment, 'prepare', $before, $after, $operator, ($before === 'pending_outbound' ? '' : "追加的 {$pending->count()} 行明细").'移至待发区并保持库存占用，公司总库存及成本不变。');
         });
     }
@@ -620,6 +641,7 @@ class SalesShipmentApplicationService
                 if ($lines->isEmpty()) return;
                 if (SalesOrderFulfillmentPolicy::shippedLines()->whereIn('id', $lines->pluck('id'))->exists())
                     throw ValidationException::withMessages(['shipment' => '本次待发范围已经正式销售出库，请刷新订单后重新选择剩余未发部分。']);
+                app(ShipmentPickTaskService::class)->cancelForLines($lines->modelKeys());
                 foreach ($lines as $line) {
                     if ($inventorySerialIds !== null && array_diff((array) ($line->serial_snapshot['inventory_serial_ids'] ?? []), $inventorySerialIds))
                         throw ValidationException::withMessages(['production_unit_selections' => '所选编号与其他设备合在一笔旧待发明细中，请先拆开或撤回该笔安排，不能一起撤销其他设备。']);
@@ -655,6 +677,9 @@ class SalesShipmentApplicationService
                 throw ValidationException::withMessages(['shipment' => '已经正式出库或部分发货的单据不能整单取消。']);
             }
             if ($shipment->packingOperations()->whereHas('laborSessions', fn ($q) => $q->where('status', 'ACTIVE'))->exists()) throw ValidationException::withMessages(['shipment' => '请参与人员先暂停本人工时，再取消待发准备。']);
+            $pickLineIds = $shipment->lines()->current()->pluck('id')->all();
+            app(ShipmentPickTaskService::class)->assertCanCancel($pickLineIds);
+            app(ShipmentPickTaskService::class)->cancelForLines($pickLineIds);
             foreach ($shipment->lines()->current()->orderBy('id')->lockForUpdate()->get() as $line) {
                 if ($line->line_status === 'repair') {
                     $this->reservations->releaseShipmentReservation((int) $line->inventory_reservation_id, '取消发货，失败设备保留返修：'.$reason);
@@ -687,6 +712,8 @@ class SalesShipmentApplicationService
             if ($shipment->packingOperations()->whereHas('laborSessions', fn ($q) => $q->where('status', 'ACTIVE'))->exists()) throw ValidationException::withMessages(['shipment' => '请参与人员先暂停本人工时，再取消剩余未发。']);
             $lines = $shipment->lines()->whereNotIn('line_status', ['shipped', 'replaced', 'cancelled'])->orderBy('id')->lockForUpdate()->get();
             if ($lines->isEmpty()) throw ValidationException::withMessages(['shipment' => '发货单没有剩余未发明细。']);
+            app(ShipmentPickTaskService::class)->assertCanCancel($lines->modelKeys());
+            app(ShipmentPickTaskService::class)->cancelForLines($lines->modelKeys());
             $cancelled = 0;
             foreach ($lines as $line) {
                 if ($line->line_status === 'repair') {

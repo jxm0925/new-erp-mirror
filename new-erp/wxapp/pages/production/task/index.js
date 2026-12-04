@@ -100,6 +100,8 @@ Page({
       shared_cutting: Boolean(task.allowed.shared_cutting && (view.permissions()('production.task.execute') || view.permissions()('production.work_order.edit'))),
       delivery_sign: Boolean(task.allowed.delivery_sign && task.my?.is_participant),
     });
+    const ownerName = owner ? owner.employee_name : '';
+    const canReceiveMaterials = Boolean(task.my?.is_participant || (!ownerName && (task.allowed?.claim || task.allowed?.start)));
     const shareText = '';
     wx.setNavigationBarTitle({ title: task.title || task.operation_name || '工序作业' });
     const unitShort = task.unit_short || '台';
@@ -204,7 +206,7 @@ Page({
         docsCount,
         participants: (task.participants || []).map(p => Object.assign({}, p, { is_me: Number(p.employee_legacy_id) === me })),
         plannedText: view.quantity(task.progress.planned), doneText: view.quantity(task.progress.done),
-        ownerName: owner ? owner.employee_name : '', collaboratorNames: others.map(p => p.employee_name).join('、'),
+        ownerName, canReceiveMaterials, collaboratorNames: others.map(p => p.employee_name).join('、'),
         dueText: String(task.work_order.planned_finish_date || '').slice(5, 10),
         selectableCount: units.filter(u => u.selectable).length,
         myUnitText: ((task.my && task.my.unit_ids) || []).map(id => { const unit = units.find(u => u.id === id); return unit ? (unit.serial_no || `第${unit.unit_no}个`) : `编号${id}`; }).join('、'),
@@ -417,10 +419,10 @@ Page({
       tableFilters,
       tableRows,
       content: tableRows.length ? '' : rawMsg,
-      confirmText: t.my?.is_participant ? '立即领料' : '我知道了',
-      showCancel: Boolean(t.my?.is_participant),
+      confirmText: t.canReceiveMaterials ? '立即领料' : '我知道了',
+      showCancel: Boolean(t.canReceiveMaterials),
       cancelText: '暂不领料',
-      success: res => { if (res.confirm && t.my?.is_participant) this.receiveMaterials(); },
+      success: res => { if (res.confirm && t.canReceiveMaterials) this.receiveMaterials(); },
     };
   },
 
@@ -476,7 +478,7 @@ Page({
   },
   receiveMaterials() {
     const task = this.data.task;
-    if (!task || !task.work_order || !task.my?.is_participant || this.data.busy) return;
+    if (!task || !task.work_order || !task.canReceiveMaterials || this.data.busy) return;
     const ids = this.selectedIds();
     if (!ids.length) { this.setData({ workTab: 'report' }); return wx.showToast({ title: '请先勾选本次领料的编号', icon: 'none' }); }
     this.setData({ busy: true });

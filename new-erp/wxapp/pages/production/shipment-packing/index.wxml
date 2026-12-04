@@ -10,6 +10,7 @@
   <view wx:for="{{rows}}" wx:key="key" class="f-card" data-id="{{item.key}}" bindtap="open">
     <template is="final-flags" data="{{flags: item.flags}}" />
     <view class="f-title">{{item.title}}</view>
+    <view wx:for="{{item.routeBlockers}}" wx:for-item="blocker" wx:key="shipment_line_id" class="f-red">商品 {{blocker.item_name}}：{{blocker.message}}</view>
     <block wx:if="{{item.order_info}}">
       <view class="f-row"><text class="f-key">订单号</text><text class="f-value mono">{{item.order_info.sales_order_no}}</text></view>
       <view class="f-row"><text class="f-key">客户</text><text class="f-value">{{item.order_info.customer_name}}</text></view>

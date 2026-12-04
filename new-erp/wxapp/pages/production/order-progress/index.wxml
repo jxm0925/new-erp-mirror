@@ -11,13 +11,14 @@
     <view class="f-heading">{{scope === 'sales' ? '订单里的商品' : '备货生产进度'}}（{{detail.all_lines.length}} 项）</view>
     <view wx:for="{{detail.all_lines}}" wx:for-item="line" wx:key="id" class="f-card">
       <view class="f-between"><view class="progress-product"><text class="f-bold">{{line.name}}</text><text wx:if="{{line.spec}}" class="f-muted"> {{line.spec}}</text></view><text class="f-tag {{line.sourceTone}}">{{line.src_label}}</text></view>
-      <view>{{line.qty_text}} · <text class="f-{{line.stateTone}}">{{line.state_label}}</text><text wx:if="{{line.work_order_no}}" class="f-muted mono" data-id="{{line.work_order_id}}" bindtap="openWorkOrder"> · {{line.work_order_no}} ›</text></view>
+      <view>{{line.qty_text}} · <text class="f-{{line.stateTone}}">{{line.state_label}}</text><text wx:if="{{line.work_order_no}}" class="f-muted mono" data-id="{{line.work_order_id}}" bindtap="openWorkOrder"> · {{line.work_order_no}}{{line.canOpenWorkOrder ? ' ›' : ''}}</text></view>
+      <view wx:if="{{line.fulfillmentParts.length > 1}}" wx:for="{{line.fulfillmentParts}}" wx:for-item="part" wx:key="fulfillment_type" class="f-row"><text class="f-key">{{part.src_label}}</text><text class="f-value">{{part.qty_text}} · {{part.state_label}}</text></view>
       <template is="final-steps" data="{{steps: line.steps}}" />
       <view wx:if="{{line.operation_progress}}" class="f-muted">{{line.operation_progress}}</view>
       <view wx:for="{{line.stockOperations}}" wx:for-item="op" wx:key="id" class="f-row">
         <text class="f-key">{{op.name}}</text><text class="f-value">{{op.status_label}} {{op.owner_name}}</text><text wx:if="{{op.can_open}}" class="f-link" data-operation="{{op.id}}" data-lane="{{op.lane}}" bindtap="openUnit">进入工序 ›</text>
       </view>
-      <view wx:for="{{line.units}}" wx:for-item="unit" wx:key="serial_no" class="progress-unit" data-operation="{{unit.operationId}}" data-lane="{{unit.lane}}" data-wo="{{unit.workOrderId}}" bindtap="openUnit"><text class="mono">{{unit.serial_no}}</text><text class="f-muted">{{unit.where_text}} {{unit.workOrderId ? '›' : ''}}</text></view>
+      <view wx:for="{{line.units}}" wx:for-item="unit" wx:key="serial_no" class="progress-unit" data-operation="{{unit.operationId}}" data-lane="{{unit.lane}}" data-wo="{{unit.workOrderId}}" data-can-open-work-order="{{unit.canOpenWorkOrder}}" bindtap="openUnit"><text class="mono">{{unit.serial_no}}</text><text class="f-muted">{{unit.where_text}} {{unit.operationId || (unit.workOrderId && unit.canOpenWorkOrder) ? '›' : ''}}</text></view>
       <view wx:if="{{line.note && !(line.purchase_orders && line.purchase_orders.length)}}" class="f-muted">{{line.note}}</view>
       <view wx:for="{{line.purchase_orders}}" wx:for-item="purchase" wx:key="id" class="f-muted">{{purchase.purchase_order_no}} · {{purchase.supplier_name}}{{purchase.expected_arrival_date ? ' · 预计到货 ' + purchase.expected_arrival_date : ''}}</view>
     </view>

@@ -69,7 +69,7 @@ final class ProductionShareApplicationService
         if ($reason === '') $this->fail('share_reason_required', '请填写调整原因。');
         $type = (string) ($data['source_type'] ?? '');
         $sourceId = (int) ($data['source_id'] ?? 0);
-        if (! in_array($type, [ProductionShareResolver::SOURCE_MFG, ProductionShareResolver::SOURCE_PACKING], true) || $sourceId <= 0)
+        if (! in_array($type, [ProductionShareResolver::SOURCE_MFG, ProductionShareResolver::SOURCE_PACKING, ProductionShareResolver::SOURCE_PICKING], true) || $sourceId <= 0)
             $this->fail('share_source_invalid', '要调整的作业不存在。');
         return DB::transaction(function () use ($orderId, $data, $actor, $reason, $type, $sourceId) {
             $row = $this->lockedOperationRow($orderId, $type, $sourceId);

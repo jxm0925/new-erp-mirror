@@ -47,7 +47,17 @@ module.exports = {
   pending, action,
   workstations: query => get(`${base}/workstations`, Object.assign({ per_page: 10 }, query)),
   workstationDetail: (station, id) => get(`${base}/workstations/${station}/${Number(id)}`),
-  workstationPeople: query => get(`${base}/workstation-people`, Object.assign({ per_page: 10 }, query)),
+  workstationPeople: query => {
+    const params = Object.assign({ per_page: 10 }, query);
+    // erp-request 的普通值编码会把数组转成逗号串，Laravel 数组字段须用索引键。
+    ['shipment_line_ids', 'package_ids'].forEach(key => {
+      if (Array.isArray(params[key])) {
+        params[key].forEach((id, index) => { params[`${key}[${index}]`] = id; });
+        delete params[key];
+      }
+    });
+    return get(`${base}/workstation-people`, params);
+  },
   startPickTask: (id, payload) => request.write(`${base}/pick-tasks/${Number(id)}/start`, payload, { loading: false, commandPrefix: 'pick' }),
   pausePickTask: (id, payload) => request.write(`${base}/pick-tasks/${Number(id)}/pause`, payload, { loading: false, commandPrefix: 'pick' }),
   pickTaskCollaborators: (id, payload) => request.write(`${base}/pick-tasks/${Number(id)}/collaborators`, payload, { loading: false, commandPrefix: 'pick' }),

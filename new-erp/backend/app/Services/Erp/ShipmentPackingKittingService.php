@@ -87,6 +87,19 @@ final class ShipmentPackingKittingService
         $this->record($op, $snapshot, $actor);
     }
 
+    /** 发运操作者已核对所选货物时，为无打包前序的装车节点登记同一份正式齐套事实。 */
+    public function confirmLoading(ShipmentPackingOperation $op, object $actor): void
+    {
+        if ($op->shipment_operation_type_snapshot !== 'loading' || ! $this->applies($op)) return;
+        $state = $this->projection($op, (int) $actor->legacy_id);
+        if (! $state || ! $state['ready'] || $state['confirmed']) return;
+        $auth = app(AuthContextService::class);
+        if (! $auth->isSuperAdmin($actor) && (! array_intersect(ShipmentWorkstationService::executionPermissions('dispatch'), $auth->permissionCodes($actor))
+            || ! ShipmentPackingApplicationService::forConfiguredWorker(ShipmentPackingOperation::query()->whereKey($op->id), (int) $actor->legacy_id)->exists()))
+            $this->fail('没有核对本装车工序实物的权限。');
+        $this->record($op, $this->snapshot($op), $actor);
+    }
+
     private function record(ShipmentPackingOperation $op, array $snapshot, object $actor): void
     {
         DB::table('erp_shipment_packing_logs')->insert(['shipment_id' => $op->shipment_id, 'operation_id' => $op->id,

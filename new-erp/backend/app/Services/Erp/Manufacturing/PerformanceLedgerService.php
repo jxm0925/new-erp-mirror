@@ -864,10 +864,11 @@ final class PerformanceLedgerService
     /** 发货包装作业：一道包装作业是一个结算单元，随发货单发货结算，提成按包裹里各订单行数量占比。 */
     private function loadPacking(array $shipDates): void
     {
-        $this->loadPicking($shipDates);
+        $this->loadPicking();
         $ops = DB::table('erp_shipment_packing_operations as op')->join('erp_sales_shipments as s', 's.id', '=', 'op.shipment_id')->leftJoin('erp_sales_orders as o', 'o.id', '=', 's.sales_order_id')
             ->where('op.status', '!=', 'CANCELLED')->where('s.shipment_status', '!=', 'cancelled')
-            ->get(['op.id', 'op.shipment_id', 'op.operation_id', 'op.routing_operation_id', 'op.operation_name_snapshot', 'op.performance_rate_snapshot', 'op.packing_content_ids', 's.shipment_no', 'o.sales_order_no']);
+            ->get(['op.id', 'op.shipment_id', 'op.operation_id', 'op.routing_operation_id', 'op.operation_name_snapshot', 'op.shipment_operation_type_snapshot',
+                'op.performance_rate_snapshot', 'op.packing_content_ids', 's.shipment_no', 'o.sales_order_no']);
         if ($ops->isEmpty()) return;
         $sessions = DB::table('erp_shipment_packing_labor_sessions')->whereIn('operation_id', $ops->pluck('id'))->whereNotNull('ended_at')
             ->groupBy('operation_id', 'employee_legacy_id', DB::raw('DATE(ended_at)'))->selectRaw('operation_id, employee_legacy_id, DATE(ended_at) AS d, SUM(actual_labor_minutes) AS m')->get()->groupBy('operation_id');
@@ -915,16 +916,18 @@ final class PerformanceLedgerService
     }
 
     /** 发货拣配工时归集（月度台账与订单统计同源对账；默认 performance_mode=none 提成为 0、工时如实入账）。 */
-    private function loadPicking(array $shipDates): void
+    private function loadPicking(): void
     {
         $tasks = DB::table('erp_shipment_pick_tasks as t')
             ->join('erp_sales_shipments as s', 's.id', '=', 't.shipment_id')
             ->join('erp_sales_shipment_lines as sl', 'sl.id', '=', 't.shipment_line_id')
             ->leftJoin('erp_sales_orders as o', 'o.id', '=', 't.sales_order_id')
+            ->where(fn ($q) => $q->whereNull('o.order_status')->orWhere('o.order_status', '!=', 'cancelled'))
             ->where('t.status', '!=', 'CANCELLED')
             ->where('s.shipment_status', '!=', 'cancelled')
             ->whereNotIn('sl.line_status', ['cancelled', 'replaced'])
-            ->get(['t.*', 's.shipment_no', 'o.sales_order_no', 'sl.dispatched_at']);
+            ->get(['t.*', 's.shipment_no', 's.shipment_status', 's.shipped_at', 's.updated_at as shipment_updated_at',
+                'o.sales_order_no', 'sl.dispatched_at', 'sl.line_status']);
         if ($tasks->isEmpty()) return;
 
         $sessions = DB::table('erp_shipment_pick_labor_sessions')->whereIn('pick_task_id', $tasks->pluck('id'))->whereNotNull('ended_at')
@@ -949,7 +952,10 @@ final class PerformanceLedgerService
                 'labor' => null,
             ];
             $events = [];
-            $date = $shipDates[(int) $task->shipment_id] ?? null;
+            // 只认本行实发；同单其他批次的日期不能提前结算本行拣配劳动。
+            $date = $task->dispatched_at ?: (in_array($task->shipment_status, ['shipped', 'completed'], true) && $task->line_status === 'shipped'
+                ? ($task->shipped_at ?: $task->shipment_updated_at) : null);
+            $date = $date ? substr((string) $date, 0, 10) : null;
             if ($date && $task->sales_order_line_id && isset($this->lines[(int) $task->sales_order_line_id])) {
                 $line = $this->lines[(int) $task->sales_order_line_id];
                 if (bccomp($line['qty'], '0', 8) > 0) {

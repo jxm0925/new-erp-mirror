@@ -257,7 +257,7 @@
         <view class="mt-card-title">
           <text>本道用料明细表 ({{task.materialSummary.total}})</text>
           <view class="mt-tags">
-            <text wx:if="{{task.my.is_participant && task.totalShortCount > 0}}" class="tk-link red" bindtap="receiveMaterials">{{selectedCount ? '领所选' + selectedCount + '个的材料' : '先选编号再领料'}}</text>
+            <text wx:if="{{task.canReceiveMaterials && task.totalShortCount > 0}}" class="tk-link red" bindtap="receiveMaterials">{{selectedCount ? '领所选' + selectedCount + '个的材料' : '先选编号再领料'}}</text>
             <text wx:if="{{task.allowed.material_return}}" class="tk-link" catchtap="openMaterialReturn">申请退料 ›</text>
           </view>
         </view>

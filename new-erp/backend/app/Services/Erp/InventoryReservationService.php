@@ -396,6 +396,36 @@ class InventoryReservationService
     }
 
     /** 换机只能占用同一订单行的实际可用来源，不以修改原预留的物料或批次代替。 */
+    public function reservePickedReplacement(\App\Models\Erp\SalesShipmentLine $line, InventoryBalance $balance, string $key): InventoryReservation
+    {
+        if (DB::transactionLevel() < 1) throw new \LogicException('Picking replacement requires a shipment transaction.');
+        $old = $line->reservation()->lockForUpdate()->firstOrFail();
+        if ($old->reservation_status !== 'converted_to_shipment' || bccomp((string) $old->reserved_qty, '1', 8) !== 0
+            || (int) $balance->item_id !== (int) $line->item_id) throw new \RuntimeException('现场换码必须对应同物料一台有效发货占用。');
+        $parent = InventoryReservation::query()->where('source_type', InventoryReservation::SOURCE_SALES_ORDER)
+            ->where('source_order_id', $line->shipment->sales_order_id)->where('source_order_line_id', $line->sales_order_line_id)
+            ->where('item_id', $line->item_id)->where('inventory_balance_id', $balance->id)
+            ->where('reservation_status', 'active')->where('reserved_qty', '>=', 1)->orderBy('id')->lockForUpdate()->first();
+        if (! $parent) {
+            $this->releaseShipmentReservation((int) $old->id, '现场扫码改选同物料设备');
+            return $this->reserveReplacement($line, $balance, $key);
+        }
+        // 借用本订单另一份有效预留时交换履约占用；原余额留给该份剩余需求，不能把它的锁库丢掉。
+        $replacement = $this->allocateToShipment((int) $parent->id, 1, $line->shipment->shipment_no, $key);
+        $snapshot = (array) $old->reservation_snapshot;
+        unset($snapshot['shipment_no'], $snapshot['shipment_parent_reservation_id']);
+        $snapshot['fulfillment_id'] = $parent->sales_order_fulfillment_id;
+        $snapshot['pick_exchange_reservation_id'] = (int) $replacement->id;
+        $old->update(['reservation_status' => 'active', 'sales_order_fulfillment_id' => $parent->sales_order_fulfillment_id,
+            'released_at' => null, 'release_reason' => null, 'reservation_snapshot' => $snapshot]);
+        $snapshot = (array) $replacement->reservation_snapshot;
+        $snapshot['fulfillment_id'] = $line->sales_order_fulfillment_id;
+        $snapshot['shipment_parent_reservation_id'] = (int) $replacement->id;
+        $replacement->update(['sales_order_fulfillment_id' => $line->sales_order_fulfillment_id, 'reservation_snapshot' => $snapshot]);
+        return $replacement;
+    }
+
+    /** 换机占用同一订单行的可用来源，未借用既有预留时才增加库存锁量。 */
     public function reserveReplacement(\App\Models\Erp\SalesShipmentLine $line, InventoryBalance $balance, string $key): InventoryReservation
     {
         $parent = InventoryReservation::query()->where('source_type', InventoryReservation::SOURCE_SALES_ORDER)
