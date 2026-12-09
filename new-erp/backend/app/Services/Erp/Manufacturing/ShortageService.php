@@ -92,8 +92,9 @@ final class ShortageService
     {
         $query = DB::table('erp_mfg_work_order_materials as m')->join('erp_mfg_work_orders as w', 'w.id', '=', 'm.work_order_id')
             ->whereIn('w.status', self::WORK_ORDER_STATUSES)->where('m.participates_in_kitting', true)
-            ->select(['m.id', 'm.work_order_id', 'm.component_item_id', 'm.component_item_code', 'm.component_item_name', 'm.unit_name', 'm.required_qty', 'm.issued_qty',
-                'w.work_order_no', 'w.status', 'w.source_type', 'w.item_name', 'w.is_urgent', 'w.priority', 'w.planned_start_date', 'w.warehouse_id', 'w.sales_order_id', 'w.sales_order_line_id']);
+            ->where(fn ($q) => $q->whereNull('m.supply_mode')->orWhereNotIn('m.supply_mode', MaterialDeliveryService::NOT_DELIVERED))
+            ->select(['m.id', 'm.work_order_id', 'm.bom_item_id', 'm.cutting_mode', 'm.qty_ratio', 'm.component_item_id', 'm.component_item_code', 'm.component_item_name', 'm.unit_name', 'm.required_qty', 'm.issued_qty',
+                'w.item_id as output_item_id', 'w.bom_id', 'w.planned_qty', 'w.work_order_no', 'w.status', 'w.source_type', 'w.item_name', 'w.is_urgent', 'w.priority', 'w.planned_start_date', 'w.warehouse_id', 'w.sales_order_id', 'w.sales_order_line_id']);
         if ($onlyItemIds !== null) $query->whereIn('m.component_item_id', $onlyItemIds ?: [0]);
         $lines = $query->get();
         if ($lines->isEmpty()) return [];
@@ -102,17 +103,19 @@ final class ShortageService
         if ($lines->isEmpty()) return [];
         $numbered = DB::table('erp_mfg_work_order_units')->whereIn('work_order_id', $lines->pluck('work_order_id')->unique())
             ->distinct()->pluck('work_order_id')->all();
-        foreach (MfgWorkOrder::with('materials')->whereIn('id', $numbered)->get() as $wo) {
+        $orders = MfgWorkOrder::with('materials')->whereIn('id', $lines->pluck('work_order_id')->unique())->get()->keyBy('id');
+        foreach ($orders->whereIn('id', $numbered) as $wo) {
             $unitIds = CancellationProductionService::productionUnitIds((int) $wo->id);
-            if (count($unitIds) === (int) $wo->planned_qty) continue;
             foreach ($lines->where('work_order_id', $wo->id) as $line) {
                 $material = $wo->materials->firstWhere('id', $line->id);
+                if (count($unitIds) === (int) $wo->planned_qty && ! MaterialIssueService::isCutting($material)) continue;
                 $line->required_qty = (float) $material->required_qty * count($unitIds) / max(1, (float) $wo->planned_qty);
                 $line->issued_qty = app(MaterialIssueService::class)->quantityForUnits($material, $wo, $unitIds);
             }
         }
         $lines = $lines->filter(fn ($line) => (float) $line->required_qty - (float) $line->issued_qty > 0.00001);
         if ($lines->isEmpty()) return [];
+        $cutting = $this->cuttingCredits($lines, $orders);
         $ids = $lines->pluck('component_item_id')->map(fn ($id) => (int) $id)->unique()->values()->all();
         [$available] = $this->plans->availableForKitting($ids);
         $projection = app(PurchaseSupplyProjectionService::class)->project($ids);
@@ -122,7 +125,7 @@ final class ShortageService
         $rows = [];
         foreach ($lines->groupBy('component_item_id') as $itemId => $group) {
             $item = $items->get($itemId);
-            $demands = $group->groupBy('work_order_id')->map(function ($ls) use ($workOrderSales) {
+            $demands = $group->groupBy('work_order_id')->map(function ($ls) use ($workOrderSales, $cutting) {
                 $f = $ls->first();
                 return ['id' => (int) $f->work_order_id, 'work_order_no' => $f->work_order_no, 'status' => $f->status,
                     'sales_order_item_id' => $f->sales_order_line_id ? (int) $f->sales_order_line_id : null,
@@ -130,7 +133,8 @@ final class ShortageService
                     'status_label' => WorkOrderQueryService::STATUS_LABELS[$f->status] ?? $f->status, 'item_name' => $f->item_name,
                     'is_urgent' => (bool) $f->is_urgent, 'priority' => (int) ($f->priority ?: 3), 'planned_start_date' => $f->planned_start_date ? substr((string) $f->planned_start_date, 0, 10) : null,
                     'warehouse_id' => $f->warehouse_id ? (int) $f->warehouse_id : null,
-                    'need_qty' => round($ls->sum(fn ($l) => (float) $l->required_qty - (float) $l->issued_qty), 4)];
+                    'need_qty' => round($ls->sum(fn ($l) => (float) $l->required_qty - (float) $l->issued_qty), 4),
+                    'cutting_qty' => round($ls->sum(fn ($l) => $cutting[$l->id] ?? 0), 4)];
             })->values()->all();
             // 库存先分给优先级高的工单，同级先建的先分。
             usort($demands, fn ($a, $b) => [$a['priority'], $a['id']] <=> [$b['priority'], $b['id']]);
@@ -143,24 +147,25 @@ final class ShortageService
             foreach ($demands as &$d) {
                 // 排在前面、已分走库存的工单，用来解释“库存够但本单还缺”。
                 $d['ahead'] = $ahead;
-                $fromStock = min($d['need_qty'], $stock); $stock -= $fromStock;
+                $need = max(0, $d['need_qty'] - $d['cutting_qty']);
+                $fromStock = min($need, $stock); $stock -= $fromStock;
                 if ($fromStock > 0.00001) $ahead[] = ['id' => $d['id'], 'work_order_no' => $d['work_order_no'], 'stock_qty' => round($fromStock, 4)];
                 $dedicated = $projection[$itemId]['work_orders'][$d['id']]['documents'] ?? [];
-                $mine = $this->takeTransit($dedicated, $d['need_qty'] - $fromStock);
+                $mine = $this->takeTransit($dedicated, $need - $fromStock);
                 // 必须同时匹配销售商品行和当前材料；同一商品行的多张工单共用可消耗的原料额度。
                 $salesLineId = $d['sales_order_item_id'];
-                $salesPurchase = isset($sales[$salesLineId]) ? $this->takeTransit($sales[$salesLineId], $d['need_qty'] - $fromStock - $mine['total']) : $this->transitDetail([]);
+                $salesPurchase = isset($sales[$salesLineId]) ? $this->takeTransit($sales[$salesLineId], $need - $fromStock - $mine['total']) : $this->transitDetail([]);
                 // 整单采购在同一销售订单各工单间共用材料池，历史商品行额度已单独分配，不再从订单汇总重复领取。
                 $salesOrderId = $d['sales_order_id'];
-                $orderPurchase = isset($salesOrders[$salesOrderId]) ? $this->takeTransit($salesOrders[$salesOrderId], $d['need_qty'] - $fromStock - $mine['total'] - $salesPurchase['total']) : $this->transitDetail([]);
-                $stockPurchase = $this->takeTransit($shared, $d['need_qty'] - $fromStock - $mine['total'] - $salesPurchase['total'] - $orderPurchase['total']);
+                $orderPurchase = isset($salesOrders[$salesOrderId]) ? $this->takeTransit($salesOrders[$salesOrderId], $need - $fromStock - $mine['total'] - $salesPurchase['total']) : $this->transitDetail([]);
+                $stockPurchase = $this->takeTransit($shared, $need - $fromStock - $mine['total'] - $salesPurchase['total'] - $orderPurchase['total']);
                 $fromTransit = $mine['total'] + $salesPurchase['total'] + $orderPurchase['total'] + $stockPurchase['total'];
                 $d['stock_qty'] = round($fromStock, 4);
                 $d['transit_qty'] = round($fromTransit, 4);
                 $d['dedicated_transit_qty'] = round($mine['total'] + $salesPurchase['total'] + $orderPurchase['total'], 4);
                 $d['shared_transit_qty'] = $stockPurchase['total'];
                 $d['in_transit_detail'] = $fromTransit > 0.00001 ? $this->transitDetail(array_merge($mine['documents'], $salesPurchase['documents'], $orderPurchase['documents'], $stockPurchase['documents'])) : null;
-                $d['shortage_qty'] = round(max(0, $d['need_qty'] - $fromStock - $fromTransit), 4);
+                $d['shortage_qty'] = round(max(0, $need - $fromStock - $fromTransit), 4);
             }
             unset($d);
             $short = array_values(array_filter($demands, fn ($d) => $d['shortage_qty'] > 0.00001));
@@ -170,6 +175,7 @@ final class ShortageService
                 'item_id' => (int) $itemId, 'item_code' => $item->item_code ?: $first->component_item_code, 'item_name' => $item->item_name ?: $first->component_item_name,
                 'spec' => $item->spec ?: ($item->model ?: null), 'unit_name' => $first->unit_name,
                 'need_qty' => round(array_sum(array_column($demands, 'need_qty')), 4),
+                'cutting_qty' => round(array_sum(array_column($demands, 'cutting_qty')), 4),
                 'available_qty' => round((float) ($available[$itemId] ?? 0), 4), 'in_transit_qty' => round(array_sum(array_column($demands, 'transit_qty')), 4),
                 'in_transit_detail' => collect($demands)->sum('transit_qty') > 0.00001
                     ? $this->transitDetail(collect($demands)->flatMap(fn ($d) => $d['in_transit_detail']['documents'] ?? [])->all()) : null,
@@ -180,6 +186,57 @@ final class ShortageService
             ];
         }
         return $rows;
+    }
+
+    /** 集中成品/在制结余按产品、BOM、尺寸一次性分配采购抵扣额度，不能把同批结余重复抵给多张工单。 */
+    private function cuttingCredits(\Illuminate\Support\Collection $lines, \Illuminate\Support\Collection $orders): array
+    {
+        $runs = \App\Models\Erp\MfgCuttingRun::whereIn('output_item_id', $lines->pluck('output_item_id')->unique())
+            ->whereIn('status', ['running', 'awaiting_confirm', 'finished'])->orderBy('id')->get();
+        $batches = \App\Models\Erp\MfgCuttingBatch::whereIn('cutting_run_id', $runs->pluck('id'))
+            ->whereIn('status', ['issued', 'awaiting_confirm', 'settled'])->get()->groupBy('cutting_run_id');
+        $pool = [];
+        foreach ($runs as $run) {
+            $sets = null; $perItem = []; $input = [];
+            foreach ($run->lines as $line) {
+                $per = (int) $line['per_set'];
+                if ($per <= 0) continue;
+                $pieces = $run->status === 'running' ? (int) ($line['planned_pieces'] ?? $per * (int) $run->set_qty) : (int) $line['actual_pieces'];
+                $sets = min($sets ?? PHP_INT_MAX, intdiv(max(0, $pieces - (int) $line['allocated_pieces']), $per));
+                $perItem[$line['component_item_id']] = ($perItem[$line['component_item_id']] ?? 0)
+                    + (float) CuttingRunService::lineMeasure(array_replace($line, ['actual_pieces' => $per]));
+            }
+            if ($run->status !== 'finished') {
+                // 尚未领到真实原料的开料计划不能冲减采购；部分领入最多按真实投入可供套数抵扣。
+                foreach ($batches->get($run->id, collect()) as $batch) {
+                    foreach ($batch->input_lines as $source) $input[$batch->item_id] = ($input[$batch->item_id] ?? 0) + (float) $source['input_measure'];
+                    foreach ($batch->remnants ?? [] as $remnant) $input[$batch->item_id] = ($input[$batch->item_id] ?? 0) - (float) $remnant['measure_qty'];
+                }
+                foreach ($perItem as $itemId => $measure) if ($measure > 0)
+                    $sets = min($sets ?? 0, max(0, (int) floor(($input[$itemId] ?? 0) / $measure + 0.00001)));
+            }
+            if (! $sets) continue;
+            foreach ($run->lines as $line) {
+                $key = $run->output_item_id.'|'.$run->bom_id.'|'.$line['line_key'];
+                $pool[$key] = ($pool[$key] ?? 0) + $sets * (int) $line['per_set'];
+            }
+        }
+        $credits = [];
+        foreach ($lines->sortBy(fn ($line) => [(int) ($line->priority ?: 3), (int) $line->work_order_id, (int) $line->id]) as $line) {
+            if (! in_array($line->cutting_mode, ['sheet', 'length'], true)) continue;
+            $wo = $orders->get($line->work_order_id);
+            $snapshot = data_get(collect(data_get($wo->bom_snapshot, 'items', []))->firstWhere('id', $line->bom_item_id), 'cutting_quantity_snapshot', []);
+            $key = $line->output_item_id.'|'.$line->bom_id.'|'.CuttingRunService::lineKey((int) $line->component_item_id, $snapshot);
+            $per = CuttingRunService::perSet($snapshot) * (float) ($line->qty_ratio ?: 1);
+            $material = $wo->materials->firstWhere('id', $line->id);
+            $perQty = (float) $material->required_qty / max(1, (float) $wo->planned_qty);
+            if ($per <= 0 || $perQty <= 0 || ($pool[$key] ?? 0) <= 0) continue;
+            $need = max(0, (float) $line->required_qty - (float) $line->issued_qty);
+            $take = min($pool[$key], $need / $perQty * $per);
+            $credits[$line->id] = min($need, $take / $per * $perQty);
+            $pool[$key] -= $take;
+        }
+        return $credits;
     }
 
     /** 半成品工单沿正式父子关系继承归属；多销售订单共用的子单不能独占任一订单的采购。 */
@@ -331,6 +388,7 @@ final class ShortageService
     public function forWorkOrderQueue(int $workOrderId): array
     {
         $ids = DB::table('erp_mfg_work_order_materials')->where('work_order_id', $workOrderId)->where('participates_in_kitting', true)
+            ->where(fn ($q) => $q->whereNull('supply_mode')->orWhereNotIn('supply_mode', MaterialDeliveryService::NOT_DELIVERED))
             ->whereColumn('required_qty', '>', 'issued_qty')->distinct()->pluck('component_item_id')->map(fn ($id) => (int) $id)->all();
         if (! $ids) return [];
         $out = [];

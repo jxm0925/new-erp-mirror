@@ -82,6 +82,7 @@ Page({
     const shortcuts = [
       { label: '入库办理', subtitle: '采购 · 销退入库', theme: 'red', icon: 'wap-home-o', url: '/pages/warehouse/list/index?direction=inbound', visible: can('inventory.post.view') || can('sales_return.view') },
       { label: '出库办理', subtitle: '待发移位 · 采退出库', theme: 'blue', icon: 'upgrade', url: '/pages/warehouse/list/index?direction=outbound', visible: can('sales_order.shipment.view') || can('purchase_return.view') },
+      { label: '发货拣配', subtitle: '扫码选设备 · 移待发区', theme: 'green', icon: 'scan', url: '/pages/production/shipment-packing/index?station=pick', visible: can('sales_order.shipment.post') || can('sales_order.shipment.packing.execute') || can('inventory.outbound.execute') },
       { label: '出库申请审核', subtitle: '包装用料 · 成品发货', theme: 'orange', icon: 'todo-list-o', action: 'shipmentReview', visible: can('sales_order.shipment.post') },
       { label: '生产配料', subtitle: '按工单齐套拣料', theme: 'orange', icon: 'setting-o', url: '/pages/warehouse/deliveries/index', visible: can('production.material_delivery.manage') },
       { label: '退料接收', subtitle: '车间退料核对', theme: 'amber', icon: 'revoke', url: '/pages/warehouse/list/index?direction=all&kind=material_return', visible: can('inventory.inbound.confirm') || can('production.material_return.approve') },

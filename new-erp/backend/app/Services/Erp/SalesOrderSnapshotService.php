@@ -144,15 +144,7 @@ class SalesOrderSnapshotService
         $payload = array_replace($payload, $channelFields, $paymentFields);
         $payload['channel_ordered_at'] = $payload['channel_ordered_at'] ?? $payload['order_time'] ?? now();
         $payload['funding_policy_id'] = $policy->id;
-        $payload['funding_policy_snapshot'] = [
-            'id' => $policy->id,
-            'policy_code' => $policy->policy_code,
-            'policy_name' => $policy->policy_name,
-            'policy_type' => $policy->policy_type,
-            'production_threshold_type' => $policy->production_threshold_type,
-            'production_threshold_value' => (string) $policy->production_threshold_value,
-            'shipment_requires_full_payment' => (bool) $policy->shipment_requires_full_payment,
-        ];
+        $payload['funding_policy_snapshot'] = self::buildFundingTermsSnapshot($policy);
         if ($agreedDeposit !== null && SalesOrderFundingGateService::supportsAgreedDeposit($policy->policy_type)) {
             $payload['funding_policy_snapshot']['agreed_deposit_amount'] = $agreedDeposit;
         }
@@ -209,17 +201,7 @@ class SalesOrderSnapshotService
         }
         if ($order->funding_policy_id) {
             $policy = SalesFundingPolicy::query()->where('status', 'enabled')->findOrFail($order->funding_policy_id);
-            $updates['funding_policy_snapshot'] = [
-                'id' => $policy->id,
-                'policy_code' => $policy->policy_code,
-                'policy_name' => $policy->policy_name,
-                'policy_type' => $policy->policy_type,
-                'production_threshold_type' => $policy->production_threshold_type,
-                'production_threshold_value' => (string) $policy->production_threshold_value,
-                'shipment_requires_full_payment' => (bool) $policy->shipment_requires_full_payment,
-                'receivable_amount' => (string) ($order->final_receivable_amount ?: $order->total_amount),
-                'frozen_at' => now()->toISOString(),
-            ];
+            $updates['funding_policy_snapshot'] = self::buildFundingTermsSnapshot($policy, (string) ($order->final_receivable_amount ?: $order->total_amount));
             // 正式确认重新冻结付款条件时，保留销售已与客户约定的定金，不被默认比例覆盖。
             $agreedDeposit = data_get($order->funding_policy_snapshot, 'agreed_deposit_amount');
             if ($agreedDeposit !== null && $agreedDeposit !== '' && SalesOrderFundingGateService::supportsAgreedDeposit($policy->policy_type)) {
@@ -234,6 +216,22 @@ class SalesOrderSnapshotService
                 ->claimIfUnowned((int) $order->customer_id, $order->sales_user_legacy_id ? (int) $order->sales_user_legacy_id : null, '有效订单确认');
         }
         return $order->fresh();
+    }
+
+    /** 草稿仅记录条款；确认与改单传入应收后冻结金额和时间，定金仍由各入口保留。 */
+    public static function buildFundingTermsSnapshot(SalesFundingPolicy $policy, ?string $receivableAmount = null): array
+    {
+        $snapshot = [
+            'id' => $policy->id,
+            'policy_code' => $policy->policy_code,
+            'policy_name' => $policy->policy_name,
+            'policy_type' => $policy->policy_type,
+            'production_threshold_type' => $policy->production_threshold_type,
+            'production_threshold_value' => (string) $policy->production_threshold_value,
+            'shipment_requires_full_payment' => (bool) $policy->shipment_requires_full_payment,
+        ];
+        if ($receivableAmount !== null) $snapshot += ['receivable_amount' => $receivableAmount, 'frozen_at' => now()->toISOString()];
+        return $snapshot;
     }
 
     /**

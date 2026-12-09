@@ -26,7 +26,6 @@ export const uploadAftersalesAttachment = (file, params = {}) => {
 }
 export const deleteAftersalesAttachment = id => api.delete(`/v1/erp/aftersales/attachments/${id}`)
 export const previewAftersalesAttachment = id => api.get(`/v1/erp/aftersales/attachments/${id}/preview`, { responseType: 'blob' })
-export const downloadAftersalesAttachment = id => api.get(`/v1/erp/aftersales/attachments/${id}/download`, { responseType: 'blob' })
 
 export const getReshipStockOptions = (reshipId, params) => api.get(`/v1/erp/aftersales/reships/${reshipId}/stock-options`, { params })
 export const shipReship = (reshipId, payload) => api.post(`/v1/erp/aftersales/reships/${reshipId}/ship`, payload)

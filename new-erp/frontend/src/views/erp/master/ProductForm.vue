@@ -123,7 +123,7 @@
               accept="image/jpeg,image/png,image/webp,image/gif"
             >
               <div v-if="form.image" class="preview-wrap">
-                <img :src="form.image" class="cover-image" alt="商品主图" />
+                <img :src="ossImageThumbUrl(form.image, { width: 320 })" class="cover-image" alt="商品主图" />
                 <div class="preview-mask">
                   <i class="el-icon-edit" />
                   <span>点击更换图片</span>
@@ -328,6 +328,7 @@
 </template>
 
 <script>
+import { ossImageThumbUrl } from '@/utils/legacyMedia'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { getEntity, saveEntity, uploadProductImage } from '../../../api/erp/master'
 import { clearCreatePageReservation, reserveForCreatePage } from '../../../utils/documentNumberReservation'
@@ -405,6 +406,7 @@ export default {
     else await this.reserveProductNumber()
   },
   methods: {
+    ossImageThumbUrl,
     async reserveProductNumber() {
       try {
         this.reservation = await reserveForCreatePage('product', '/master/products/new')

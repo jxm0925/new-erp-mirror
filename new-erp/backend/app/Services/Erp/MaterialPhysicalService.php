@@ -477,19 +477,27 @@ final class MaterialPhysicalService
             || (int) $sourceHolding->position_id !== (int) $batch->id || (int) $source->item_id !== (int) $balance->item_id) {
             throw ValidationException::withMessages(['remnants' => '原板不在当前开料批次，不能生成余料身份。']);
         }
-        $holding = $this->warehouseHolding($balance, 'REMNANT', (int) $balance->material_lot_id);
+        $uncut = ! empty($remnant['uncut_return']) && bccomp((string) $remnant['consumed_measure'], '0', 8) === 0
+            && bccomp((string) $remnant['measure_qty'], (string) $input['input_measure'], 8) === 0;
+        $holding = $this->warehouseHolding($balance, $uncut ? $source->material_form : 'REMNANT', (int) $balance->material_lot_id);
+        if ($uncut) {
+            if ($sourceHolding->status !== 'ACTIVE' || bccomp((string) $sourceHolding->total_cost, (string) $input['cost_amount'], 4) !== 0
+                || bccomp((string) $source->total_cost, (string) $remnant['cost_amount'], 4) !== 0)
+                throw ValidationException::withMessages(['remnants' => '原料全退的持有状态或成本已变化，请刷新核对。']);
+            $this->movePhysical($source, $sourceHolding, (int) $holding->id, 'MFG_UNCUT_RETURN', 'AVAILABLE', (int) $transactionItem->transaction_id, $operatorId);
+            DB::table('erp_material_holdings')->where('id', $sourceHolding->id)->update(MaterialHoldingInvariant::debit($sourceHolding, '1', (string) $input['cost_amount'])
+                + ['status' => 'CLOSED', 'business_version' => (int) $sourceHolding->business_version + 1, 'updated_at' => now()]);
+            return (int) $source->id;
+        }
         $length = $input['mode'] === 'length';
         $dimensions = $length ? ['length_mm' => bcmul((string) $remnant['measure_qty'], '1000', 2)]
             : ['area_m2' => CuttingDecimal::value($remnant['measure_qty']), 'thickness_mm' => $input['dimensions']['thickness_mm']];
-        $uncut = bccomp((string) ($remnant['output_measure'] ?? $remnant['consumed_measure']), '0', 8) === 0
-            && bccomp((string) $remnant['measure_qty'], (string) $input['input_measure'], 8) === 0;
-        if ($uncut && $input['shape'] === 'RECTANGLE') $dimensions = $input['dimensions'];
         if (isset($input['dimensions']['nominal_thickness_mm'])) $dimensions['nominal_thickness_mm'] = $input['dimensions']['nominal_thickness_mm'];
         $id = DB::table('erp_material_physicals')->insertGetId([
             'physical_no' => $this->numbers->next('material_physical', $length ? 'TUBE' : 'PLATE'), 'item_id' => $source->item_id,
             'source_transaction_item_id' => $transactionItem->id, 'material_lot_id' => $balance->material_lot_id,
             'current_holding_id' => $holding->id, 'root_physical_id' => $source->root_physical_id ?: $source->id, 'parent_physical_id' => $source->id,
-            'material_form' => 'REMNANT', 'shape' => $length ? 'LENGTH' : ($uncut ? $input['shape'] : 'AREA_ONLY'), 'dimensions' => json_encode($dimensions, JSON_THROW_ON_ERROR),
+            'material_form' => 'REMNANT', 'shape' => $length ? 'LENGTH' : 'AREA_ONLY', 'dimensions' => json_encode($dimensions, JSON_THROW_ON_ERROR),
             'total_cost' => $remnant['cost_amount'], 'status' => 'AVAILABLE', 'business_version' => 1,
             'created_at' => now(), 'updated_at' => now(),
         ]);

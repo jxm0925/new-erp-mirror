@@ -46,6 +46,9 @@ final class WarehouseDocumentService
             if ($kind === 'sales_shipment') {
                 $document = SalesShipment::query()->withProgress()->with('order')->whereIn('sales_order_id', $orders)->findOrFail($id);
                 $lines = $document->lines()->with(['orderLine.item.unit', 'reservation.balance.warehouse', 'reservation.balance.location']);
+                // 整单判断，避免待选码明细不在当前页时误显示一键移库。
+                $extra['requires_serial_selection'] = $document->lines()->where('line_status', 'pending_outbound')->with('item')->get()
+                    ->contains(fn ($line) => app(ShipmentPickSerialService::class)->needsSelection($line));
                 $extra['packages'] = $document->packages()->orderBy('id')->paginate($size, ['*'], 'packages_page', max(1, (int) ($filters['packages_page'] ?? 1)))->toArray();
                 if (in_array($document->shipment_status, ['pending_outbound', 'prepared', 'partially_shipped'], true)
                     && $document->lines()->where('line_status', 'pending_outbound')->exists()) $actions = ['sales_shipment.post'];

@@ -133,7 +133,37 @@ class ShipmentPackingController extends Controller
     public function workstationDetail(Request $request, string $station, int $id, ShipmentWorkstationService $workstations)
     {
         $actor = $this->authorizeStation($request, $station);
-        return response()->json(['data' => $workstations->workstationDetail($station, $id, $actor)]);
+        $data = $request->validate(['operation_id' => 'nullable|integer|min:1']);
+        $projection = null;
+        if (!empty($data['operation_id'])) {
+            $operationType = match ($station) {
+                'water_test' => 'water_test', 'pack' => 'packing', 'dispatch' => 'loading', default => null,
+            };
+            abort_unless($operationType, 422, '该工位不支持指定发货作业。');
+            $query = ShipmentPackingOperation::query()->where('shipment_operation_type_snapshot', $operationType);
+            if ($station === 'water_test') $query->whereKey($id);
+            else $query->where('shipment_id', $id);
+            $operation = $query->findOrFail($data['operation_id']);
+            $projection = $this->operationData($request, (int) $operation->id,
+                app(ShipmentPackingApplicationService::class), app(ShipmentOutboundApplicationService::class));
+        }
+        return response()->json(['data' => $workstations->workstationDetail($station, $id, $actor, $projection)]);
+    }
+
+    /** 旧通知只保存作业 ID，在服务端解析工位，避免客户端先读取整份作业再跳页。 */
+    public function workstationOperationDetail(Request $request, int $id, ShipmentWorkstationService $workstations)
+    {
+        $this->authorizeAny($request, ['sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality',
+            'sales_order.shipment.packing.view', 'sales_order.shipment.view'], '没有发货作业查看权限。');
+        $operation = ShipmentPackingOperation::query()->findOrFail($id);
+        $station = match ($operation->shipment_operation_type_snapshot) {
+            'water_test' => 'water_test', 'packing' => 'pack', 'loading' => 'dispatch', default => abort(404),
+        };
+        $actor = $this->authorizeStation($request, $station);
+        $stationId = $station === 'water_test' ? $id : (int) $operation->shipment_id;
+        $projection = $this->operationData($request, $id,
+            app(ShipmentPackingApplicationService::class), app(ShipmentOutboundApplicationService::class));
+        return response()->json(['data' => $workstations->workstationDetail($station, $stationId, $actor, $projection)]);
     }
 
     public function workstationPeople(Request $request, ShipmentWorkstationService $workstations)
@@ -347,8 +377,12 @@ class ShipmentPackingController extends Controller
             ->groupBy('shipment_operation_type_snapshot')->pluck('operation_count', 'shipment_operation_type_snapshot') : null;
         $page = $query->orderBy('shipment_id')->orderBy('package_id')->orderBy('sequence')->paginate($this->pageSize($request));
         $fullAccess = $this->executionIds($page->getCollection()->modelKeys(), $actor);
+        $listOperations = $page->getCollection()->filter(fn ($op) => isset($fullAccess[$op->id]));
+        $facts = new \App\Services\Erp\ShipmentPackingReadContext($listOperations, $me, true);
+        app(OperationNoteService::class)->preloadShipments($listOperations->pluck('shipment')->filter()->unique('id'));
+        app(\App\Services\Erp\Manufacturing\OrderBrief::class)->preload($listOperations->pluck('shipment.sales_order_id')->filter()->unique()->all());
         $page->setCollection($page->getCollection()->map(fn ($op) => isset($fullAccess[$op->id])
-            ? $service->projection($op, $me) : $this->dispatchSummary($op)));
+            ? $service->listProjection($op, $me, $facts) : $this->dispatchSummary($op)));
         return response()->json(['data' => $page] + ($counts === null ? [] : ['counts' => $counts]) + ($summary === null ? [] : ['summary' => [
             'total' => (int) $summary->sum(), 'water_test' => (int) ($summary['water_test'] ?? 0),
             'packing' => (int) ($summary['packing'] ?? 0), 'loading' => (int) ($summary['loading'] ?? 0),
@@ -356,6 +390,12 @@ class ShipmentPackingController extends Controller
     }
 
     public function operation(Request $request, int $id, ShipmentPackingApplicationService $service, ShipmentOutboundApplicationService $outbound)
+    {
+        return response()->json(['data' => $this->operationData($request, $id, $service, $outbound)]);
+    }
+
+    /** 单条与工位深链共用人员可见范围、只读动作屏蔽及跨工序摘要，合并请求不能扩大权限。 */
+    private function operationData(Request $request, int $id, ShipmentPackingApplicationService $service, ShipmentOutboundApplicationService $outbound): array
     {
         $actor = $this->authorizeAny($request, ['sales_order.shipment.packing.view', 'sales_order.shipment.view',
             'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality'], '没有包装作业查看权限。');
@@ -373,17 +413,17 @@ class ShipmentPackingController extends Controller
             $data['allowed_actions'] = array_fill_keys(array_keys($data['allowed_actions'] ?? []), false);
             foreach ($data['serial_results'] as &$serial) $serial['allowed_actions'] = array_fill_keys(array_keys($serial['allowed_actions']), false);
             unset($serial);
-            return response()->json(['data' => $data + ['shipment_progress_status' => SalesShipment::query()->whereKey($operation->shipment_id)->withProgress()->firstOrFail()->shipment_progress_status]]);
+            return $data + ['shipment_progress_status' => SalesShipment::query()->whereKey($operation->shipment_id)->withProgress()->firstOrFail()->shipment_progress_status];
         }
         $operation = $this->visibleOperation($id, $actor, true);
         $me = (int) $actor->legacy_id;
         $status = $outbound->operationStatus($operation, $me);
         $progress = SalesShipment::query()->whereKey($operation->shipment_id)->withProgress()->firstOrFail()->shipment_progress_status;
         if (! $this->executionIds([$id], $actor)) {
-            return response()->json(['data' => $this->dispatchSummary($operation)
-                + ['shipment_progress_status' => $progress, 'outbound' => collect($status)->only(['actual_dispatch', 'can_add_tracking', 'can_dispatch', 'dispatch_block_reason', 'dispatch_package_nos'])->all()]]);
+            return $this->dispatchSummary($operation)
+                + ['shipment_progress_status' => $progress, 'outbound' => collect($status)->only(['actual_dispatch', 'can_add_tracking', 'can_dispatch', 'dispatch_block_reason', 'dispatch_package_nos'])->all()];
         }
-        return response()->json(['data' => $service->projection($operation, $me, $this->laborFilters($request)) + ['shipment_progress_status' => $progress, 'outbound' => $status]]);
+        return $service->projection($operation, $me, $this->laborFilters($request)) + ['shipment_progress_status' => $progress, 'outbound' => $status];
     }
 
     private function executionIds(array $ids, object $actor): array
@@ -415,11 +455,13 @@ class ShipmentPackingController extends Controller
     {
         $actor = $this->authorize($request, $request->input('action') === 'inspect'
             ? 'sales_order.shipment.packing.quality' : 'sales_order.shipment.packing.execute');
+        abort_if($request->input('action') === 'request_dispatch', 422,
+            'request_dispatch 已废弃：发货前不再提交仓库审核，请更新页面，在打包前完成齐套核对，货物交付后直接确认发货。');
         $this->visibleOperation($id, $actor, in_array($request->input('action'), ['dispatch_now', 'add_tracking'], true));
-        $data = $request->validate(['action' => 'required|in:claim,collaborators,start,pause,materials,complete,inspect,request_dispatch,confirm_dispatch,dispatch_now,confirm_kitting,request_products,withdraw_outbound,add_tracking',
+        $data = $request->validate(['action' => 'required|in:claim,collaborators,start,pause,materials,complete,inspect,confirm_dispatch,dispatch_now,confirm_kitting,request_products,withdraw_outbound,add_tracking',
             'expected_version' => 'required|integer|min:1', 'client_command_id' => 'required|string|max:100',
             'application_id' => 'required_if:action,confirm_dispatch,withdraw_outbound|integer|min:1',
-            'delivery_mode' => 'required_if:action,request_dispatch,dispatch_now|in:dispatch,pickup',
+            'delivery_mode' => 'required_if:action,dispatch_now|in:dispatch,pickup',
             'package_ids' => 'sometimes|array|min:1|max:1000', 'package_ids.*' => 'required|integer|min:1|distinct',
             'expected_shipment_version' => 'required_with:package_ids|integer|min:1',
             'kitting_fingerprint' => 'required_if:action,confirm_kitting|string|size:64',

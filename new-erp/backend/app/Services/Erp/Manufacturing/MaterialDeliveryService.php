@@ -31,7 +31,7 @@ final class MaterialDeliveryService
     public const STATUS_LABELS = ['prepared' => '待发出', 'dispatched' => '待签收', 'signed' => '已签收', 'rejected' => '拒收待处理',
         'recalled' => '已收回', 'cancelled' => '已取消'];
     private const OPEN_WO = ['released', 'in_progress', 'paused'];
-    private const NOT_DELIVERED = ['workstation_stock', 'no_per_order_delivery'];
+    public const NOT_DELIVERED = ['workstation_stock', 'no_per_order_delivery'];
 
     public function __construct(
         private readonly MaterialIssueService $issues,
@@ -373,7 +373,7 @@ final class MaterialDeliveryService
     public function sign(int $id, object $actor): MfgMaterialDelivery
     {
         return DB::transaction(function () use ($id, $actor) {
-            $delivery = $this->locked($id, ['dispatched']);
+            $delivery = $this->lockForReceipt($id, $actor);
             $delivery->update(['status' => 'signed', 'signed_by_legacy_id' => $this->actorId($actor), 'signed_by_name' => $this->actorName($actor), 'signed_at' => now()]);
             $this->logFor($delivery, 'material_delivery_signed', "配料单 {$delivery->delivery_no} 已签收", $actor);
             $this->refreshCompletion($delivery, $actor);
@@ -385,7 +385,7 @@ final class MaterialDeliveryService
     public function reject(int $id, string $reason, object $actor): MfgMaterialDelivery
     {
         return DB::transaction(function () use ($id, $reason, $actor) {
-            $delivery = $this->locked($id, ['dispatched']);
+            $delivery = $this->lockForReceipt($id, $actor);
             $delivery->update(['status' => 'rejected', 'reject_reason' => mb_substr(trim($reason), 0, 500), 'rejected_by_name' => $this->actorName($actor), 'rejected_at' => now()]);
             $this->logFor($delivery, 'material_delivery_rejected', "配料单 {$delivery->delivery_no} 被拒收：{$delivery->reject_reason}", $actor);
             return $delivery->fresh();
@@ -609,6 +609,17 @@ final class MaterialDeliveryService
         if (! in_array($delivery->status, $statuses, true))
             $this->fail('status_invalid', '配料单 '.$delivery->delivery_no.' 现在是“'.(self::STATUS_LABELS[$delivery->status] ?? $delivery->status).'”，不能这样操作，请刷新。');
         return $delivery;
+    }
+
+    private function lockForReceipt(int $id, object $actor): MfgMaterialDelivery
+    {
+        $identity = MfgMaterialDelivery::query()->findOrFail($id);
+        // 与工单调整、派工共用工单/工序锁，先校验归属再改变配送状态。
+        [$wo, $op] = app(MfgLockContextService::class)->lockTask((int) $identity->work_order_operation_id);
+        if ((int) $wo->id !== (int) $identity->work_order_id) $this->fail('operation_invalid', '配料单与工序所属工单不一致，请核对。');
+        if (! MfgTaskStateService::canHandleOperation((int) $op->id, $actor))
+            $this->fail('not_participant', '只有本工序的活跃接单人、协同人或具有工单编辑权限的管理人员可以签收或拒收配料单。', 403);
+        return $this->locked($id, ['dispatched']);
     }
 
     /** 已发出的配料单签收/收回后，可能不再挡住完工。 */

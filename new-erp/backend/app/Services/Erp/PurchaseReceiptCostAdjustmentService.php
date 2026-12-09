@@ -16,8 +16,8 @@ use Illuminate\Validation\ValidationException;
 /** 财务例外更正只补仍完整在库且独占来源的采购成本，不重写原入库事实。 */
 class PurchaseReceiptCostAdjustmentService
 {
-    public const TYPE = 'purchase_receipt_cost_adjustment';
-    public const SOURCE = 'purchase_finance_correction';
+    public const TYPE = InventoryPostingKernel::PURCHASE_RECEIPT_COST_ADJUSTMENT_TYPE;
+    public const SOURCE = InventoryPostingKernel::PURCHASE_FINANCE_CORRECTION_SOURCE;
     public const ACTION = 'finance_actual_amount_corrected';
 
     public function __construct(

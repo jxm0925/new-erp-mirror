@@ -8,7 +8,7 @@ Do not change layout without approval.
     <product-sku-picker ref="productSkuPicker" @select="applyPicker" />
     <customer-picker ref="customerPicker" @select="applyCustomer" />
     <crm-identity-review-dialog ref="identityReview" />
-    <crm-opportunity-detail-dialog v-if="form.opportunity_id && (!$can || $can('crm.opportunity.view'))" ref="sourceOpportunityDetail" />
+    <entity-detail-dialog-host entity="opportunity" v-if="form.opportunity_id && (!$can || $can('crm.opportunity.view'))" ref="sourceOpportunityDetail" />
     <warehouse-manager-picker :visible.sync="salesUserPickerVisible" title="选择销售人员" scope="sales" :current="selectedSalesUser" @selected="applySalesUser" />
     <sales-carrier-picker :visible.sync="carrierPickerVisible" :current="selectedCarrier" @selected="applyCarrier" />
     <order-edit-impact-dialog
@@ -319,7 +319,10 @@ Do not change layout without approval.
                     </div>
                     <div class="product-brief">
                       <div class="product-img">
-                        <img v-if="row.product_snapshot && row.product_snapshot.image" :src="legacyMediaUrl(row.product_snapshot.image)" alt="产品图片">
+                        <el-image v-if="lineSnapshotImage(row)" :src="ossImageThumbUrl(lineSnapshotImage(row), { width: 160 })" :preview-src-list="[legacyMediaUrl(lineSnapshotImage(row))]" fit="contain" alt="产品图片">
+                          <span slot="placeholder" class="product-image-state"><i class="el-icon-loading" aria-label="图片加载中" /></span>
+                          <span slot="error" class="product-image-state"><i class="el-icon-box" aria-label="图片加载失败" /></span>
+                        </el-image>
                         <i v-else class="el-icon-box" />
                       </div>
                       <div class="product-brief-meta">
@@ -702,6 +705,7 @@ Do not change layout without approval.
 </template>
 
 <script>
+import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { erpDateTime } from '../../../utils/dateTime'
 import cachedPageRoute from '@/utils/cachedPageRoute'
@@ -709,7 +713,7 @@ import ProductSkuPicker from '@/components/sales/ProductSkuPicker.vue'
 import SalesOrderAttachmentPreviewDialog from '@/components/sales/SalesOrderAttachmentPreviewDialog.vue'
 import SalesOrderConfirmedDrawings from '@/components/sales/SalesOrderConfirmedDrawings.vue'
 import OrderEditImpactDialog from '@/components/sales/OrderEditImpactDialog.vue'
-import { legacyMediaUrl } from '@/utils/legacyMedia'
+import { legacyMediaUrl, ossImageThumbUrl } from '@/utils/legacyMedia'
 import CustomerPicker from '@/components/sales/CustomerPicker.vue'
 import CrmIdentityReviewDialog from '@/components/crm/CrmIdentityReviewDialog.vue'
 import { getCrmOpportunity, getCrmOpportunityOrderContext, crmError } from '@/api/erp/crm'
@@ -738,8 +742,10 @@ const emptyLine = () => ({
   sku_id: null,
   product_name: '',
   product_code_snapshot: '',
+  product_snapshot: null,
   sku_name: '',
   sku_code_snapshot: '',
+  sku_snapshot: null,
   spec_text_snapshot: '',
   item_name: '待系统匹配',
   item_match_status: 'pending',
@@ -768,7 +774,7 @@ const emptyLine = () => ({
 
 export default {
   mixins: [cachedPageRoute],
-  components: { ProductSkuPicker, CustomerPicker, CrmIdentityReviewDialog, WarehouseManagerPicker, SalesCarrierPicker, SystemRecordPicker, SalesOrderAttachmentPreviewDialog, SalesOrderConfirmedDrawings, OrderEditImpactDialog, CrmOpportunityDetailDialog: () => import('@/components/crm/CrmOpportunityDetailDialog.vue') },
+  components: { EntityDetailDialogHost, ProductSkuPicker, CustomerPicker, CrmIdentityReviewDialog, WarehouseManagerPicker, SalesCarrierPicker, SystemRecordPicker, SalesOrderAttachmentPreviewDialog, SalesOrderConfirmedDrawings, OrderEditImpactDialog },
   data: () => ({
     selectedLine: null,
     salesUserPickerVisible: false,
@@ -894,13 +900,6 @@ export default {
         return { type: 'warning', icon: 'el-icon-lock', text: '受影响的主、子工单均未开工时免生产审核；已有实际工时须审核，正式生效后由接单人处理原工单。金额及结算条件按财务规则审核。' }
       }
       return { type: 'success', icon: 'el-icon-s-flag', text: '核实期：尚未生产确认，金额及结算条件修改需财务审核；影响生产的修改按受影响主、子工单实际工时判断是否审核。' }
-    },
-    currentIndex() {
-      const index = this.form.lines.indexOf(this.selectedLine)
-      return index >= 0 ? index : 0
-    },
-    currentLineName() {
-      return this.selectedLine ? (this.selectedLine.product_name || '请选择订单行') : '请选择订单行'
     },
     totalQty() {
       // 扣减项、费用不是商品件数，不计入总数量
@@ -1041,18 +1040,6 @@ export default {
       if (!this.form.platform) return []
       return this.platformAllOptions.filter(item => String(item.pid || 0) === String(this.form.platform))
     },
-    validationState() {
-      const requiredOk = Boolean(
-        this.form.customer_name &&
-        this.form.sales_user_legacy_id &&
-        this.form.platform &&
-        this.form.payment_method_id &&
-        this.form.lines.length &&
-        this.form.lines.every(line => line.product_id && line.sku_id && !this.linePriceMessage(line))
-      )
-      const lineOk = !this.form.lines.some(line => this.lineAttributeMessage(line) || this.lineCustomizationMessage(line))
-      return { requiredOk, lineOk }
-    },
     selectedShareUsers() {
       return this.form.share_user.map(id => this.shareUserOptions.find(user => String(user.id) === String(id)) || { id, nickname: String(id) })
     },
@@ -1119,7 +1106,11 @@ export default {
     }
   },
   methods: {
+    ossImageThumbUrl,
     legacyMediaUrl,
+    lineSnapshotImage(row) {
+      return (row.sku_snapshot && row.sku_snapshot.image) || (row.product_snapshot && row.product_snapshot.image) || (row.sku && row.sku.image) || (row.product && row.product.image) || ''
+    },
     async initializeCreateForm() {
       const form = this.emptyForm()
       this.form = form
@@ -1498,6 +1489,9 @@ export default {
     applyPicker({ mode, row }) {
       const line = this.pickerLine || this.selectedLine
       if (!line) return
+      // 更换 SKU 后不能再从旧关联对象回退到上一件商品的图片。
+      line.sku = null
+      line.product = null
       if (mode === 'product') {
         line.product_id = row.id
         line.product_name = row.product_name
@@ -1536,6 +1530,15 @@ export default {
         line.product_name = row.product.product_name
         line.product_code_snapshot = row.product.product_code
       }
+      line.product_snapshot = row.product ? {
+        id: row.product.id,
+        product_code: row.product.product_code,
+        product_name: row.product.product_name,
+        product_type: row.product.product_type,
+        image: row.product.image || null,
+        category_name: row.product.category && row.product.category.category_name,
+        status: row.product.status
+      } : null
       line.sku_id = row.id
       line.sku_name = row.sku_name
       line.sku_code_snapshot = row.sku_code
@@ -1567,6 +1570,7 @@ export default {
       line.item_base_unit_name_snapshot = null
       line.sku_snapshot = {
         id: row.id,
+        image: row.image || null,
         sku_code: row.sku_code,
         sku_name: row.sku_name,
         spec_text: row.spec_text,
@@ -2300,7 +2304,9 @@ export default {
 </script>
 
 <style scoped>
-.amount-cell.amount-deduction { color: #dc2626; }
+.amount-cell.amount-deduction {
+  color: #dc2626;
+}
 /* ==========================================================================
    销售订单新增 / 编辑：高质感工业森林绿 (#008b4b) 四段式工作台
    ========================================================================== */
@@ -3386,10 +3392,16 @@ export default {
   color: #008b4b;
   font-size: 24px;
 }
-.product-img img {
+.product-img .el-image {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+}
+.product-image-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
 }
 .product-brief-meta {
   min-width: 0;
@@ -3415,7 +3427,7 @@ export default {
   color: #00763f;
 }
 .meta-em.is-info {
-  color: #0284c7;
+  color: #008b4b;
 }
 .meta-em.is-muted {
   color: #94a3b8;

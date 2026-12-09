@@ -22,7 +22,6 @@ export const deleteAdmin = (id, data) => api.delete(`/v1/erp/admins/${id}`, { da
 export const getSystemOptions = () => api.get('/v1/erp/admins/options')
 export const listRoleOptions = params => api.get('/v1/erp/admins/options/roles', { params })
 export const listSystemUserOptions = params => api.get('/v1/erp/admins/options/users', { params })
-export const syncDepartments = () => api.post('/v1/erp/departments/sync')
 export const listBusinessStaff = params => api.get('/v1/erp/business-staff', { params })
 export const getBusinessStaffOptions = params => api.get('/v1/erp/business-staff/options', { params })
 export const saveBusinessStaff = data => data.id

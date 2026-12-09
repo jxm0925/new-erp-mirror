@@ -325,7 +325,7 @@ import { listTransfers, getTransferOptions, listTransferBalances, listInventoryB
 import { pendingWarehouseCommands, submitWarehouseCommand } from '@/api/erp/warehouse'
 import { erpDateTime } from '@/utils/dateTime'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
-import { listEntity } from '@/api/erp/master'
+import { getItemCategoryTree, listEntity } from '@/api/erp/master'
 
 const emptyLine = () => ({ inventory_balance_id: null, target_location_id: null, quantity: undefined, serial_ids: [], remark: '' })
 
@@ -402,7 +402,7 @@ export default {
     dateTime: erpDateTime,
     listTransferBalances,
     listSourceCategories() {
-      return listEntity('categories', { category_type: 'item', tree: 1 })
+      return getItemCategoryTree()
     },
     listSourceSerials({ inventory_balance_id: id, ...params }) {
       return listInventoryBalanceSerials(id, params)

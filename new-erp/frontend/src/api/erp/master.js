@@ -30,13 +30,11 @@ export const deleteItemCategory = (id, params) => api.delete(`/v1/erp/master/ite
 export const reserveDocumentNumber = data => api.post('/v1/erp/document-numbers/reserve', data)
 export const listDocumentNumberRules = params => api.get('/v1/erp/document-numbers/rules', { params })
 export const listDocumentNumberRuleTypes = () => api.get('/v1/erp/document-numbers/rule-types')
-export const previewDocumentNumberRule = data => api.post('/v1/erp/document-numbers/rules/preview', data)
 export const createDocumentNumberRule = data => api.post('/v1/erp/document-numbers/rules', data)
 export const updateDocumentNumberRule = (id, data) => api.put(`/v1/erp/document-numbers/rules/${id}`, data)
 export const enableDocumentNumberRule = id => api.post(`/v1/erp/document-numbers/rules/${id}/enable`)
 export const disableDocumentNumberRule = id => api.post(`/v1/erp/document-numbers/rules/${id}/disable`)
 export const getSupplierCapabilities = supplierId => api.get(`/v1/erp/master/suppliers/${supplierId}/capabilities`)
-export const saveSupplierCategories = (supplierId, data) => api.put(`/v1/erp/master/suppliers/${supplierId}/capabilities/categories`, data)
 export const listSupplierItemRelations = (supplierId, params) => api.get(`/v1/erp/master/suppliers/${supplierId}/item-relations`, { params })
 export const saveSupplierItemRelation = (supplierId, data) => data.id
   ? api.put(`/v1/erp/master/suppliers/${supplierId}/item-relations/${data.id}`, data)
@@ -74,7 +72,6 @@ export const previewImport = id => api.post(`/v1/erp/master/imports/${id}/previe
 export const importRows = (id, params) => api.get(`/v1/erp/master/imports/${id}/rows`, { params })
 export const confirmImport = id => api.post(`/v1/erp/master/imports/${id}/confirm`)
 export const deleteImportBatch = id => api.delete(`/v1/erp/master/imports/${id}`)
-export const errorExportUrl = id => `${api.defaults.baseURL}/v1/erp/master/imports/${id}/errors/export`
 
 const triggerBlobDownload = (blob, filename) => {
   const url = URL.createObjectURL(blob)

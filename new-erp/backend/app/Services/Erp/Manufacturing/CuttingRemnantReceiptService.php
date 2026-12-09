@@ -23,8 +23,8 @@ final class CuttingRemnantReceiptService
     {
         return ['expected_version' => 'required|integer|min:1', 'confirmed' => 'required|accepted',
             'idempotency_key' => 'nullable|string|min:16|max:80', 'remark' => 'nullable|string|max:500',
-            'unit_qty' => 'nullable|integer|min:1|max:1000', 'assignments' => 'sometimes|array|max:10000',
-            'completed_unit_ids' => 'sometimes|array|min:1|max:1000', 'completed_unit_ids.*' => 'required|integer|min:1|distinct',
+            'unit_qty' => 'nullable|integer|min:0|max:1000', 'assignments' => 'sometimes|array|max:10000',
+            'completed_unit_ids' => 'sometimes|array|max:1000', 'completed_unit_ids.*' => 'required|integer|min:1|distinct',
             'assignments.*.source_key' => 'required|string|max:120', 'assignments.*.part_key' => 'required|string|max:80',
             'assignments.*.qty' => 'required|string|regex:/^\d{1,10}(?:\.\d{1,8})?$/D',
             'remnants' => 'required|array|min:1|max:1000', 'remnants.*.source_key' => 'required|string|max:120|distinct',
@@ -96,6 +96,18 @@ final class CuttingRemnantReceiptService
         $this->fail('remnant_history_readonly', '旧余料申请仅供查看，请由原登记人在生产开料批次核对实际余料后登记结算。', 409);
     }
 
+    public static function measurePrecision(array $input): int
+    {
+        return in_array($input['inventory_unit_kind'] ?? $input['unit_kind'] ?? null, ['m', 'm2'], true) || ($input['mode'] ?? null) === 'sheet' ? 4 : 5;
+    }
+
+    public static function suggestedMeasure(string $measure, array $input): string
+    {
+        $precision = self::measurePrecision($input);
+        $rounded = bcadd($measure, $precision === 4 ? '0.00005' : '0.000005', $precision);
+        return isset($input['input_measure']) && bccomp($rounded, (string) $input['input_measure'], 8) > 0 ? (string) $input['input_measure'] : $rounded;
+    }
+
     /** 来源与产出来自冻结批次；请求只允许提交实测面积/长度与库位。 */
     private function lines(MfgCuttingBatch $batch, array $rows): array
     {
@@ -108,14 +120,21 @@ final class CuttingRemnantReceiptService
         foreach ($inputs as $input) {
             $row = $bySource->get($input['source_key']);
             $measure = CuttingDecimal::value($row['measure_qty'] ?? '', 8, true);
-            if (in_array($input['inventory_unit_kind'] ?? $input['unit_kind'], ['m', 'm2'], true) && bccomp($measure, bcadd($measure, '0', 4), 8) !== 0)
-                $this->fail('stock_precision_invalid', '按米或平方米入库的实际余料最多保留四位小数，不能让库存数量被四舍五入。');
+            $precision = self::measurePrecision($input);
+            $exactWholeReturn = ! in_array($input['inventory_unit_kind'] ?? $input['unit_kind'], ['m', 'm2'], true)
+                && bccomp($measure, (string) $input['input_measure'], 8) === 0;
+            if (! $exactWholeReturn && bccomp($measure, bcadd($measure, '0', $precision), 8) !== 0)
+                $this->fail('stock_precision_invalid', '实际余料最多保留'.$precision.'位小数，请按允许精度登记。');
             if ($input['mode'] === 'length' && bccomp($measure, bcdiv(bcmul($measure, '1000', 2), '1000', 8), 8) !== 0)
                 $this->fail('remnant_precision_invalid', '管材余料以米登记，最多五位小数，必须能无损保存毫米长度。');
             $used = $batch->batch_scope === 'shared' ? null : ($output->get($input['source_key']) ?? collect())
                 ->reduce(fn ($sum, $line) => bcadd($sum, (string) $line['measure_qty'], 8), '0.00000000');
             $max = $used === null ? (string) $input['input_measure'] : bcsub((string) $input['input_measure'], $used, 8);
-            if (bccomp($measure, $max, 8) > 0) $this->fail('remnant_exceeds_source', '批次 '.$batch->batch_no.' 来源 '.($input['physical_no'] ?? $input['source_key']).' 的余料超过真实投入减实际产出的剩余量。');
+            // 几何值保留八位；仅容纳建议值按库存精度舍入的尾差，绝不允许实际余料超过真实投入。
+            if (bccomp($measure, (string) $input['input_measure'], 8) > 0 || bccomp($measure, self::suggestedMeasure($max, $input), 8) > 0)
+                $this->fail('remnant_exceeds_source', '批次 '.$batch->batch_no.' 来源 '.($input['physical_no'] ?? $input['source_key']).' 的余料超过真实投入减实际产出的剩余量。');
+            if ($used !== null && bccomp($used, '0', 8) > 0 && bccomp($measure, (string) $input['input_measure'], 8) === 0)
+                $this->fail('remnant_exceeds_source', '已有合格产出的来源不能按未切原料全额退回，请核对实际余料。');
             $warehouse = null; $location = null;
             if (bccomp($measure, '0', 8) > 0) {
                 $location = Location::query()->lockForUpdate()->find((int) ($row['location_id'] ?? 0));
@@ -142,7 +161,8 @@ final class CuttingRemnantReceiptService
                 'cutting_holding_id' => $input['cutting_holding_id'] ?? null, 'mode' => $input['mode'], 'measure_unit' => $input['measure_unit'],
                 'source_shape' => $input['shape'], 'source_dimensions' => $input['dimensions'], 'input_measure' => $input['input_measure'],
                 'output_measure' => $used, 'max_remnant_measure' => $max, 'measure_qty' => $measure,
-                'consumed_measure' => bcsub((string) $input['input_measure'], $measure, 8), 'scrap_measure' => bcsub($max, $measure, 8),
+                'consumed_measure' => bcsub((string) $input['input_measure'], $measure, 8),
+                'scrap_measure' => bccomp($max, $measure, 8) > 0 ? bcsub($max, $measure, 8) : '0.00000000', 'uncut_return' => $uncut,
                 'shape' => $input['mode'] === 'sheet' ? ($uncut ? $input['shape'] : 'AREA_ONLY') : 'LENGTH', 'dimensions' => $dimensions,
                 'cut_length_mm' => $input['mode'] === 'length' ? bcmul($measure, '1000', 2) : null,
                 'warehouse_id' => $warehouse?->id, 'location_id' => $location?->id, 'warehouse_name' => $warehouse?->warehouse_name,
@@ -190,8 +210,15 @@ final class CuttingRemnantReceiptService
         }
         $net = bcsub((string) $batch->input_cost_amount, $returned, 4);
         if (bccomp($net, '0', 4) < 0) $this->fail('cost_invalid', '余料回收成本不能超过真实投入。');
+        if ($batch->batch_scope === 'work_order' && (int) $batch->completed_unit_qty === 0
+            && bccomp($pool, '0', 8) > 0 && trim((string) $batch->remark) === '')
+            $this->fail('cutting_loss_reason_required', '零合格产出且存在切废损耗，请填写报废或损耗原因；误领未切请逐项登记全额原料退回。');
+        $poolTracked = $batch->batch_scope === 'shared' && ! empty($batch->input_lines[0]['physical_material_id'])
+            && ($batch->input_lines[0]['mode'] ?? null) === 'sheet'
+            && collect(MfgCuttingRun::findOrFail($batch->cutting_run_id)->lines)
+                ->contains(fn ($line) => (int) $line['component_item_id'] === (int) $batch->item_id && (int) $line['actual_pieces'] > 0);
         $batch->update(['remnants' => $lines, 'remnant_cost_amount' => $returned, 'net_cost_amount' => $net,
-            'pool_measure' => $batch->batch_scope === 'shared' && ! empty($batch->input_lines[0]['physical_material_id']) && ($batch->input_lines[0]['mode'] ?? null) === 'sheet' ? $pool : '0.00000000']);
+            'pool_measure' => $poolTracked ? $pool : '0.00000000']);
         $wo = $batch->work_order_id ? MfgWorkOrder::query()->findOrFail($batch->work_order_id) : null;
         $posted = $this->inventory->postManufacturingCuttingSettlement($batch, $wo, $this->actorId($actor));
         foreach ($lines as &$line) $line = array_replace($line, $posted['lines'][$line['source_key']] ?? []);
@@ -199,7 +226,7 @@ final class CuttingRemnantReceiptService
         $batch->refresh();
         $movements = [];
         foreach ($batch->input_lines as $input) {
-            if (empty($input['physical_material_id'])) continue;
+            if (empty($input['physical_material_id']) || ! empty($posted['lines'][$input['source_key']]['uncut_return'])) continue;
             $line = collect($lines)->firstWhere('source_key', $input['source_key']);
             $movements[$input['source_key']] = $this->physicals->completeManufacturingCut($batch, $input,
                 bcsub((string) $input['cost_amount'], (string) $line['cost_amount'], 4), $this->actorId($actor) ?? 0);
@@ -208,6 +235,7 @@ final class CuttingRemnantReceiptService
             'settled_by_legacy_id' => $this->actorId($actor), 'settled_by_name' => $this->actorName($actor), 'settled_at' => now()]);
         if ($wo) {
             $wo->update(['business_version' => (int) $wo->business_version + 1]);
+            app(DispositionMaterialService::class)->refreshWorkOrder($wo);
             app(WorkOrderService::class)->refreshCompletion($wo, $actor);
         }
         $this->log($batch, 'cutting_settled', '批次 '.$batch->batch_no.' 实际余料记录及净耗结算完成',

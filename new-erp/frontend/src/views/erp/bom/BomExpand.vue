@@ -112,40 +112,40 @@
         <div class="metric-card metric-lines">
           <div class="metric-icon-box"><i class="el-icon-document" /></div>
           <div class="metric-info">
-            <span class="metric-label">汇总物料行数</span>
-            <strong class="metric-val code-mono">{{ result.summary.line_count }}</strong>
+            <span class="metric-label">需求物料项数</span>
+            <strong class="metric-val code-mono">{{ materialMetrics.required }}</strong>
           </div>
         </div>
 
         <div class="metric-card metric-tree">
           <div class="metric-icon-box"><i class="el-icon-share" /></div>
           <div class="metric-info">
-            <span class="metric-label">多级路径行数</span>
-            <strong class="metric-val code-mono">{{ result.summary.tree_line_count || 0 }}</strong>
+            <span class="metric-label">多级节点总数</span>
+            <strong class="metric-val code-mono">{{ (result.tree_lines || []).length }}</strong>
           </div>
         </div>
 
         <div class="metric-card metric-demand">
           <div class="metric-icon-box"><i class="el-icon-box" /></div>
           <div class="metric-info">
-            <span class="metric-label">总用料需求数量</span>
-            <strong class="metric-val code-mono">{{ result.summary.total_demand_qty }}</strong>
+            <span class="metric-label">库存充足物料项数</span>
+            <strong class="metric-val code-mono">{{ materialMetrics.sufficient }}</strong>
           </div>
         </div>
 
         <div class="metric-card metric-avail">
           <div class="metric-icon-box"><i class="el-icon-circle-check" /></div>
           <div class="metric-info">
-            <span class="metric-label">总可用库存数量</span>
-            <strong class="metric-val code-mono">{{ result.summary.total_available_qty }}</strong>
+            <span class="metric-label">物料项齐套率</span>
+            <strong class="metric-val code-mono">{{ materialMetrics.kittingRate }}</strong>
           </div>
         </div>
 
-        <div class="metric-card metric-shortage" :class="{ has_shortage: result.summary.total_shortage_qty > 0 }">
+        <div class="metric-card metric-shortage" :class="{ has_shortage: materialMetrics.shortage > 0 }">
           <div class="metric-icon-box"><i class="el-icon-warning-outline" /></div>
           <div class="metric-info">
-            <span class="metric-label">总缺料缺口数量</span>
-            <strong class="metric-val code-mono">{{ result.summary.total_shortage_qty }}</strong>
+            <span class="metric-label">缺料物料项数</span>
+            <strong class="metric-val code-mono">{{ materialMetrics.shortage }}</strong>
           </div>
         </div>
       </section>
@@ -344,6 +344,12 @@ export default {
     picker: { visible: false, keyword: '', item_type: '', rows: [], page: 1, perPage: 10, total: 0 }
   }),
   computed: {
+    materialMetrics() {
+      const lines = ((this.result && this.result.lines) || []).filter(line => Number(line.demand_qty) > 0)
+      const shortage = lines.filter(line => Number(line.shortage_qty) > 0).length
+      const sufficient = lines.length - shortage
+      return { required: lines.length, shortage, sufficient, kittingRate: lines.length ? `${Number((sufficient / lines.length * 100).toFixed(2))}%` : '—' }
+    },
     outputItemLabel() {
       return this.outputItem ? `${this.outputItem.item_code} / ${this.outputItem.item_name}` : '点击选择目标产出物料...'
     }
@@ -430,6 +436,16 @@ export default {
 </script>
 
 <style scoped>
+.expand-tabs ::v-deep .el-tabs__item.is-active,
+.expand-tabs ::v-deep .el-tabs__item:hover {
+  color: #008b4b;
+}
+.expand-tabs ::v-deep .el-tabs__item:focus.is-active.is-focus:not(:active) {
+  box-shadow: 0 0 2px 2px #008b4b inset;
+}
+.expand-tabs ::v-deep .el-tabs__active-bar {
+  background-color: #008b4b;
+}
 .bom-expand-page {
   padding: 16px 20px 24px;
   background: #f8fafc;
@@ -579,7 +595,7 @@ export default {
 /* 参数表单栅格 */
 .expand-form-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr) auto;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   align-items: end;
 }
@@ -661,12 +677,30 @@ export default {
   font-size: 22px;
   flex-shrink: 0;
 }
-.metric-lines .metric-icon-box { background: #f1f5f9; color: #475569; }
-.metric-tree .metric-icon-box { background: #e0f2fe; color: #0284c7; }
-.metric-demand .metric-icon-box { background: #e8f5e9; color: #008b4b; }
-.metric-avail .metric-icon-box { background: #dcfce7; color: #16a34a; }
-.metric-shortage .metric-icon-box { background: #f1f5f9; color: #64748b; }
-.metric-shortage.has_shortage .metric-icon-box { background: #fef2f2; color: #ef4444; }
+.metric-lines .metric-icon-box {
+  background: #f1f5f9;
+  color: #475569;
+}
+.metric-tree .metric-icon-box {
+  background: #f0fdf4;
+  color: #008b4b;
+}
+.metric-demand .metric-icon-box {
+  background: #e8f5e9;
+  color: #008b4b;
+}
+.metric-avail .metric-icon-box {
+  background: #dcfce7;
+  color: #16a34a;
+}
+.metric-shortage .metric-icon-box {
+  background: #f1f5f9;
+  color: #64748b;
+}
+.metric-shortage.has_shortage .metric-icon-box {
+  background: #fef2f2;
+  color: #ef4444;
+}
 
 .metric-info {
   display: flex;
@@ -748,8 +782,8 @@ export default {
 .level-tag {
   display: inline-block;
   padding: 1px 6px;
-  background: #e0f2fe;
-  color: #0284c7;
+  background: #f0fdf4;
+  color: #008b4b;
   border-radius: 3px;
   font-family: Consolas, monospace;
   font-size: 12px;

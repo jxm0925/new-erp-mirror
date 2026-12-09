@@ -74,11 +74,6 @@ final class ShipmentOutboundApplicationService
         return ShipmentOutboundApplication::query()->where('operation_id', $op->id)->where('kind', 'materials')->open()->exists();
     }
 
-    public function requestDispatch(SalesShipment $shipment, ShipmentPackingOperation $op, array $payload, object $actor): ShipmentOutboundApplication
-    {
-        $this->fail('发货前不再提交仓库审核，请更新页面，在打包前完成齐套核对，货物交付后直接确认发货。');
-    }
-
     public function dispatchNow(SalesShipment $shipment, ShipmentPackingOperation $op, array $payload, object $actor): string
     {
         if (! $this->terminalOperation($op, (int) $actor->legacy_id)) $this->fail('请由本单发货作业参与人在已完成的末道工序确认发货。');
@@ -87,7 +82,7 @@ final class ShipmentOutboundApplicationService
             : $this->linkedPackageIds($shipment, (int) $op->package_id);
         if (array_key_exists('package_ids', $payload) && (int) ($payload['expected_shipment_version'] ?? 0) !== (int) $shipment->business_version)
             $this->fail('发货单已变化，请重新打开设备清单后选择。');
-        return app(SalesShipmentApplicationService::class)->dispatchFromPacking($shipment, array_replace($payload, ['package_ids' => $packageIds]), $actor)->dispatch_no;
+        return app(ShipmentDispatchApplicationService::class)->dispatchFromPacking($shipment, array_replace($payload, ['package_ids' => $packageIds]), $actor)->dispatch_no;
     }
 
     /** 仅提供当前发货单的物品和就绪状态，不暴露订单金额等销售资料。 */
@@ -95,7 +90,7 @@ final class ShipmentOutboundApplicationService
     {
         if (! $this->terminalOperation($op, (int) $actor->legacy_id)) $this->fail('请由本单发货作业参与人在已完成的末道工序选择本批产品。');
         $shipment = $op->shipment;
-        $packages = collect(app(ShipmentPackingApplicationService::class)->dispatchablePackages($shipment))
+        $packages = collect(app(ShipmentPackageReadinessChecker::class)->dispatchablePackages($shipment))
             ->where('package_status', '!=', 'shipped')->keyBy('id');
         $seen = []; $rows = [];
         foreach ($packages as $package) {
@@ -106,7 +101,7 @@ final class ShipmentOutboundApplicationService
             $members = $packages->only($ids);
             $reason = null;
             try {
-                app(SalesShipmentApplicationService::class)->dispatchSelection($shipment, $ids, false);
+                app(ShipmentPackageReadinessChecker::class)->dispatchSelection($shipment, $ids, false);
             } catch (ValidationException $exception) { $reason = collect($exception->errors())->flatten()->first(); }
             $rows[] = ['id' => implode('-', $ids), 'package_ids' => $ids, 'package_nos' => $members->pluck('package_no')->values()->all(),
                 'contents_text' => $members->pluck('contents_text')->filter()->implode('；'), 'ready' => $reason === null,
@@ -182,7 +177,7 @@ final class ShipmentOutboundApplicationService
                 if (! $location) $this->fail('产品来源仓库没有启用的待发库位，请先维护。');
                 $this->inventory->moveSalesShipmentLine($line, (int) $location->id, 'stage', $actor);
                 $line->update(['line_status' => 'prepared', 'prepared_at' => now()]);
-                app(ShipmentPackingApplicationService::class)->resetSerialRound($line);
+                app(ShipmentPackingStateService::class)->resetSerialRound($line);
             }
             // 已直接交接到待发区的产品只确认实物交付，不重复入库、领用或扣减。
         }
@@ -197,7 +192,7 @@ final class ShipmentOutboundApplicationService
         $application = $this->ownApplication($op, $id, (int) $actor->legacy_id);
         if ($application->kind !== 'dispatch' || $application->status !== 'approved'
             || ! $this->terminalOperation($op, (int) $actor->legacy_id)) $this->fail('只有出库审核通过的发货申请可以由申请人确认发货。');
-        $dispatch = app(SalesShipmentApplicationService::class)->dispatchApproved($shipment, $application, $actor);
+        $dispatch = app(ShipmentDispatchApplicationService::class)->dispatchApproved($shipment, $application, $actor);
         $application->update(['status' => 'posted', 'dispatch_id' => $dispatch->id, 'inventory_transaction_id' => $dispatch->inventory_transaction_id,
             'posted_at' => $dispatch->dispatched_at]);
     }
@@ -224,18 +219,12 @@ final class ShipmentOutboundApplicationService
 
     public function openDispatchPackageIds(int $shipmentId, ?int $exceptId = null): array
     {
-        return ShipmentOutboundApplication::query()->where('shipment_id', $shipmentId)->where('kind', 'dispatch')->open()
-            ->when($exceptId !== null, fn ($q) => $q->where('id', '!=', $exceptId))->get(['package_ids'])
-            ->flatMap(fn ($application) => $application->package_ids)->unique()->values()->all();
+        return app(ShipmentDispatchApplicationService::class)->openDispatchPackageIds($shipmentId, $exceptId);
     }
 
     public function withdrawLegacyDispatch(SalesShipment $shipment, array $packageIds, object $actor): void
     {
-        foreach (ShipmentOutboundApplication::query()->where('shipment_id', $shipment->id)->where('kind', 'dispatch')->open()->get() as $application) {
-            if (array_intersect($packageIds, $application->package_ids) !== []) {
-                $application->update($this->withdrawal((int) $actor->legacy_id, '打包齐套已确认，直接办理实际发货，不再重复仓库审核。'));
-            }
-        }
+        app(ShipmentDispatchApplicationService::class)->withdrawLegacyDispatch($shipment, $packageIds, $actor);
     }
 
     public function includeOutboundWork($query, int $actorId, bool $includeShipped = false): void
@@ -255,12 +244,20 @@ final class ShipmentOutboundApplicationService
                 ->whereColumn('later.sequence', '>', $table.'.sequence')->where('later.status', '!=', 'CANCELLED'));
     }
 
-    public function operationStatus(ShipmentPackingOperation $op, int $actorId): array
+    public function operationStatus(ShipmentPackingOperation $op, int $actorId, ?ShipmentPackingReadContext $facts = null): array
     {
-        $query = ShipmentOutboundApplication::query()->where('shipment_id', $op->shipment_id);
-        $materials = (clone $query)->where('operation_id', $op->id)->where('kind', 'materials')->latest('id')->first();
-        $products = (clone $query)->where('kind', 'products')->whereJsonContains('package_ids', (int) $op->package_id)->latest('id')->first();
-        $dispatch = $query->where('kind', 'dispatch')->whereJsonContains('package_ids', (int) $op->package_id)->latest('id')->first();
+        if ($facts) {
+            $applications = $facts->applications->where('shipment_id', $op->shipment_id);
+            $materials = $applications->where('operation_id', $op->id)->where('kind', 'materials')->last();
+            $packageApplications = $applications->filter(fn ($row) => in_array((int) $op->package_id, $row->package_ids ?? [], true));
+            $products = $packageApplications->where('kind', 'products')->last();
+            $dispatch = $packageApplications->where('kind', 'dispatch')->last();
+        } else {
+            $query = ShipmentOutboundApplication::query()->where('shipment_id', $op->shipment_id);
+            $materials = (clone $query)->where('operation_id', $op->id)->where('kind', 'materials')->latest('id')->first();
+            $products = (clone $query)->where('kind', 'products')->whereJsonContains('package_ids', (int) $op->package_id)->latest('id')->first();
+            $dispatch = $query->where('kind', 'dispatch')->whereJsonContains('package_ids', (int) $op->package_id)->latest('id')->first();
+        }
         $terminal = $this->terminalOperation($op, $actorId);
         $blocked = null;
         $canRequest = false;
@@ -268,7 +265,7 @@ final class ShipmentOutboundApplicationService
         if ($terminal) {
             try {
                 $packageIds = $this->linkedPackageIds($op->shipment, (int) $op->package_id);
-                [$packages] = app(SalesShipmentApplicationService::class)->dispatchSelection($op->shipment, $packageIds, false);
+                [$packages] = app(ShipmentPackageReadinessChecker::class)->dispatchSelection($op->shipment, $packageIds, false);
                 $packageNos = $packages->pluck('package_no')->all();
                 $canRequest = true;
             } catch (ValidationException $exception) {
@@ -276,7 +273,9 @@ final class ShipmentOutboundApplicationService
             }
         }
 
-        $batch = $op->shipment->dispatches()->whereJsonContains('package_ids', (int) $op->package_id)->latest('id')
+        $batch = $facts ? $facts->dispatches->where('shipment_id', $op->shipment_id)
+            ->filter(fn ($row) => in_array((int) $op->package_id, $row->package_ids ?? [], true))->last()
+            : $op->shipment->dispatches()->whereJsonContains('package_ids', (int) $op->package_id)->latest('id')
             ->first(['id', 'dispatch_no', 'tracking_no', 'delivery_mode']);
         return ['actual_dispatch' => $batch?->only(['id', 'dispatch_no', 'tracking_no', 'delivery_mode']),
             'can_add_tracking' => $batch && $batch->delivery_mode === 'dispatch' && ! $batch->tracking_no && $this->terminalOperation($op, $actorId, true),
@@ -337,7 +336,7 @@ final class ShipmentOutboundApplicationService
                         $attributes += $this->approveProducts($application, $op, $actor);
                     } else {
                         if (! $this->terminalOperation($op, (int) $application->applicant_legacy_id)) $this->fail('发货工序或接单人已变化，请驳回后重新申请。');
-                        [, $lines] = app(SalesShipmentApplicationService::class)->dispatchSelection($shipment, $application->package_ids);
+                        [, $lines] = app(ShipmentPackageReadinessChecker::class)->dispatchSelection($shipment, $application->package_ids);
                         $this->assertDispatchSnapshot($application, $lines);
                         $attributes['status'] = 'approved';
                     }
@@ -351,15 +350,7 @@ final class ShipmentOutboundApplicationService
 
     public function assertDispatchSnapshot(ShipmentOutboundApplication $application, Collection $lines): void
     {
-        $current = $lines->map(fn ($line) => $this->dispatchIdentity($line))->all();
-        $requested = array_map(function ($line): array {
-            $identity = $line['source_identity'];
-            ksort($identity);
-
-            return $identity;
-        }, $application->lines_snapshot);
-        // 库位、数量、序列号或试水轮次变了就重新申请，避免沿用旧审核发出另一批货。
-        if ($current !== $requested) $this->fail('发货产品、数量、库存来源或试水轮次已变化，请撤回后重新申请。');
+        app(ShipmentDispatchApplicationService::class)->assertDispatchSnapshot($application, $lines);
     }
 
     private function approveMaterials(ShipmentOutboundApplication $application, ShipmentPackingOperation $op, object $actor): array
@@ -439,15 +430,7 @@ final class ShipmentOutboundApplicationService
 
     private function dispatchIdentity($line): array
     {
-        $serials = array_map('intval', $line->serial_snapshot['inventory_serial_ids'] ?? []);
-        sort($serials);
-
-        $identity = $this->stockSource($line) + ['id' => (int) $line->id, 'reservation_id' => (int) $line->inventory_reservation_id,
-            'base_qty' => (string) $line->base_qty,
-            'quality_round' => (int) $line->quality_round, 'serial_ids' => $serials];
-        ksort($identity);
-
-        return $identity;
+        return app(ShipmentDispatchApplicationService::class)->dispatchIdentity($line);
     }
 
     private function stockSource($row): array

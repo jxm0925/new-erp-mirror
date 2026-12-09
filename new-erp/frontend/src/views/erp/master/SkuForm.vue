@@ -98,7 +98,7 @@
               <div class="form-row image-row">
                 <label>SKU 图片</label>
                 <div class="image-editor">
-                  <el-image v-if="form.image" class="sku-image-preview" :src="imageUrl" fit="cover" :preview-src-list="[imageUrl]" />
+                  <el-image v-if="form.image" class="sku-image-preview" :src="ossImageThumbUrl(imageUrl, { width: 320 })" fit="cover" :preview-src-list="[imageUrl]" />
                   <div v-else class="sku-image-placeholder"><i class="el-icon-picture-outline" /><span>暂无图片</span></div>
                   <div class="image-actions">
                     <el-upload action="#" :show-file-list="false" accept="image/jpeg,image/png,image/webp,image/gif" :before-upload="validateImage" :http-request="handleImageUpload">
@@ -394,7 +394,7 @@
 <script>
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listEntity, getEntity, saveIntegratedSku, uploadSkuImage } from '../../../api/erp/master'
-import { legacyMediaUrl } from '../../../utils/legacyMedia'
+import { legacyMediaUrl, ossImageThumbUrl } from '../../../utils/legacyMedia'
 import { reserveForCreatePage, clearCreatePageReservation } from '../../../utils/documentNumberReservation'
 import ProductSkuPicker from '../../../components/sales/ProductSkuPicker.vue'
 
@@ -478,6 +478,7 @@ export default {
   },
   created () { this.init() },
   methods: {
+    ossImageThumbUrl,
     back () {
       this.$router.push(this.$route.query.from === 'product' ? '/master/products' : '/master/skus')
     },
@@ -647,12 +648,40 @@ export default {
 </script>
 
 <style scoped>
-.field-tip { color: #909399; font-size: 12px; line-height: 1.6; margin-top: 4px; }
-.item-factor-config { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 18px; margin: 12px 0; padding: 12px 14px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; }
-.factor-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.factor-field label { font-size: 12px; font-weight: 600; color: #166534; }
-.factor-number { width: 160px; }
-.factor-formula { font-size: 12px; color: #15803d; }
+.field-tip {
+  color: #909399;
+  font-size: 12px;
+  line-height: 1.6;
+  margin-top: 4px;
+}
+.item-factor-config {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px 18px;
+  margin: 12px 0;
+  padding: 12px 14px;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-radius: 6px;
+}
+.factor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.factor-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #166534;
+}
+.factor-number {
+  width: 160px;
+}
+.factor-formula {
+  font-size: 12px;
+  color: #15803d;
+}
 .sku-editor-page {
   padding: 16px 20px 30px;
   background: #f8fafc;
@@ -1232,9 +1261,15 @@ export default {
   font-family: monospace;
 }
 
-.text-success { color: #008b4b !important; }
-.text-warning { color: #d97706 !important; }
-.text-danger { color: #dc2626 !important; }
+.text-success {
+  color: #008b4b !important;
+}
+.text-warning {
+  color: #d97706 !important;
+}
+.text-danger {
+  color: #dc2626 !important;
+}
 
 /* 响应式断点适配规则 */
 @media (max-width: 1180px) {

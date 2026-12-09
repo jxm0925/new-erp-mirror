@@ -4,6 +4,7 @@ namespace App\Services\Erp;
 
 use App\Models\Erp\ApprovalFlowTemplate;
 use App\Models\Erp\ApprovalFlowVersion;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -21,18 +22,10 @@ class ApprovalFlowApplicationService
 
     public function paginate(array $filters): LengthAwarePaginator
     {
-        $query = ApprovalFlowTemplate::query()
+        $query = $this->filteredQuery($filters)
             ->with(['versions' => fn ($q) => $q->orderByDesc('version_no')->limit(1)])
             ->withCount(['versions', 'versions as draft_count' => fn ($q) => $q->where('version_status', 'draft')])
             ->withCount(['versions as node_version_count']);
-        if ($value = trim((string) ($filters['business_module'] ?? ''))) $query->where('business_module', $value);
-        if ($value = trim((string) ($filters['business_type'] ?? ''))) $query->where('business_type', $value);
-        if ($value = trim((string) ($filters['status'] ?? ''))) $query->where('status', $value);
-        if ($keyword = trim((string) ($filters['keyword'] ?? ''))) {
-            $query->where(fn ($q) => $q->where('flow_code', 'like', "%{$keyword}%")
-                ->orWhere('flow_name', 'like', "%{$keyword}%")
-                ->orWhere('business_scene', 'like', "%{$keyword}%"));
-        }
         $page = $query->orderBy('id')->paginate(min(max((int) ($filters['per_page'] ?? 10), 1), 100));
         $taskCounts = DB::table('erp_approval_tasks')->selectRaw('flow_template_id, count(*) total')->whereNotNull('flow_template_id')->groupBy('flow_template_id')->pluck('total', 'flow_template_id');
         $page->getCollection()->transform(function (ApprovalFlowTemplate $flow) use ($taskCounts) {
@@ -45,6 +38,43 @@ class ApprovalFlowApplicationService
             return $flow;
         });
         return $page;
+    }
+
+    private function filteredQuery(array $filters): Builder
+    {
+        $query = ApprovalFlowTemplate::query();
+        if ($value = trim((string) ($filters['business_module'] ?? ''))) $query->where('business_module', $value);
+        if ($value = trim((string) ($filters['business_type'] ?? ''))) $query->where('business_type', $value);
+        if ($value = trim((string) ($filters['status'] ?? ''))) $query->where('status', $value);
+        if ($keyword = trim((string) ($filters['keyword'] ?? ''))) {
+            $query->where(fn ($q) => $q->where('flow_code', 'like', "%{$keyword}%")
+                ->orWhere('flow_name', 'like', "%{$keyword}%")
+                ->orWhere('business_scene', 'like', "%{$keyword}%"));
+        }
+        return $query;
+    }
+
+    public function validateBatch(array $filters): array
+    {
+        $query = $this->filteredQuery($filters);
+        if (isset($filters['ids'])) $query->whereIn('id', $filters['ids']);
+        $results = [];
+        // 与编辑详情保持一致：优先最新草稿，否则校验当前发布版；只读取，不改校验快照。
+        $query->with(['versions' => fn ($q) => $q->orderByDesc('version_no')])
+            ->chunkById(100, function ($templates) use (&$results) {
+                foreach ($templates as $template) {
+                    $version = $template->versions->firstWhere('version_status', 'draft')
+                        ?: $template->versions->firstWhere('version_no', $template->current_version);
+                    $results[] = [
+                        'id' => (int) $template->id, 'name' => $template->flow_name,
+                        'version_no' => $version?->version_no,
+                        'validation' => $this->validateDefinition((array) ($version?->definition_snapshot ?? [])),
+                    ];
+                }
+            });
+        $invalid = count(array_filter($results, fn ($row) => !$row['validation']['valid']));
+        return ['scope' => isset($filters['ids']) ? 'ids' : 'filtered', 'total' => count($results),
+            'valid' => count($results) - $invalid, 'invalid' => $invalid, 'results' => $results];
     }
 
     public function summary(): array

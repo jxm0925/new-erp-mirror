@@ -114,7 +114,9 @@ final class WorkOrderQueryService
         $wo = MfgWorkOrder::query()->with(['operations', 'units.components', 'materials', 'item:id,item_type,spec,model,material_grade'])->findOrFail($id);
         $row = $this->row($wo, $amounts);
         $operations = $wo->operations->map(fn ($op) => $this->operationArray($op))->values()->all();
-        $materials = $wo->materials->map(fn ($m) => $this->materialArray($m))->values()->all();
+        $activeUnitIds = CancellationProductionService::productionUnitIds((int) $wo->id);
+        $materials = $wo->materials->map(fn ($m) => $this->materialArray($m) + (MaterialIssueService::isCutting($m)
+            ? ['cutting_covered_qty' => app(MaterialIssueService::class)->quantityForUnits($m, $wo, $activeUnitIds)] : []))->values()->all();
         $kitting = $this->semiKitting($wo, $this->plans->kitting($materials, $operations));
         $row['kitting'] = $kitting;
         $row['operations'] = $operations;
@@ -179,6 +181,7 @@ final class WorkOrderQueryService
                 $row['actual_material_cost_per_unit'] = (float) $wo->planned_qty > 0
                     ? bcdiv($row['actual_material_cost_amount'], (string) $wo->planned_qty, 4) : null;
                 $row['material_cost_collection_complete'] = ! $wo->materials->contains(fn ($m) => $m->participates_in_kitting
+                    && ! in_array($m->supply_mode, MaterialDeliveryService::NOT_DELIVERED, true)
                     && bccomp((string) $m->issued_qty, (string) $m->required_qty, 4) < 0)
                     && ! MfgCuttingBatch::query()->where('work_order_id', $wo->id)->whereIn('status', ['issued', 'awaiting_confirm'])->exists();
             }
@@ -550,6 +553,7 @@ final class WorkOrderQueryService
             $prepared = str_starts_with((string) $op['operation_key'], 'o') ? MaterialDeliveryService::preparedQty((int) substr($op['operation_key'], 1)) : [];
             foreach ($op['materials'] as &$m) {
                 $item = $items->get($m['component_item_id']);
+                $m['issue_mode'] = in_array($m['cutting_mode'] ?? null, ['sheet', 'length'], true) ? 'cutting' : ($m['issue_mode'] ?? 'receive');
                 $m = array_merge($m, self::materialSpecInfo($item, $bomLines->get($m['bom_item_id'] ?? null)));
                 $m['can_make'] = $openWo && $item && WorkOrderService::isChildOrderItem($item);
                 $version = $versionKey($m);
@@ -637,7 +641,8 @@ final class WorkOrderQueryService
             'operation_key' => $m->work_order_operation_id ? 'o'.$m->work_order_operation_id : null,
             'component_item_id' => (int) $m->component_item_id, 'component_item_code' => $m->component_item_code, 'component_item_name' => $m->component_item_name,
             'unit_name' => $m->unit_name, 'unit_qty' => (float) $m->unit_qty, 'required_qty' => (float) $m->required_qty, 'issued_qty' => (float) $m->issued_qty,
-            'participates_in_kitting' => (bool) $m->participates_in_kitting, 'cutting_mode' => $m->cutting_mode, 'supply_mode' => $m->supply_mode,
+            'participates_in_kitting' => (bool) $m->participates_in_kitting && ! in_array($m->supply_mode, MaterialDeliveryService::NOT_DELIVERED, true),
+            'cutting_mode' => $m->cutting_mode, 'supply_mode' => $m->supply_mode,
             'remark' => $m->remark,
         ];
     }

@@ -1,8 +1,6 @@
 <template>
   <div v-if="fields.length" class="drawing-source-info">
     <div v-for="field in fields" :key="field[0] + field[1]" class="drawing-source-field" :class="{ 'is-person': ['客户', '负责销售'].includes(field[0]) }"><span>{{ field[0] }}：</span><el-button v-if="field[0] === '商机编号' && opportunityId" type="text" size="mini" class="drawing-source-link" :loading="openingOpportunity" @click="openOpportunity">{{ field[1] }}</el-button><el-button v-else-if="field[0] === '绘图需求编号' && requestId" type="text" size="mini" class="drawing-source-link" :loading="openingRequest" title="查看绘图需求与交图版本" @click="openRequest">{{ field[1] }}</el-button><b v-else>{{ field[1] }}</b></div>
-    <component :is="opportunityComponent" v-if="opportunityComponent" ref="opportunity" @changed="$emit('changed')" />
-    <component :is="requestComponent" v-if="requestComponent" ref="request" dialog-only @changed="$emit('changed')" />
   </div>
 </template>
 
@@ -10,7 +8,7 @@
 export default {
   name: 'TechnicalDrawingSourceInfo',
   props: { source: { type: Object, default: () => ({}) } },
-  data: () => ({ opportunityComponent: null, openingOpportunity: false, requestComponent: null, openingRequest: false }),
+  data: () => ({ openingOpportunity: false, openingRequest: false }),
   computed: {
     opportunityId() { return Number((this.source.source_context || {}).opportunity_id) || null },
     requestId() { return Number((this.source.source_context || {}).request_id) || null },
@@ -41,28 +39,16 @@ export default {
     }
   },
   methods: {
-    async openOpportunity() {
-      if (!this.opportunityId || this.openingOpportunity) return
-      const id = this.opportunityId
-      this.openingOpportunity = true
-      try {
-        // CRM详情也会打开图纸；只在点击后挂载，避免形成递归组件树。
-        this.opportunityComponent = (await import('@/components/crm/CrmOpportunityDetailDialog.vue')).default
-        await this.$nextTick()
-        if (!this._isDestroyed && this.$refs.opportunity) this.$refs.opportunity.open(id)
-      } catch (_) { this.$message.error('商机详情加载失败，请重试') }
-      finally { this.openingOpportunity = false }
-    },
-    async openRequest() {
-      if (!this.requestId || this.openingRequest) return
-      const id = this.requestId
-      this.openingRequest = true
-      try {
-        this.requestComponent = (await import('@/components/crm/CrmDrawingRequests.vue')).default
-        await this.$nextTick()
-        if (!this._isDestroyed && this.$refs.request) this.$refs.request.open(id)
-      } catch (_) { this.$message.error('绘图需求加载失败，请重试') }
-      finally { this.openingRequest = false }
+    openOpportunity() { this.openRelated('opportunity', this.opportunityId, 'openingOpportunity') },
+    openRequest() { this.openRelated('drawing-requests', this.requestId, 'openingRequest') },
+    openRelated(type, id, loadingKey) {
+      if (!id || this[loadingKey]) return
+      this[loadingKey] = true
+      this.$emit('open-entity', {
+        type, args: [id], props: type === 'drawing-requests' ? { dialogOnly: true } : {},
+        onChanged: () => this.$emit('changed'),
+        onOpened: () => { this[loadingKey] = false }
+      })
     }
   }
 }

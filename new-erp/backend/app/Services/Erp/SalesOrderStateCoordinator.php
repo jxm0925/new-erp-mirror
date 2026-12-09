@@ -60,9 +60,9 @@ final class SalesOrderStateCoordinator
             if (! in_array($step, $steps, true)) continue;
             match ($step) {
                 self::STEP_SHIPMENT => $this->refreshShipment($locked),
-                self::STEP_COST => $this->actualCosts->refresh($orderId),
+                self::STEP_COST => $this->actualCosts->refresh($locked),
                 self::STEP_FUNDING => $funding = $this->fundingGates->writeProjection($locked),
-                self::STEP_COMPLETION => $this->completion->refresh($orderId),
+                self::STEP_COMPLETION => $this->completion->refresh($locked),
             };
         }
         return $funding;

@@ -95,7 +95,11 @@
         <div class="cutting-form"><label>本次实际完成编号<el-button size="small" :disabled="batchLocked || batch.status !== 'issued'" @click="unitPicker={visible:true,mode:'completed'}">选择已完成编号（{{ actualUnits }} 套）</el-button></label></div>
         <div><el-tag v-for="unit in completedUnits" :key="unit.id" size="small" style="margin:0 6px 6px 0">{{ unitLabel(unit) }}</el-tag></div>
       </template>
-      <template v-else><p>旧批次未区分设备编号，保留原套数记录。</p><div class="cutting-form"><label>实际加工套数<el-input-number v-model="actualUnits" size="small" :min="1" :max="Number(batch.unit_qty || 1)" :step="1" step-strictly :disabled="batchLocked || batch.status !== 'issued'" @change="batchConfirmed = false" /></label></div></template>
+      <template v-else><p>旧批次未区分设备编号，保留原套数记录。</p><div class="cutting-form"><label>实际加工套数<el-input-number v-model="actualUnits" size="small" :min="0" :max="Number(batch.unit_qty || 1)" :step="1" step-strictly :disabled="batchLocked || batch.status !== 'issued'" @change="batchConfirmed = false" /></label></div></template>
+      <div v-if="batchEditable && batch.status === 'issued'" class="cutting-actions">
+        <el-button size="small" :disabled="batchLocked" @click="zeroOutput(false)">零合格产出</el-button>
+        <el-button size="small" :disabled="batchLocked" @click="zeroOutput(true)">误领未切，全额退回</el-button>
+      </div>
       <h4>本批加工结果</h4>
       <el-table :data="actualAssignments" border size="small">
         <el-table-column label="实际来源" min-width="170"><template slot-scope="{ row }">{{ batchSourceName(row.source_key) }}</template></el-table-column>
@@ -111,7 +115,7 @@
           <label v-if="Number(row.measure_qty) > 0">回库库位<el-button size="small" class="cutting-locator" :disabled="batchLocked || !row.warehouse_id" @click="openLocator(row, 'locations')">{{ row.location_name || '选择库位' }}<i class="el-icon-search" /></el-button></label>
         </div>
       </div>
-      <el-input v-if="batchEditable" v-model.trim="batchRemark" type="textarea" :rows="2" maxlength="500" :disabled="batchLocked" placeholder="现场说明（选填）" />
+      <el-input v-if="batchEditable" v-model.trim="batchRemark" type="textarea" :rows="2" maxlength="500" :disabled="batchLocked" :placeholder="actualUnits === 0 ? '零合格产出有净耗时，请填写切废或损耗原因；全退请核对原料与回库位置' : '现场说明（选填）'" />
       <div v-if="batchEditable" class="cutting-actions"><el-checkbox v-model="batchConfirmed" :disabled="batchLocked">已核对实际产出和余料；板材余料按面积确认</el-checkbox></div>
       <span slot="footer"><el-button size="small" :disabled="busy" @click="batchOpen = false">关闭</el-button><el-button v-if="batchEditable" type="success" size="small" :loading="busy" :disabled="!pendingSettle && !batchConfirmed" @click="settle">{{ pendingSettle ? '核对上次登记结果' : '确认登记结算' }}</el-button></span>
     </el-dialog>
@@ -151,7 +155,7 @@ export default {
   }),
   computed: {
     // 随单开料沿冻结需求展示；集中开料的实际来源由下料人在小程序登记。
-    hasCutting() { return (this.workOrder.kitting || []).some(op => (op.materials || []).some(row => row.issue_mode === 'cutting' && row.cutting_mode && row.cutting_mode !== 'none')) },
+    hasCutting() { return (this.workOrder.kitting || []).some(op => (op.materials || []).some(row => ['sheet', 'length'].includes(row.cutting_mode))) },
     canExecute() { return this.$can('production.work_order.edit') || this.$can('production.task.execute') },
     locked() { return this.busy || this.pendingIssue || !this.canExecute },
     batchEditable() { return this.canExecute && (this.batch.status === 'issued' || Boolean(this.batch.can_resubmit)) },
@@ -177,6 +181,10 @@ export default {
   watch: { 'workOrder.id'() { this.visible = false; this.close() } },
   methods: {
     qty(value) { return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 8 }) },
+    remnantValue(value, source) {
+      const rounded = Number(value || 0).toFixed(source.mode === 'length' && !['m', 'm2'].includes(source.inventory_unit_kind || source.unit_kind) ? 5 : 4)
+      return Number(rounded) >= Number(source.input_measure) ? String(source.input_measure) : rounded
+    },
     measureUnit(value) { return value === 'm2' ? 'm²' : value },
     sourceUnit(row) { return row.unit_kind === 'sheet' ? '张' : (row.unit_kind === 'root' ? '根' : this.measureUnit(row.unit_kind)) },
     partUnit(key) { const part = (this.context && this.context.requirements || []).find(row => row.part_key === key); return part && part.quantity_basis === 'total_length' ? 'm' : '件' },
@@ -206,7 +214,7 @@ export default {
     requirementText(row) { return row.mode === 'sheet' ? [row.length_mm, row.width_mm, row.thickness_mm].filter(value => value !== null && value !== undefined).join(' × ') + ' mm' : this.qty(row.per_unit_measure) + ' m / 套' },
     sourceSize(row) {
       const d = row.dimensions || {}
-      if (row.mode === 'length') return (row.material_form === 'REMNANT' ? '余料 · ' : '') + (row.unit_kind === 'root' ? '每根 ' + this.meters(row.measure_qty) : '按米计')
+      if (row.mode === 'length') return (row.material_form === 'REMNANT' ? '余料 · ' : '') + (row.unit_kind === 'root' ? '每根 ' + this.meters(row.measure_qty) : (d.length_mm ? '剩余 ' + this.meters(Number(d.length_mm) / 1000) : '按米计'))
       if (String(row.shape).toUpperCase() === 'AREA_ONLY') return '面积 ' + this.qty(d.area_m2 || row.measure_qty) + ' m²' + (d.thickness_mm ? ' · 厚 ' + d.thickness_mm + ' mm' : '')
       return [d.length_mm, d.width_mm, d.thickness_mm].filter(value => value !== null && value !== undefined).join(' × ') + ' mm'
     },
@@ -294,8 +302,9 @@ export default {
       finally { this.busy = false }
     },
     openBatch(row) {
-      this.batch = clone(row); this.batchError = ''; this.batchOpen = true; this.actualUnits = Number(row.completed_unit_qty || row.unit_qty)
-      const completed = row.completed_unit_ids?.length ? row.completed_unit_ids : row.unit_ids || []
+      const registered = ['settled', 'awaiting_confirm'].includes(row.status)
+      this.batch = clone(row); this.batchError = ''; this.batchOpen = true; this.actualUnits = Number(registered ? row.completed_unit_qty : row.unit_qty)
+      const completed = registered ? row.completed_unit_ids || [] : row.unit_ids || []
       this.completedUnits = (row.units || []).filter(unit => completed.includes(unit.id))
       if ((row.unit_ids || []).length) this.actualUnits = this.completedUnits.length
       this.actualAssignments = clone(['settled', 'awaiting_confirm'].includes(row.status) ? row.actual_outputs || [] : row.planned_outputs || [])
@@ -303,10 +312,19 @@ export default {
       if (['settled', 'awaiting_confirm'].includes(row.status)) { this.remnants = clone((row.remnants || []).length ? row.remnants : row.remnant_receipt?.requested_lines || []); return }
       this.remnants = (row.summaries || row.input_lines || []).map(summary => {
         const source = row.input_lines.find(line => line.source_key === summary.source_key)
-        return { source_key: summary.source_key, measure_unit: summary.measure_unit, measure_qty: String(summary.suggested_remnant), warehouse_id: source.warehouse_id, warehouse_name: source.warehouse_name, location_id: source.location_id, location_name: source.location_name }
+        return { source_key: summary.source_key, measure_unit: summary.measure_unit, measure_qty: this.remnantValue(summary.suggested_remnant, source), warehouse_id: source.warehouse_id, warehouse_name: source.warehouse_name, location_id: source.location_id, location_name: source.location_name }
       })
     },
     openLocator(row, type) { this.locator = { visible: true, type, row } },
+    zeroOutput(returnAll) {
+      if (this.batchLocked || this.batch.status !== 'issued') return
+      this.actualUnits = 0; this.completedUnits = []; this.batchConfirmed = false
+      this.actualAssignments.forEach(row => { row.qty = '0' })
+      if (returnAll) {
+        this.remnants.forEach(row => { row.measure_qty = String(this.batch.input_lines.find(source => source.source_key === row.source_key).input_measure) })
+        this.batchRemark = '误领未切，原料全额退回'
+      }
+    },
     suggestActualRemnants() {
       this.batchConfirmed = false
       for (const remnant of this.remnants) {
@@ -318,7 +336,7 @@ export default {
           const measure = planned && planned.per_piece_measure !== undefined ? Number(planned.per_piece_measure) : (part && part.mode === 'sheet' ? Number(part.length_mm) * Number(part.width_mm) / 1000000 : 1)
           output += Number(actual.qty || 0) * measure
         }
-        remnant.measure_qty = String(Math.max(0, Number(source.input_measure) - output).toFixed(8))
+        remnant.measure_qty = this.remnantValue(Math.max(0, Number(source.input_measure) - output), source)
       }
     },
     selectLocator(rows) {
@@ -331,7 +349,7 @@ export default {
     async settle() {
       if (this.busy || !this.batchEditable || !this.pendingSettle && (!this.batchConfirmed || !this.remnants.length)) return
       const batch = this.batch
-      if ((batch.unit_ids || []).length && !this.completedUnits.length) return this.$message.warning('请明确选择本次实际做完的编号')
+      if (!this.pendingSettle && this.actualUnits === 0 && !this.batchRemark.trim() && this.remnants.some(row => Number(row.measure_qty) + 1e-8 < Number(batch.input_lines.find(source => source.source_key === row.source_key).input_measure))) return this.$message.warning('零合格产出且有净耗，请填写切废或损耗原因')
       if (!this.pendingSettle && this.remnants.some(row => !/^\d+(?:\.\d+)?$/.test(String(row.measure_qty)) || Number(row.measure_qty) > 0 && (!row.warehouse_id || !row.location_id))) return this.$message.warning('请填写非负余料数量及余料回库位置')
       this.busy = true; this.batchError = ''
       try {

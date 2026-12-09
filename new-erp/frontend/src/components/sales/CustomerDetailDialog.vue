@@ -1,5 +1,5 @@
 <template>
-  <el-dialog :visible.sync="visible" width="1180px" top="5vh" append-to-body custom-class="crm-customer-detail" :close-on-click-modal="false" @closed="reset">
+  <el-dialog class="crm-dialog crm-customer-detail-dialog" :visible.sync="visible" width="1180px" top="5vh" append-to-body custom-class="crm-customer-detail" :close-on-click-modal="false" @close="$emit('close-entity')" @closed="reset">
     <template slot="title">
       <div v-if="customer" class="detail-title">
         <b>{{ customer.customer_name }}</b>
@@ -100,7 +100,7 @@
             <template slot="empty"><span class="muted">{{ orders.error || (orders.abilities && !orders.abilities.view_orders ? '暂无订单查看权限' : '暂无生效订单') }}</span></template>
           </el-table>
           <div class="order-pager">
-            <el-pagination background layout="total, sizes, prev, pager, next" :total="orders.total" :page-size="orders.perPage" :page-sizes="[10, 20, 50, 100]" :current-page.sync="orders.page" @current-change="loadOrders" @size-change="changeOrderSize" />
+            <el-pagination background popper-class="crm-select-popper" layout="total, sizes, prev, pager, next" :total="orders.total" :page-size="orders.perPage" :page-sizes="[10, 20, 50, 100]" :current-page.sync="orders.page" @current-change="loadOrders" @size-change="changeOrderSize" />
           </div>
           <template v-if="historyTabs.length">
             <el-tabs v-model="historyTab"><el-tab-pane v-for="item in historyTabs" :key="item.key" :name="item.key" :label="item.label" /></el-tabs>
@@ -127,7 +127,7 @@
               <el-table-column label="操作" width="115"><template slot-scope="{row}"><el-button v-if="row.can_view" type="text" size="mini" @click="viewHistory(row)">{{ historyTab === 'receipts' ? '查看收款单' : historyTab === 'shipments' ? '查看发货单' : '查看售后单' }}</el-button></template></el-table-column>
               <template slot="empty"><span class="muted">{{ activeHistory.error || '暂无记录' }}</span></template>
             </el-table>
-            <div class="order-pager"><el-pagination background layout="total, sizes, prev, pager, next" :total="activeHistory.total" :page-size="activeHistory.perPage" :page-sizes="[10,20,50]" :current-page.sync="activeHistory.page" @current-change="loadHistory" @size-change="changeHistorySize" /></div>
+            <div class="order-pager"><el-pagination background popper-class="crm-select-popper" layout="total, sizes, prev, pager, next" :total="activeHistory.total" :page-size="activeHistory.perPage" :page-sizes="[10,20,50]" :current-page.sync="activeHistory.page" @current-change="loadHistory" @size-change="changeHistorySize" /></div>
           </template>
           <p class="order-note"><i class="el-icon-info" /> 按下单日统计；成交扣除取消和退货，已收扣除退款，尾款逐单计算且不低于 0。办理收款、发货、售后请进入原单据。</p>
         </section>
@@ -182,20 +182,20 @@
             <el-table-column label="状态" min-width="90"><template slot-scope="{row}"><el-tag size="mini" type="success">{{ row.status_label }}</el-tag></template></el-table-column>
             <el-table-column label="客户池" min-width="140"><template slot-scope="{row}">{{ row.customer_pool || '未设置' }}</template></el-table-column>
             <el-table-column label="创建时间" min-width="110"><template slot-scope="{row}">{{ date(row.created_at) }}</template></el-table-column>
-            <el-table-column label="操作" width="70"><template slot-scope="{row}"><el-button type="text" size="mini" @click="$refs.leadDetail.open(row.id)">查看</el-button></template></el-table-column>
+            <el-table-column label="操作" width="70"><template slot-scope="{row}"><el-button type="text" size="mini" @click="openEntity('lead', row.id, refresh)">查看</el-button></template></el-table-column>
           </el-table>
           <el-pagination background layout="total, prev, pager, next" :total="leads.total" :page-size="10" :current-page.sync="leads.page" @current-change="loadLeads" />
         </section>
         <section v-if="tab === 'leads' && (!$can || $can('crm.opportunity.view'))" v-loading="opportunities.loading" class="stack">
           <div class="section-head"><b class="sec">商机</b><el-select v-model="opportunities.status" size="mini" class="opportunity-status" popper-class="crm-select-popper" @change="searchOpportunities"><el-option label="全部商机" value="" /><el-option label="进行中" value="open" /><el-option label="已成交" value="won" /><el-option label="已丢单" value="lost" /></el-select><el-button v-if="!$can || $can('crm.opportunity.create')" class="push" size="mini" type="success" icon="el-icon-plus" @click="$refs.opportunityForm.open({customer})">新建商机</el-button></div>
-          <el-table :data="opportunities.rows" size="small"><el-table-column prop="name" label="商机名称" min-width="180" /><el-table-column label="阶段" min-width="130"><template slot-scope="{row}"><el-tag size="mini" :type="row.status === 'lost' ? 'danger' : 'success'">{{ row.status === 'open' ? row.stage_label : row.status_label }}</el-tag></template></el-table-column><el-table-column label="负责人" min-width="150"><template slot-scope="{row}">{{ row.owner_name }} / {{ row.department_name || '—' }}</template></el-table-column><el-table-column label="预计金额" min-width="145" align="right"><template slot-scope="{row}">{{ opportunityMoney(row.expected_amount,row.currency) }}</template></el-table-column><el-table-column label="预计成交日期" min-width="120"><template slot-scope="{row}">{{ row.expected_close_date ? date(row.expected_close_date).slice(0,10) : '—' }}</template></el-table-column><el-table-column label="关联订单" min-width="90" align="right"><template slot-scope="{row}">{{ row.orders_count || 0 }}</template></el-table-column><el-table-column label="操作" width="70"><template slot-scope="{row}"><el-button type="text" size="mini" @click="$refs.opportunityDetail.open(row.id)">查看</el-button></template></el-table-column></el-table>
+          <el-table :data="opportunities.rows" size="small"><el-table-column prop="name" label="商机名称" min-width="180" /><el-table-column label="阶段" min-width="130"><template slot-scope="{row}"><el-tag size="mini" :type="row.status === 'lost' ? 'danger' : 'success'">{{ row.status === 'open' ? row.stage_label : row.status_label }}</el-tag></template></el-table-column><el-table-column label="负责人" min-width="150"><template slot-scope="{row}">{{ row.owner_name }} / {{ row.department_name || '—' }}</template></el-table-column><el-table-column label="预计金额" min-width="145" align="right"><template slot-scope="{row}">{{ opportunityMoney(row.expected_amount,row.currency) }}</template></el-table-column><el-table-column label="预计成交日期" min-width="120"><template slot-scope="{row}">{{ row.expected_close_date ? date(row.expected_close_date).slice(0,10) : '—' }}</template></el-table-column><el-table-column label="关联订单" min-width="90" align="right"><template slot-scope="{row}">{{ row.orders_count || 0 }}</template></el-table-column><el-table-column label="操作" width="70"><template slot-scope="{row}"><el-button type="text" size="mini" @click="openEntity('opportunity', row.id, refresh)">查看</el-button></template></el-table-column></el-table>
           <el-pagination background layout="total, prev, pager, next" :total="opportunities.total" :page-size="10" :current-page.sync="opportunities.page" @current-change="loadOpportunities" />
         </section>
 
         <section v-if="tab === 'followups'" v-loading="followups.loading" class="stack">
-          <div class="section-head"><b class="sec">跟进记录</b><el-button v-if="can('follow') && (!$can || $can('crm.lead.follow'))" size="mini" type="success" icon="el-icon-plus" class="push" @click="openFollowup()">记录跟进</el-button></div>
+          <div class="section-head"><b class="sec">跟进记录</b></div>
           <article v-for="row in followups.rows" :key="row.id" class="box followup-record">
-            <div class="section-head"><b>{{ row.operator_name || row.created_by_name }} · {{ row.method }}</b><span class="muted">{{ dateTime(row.contacted_at) }}</span><el-tag v-if="row.subject_type === 'lead'" size="mini">线索 {{ row.lead_no || row.subject_id }}</el-tag><el-tag v-if="row.subject_type === 'opportunity'" size="mini">商机 {{ row.opportunity_name || row.subject_id }}</el-tag><el-button v-if="row.can_edit" class="push" type="text" size="mini" @click="openFollowup(row)">修改</el-button></div>
+            <div class="section-head"><b>{{ row.operator_name || row.created_by_name }} · {{ row.method }}</b><span class="muted">{{ dateTime(row.contacted_at) }}</span><el-tag v-if="row.subject_type === 'lead'" size="mini" type="info">线索 {{ row.lead_no || row.subject_id }}</el-tag><el-tag v-if="row.subject_type === 'opportunity'" size="mini" type="info">商机 {{ row.opportunity_name || row.subject_id }}</el-tag><el-button v-if="row.can_edit" class="push" type="text" size="mini" @click="openFollowup(row)">修改</el-button></div>
             <p class="plain">{{ row.content }}</p>
             <div class="hint">对接人：{{ row.contact_name }} · 沟通结果：{{ row.result }}</div>
             <div class="hint">下次联系：{{ dateTime(row.next_contact_at) }} · {{ row.next_plan }}</div>
@@ -237,14 +237,14 @@
         </section>
       </template>
     </div>
-    <span slot="footer"><el-button v-if="can('follow') && (!$can || $can('crm.lead.follow'))" size="small" type="success" @click="openFollowup()">记录跟进</el-button><el-button size="small" @click="visible = false">关闭</el-button></span>
+    <span slot="footer"><el-button size="small" @click="visible = false">关闭</el-button></span>
     <crm-followup-dialog v-if="visible && customer" :key="'follow-' + openSession" ref="followup" @saved="followupSaved" />
-    <crm-lead-detail-dialog v-if="visible && customer" :key="'lead-' + openSession" ref="leadDetail" @changed="refresh" />
+
     <crm-identity-review-dialog v-if="visible && customer" :key="'review-' + openSession" ref="identityReview" />
     <crm-opportunity-form-dialog v-if="visible && customer" :key="'opportunity-form-' + openSession" ref="opportunityForm" @saved="opportunitySaved" />
-    <crm-opportunity-detail-dialog v-if="visible && customer" :key="'opportunity-detail-' + openSession" ref="opportunityDetail" @changed="refresh" />
 
-    <el-dialog title="转交负责销售" :visible.sync="transfer.visible" width="620px" append-to-body>
+
+    <el-dialog class="crm-dialog crm-customer-detail-subdialog" title="转交负责销售" :visible.sync="transfer.visible" width="620px" append-to-body>
       <div class="kv single">
         <div><span>客户</span><span>{{ customer && customer.customer_name }}</span></div>
         <div><span>当前负责销售</span><span>{{ (customer && customer.owner_name) || '暂无' }}</span></div>
@@ -264,7 +264,7 @@
       </span>
     </el-dialog>
 
-    <el-dialog title="添加客户协作" :visible.sync="collab.visible" width="760px" append-to-body>
+    <el-dialog class="crm-dialog crm-customer-detail-subdialog" title="添加客户协作" :visible.sync="collab.visible" width="760px" append-to-body>
       <el-form label-width="96px" size="small" class="dialog-form">
         <el-form-item label="客户"><el-input :value="customer && customer.customer_name" disabled /></el-form-item>
         <el-form-item label="协作人员" required>
@@ -283,9 +283,9 @@
           <el-checkbox v-model="collab.edit_master">修改客户主资料</el-checkbox>
         </el-form-item>
         <el-form-item label="有效期" required>
-          <el-date-picker v-model="collab.from" type="date" value-format="yyyy-MM-dd" placeholder="开始日期" />
+          <el-date-picker v-model="collab.from" type="date" value-format="yyyy-MM-dd" popper-class="crm-date-popper crm-customer-date-popper" placeholder="开始日期" />
           <span class="range-sep">至</span>
-          <el-date-picker v-model="collab.to" type="date" value-format="yyyy-MM-dd" placeholder="长期" />
+          <el-date-picker v-model="collab.to" type="date" value-format="yyyy-MM-dd" popper-class="crm-date-popper crm-customer-date-popper" placeholder="长期" />
         </el-form-item>
         <el-form-item label="协作原因" required>
           <el-input v-model.trim="collab.reason" type="textarea" :rows="2" maxlength="500" />
@@ -298,11 +298,11 @@
       </span>
     </el-dialog>
 
-    <el-dialog :title="identity.row ? '核实平台身份' : '绑定平台身份'" :visible.sync="identity.visible" width="620px" append-to-body>
+    <el-dialog class="crm-dialog crm-customer-detail-subdialog" :title="identity.row ? '核实平台身份' : '绑定平台身份'" :visible.sync="identity.visible" width="620px" append-to-body>
       <div v-if="identity.row" class="kv single"><div><span>旧来源原值</span><span>{{ identity.row.raw_value || identity.row.buyer_id }}</span></div></div>
       <el-form label-width="96px" size="small" class="dialog-form">
         <el-form-item label="成交平台" required>
-          <el-select v-model="identity.platform" filterable placeholder="选择店铺（主平台）" style="width:100%">
+          <el-select v-model="identity.platform" filterable popper-class="crm-select-popper" placeholder="选择店铺（主平台）" style="width:100%">
             <el-option v-for="item in platforms" :key="item.id" :label="item.name" :value="item.id" :disabled="!item.buyer_identity_scope">
               <span>{{ item.name }}</span><span class="opt-sub">{{ item.buyer_identity_scope === 'platform' ? '按电商平台：' + item.buyer_platform_group : item.buyer_identity_scope === 'shop' ? '按本店' : '未设置识别方式' }}</span>
             </el-option>
@@ -325,27 +325,25 @@
 </template>
 
 <script>
+import '@/styles/crm.css'
 import CrmProgressControls from '@/components/crm/CrmProgressControls.vue'
 import { formatMoney as displayMoney } from '../../utils/money.js'
 import { erpDateTime } from '@/utils/dateTime'
 import { listCrmLeads, listCrmFollowups, listCrmOpportunities, listCustomerOrderAmounts, listCustomerReceipts, listCustomerShipments, listCustomerAftersales } from '@/api/erp/crm'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import CrmFollowupDialog from '@/components/crm/CrmFollowupDialog.vue'
-import CrmLeadDetailDialog from '@/components/crm/CrmLeadDetailDialog.vue'
+
 import CrmAttachments from '@/components/crm/CrmAttachments.vue'
 import CrmIdentityReviewDialog from '@/components/crm/CrmIdentityReviewDialog.vue'
 import CustomerOrderDelivery from './CustomerOrderDelivery.vue'
-import {
-  getSalesCustomer, listCustomerLogs, listCustomerCollaborators, addCustomerCollaborator, endCustomerCollaborator,
-  transferCustomer, listCrmSalesStaff, listCrmCustomerPlatforms, bindCustomerIdentity, verifyCustomerIdentity, disableCustomerIdentity
-} from '@/api/erp/sales'
+import { getSalesCustomer, listCustomerLogs, listCustomerCollaborators, addCustomerCollaborator, endCustomerCollaborator, transferCustomer, listCrmSalesStaff, listCrmCustomerPlatforms, bindCustomerIdentity, verifyCustomerIdentity, disableCustomerIdentity } from '@/api/erp/sales'
 
 const today = () => new Date().toISOString().slice(0, 10)
 const historyPage = () => ({ rows: [], total: 0, page: 1, perPage: 10, loading: false, sequence: 0, error: '' })
 
 export default {
   name: 'CustomerDetailDialog',
-  components: { CrmProgressControls, CrmFollowupDialog, CrmLeadDetailDialog, CrmAttachments, CrmIdentityReviewDialog, CustomerOrderDelivery, PagedRecordSelect, CrmOpportunityFormDialog: () => import('@/components/crm/CrmOpportunityFormDialog.vue'), CrmOpportunityDetailDialog: () => import('@/components/crm/CrmOpportunityDetailDialog.vue') },
+  components: { CrmProgressControls, CrmFollowupDialog, CrmAttachments, CrmIdentityReviewDialog, CustomerOrderDelivery, PagedRecordSelect, CrmOpportunityFormDialog: () => import('@/components/crm/CrmOpportunityFormDialog.vue') },
   data: () => ({
     visible: false,
     loading: false,
@@ -407,6 +405,7 @@ export default {
     }
   },
   methods: {
+    openEntity(type, id, onChanged) { this.$emit('open-entity', { type, args: [id], onChanged }) },
     async open(id, tab = 'overview') {
       this.openSession += 1
       const session = this.openSession
@@ -605,7 +604,7 @@ export default {
     async opportunitySaved(row) {
       const session = this.openSession; const id = this.customerId
       await this.refresh()
-      if (this.isCurrent(session,id) && row && row.id) this.$refs.opportunityDetail.open(row.id)
+      if (this.isCurrent(session,id) && row && row.id) this.openEntity('opportunity', row.id, this.refresh)
     },
     async loadFollowups() {
       if (!this.customer) return
@@ -714,7 +713,7 @@ export default {
       const session = this.openSession
       const id = this.customerId
       try {
-        const { value } = await this.$prompt(`结束 ${row.user_name} 的协作，请填写原因`, '结束协作', { inputValidator: v => !!(v && v.trim()) || '请填写结束原因', confirmButtonText: '确认结束', cancelButtonText: '取消' })
+        const { value } = await this.$prompt(`结束 ${row.user_name} 的协作，请填写原因`, '结束协作', { customClass: 'crm-dialog crm-customer-detail-subdialog', inputValidator: v => !!(v && v.trim()) || '请填写结束原因', confirmButtonText: '确认结束', cancelButtonText: '取消' })
         if (!this.isCurrent(session, id)) return
         await this.submit(() => endCustomerCollaborator(id, row.id, { reason: value.trim() }))
       } catch (e) { /* 取消 */ }
@@ -742,7 +741,7 @@ export default {
       const session = this.openSession
       const id = this.customerId
       try {
-        const { value } = await this.$prompt(`停用 ${row.platform_name} 买家ID ${row.buyer_id}，请填写原因`, '停用平台身份', { inputValidator: v => !!(v && v.trim()) || '请填写停用原因', confirmButtonText: '确认停用', cancelButtonText: '取消' })
+        const { value } = await this.$prompt(`停用 ${row.platform_name} 买家ID ${row.buyer_id}，请填写原因`, '停用平台身份', { customClass: 'crm-dialog crm-customer-detail-subdialog', inputValidator: v => !!(v && v.trim()) || '请填写停用原因', confirmButtonText: '确认停用', cancelButtonText: '取消' })
         if (!this.isCurrent(session, id)) return
         await this.submit(() => disableCustomerIdentity(id, row.id, { reason: value.trim() }))
       } catch (e) { /* 取消 */ }
@@ -888,7 +887,7 @@ export default {
 .title-actions { margin-left: auto; display: flex; gap: 8px; }
 .muted { color: #94a3b8; }
 .hint { color: #64748b; font-size: 12px; margin: 4px 0 0; }
-.detail-body { min-height: 360px; max-height: 68vh; overflow-y: auto; box-sizing: border-box; }
+.detail-body { min-height: 360px; box-sizing: border-box; }
 .overview { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px; }
 .box { border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .box-title { font-weight: 700; color: #1e293b; }
@@ -918,6 +917,73 @@ export default {
 </style>
 
 <style>
+.crm-customer-detail-dialog .el-dialog {
+  height: min(86vh, 800px);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+.crm-customer-detail-dialog .el-dialog__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.crm-customer-detail-dialog .el-dialog__header,
+.crm-customer-detail-dialog .el-dialog__footer {
+  flex-shrink: 0;
+}
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-button--primary {
+  color: #fff;
+  border-color: #008b4b;
+  background: #008b4b;
+}
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-button--primary:not(.is-disabled):hover,
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-button--primary:not(.is-disabled):focus,
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-button--success:not(.is-disabled):hover,
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-button--success:not(.is-disabled):focus {
+  color: #fff;
+  border-color: #00763f;
+  background: #00763f;
+}
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-button--default:not(.is-disabled):hover,
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-button--default:not(.is-disabled):focus {
+  color: #008b4b;
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+}
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-button--text:not(.is-disabled):hover,
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-button--text:not(.is-disabled):focus,
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-dialog__headerbtn:hover .el-dialog__close,
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-dialog__headerbtn:focus .el-dialog__close,
+.crm-customer-detail-subdialog .el-message-box__headerbtn:hover .el-message-box__close,
+.crm-customer-detail-subdialog .el-message-box__headerbtn:focus .el-message-box__close {
+  color: #008b4b;
+}
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-checkbox__input:not(.is-disabled) .el-checkbox__inner:hover,
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-checkbox__input.is-focus .el-checkbox__inner,
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-radio__input:not(.is-disabled) .el-radio__inner:hover,
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-radio__input.is-focus .el-radio__inner,
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-radio.is-bordered.is-checked {
+  border-color: #008b4b;
+}
+:is(.crm-customer-detail-dialog, .crm-customer-detail-subdialog) .el-radio:focus:not(.is-focus):not(:active):not(.is-disabled) .el-radio__inner {
+  box-shadow: 0 0 2px 2px #008b4b;
+}
+.crm-customer-detail-dialog .el-loading-spinner .path {
+  stroke: #008b4b;
+}
+.crm-customer-detail-dialog .el-loading-spinner i,
+.crm-customer-detail-dialog .el-loading-text,
+.crm-customer-date-popper .el-date-picker__header-label.active,
+.crm-customer-date-popper :is(.el-month-table, .el-year-table) td.today .cell,
+.crm-customer-date-popper :is(.el-month-table, .el-year-table) td.current:not(.disabled) .cell,
+.crm-customer-date-popper :is(.el-month-table, .el-year-table) td:not(.disabled) .cell:hover {
+  color: #008b4b;
+}
+.crm-customer-detail-dialog .el-tabs__item:focus.is-active.is-focus:not(:active) {
+  box-shadow: 0 0 2px 2px #008b4b inset;
+}
 @media (max-width: 1220px) {
   .crm-customer-detail { width: 95% !important; }
 }

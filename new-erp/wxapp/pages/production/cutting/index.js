@@ -7,6 +7,10 @@ const num = value => {
   return String(Math.round(n * 100000000) / 100000000);
 };
 const measureUnit = unit => (unit === 'm2' ? 'm²' : (unit || ''));
+const remnantValue = (value, source) => {
+  const rounded = Number(value || 0).toFixed(source.mode === 'length' && !['m', 'm2'].includes(source.inventory_unit_kind || source.unit_kind) ? 5 : 4);
+  return Number(rounded) >= Number(source.input_measure) ? String(source.input_measure) : rounded;
+};
 const sourceUnit = row => row.mode === 'length' ? '米' : 'm²';
 const sourceMeasure = (row, qty) => num(Number(qty || 0) * Number(row.measure_qty || 0));
 const sourceInput = (row, qty) => ['sheet', 'root'].includes(row.unit_kind) ? num(qty) : sourceMeasure(row, qty);
@@ -16,7 +20,7 @@ const clone = value => JSON.parse(JSON.stringify(value));
 const keyOf = () => `wxcut-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}${Math.random().toString(36).slice(2, 8)}`;
 function sizeText(row) {
   const d = row.dimensions || {};
-  if (row.mode === 'length') return `${row.material_form === 'REMNANT' ? '余料 · ' : ''}${row.unit_kind === 'root' ? `每根 ${meters(row.measure_qty)}` : '按米计'}`;
+  if (row.mode === 'length') return `${row.material_form === 'REMNANT' ? '余料 · ' : ''}${row.unit_kind === 'root' ? `每根 ${meters(row.measure_qty)}` : (d.length_mm ? `剩余 ${meters(Number(d.length_mm) / 1000)}` : '按米计')}`;
   if (String(row.shape).toUpperCase() === 'AREA_ONLY') return `面积 ${num(d.area_m2 || row.measure_qty)} m²${d.thickness_mm ? ` · 厚 ${d.thickness_mm} mm` : ''}`;
   return [d.length_mm, d.width_mm, d.thickness_mm].filter(v => v !== null && v !== undefined).join(' × ') + ' mm';
 }
@@ -346,22 +350,31 @@ Page({
       ? clone((batch.remnants || []).length ? batch.remnants : batch.remnant_receipt?.requested_lines || []).map(row => Object.assign(row, sourceInfo(this.batchSource[row.source_key]), { sourceName: sourceName(this.batchSource[row.source_key]), unitText: measureUnit(row.measure_unit), measure_qty: String(row.measure_qty || '0') }))
       : (batch.summaries || []).map(summary => {
         const source = this.batchSource[summary.source_key] || {};
-        return { ...sourceInfo(source), source_key: summary.source_key, sourceName: sourceName(source), unitText: measureUnit(summary.measure_unit), measure_qty: num(summary.suggested_remnant),
+        return { ...sourceInfo(source), source_key: summary.source_key, sourceName: sourceName(source), unitText: measureUnit(summary.measure_unit), measure_qty: remnantValue(summary.suggested_remnant, source),
           warehouse_id: source.warehouse_id, warehouse_name: source.warehouse_name, location_id: source.location_id, location_name: source.location_name };
       });
     remnants.forEach(row => {
       const output = actual.filter(line => line.source_key === row.source_key).reduce((sum, line) => sum + Number(line.qty || 0) * Number(line.per_piece_measure || 0), 0);
       row.outputText = `${num(output)} ${sourceUnit(this.batchSource[row.source_key] || {})}`;
     });
-    const completedIds = (batch.completed_unit_ids || []).length ? batch.completed_unit_ids : batch.unit_ids || [];
+    const completedIds = settled ? batch.completed_unit_ids || [] : batch.unit_ids || [];
     const completedUnits = (batch.units || []).filter(unit => completedIds.includes(unit.id));
-    this.setData({ panel: 'batch', batch, completedUnits, batchUnitText: (batch.units || []).map(unit => unit.serial_no || `第${unit.unit_no}个`).join('、'), actualUnits: (batch.unit_ids || []).length ? completedUnits.length : Number(batch.completed_unit_qty || batch.unit_qty), actual, remnants, remark: batch.remark || '', confirmed: false });
+    this.setData({ panel: 'batch', batch, completedUnits, batchUnitText: (batch.units || []).map(unit => unit.serial_no || `第${unit.unit_no}个`).join('、'), actualUnits: (batch.unit_ids || []).length ? completedUnits.length : Number(settled ? batch.completed_unit_qty : batch.unit_qty), actual, remnants, remark: batch.remark || '', confirmed: false });
   },
   changeActualUnits(event) {
     if ((this.data.batch.unit_ids || []).length) return;
     const max = Number(this.data.batch.unit_qty || 1);
-    const value = event.type === 'blur' ? (parseInt(event.detail.value, 10) || 1) : this.data.actualUnits + Number(event.currentTarget.dataset.delta || 0);
-    this.setData({ actualUnits: Math.max(1, Math.min(max, value)), confirmed: false });
+    const value = event.type === 'blur' ? (parseInt(event.detail.value, 10) || 0) : this.data.actualUnits + Number(event.currentTarget.dataset.delta || 0);
+    this.setData({ actualUnits: Math.max(0, Math.min(max, value)), confirmed: false });
+  },
+  zeroOutput(event) {
+    if (this.data.busy || !this.data.batch || this.data.batch.status !== 'issued') return;
+    const returnAll = event.currentTarget.dataset.returnAll === 'yes';
+    const actual = this.data.actual.map(row => Object.assign({}, row, { qty: '0' }));
+    const remnants = this.data.remnants.map(row => Object.assign({}, row, { outputText: '0',
+      ...(returnAll ? { measure_qty: String(this.batchSource[row.source_key].input_measure) } : {}) }));
+    this.setData({ actualUnits: 0, completedUnits: [], actual, remnants, confirmed: false,
+      remark: returnAll ? '误领未切，原料全额退回' : this.data.remark });
   },
   actualQtyInput(event) {
     this.setData({ [`actual[${Number(event.currentTarget.dataset.index)}].qty`]: event.detail.value, confirmed: false });
@@ -372,7 +385,7 @@ Page({
       const source = this.batchSource[row.source_key] || {};
       const output = this.data.actual.filter(a => a.source_key === row.source_key)
         .reduce((sum, a) => sum + Number(a.qty || 0) * Number(a.per_piece_measure || 0), 0);
-      return Object.assign({}, row, { measure_qty: num(Math.max(0, Number(source.input_measure || 0) - output)), outputText: `${num(output)} ${sourceUnit(source)}` });
+      return Object.assign({}, row, { measure_qty: remnantValue(Math.max(0, Number(source.input_measure || 0) - output), source), outputText: `${num(output)} ${sourceUnit(source)}` });
     });
     this.setData({ remnants });
   },
@@ -396,7 +409,8 @@ Page({
     const batch = this.data.batch;
     if (this.data.busy || !batch || !batch.editable) return;
     if (!this.data.confirmed) { wx.showToast({ title: '请先勾选确认已核对产出与余料', icon: 'none' }); return; }
-    if ((batch.unit_ids || []).length && !this.data.completedUnits.length) return wx.showToast({ title: '请选择本次实际做完的编号', icon: 'none' });
+    if (this.data.actualUnits === 0 && !this.data.remark.trim() && this.data.remnants.some(row => Number(row.measure_qty) + 1e-8 < Number(this.batchSource[row.source_key].input_measure)))
+      return wx.showToast({ title: '零产出有净耗，请填写损耗原因', icon: 'none' });
     const bad = this.data.remnants.find(row => !/^\d+(?:\.\d+)?$/.test(String(row.measure_qty)) || (Number(row.measure_qty) > 0 && (!row.warehouse_id || !row.location_id)));
     if (bad) { wx.showToast({ title: `${bad.sourceName}：请填写余料数量并选择回库库位`, icon: 'none' }); return; }
     const payload = {

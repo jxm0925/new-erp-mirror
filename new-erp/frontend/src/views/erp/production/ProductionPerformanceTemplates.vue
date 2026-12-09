@@ -26,57 +26,38 @@
       </div>
     </header>
 
-    <!-- 提成分摊规则卡片（全厂统一，对应 R01/R02） -->
+    <!-- 全厂规则摘要，完整说明与示例收纳在浮层中 -->
     <section class="form-card share-rule-card" v-loading="shareRuleLoading">
-      <div class="share-rule-head">
+      <div class="share-rule-summary">
         <div class="share-rule-title-wrap">
           <span class="card-title">提成分摊规则</span>
           <el-tag size="mini" type="success" effect="plain">全厂统一</el-tag>
         </div>
-        <el-button
-          v-if="canEdit"
-          size="small"
-          :type="shareRule ? 'default' : 'success'"
-          :class="shareRule ? 'btn-theme-plain' : 'btn-theme-create'"
-          :icon="shareRule ? 'el-icon-edit' : 'el-icon-setting'"
-          @click="openShareRuleDialog"
-        >{{ shareRule ? '编辑规则' : '设置分摊规则' }}</el-button>
-      </div>
-      <div v-if="!shareRule" class="share-rule-empty-alert">
-        <i class="el-icon-warning-outline" />
-        <span>还没有设置分摊规则，目前每道工序的提成由全部有效参与人平分。设置后，负责人按固定比例、其余协同人平分。</span>
-      </div>
-      <template v-else>
-        <div class="share-rule-bar">
-          <div class="share-metric">
-            <div class="share-metric-label">负责人比例</div>
-            <div class="share-metric-val ok">{{ shareRuleOwnerPct }}%</div>
-          </div>
-          <div class="share-metric">
-            <div class="share-metric-label">其余协同人</div>
-            <div class="share-metric-val">平分 {{ shareRuleRestPct }}%</div>
-          </div>
-          <div class="share-metric">
-            <div class="share-metric-label">只有负责人一人</div>
-            <div class="share-metric-val">100%</div>
-          </div>
-          <div class="share-example-box">
+        <span v-if="shareRule" class="share-rule-summary-text">负责人 {{ shareRuleOwnerPct }}% · 其余协同人平分 {{ shareRuleRestPct }}% · 仅负责人 100%</span>
+        <span v-else class="share-rule-empty-alert"><i class="el-icon-warning-outline" /> 未设置分摊规则，当前由全部有效参与人平分</span>
+        <el-popover v-if="shareRule" placement="bottom-start" trigger="hover" width="420" popper-class="perf-tpl-rule-popover">
+          <div>
             <div class="share-example-label">示例：张三负责，李四、王五协同</div>
-            <div class="share-visual-bar">
+            <div class="share-visual-bar" :title="`张三 ${shareRuleOwnerPct}% · 李四 ${shareRuleEachTwoPct}% · 王五 ${shareRuleEachTwoPct}%`">
               <span v-if="shareRuleOwnerNum > 0" class="seg-owner" :style="{ width: shareRuleOwnerNum + '%' }">张三 {{ shareRuleOwnerPct }}%</span>
               <span v-if="shareRuleEachTwoNum > 0" class="seg-c1" :style="{ width: shareRuleEachTwoNum + '%' }">李四 {{ shareRuleEachTwoPct }}%</span>
               <span v-if="shareRuleEachTwoNum > 0" class="seg-c2" :style="{ width: shareRuleEachTwoNum + '%' }">王五 {{ shareRuleEachTwoPct }}%</span>
             </div>
+            <div class="share-example-label">张三 {{ shareRuleOwnerPct }}% · 李四 {{ shareRuleEachTwoPct }}% · 王五 {{ shareRuleEachTwoPct }}%</div>
+            <p class="share-rule-tip">适用于生产工序和发货包装作业；集中开料按实际工时分摊。订单全部发货后，有权限的管理人员可在「提成与工时统计」里调整协同人比例并确认结算。</p>
+            <div class="share-meta-info">最后修改：{{ shareRule.updated_by_name || '—' }} · {{ shareRuleUpdatedAt || '—' }}</div>
           </div>
-          <div class="share-meta-info">
-            <div>最后修改：{{ shareRule.updated_by_name || '—' }}</div>
-            <div>{{ shareRuleUpdatedAt }}</div>
-          </div>
-        </div>
-        <div class="share-rule-tip">
-          适用于生产工序和发货包装作业；集中开料按实际工时分摊。订单全部发货后，有权限的管理人员可在「提成与工时统计」里调整协同人比例并确认结算。
-        </div>
-      </template>
+          <el-button slot="reference" type="text" size="mini" class="share-rule-help" icon="el-icon-info">规则说明</el-button>
+        </el-popover>
+      </div>
+      <el-button
+        v-if="canEdit"
+        size="small"
+        :type="shareRule ? 'default' : 'success'"
+        :class="shareRule ? 'btn-theme-plain' : 'btn-theme-create'"
+        :icon="shareRule ? 'el-icon-edit' : 'el-icon-setting'"
+        @click="openShareRuleDialog"
+      >{{ shareRule ? '编辑规则' : '设置分摊规则' }}</el-button>
     </section>
 
     <div class="perf-tpl-layout">
@@ -102,7 +83,7 @@
           </div>
         </div>
         <div v-if="total > 10" class="list-pagination">
-          <el-pagination small layout="prev, pager, next" :current-page="page" :page-size="10" :total="total" @current-change="changePage" />
+          <el-pagination small background layout="prev, pager, next" :current-page="page" :page-size="10" :total="total" @current-change="changePage" />
         </div>
       </aside>
 
@@ -118,6 +99,7 @@
           <div class="section-block">
             <div class="card-head">
               <div class="card-title">模板基础设置</div>
+              <el-tag v-if="hasUnsavedChanges()" size="mini" type="warning" effect="plain" class="unsaved-tag">未保存</el-tag>
             </div>
             <div class="perf-tpl-form">
               <label>
@@ -175,7 +157,7 @@
             </div>
           </div>
 
-          <div v-if="form.id" class="section-block">
+          <div class="section-block scope-section" :class="{ 'is-readonly': !form.id }" :aria-disabled="!form.id">
             <div class="card-head">
               <div class="card-title">适用范围</div>
               <span class="sub-explain">兜底顺序：BOM 本行指定 → 商品分类（本级，再逐级上级）→ 默认模板 → 未配置；已生成的工单不受影响</span>
@@ -188,18 +170,18 @@
             </div>
             <div class="scope-row">
               <span class="scope-label">商品分类</span>
-              <el-tag v-for="c in detail.categories" :key="c.id" size="small" type="success" effect="plain" :closable="canEdit" class="scope-tag" @close="unbindCategory(c)">
+              <el-tag v-for="c in detail.categories" :key="c.id" size="small" type="success" effect="plain" :closable="canEdit && Boolean(form.id)" class="scope-tag" @close="unbindCategory(c)">
                 {{ c.category_name }}
               </el-tag>
               <span v-if="!detail.categories.length" class="empty-hint">暂无绑定的商品分类</span>
-              <el-button v-if="canEdit" size="mini" type="success" plain class="btn-theme-plain" icon="el-icon-plus" :disabled="detailLoading" @click="openCategoryPicker">选择商品分类</el-button>
+              <el-button v-if="canEdit" size="mini" type="success" plain class="btn-theme-plain" icon="el-icon-plus" :disabled="!form.id || detailLoading || saving" @click="openCategoryPicker">选择商品分类</el-button>
             </div>
-            <div class="scope-tip">商品未填分类时按默认模板计提成。</div>
+            <div class="scope-tip">{{ form.id ? '商品未填分类时按默认模板计提成。' : '保存模板后，即可在此绑定适用商品分类或设为全厂默认模板' }}</div>
           </div>
 
           <div v-if="canEdit" class="form-actions">
             <el-button v-if="form.id" type="danger" plain class="btn-danger-plain" @click="remove">删除模板</el-button>
-            <el-button v-if="form.id" icon="el-icon-star-off" :disabled="detail.is_default" @click="makeDefault">{{ detail.is_default ? '已是默认模板' : '设为默认模板' }}</el-button>
+            <el-button icon="el-icon-star-off" :disabled="!form.id || detail.is_default || detailLoading || saving" @click="makeDefault">{{ detail.is_default ? '已是默认模板' : '设为默认模板' }}</el-button>
             <el-button type="success" icon="el-icon-check" class="btn-theme-create" @click="save">保存模板</el-button>
           </div>
         </template>
@@ -275,6 +257,11 @@
                 <div>只有负责人：张三 <b>100%</b></div>
                 <div>1 位协同：张三 <b>{{ previewRuleOwner }}%</b>、李四 <b>{{ previewRuleRest }}%</b></div>
                 <div>2 位协同：张三 <b>{{ previewRuleOwner }}%</b>、李四 <b>{{ previewRuleEachTwo }}%</b>、王五 <b>{{ previewRuleEachTwo }}%</b></div>
+                <div class="share-visual-bar" :title="`张三 ${previewRuleOwner}% · 李四 ${previewRuleEachTwo}% · 王五 ${previewRuleEachTwo}%`">
+                  <span v-if="Number(previewRuleOwner) > 0" class="seg-owner" :style="{ width: previewRuleOwner + '%' }">张三 {{ previewRuleOwner }}%</span>
+                  <span v-if="Number(previewRuleRest) > 0" class="seg-c1" :style="{ width: (Number(previewRuleRest) / 2) + '%' }">李四 {{ previewRuleEachTwo }}%</span>
+                  <span v-if="Number(previewRuleRest) > 0" class="seg-c2" :style="{ width: (Number(previewRuleRest) / 2) + '%' }">王五 {{ previewRuleEachTwo }}%</span>
+                </div>
               </template>
             </div>
           </div>
@@ -337,6 +324,7 @@ export default {
   name: 'ProductionPerformanceTemplates',
   data: () => ({
     listLoading: false, saving: false, detailLoading: false, detailRequest: 0, templates: [], total: 0, page: 1, keyword: '', operations: [], form: null, detail: { is_default: false, categories: [] },
+    savedSnapshot: '', confirmingDiscard: false,
     categoryPicker: { open: false, loading: false, saving: false, loaded: false, tree: [], checked: [], id: null, expected_version: 0, request: 0 },
     shareRuleLoading: false, shareRule: null,
     shareRuleDialog: { open: false, saving: false, ownerPercent: '60', remark: '' }
@@ -410,7 +398,15 @@ export default {
     search () { this.page = 1; this.load() },
     changePage (p) { this.page = p; this.load() },
     toForm (t) { return { id: t.id, template_name: t.template_name, remark: t.remark || '', enabled: t.status === 'enabled', business_version: t.business_version, lines: t.lines.map(l => ({ operation_id: l.operation_id, percent: rateToPercent(l.performance_rate) })) } },
-    select (row) { if (this.saving || this.categoryPicker.saving) return; this.form = this.toForm(row); this.detail = { is_default: row.is_default, categories: [] }; this.loadDetail(row.id) },
+    async select (row) {
+      if (this.form && Number(this.form.id) === Number(row.id)) return
+      if (this.saving || this.categoryPicker.saving || this.confirmingDiscard) return
+      if (!(await this.confirmDiscardChanges('切换', '放弃并切换'))) return
+      this.form = this.toForm(row)
+      this.savedSnapshot = this.formSnapshot(this.form)
+      this.detail = { is_default: row.is_default, categories: [] }
+      this.loadDetail(row.id)
+    },
     async loadDetail (id) {
       const sequence = ++this.detailRequest
       this.detailLoading = true
@@ -420,12 +416,43 @@ export default {
     applyScope (data) {
       this.detail = { is_default: data.is_default, categories: data.categories || [] }
       this.form.business_version = data.business_version
+      // 范围接口返回的是已保存模板，不能把当前尚未保存的输入当成新基线。
+      this.savedSnapshot = this.formSnapshot(this.toForm(data))
       const index = this.templates.findIndex(row => Number(row.id) === Number(data.id))
       if (index >= 0) this.$set(this.templates, index, data)
     },
     hasUnsavedChanges () {
-      const saved = this.templates.find(t => t.id === this.form.id)
-      return saved && JSON.stringify(this.toForm(saved)) !== JSON.stringify({ ...this.form, business_version: saved.business_version })
+      if (!this.form) return false
+      if (!this.form.id) {
+        return Boolean(this.form.template_name || this.form.remark || !this.form.enabled || this.form.lines.some(line => line.operation_id || String(line.percent ?? '').trim()))
+      }
+      return this.formSnapshot(this.form) !== this.savedSnapshot
+    },
+    formSnapshot (form) {
+      return JSON.stringify({
+        id: Number(form.id) || null,
+        template_name: String(form.template_name || '').trim(),
+        remark: String(form.remark || ''),
+        enabled: Boolean(form.enabled),
+        lines: form.lines.filter(line => line.operation_id || String(line.percent ?? '').trim()).map(line => ({
+          operation_id: Number(line.operation_id) || null,
+          rate: percentToRate(line.percent) ?? String(line.percent ?? '').trim()
+        }))
+      })
+    },
+    async confirmDiscardChanges (action, confirmButtonText) {
+      if (!this.hasUnsavedChanges()) return true
+      this.confirmingDiscard = true
+      try {
+        await this.$confirm(`当前模板有未保存的修改，${action}后将丢失这些修改，是否继续？`, '放弃未保存修改', {
+          type: 'warning', confirmButtonText, cancelButtonText: '继续编辑'
+        })
+        return true
+      } catch (e) {
+        return false
+      } finally {
+        this.confirmingDiscard = false
+      }
     },
     async makeDefault () {
       if (!this.canEdit || this.saving || this.detailLoading || this.categoryPicker.saving || !this.form?.id) return
@@ -445,7 +472,15 @@ export default {
         this.$message.success(r.data.message || '已取消指定'); this.applyScope(r.data.data); this.load()
       } catch (e) { this.$message.error(e.userMessage || '取消失败') } finally { this.saving = false }
     },
-    createNew () { if (!this.canEdit || this.saving || this.categoryPicker.saving) return; this.detailRequest++; this.detailLoading = false; this.detail = { is_default: false, categories: [] }; this.form = { id: null, template_name: '', remark: '', enabled: true, business_version: 0, lines: [{ operation_id: null, percent: '' }] } },
+    async createNew () {
+      if (!this.canEdit || this.saving || this.categoryPicker.saving || this.confirmingDiscard) return
+      if (!(await this.confirmDiscardChanges('新建', '放弃并新建'))) return
+      this.detailRequest++
+      this.detailLoading = false
+      this.detail = { is_default: false, categories: [] }
+      this.form = { id: null, template_name: '', remark: '', enabled: true, business_version: 0, lines: [{ operation_id: null, percent: '' }] }
+      this.savedSnapshot = this.formSnapshot(this.form)
+    },
     addLine () { if (this.canEdit && !this.saving && !this.detailLoading) this.form.lines.push({ operation_id: null, percent: '' }) },
     payload () {
       const f = this.form
@@ -461,7 +496,10 @@ export default {
       this.saving = true
       try {
         const r = this.form.id ? await updatePerformanceTemplate(this.form.id, data) : await createPerformanceTemplate(data)
-        this.$message.success(r.data.message || '提成模板已保存'); this.form = this.toForm(r.data.data); this.detail = { is_default: r.data.data.is_default, categories: r.data.data.categories || [] }; this.load()
+        this.$message.success(r.data.message || '提成模板已保存')
+        this.form = this.toForm(r.data.data)
+        this.applyScope(r.data.data)
+        this.load()
       } catch (e) { this.$message.error(e.userMessage || '保存失败') } finally { this.saving = false }
     },
     async remove () {
@@ -636,7 +674,7 @@ export default {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: calc(100vh - 280px);
+  max-height: calc(100vh - 210px);
   overflow-y: auto;
 }
 .perf-tpl-card {
@@ -869,18 +907,29 @@ export default {
   border: 1px solid #fde68a;
   color: #92400e;
 }
+.scope-section.is-readonly .scope-row {
+  color: #94a3b8;
+  opacity: 0.7;
+}
+.scope-section.is-readonly .scope-tip {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+  color: #64748b;
+}
+.scope-section .btn-theme-plain.is-disabled {
+  border-color: #e2e8f0 !important;
+  color: #94a3b8 !important;
+  background: #f8fafc !important;
+}
+.unsaved-tag {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #b45309;
+}
 .empty-hint {
   font-size: 12px;
   color: #94a3b8;
 }
-.category-tree-box {
-  max-height: 50vh;
-  overflow-y: auto;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  padding: 10px;
-}
-
 .form-actions {
   display: flex;
   justify-content: flex-end;
@@ -900,177 +949,61 @@ export default {
   border-color: #dc2626 !important;
 }
 
-/* 弹窗 */
-.perf-tpl-tip {
-  margin: 0 0 12px;
-  color: #64748b;
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-/* 提成分摊规则卡片 */
+/* 紧凑摘要条 */
 .share-rule-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  padding: 14px 18px;
-  margin-bottom: 14px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
-}
-.share-rule-head {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  justify-content: space-between;
   flex-wrap: wrap;
+  gap: 8px 12px;
+  min-height: 50px;
+  min-width: 0;
+  box-sizing: border-box;
+  background: #ffffff;
+  border: 1px solid #bbf7d0;
+  border-radius: 8px;
+  padding: 8px 14px;
+  margin-bottom: 14px;
+}
+.share-rule-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
 }
 .share-rule-title-wrap {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
-.share-rule-empty-alert {
-  margin-top: 12px;
-  padding: 10px 14px;
-  border-radius: 6px;
-  background: #fffbeb;
-  border: 1px solid #fde68a;
-  color: #92400e;
-  font-size: 13px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.share-rule-card > .el-button {
+  flex-shrink: 0;
+  margin-left: auto;
 }
-.share-rule-bar {
-  margin-top: 12px;
-  display: grid;
-  grid-template-columns: auto auto auto minmax(220px, 1fr) auto;
-  gap: 16px 24px;
-  align-items: center;
-  padding: 12px 14px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-}
-.share-metric-label {
+.share-rule-summary-text {
   font-size: 12px;
-  color: #64748b;
-  margin-bottom: 4px;
-}
-.share-metric-val {
-  font-size: 18px;
-  font-weight: 700;
-  color: #0f172a;
-}
-.share-metric-val.ok {
-  color: #008b4b;
-}
-.share-example-label {
-  font-size: 12px;
-  color: #64748b;
-  margin-bottom: 6px;
-}
-.share-visual-bar {
-  display: flex;
-  height: 24px;
-  border-radius: 6px;
-  overflow: hidden;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 24px;
-  text-align: center;
-}
-.share-visual-bar .seg-owner {
-  background: #008b4b;
-  color: #ffffff;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  padding: 0 4px;
-}
-.share-visual-bar .seg-c1 {
-  background: #34d399;
-  color: #064e3b;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  padding: 0 4px;
-}
-.share-visual-bar .seg-c2 {
-  background: #a7f3d0;
-  color: #065f46;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  padding: 0 4px;
-}
-.share-meta-info {
-  font-size: 12px;
-  color: #64748b;
-  text-align: right;
+  color: #475569;
   line-height: 1.6;
 }
-.share-rule-tip {
-  margin-top: 10px;
+.share-rule-help {
+  color: #008b4b;
+  padding: 4px 0;
+}
+.share-rule-help:hover,
+.share-rule-help:focus {
+  color: #00763f;
+}
+.share-rule-empty-alert {
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: #fffbeb;
+  color: #92400e;
   font-size: 12px;
-  color: #64748b;
 }
-.share-dlg-form {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.share-dlg-row {
-  display: grid;
-  grid-template-columns: 90px minmax(0, 1fr);
-  gap: 12px;
-  align-items: center;
-}
-.share-dlg-row.is-top {
-  align-items: start;
-}
-.share-dlg-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: #334155;
-  text-align: right;
-}
-.share-dlg-label.is-req::before {
-  content: '* ';
-  color: #ef4444;
-}
-.share-dlg-hint {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #64748b;
-}
-.share-dlg-err {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #dc2626;
-}
-.share-pct-input-wrap.is-error ::v-deep .el-input__inner {
-  border-color: #ef4444;
-}
-.share-preview-box {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  padding: 10px 12px;
-  font-size: 12px;
-  color: #334155;
-  line-height: 1.8;
-}
-
 @media (max-width: 900px) {
-  .share-rule-bar {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .share-example-box,
-  .share-meta-info {
-    grid-column: 1 / -1;
-    text-align: left;
-  }
   .perf-tpl-layout {
     grid-template-columns: 1fr;
   }
@@ -1087,6 +1020,134 @@ export default {
 </style>
 
 <style>
+.perf-tpl-dialog .category-tree-box {
+  max-height: 50vh;
+  overflow-y: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 10px;
+}
+
+
+/* 弹窗 */
+.perf-tpl-dialog .perf-tpl-tip {
+  margin: 0 0 12px;
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+
+.perf-tpl-rule-popover .share-example-label,
+.share-rule-dialog .share-example-label {
+  font-size: 12px;
+  color: #64748b;
+  margin-bottom: 6px;
+}
+.perf-tpl-rule-popover .share-visual-bar,
+.share-rule-dialog .share-visual-bar {
+  display: flex;
+  height: 24px;
+  border-radius: 6px;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 24px;
+  text-align: center;
+  margin: 8px 0;
+}
+.perf-tpl-rule-popover .share-visual-bar > span,
+.share-rule-dialog .share-visual-bar > span {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.perf-tpl-rule-popover .share-visual-bar .seg-owner,
+.share-rule-dialog .share-visual-bar .seg-owner {
+  background: #008b4b;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.perf-tpl-rule-popover .share-visual-bar .seg-c1,
+.share-rule-dialog .share-visual-bar .seg-c1 {
+  background: #34d399;
+  color: #064e3b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.perf-tpl-rule-popover .share-visual-bar .seg-c2,
+.share-rule-dialog .share-visual-bar .seg-c2 {
+  background: #a7f3d0;
+  color: #065f46;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.perf-tpl-rule-popover .share-meta-info,
+.share-rule-dialog .share-meta-info {
+  font-size: 12px;
+  color: #64748b;
+  text-align: right;
+  line-height: 1.6;
+}
+.perf-tpl-rule-popover .share-rule-tip,
+.share-rule-dialog .share-rule-tip {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.share-rule-dialog .share-dlg-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.share-rule-dialog .share-dlg-row {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+.share-rule-dialog .share-dlg-row.is-top {
+  align-items: start;
+}
+.share-rule-dialog .share-dlg-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+  text-align: right;
+}
+.share-rule-dialog .share-dlg-label.is-req::before {
+  content: '* ';
+  color: #ef4444;
+}
+.share-rule-dialog .share-dlg-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #64748b;
+}
+.share-rule-dialog .share-dlg-err {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #dc2626;
+}
+.share-rule-dialog .share-pct-input-wrap.is-error .el-input__inner {
+  border-color: #ef4444;
+}
+.share-rule-dialog .share-preview-box {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 12px;
+  color: #334155;
+  line-height: 1.8;
+}
+
+
 .perf-tpl-dialog {
   position: absolute;
   top: 50%;

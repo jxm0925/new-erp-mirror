@@ -358,7 +358,7 @@ final class TechnicalDrawingApplicationService
                 'file_type_label' => self::FILE_TYPES[$file['file_type']] ?? $file['file_type'], 'original_name' => $file['original_name'],
                 'mime_type' => $file['mime_type'], 'file_size' => (int) $file['file_size'], 'can_download' => (bool) $usageId,
                 'download_url' => $usageId ? $base.'/download'.$query : null,
-                'preview_url' => $usageId && in_array($file['mime_type'], ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif'], true) ? $base.'/preview'.$query : null];
+                'preview_url' => $usageId && in_array($file['mime_type'], ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp'], true) ? $base.'/preview'.$query : null];
         }, $this->revisionFiles($revision));
     }
 
@@ -371,7 +371,7 @@ final class TechnicalDrawingApplicationService
             abort_unless(isset($versions[$revisionId]), 404, '该工单未沿用此客户确认版本。');
         } else abort_unless($this->readableUsage($revision, $actor, $usageId), 403, '无权下载该图纸文件。');
         $file = $this->revisionFile($revision, $fileId);
-        if ($preview) abort_unless(in_array($file['mime_type'], ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif'], true), 422, '此图纸格式请下载后查看。');
+        if ($preview) abort_unless(in_array($file['mime_type'], ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp'], true), 422, '此图纸格式请下载后查看。');
         $disk = Storage::disk($file['storage_disk']);
         abort_unless($disk->exists($file['storage_path']), 404, '图纸文件不存在。');
         return $disk->response($file['storage_path'], $file['original_name'], ['Content-Type' => $file['mime_type'] ?: 'application/octet-stream', 'X-Content-Type-Options' => 'nosniff'], $preview ? 'inline' : 'attachment');

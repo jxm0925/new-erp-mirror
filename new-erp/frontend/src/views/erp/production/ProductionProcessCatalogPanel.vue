@@ -21,7 +21,7 @@
         <el-table-column v-if="canManage" label="维护" width="110"><template slot-scope="scope"><el-button type="text" @click.stop="edit(scope.row)">编辑</el-button><el-button type="text" class="catalog-delete" @click.stop="remove(scope.row)">删除</el-button></template></el-table-column>
       </el-table>
       <div class="catalog-footer">
-        <el-pagination layout="prev, pager, next, total" :current-page="page" :page-size="10" :pager-count="5" :total="total" @current-change="changePage" />
+        <el-pagination background layout="prev, pager, next, total" :current-page="page" :page-size="10" :pager-count="5" :total="total" @current-change="changePage" />
         <span v-if="mode==='select' && selected">已选：{{ selected.name }}</span>
       </div>
       <span slot="footer"><el-button @click="visible=false">{{ mode==='select'?'取消':'关闭' }}</el-button><el-button v-if="mode==='select'" type="success" :loading="confirming" :disabled="loading || confirming || !selected || selected.status==='disabled'" @click="confirm">确认选择</el-button></span>
@@ -29,7 +29,10 @@
     <el-dialog :title="editForm.id?'编辑'+noun:'新增'+noun" :visible.sync="editorVisible" :width="catalogType==='packaging-schemes'?'960px':'540px'" append-to-body custom-class="production-process-dialog" :close-on-click-modal="false" :before-close="closeEditor">
       <el-form ref="catalogForm" :model="editForm" :rules="rules" label-position="top" size="small">
         <div class="catalog-form-grid">
-          <el-form-item label="编码" prop="code"><el-input v-model.trim="editForm.code" maxlength="60" placeholder="字母、数字、下划线或连字符" /></el-form-item>
+          <el-form-item label="编码" prop="code">
+            <el-input v-model.trim="editForm.code" :disabled="assemblyCodeLocked" maxlength="60" placeholder="字母、数字、下划线或连字符" />
+            <p v-if="assemblyCodeLocked" class="catalog-field-help">系统总装展示依赖阶段编码 ASSEMBLY，不能修改其编码</p>
+          </el-form-item>
           <el-form-item label="名称" prop="name"><el-input v-model.trim="editForm.name" maxlength="120" /></el-form-item>
           <el-form-item label="排序"><el-input-number v-model="editForm.sort" :min="0" :max="999999" :precision="0" /></el-form-item>
           <el-form-item label="状态"><el-select v-model="editForm.status"><el-option label="启用" value="enabled" /><el-option label="停用" value="disabled" /></el-select></el-form-item>
@@ -68,7 +71,7 @@ export default {
   components: { PagedRecordSelect },
   props: { launchers: { type: Boolean, default: true } },
   data: () => ({ visible: false, loading: false, confirming: false, saving: false, editorVisible: false, catalogType: 'stages', mode: 'manage',
-    rows: [], selected: null, keyword: '', status: '', page: 1, total: 0, editForm: freshForm(), creationId: '', requestSequence: 0,
+    rows: [], selected: null, keyword: '', status: '', page: 1, total: 0, editForm: freshForm(), assemblyCodeLocked: false, creationId: '', requestSequence: 0,
     rules: { code: [{ required: true, message: '请输入档案编码', trigger: 'blur' }, { pattern: /^[A-Za-z0-9_-]+$/, message: '编码仅允许字母、数字、下划线和连字符', trigger: 'blur' }],
       name: [{ required: true, message: '请输入名称', trigger: 'blur' }] } }),
   computed: {
@@ -121,6 +124,7 @@ export default {
     },
     edit(row) {
       if (!this.canManage) return
+      this.assemblyCodeLocked = this.catalogType === 'stages' && Boolean(row && row.id) && row.code === 'ASSEMBLY'
       this.editForm = row ? { ...freshForm(), ...row, code: row.code || '', name: row.name || '', description: row.description || '', sort: Number(row.sort || 0), status: row.status || 'enabled',
         items: (row.items || []).map(line => ({ item_id: line.item_id, qty_per_unit: line.qty_per_unit, remark: line.remark || '', item: line.item })) } : freshForm()
       this.creationId = newCreationId(); this.editorVisible = true
@@ -198,15 +202,78 @@ export default {
   font-size: 14px;
   line-height: 1.6;
 }
-.catalog-launchers,.catalog-toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.catalog-launchers .el-button{margin:0}.catalog-toolbar{margin-bottom:14px}.catalog-toolbar .el-input{flex:1;min-width:160px}.catalog-toolbar .el-select{width:120px}.catalog-delete{color:#ef4444}.catalog-footer{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap;font-size:12px;color:#66758a}.catalog-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}.catalog-form-grid .el-input-number,.catalog-form-grid .el-select{width:100%}.process-catalog-panel .el-button--success{background:#008b4b;border-color:#008b4b}.process-catalog-panel .el-button--success.is-plain{background:#fff;color:#008b4b}
-@media(max-width:500px){.catalog-form-grid{grid-template-columns:minmax(0,1fr)}.catalog-toolbar .el-input{flex-basis:100%}.catalog-toolbar .el-button{margin:0}.catalog-footer .el-pagination{max-width:100%;white-space:normal;padding:0}}
+.catalog-launchers,
+.catalog-toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.catalog-launchers .el-button {
+  margin: 0;
+}
+.catalog-toolbar {
+  margin-bottom: 14px;
+}
+.catalog-toolbar .el-input {
+  flex: 1;
+  min-width: 160px;
+}
+.catalog-toolbar .el-select {
+  width: 120px;
+}
+.catalog-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #66758a;
+}
+.catalog-form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 16px;
+}
+.catalog-form-grid .el-input-number,
+.catalog-form-grid .el-select {
+  width: 100%;
+}
+.catalog-field-help {
+  margin: 6px 0 0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.process-catalog-panel .el-button--success {
+  background: #008b4b;
+  border-color: #008b4b;
+}
+.process-catalog-panel .el-button--success.is-plain {
+  background: #fff;
+  color: #008b4b;
+}
+@media (max-width: 500px) {
+  .catalog-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .catalog-toolbar .el-input {
+    flex-basis: 100%;
+  }
+  .catalog-toolbar .el-button {
+    margin: 0;
+  }
+  .catalog-footer .el-pagination {
+    max-width: 100%;
+    white-space: normal;
+    padding: 0;
+  }
+}
 </style>
 <style>
 .production-process-dialog {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
   display: flex;
   flex-direction: column;
   max-width: calc(100vw - 48px) !important;
@@ -231,6 +298,27 @@ export default {
 .production-process-dialog .el-button--success.is-plain {
   background: #fff;
   color: #008b4b;
+}
+.production-process-dialog .el-button--text:not(.is-disabled) {
+  color: #008b4b;
+}
+.production-process-dialog .el-button--text.catalog-delete:not(.is-disabled) {
+  color: #ef4444;
+}
+.production-process-dialog .el-radio__input.is-checked .el-radio__inner {
+  background-color: #008b4b;
+  border-color: #008b4b;
+}
+.production-process-dialog .el-radio__input.is-checked + .el-radio__label,
+.production-process-dialog .el-pagination.is-background .el-pager li:not(.disabled):hover {
+  color: #008b4b;
+}
+.production-process-dialog .el-radio__inner:hover {
+  border-color: #008b4b;
+}
+.production-process-dialog .el-pagination.is-background .el-pager li:not(.disabled).active {
+  background-color: #008b4b;
+  color: #fff;
 }
 .production-process-dialog .el-dialog__footer {
   white-space: normal;

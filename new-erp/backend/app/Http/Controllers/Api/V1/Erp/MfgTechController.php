@@ -18,10 +18,10 @@ class MfgTechController extends Controller
 
     public function index(Request $request, TechService $tech)
     {
-        $this->user($request, ['production.tech.manage', 'production.work_order.view']);
+        [$user, $canManage] = $this->user($request, ['production.tech.manage', 'production.work_order.view']);
         $filters = $request->validate(['status' => 'nullable|in:pending,released', 'keyword' => 'nullable|string|max:120',
             'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100']);
-        return response()->json($tech->paginate($filters));
+        return response()->json($tech->paginate($filters, $user, $canManage));
     }
 
     public function show(Request $request, int $id, TechService $tech)

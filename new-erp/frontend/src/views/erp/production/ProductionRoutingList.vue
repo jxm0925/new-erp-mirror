@@ -45,6 +45,21 @@
             <el-option label="已退役" value="retired" />
           </el-select>
         </label>
+        <label>
+          <span>是否默认</span>
+          <el-select v-model="filters.is_default" size="small" placeholder="全部">
+            <el-option label="全部" value="" />
+            <el-option label="仅默认" :value="1" />
+          </el-select>
+        </label>
+        <label>
+          <span>适用物料</span>
+          <paged-record-select v-model="filters.item_id" entity="items" category-type="item" management-scope="factory" title="选择适用物料" placeholder="按物料查找路线" />
+        </label>
+        <label>
+          <span>适用类目</span>
+          <paged-record-select v-model="filters.category_id" :request="listItemCategories" :params="{ management_scope: 'factory' }" :columns="categoryColumns" :label="categoryLabel" title="选择适用类目" placeholder="按路线配置类目筛选" />
+        </label>
       </div>
       <div class="filter-actions">
         <el-button size="small" type="success" icon="el-icon-search" class="btn-theme-search" @click="search">查询</el-button>
@@ -92,21 +107,26 @@
         </el-table-column>
         <el-table-column label="状态" width="85" align="center">
           <template slot-scope="s">
-            <el-tag size="mini" :type="s.row.status==='active'?'success':s.row.status==='retired'?'info':''">
+            <el-tag size="mini" :type="s.row.status==='active'?'success':s.row.status==='retired'?'info':'warning'">
               {{ statusText(s.row.status) }}
             </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="280" align="center" fixed="right">
           <template slot-scope="s">
-            <div class="inline-actions">
-              <el-button type="text" @click="$router.push(`/production/routings/${s.row.id}`)">查看</el-button>
-              <el-button v-if="s.row.status==='draft'&&$can('production.routing.edit')" type="text" @click="$router.push(`/production/routings/${s.row.id}/edit`)">编辑</el-button>
-              <el-button v-if="s.row.status==='draft'&&$can('production.routing.activate')" type="text" @click="activate(s.row)">生效</el-button>
-              <el-button v-if="s.row.status==='active'&&!s.row.is_default&&$can('production.routing.default')" type="text" @click="setDefault(s.row)">设为默认</el-button>
-              <el-button v-if="$can('production.routing.create')" type="text" @click="copyVersion(s.row)">复制新版本</el-button>
-              <el-button v-if="s.row.status==='active'&&$can('production.routing.activate')" type="text" class="danger-action" @click="retire(s.row)">退役</el-button>
-              <el-button v-if="s.row.status==='draft'&&$can('production.routing.delete')" type="text" class="danger-action" @click="remove(s.row)">删除</el-button>
+            <div class="row-actions">
+              <el-button type="text" icon="el-icon-view" @click="$router.push('/production/routings/' + s.row.id)">详情</el-button>
+              <el-button v-if="s.row.status==='draft'&&$can('production.routing.edit')" type="text" icon="el-icon-edit" @click="$router.push('/production/routings/' + s.row.id + '/edit')">编辑</el-button>
+              <el-button v-if="s.row.status==='draft'&&$can('production.routing.activate')" type="text" icon="el-icon-circle-check" @click="activate(s.row)">启用</el-button>
+              <el-dropdown v-if="hasMoreActions(s.row)" trigger="click" @command="runMoreAction($event, s.row)">
+                <el-button type="text">更多 <i class="el-icon-arrow-down" /></el-button>
+                <el-dropdown-menu slot="dropdown" class="routing-more-menu">
+                  <el-dropdown-item v-if="s.row.status==='active'&&!s.row.is_default&&$can('production.routing.default')" command="default" icon="el-icon-star-off">设为默认</el-dropdown-item>
+                  <el-dropdown-item v-if="$can('production.routing.create')" command="copy" icon="el-icon-document-copy">复制新版本</el-dropdown-item>
+                  <el-dropdown-item v-if="s.row.status==='active'&&$can('production.routing.activate')" command="retire" icon="el-icon-video-pause" class="danger-link">退役</el-dropdown-item>
+                  <el-dropdown-item v-if="s.row.status==='draft'&&$can('production.routing.delete')" command="delete" icon="el-icon-delete" class="danger-link">删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </el-dropdown>
             </div>
           </template>
         </el-table-column>
@@ -121,37 +141,54 @@
 </template>
 
 <script>
+import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
+import { listItemCategories } from '@/api/erp/master'
 import ProductionProcessCatalogPanel from './ProductionProcessCatalogPanel.vue'
 import { listProductionRoutings, activateProductionRouting, setDefaultProductionRouting, copyProductionRouting, retireProductionRouting, deleteProductionRouting } from '../../../api/erp/production'
 
 export default {
   name: 'ProductionRoutingList',
-  components: { ProductionProcessCatalogPanel },
+  components: { ProductionProcessCatalogPanel, PagedRecordSelect },
   data: () => ({
     loading: false,
+    loadSerial: 0,
+    categoryColumns: [{ prop: 'category_code', label: '类目编码' }, { prop: 'category_name', label: '类目名称' }],
     rows: [],
     total: 0,
     page: 1,
     perPage: 10,
-    filters: { keyword: '', status: '' }
+    filters: { keyword: '', status: '', is_default: '', item_id: null, category_id: null }
   }),
   created() {
     this.load()
   },
   methods: {
+    listItemCategories,
+    categoryLabel(row) { return [row.category_code, row.category_name].filter(Boolean).join(' / ') },
+    hasMoreActions(row) {
+      return this.$can('production.routing.create')
+        || (row.status==='active' && ((!row.is_default && this.$can('production.routing.default')) || this.$can('production.routing.activate')))
+        || (row.status==='draft' && this.$can('production.routing.delete'))
+    },
+    runMoreAction(action, row) {
+      const handlers = { default: this.setDefault, copy: this.copyVersion, retire: this.retire, delete: this.remove }
+      if (handlers[action]) handlers[action](row)
+    },
     statusText(v) {
       return ({ draft: '草稿', active: '已生效', retired: '已退役', disabled: '已退役' })[v] || '未知'
     },
     async load() {
+      const serial = ++this.loadSerial
       this.loading = true
       try {
         const r = await listProductionRoutings({ ...this.filters, page: this.page, per_page: this.perPage })
+        if (serial !== this.loadSerial) return
         this.rows = r.data.data || []
         this.total = r.data.total || 0
       } catch (e) {
-        this.$message.error(e.userMessage || '工艺路线加载失败')
+        if (serial === this.loadSerial) this.$message.error(e.userMessage || '工艺路线加载失败')
       } finally {
-        this.loading = false
+        if (serial === this.loadSerial) this.loading = false
       }
     },
     search() {
@@ -159,7 +196,7 @@ export default {
       this.load()
     },
     reset() {
-      this.filters = { keyword: '', status: '' }
+      this.filters = { keyword: '', status: '', is_default: '', item_id: null, category_id: null }
       this.search()
     },
     changePage(v) {
@@ -196,8 +233,9 @@ export default {
       try {
         await this.$confirm(`复制 ${row.routing_no} V${row.version} 为下一版本？`, '复制新版本')
         const r = await copyProductionRouting(row.id, { client_command_id: `routing-copy-${row.id}-${Date.now()}` })
-        this.$message.success(`已生成 ${r.data.data.routing_no} V${r.data.data.version}`)
-        this.load()
+        const draft = r.data.data
+        this.$message.success(`已生成 ${draft.routing_no} V${draft.version} 草稿`)
+        await this.$router.push('/production/routings/' + draft.id + (this.$can('production.routing.edit') ? '/edit' : ''))
       } catch (e) {
         if (e !== 'cancel' && e !== 'close') this.$message.error(e.userMessage || '复制失败')
       }
@@ -315,6 +353,19 @@ export default {
   border-color: #00763f !important;
 }
 
+.routing-more-menu .el-dropdown-menu__item:focus,
+.routing-more-menu .el-dropdown-menu__item:not(.is-disabled):hover {
+  color: #008b4b;
+  background: #f0fdf4;
+}
+.head-left,
+.head-title-wrap,
+.head-actions {
+  min-width: 0;
+}
+.head-actions {
+  flex-wrap: wrap;
+}
 /* 筛选工具栏 */
 .filter-card {
   padding: 14px 18px;
@@ -334,9 +385,11 @@ export default {
   gap: 16px;
   flex-wrap: wrap;
   flex: 1;
+  min-width: 0;
 }
 .filter-grid label {
-  min-width: 200px;
+  flex: 1 1 150px;
+  min-width: 0;
 }
 .filter-grid label > span {
   display: block;
@@ -421,25 +474,27 @@ export default {
 .version-tag {
   font-weight: 600;
 }
-.inline-actions {
+.row-actions {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 12px;
+  flex-wrap: nowrap;
   white-space: nowrap;
 }
-.inline-actions .el-button {
+.row-actions .el-button {
   padding: 0;
+  margin: 0;
   font-size: 12px;
   color: #008b4b;
 }
-.inline-actions .el-button:hover {
+.row-actions .el-button:hover {
   color: #00763f;
 }
-.danger-action {
-  color: #dc2626 !important;
+.danger-link {
+  color: #ef4444 !important;
 }
-.danger-action:hover {
+.danger-link:hover {
   color: #b91c1c !important;
 }
 
@@ -465,6 +520,9 @@ export default {
   .filter-card {
     flex-direction: column;
     align-items: stretch;
+  }
+  .filter-grid {
+    width: 100%;
   }
   .filter-actions {
     justify-content: flex-end;

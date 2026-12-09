@@ -153,7 +153,9 @@ Page({
       lines.push({ line_key: l.line_key, actual_pieces: Number(v) });
     }
     const total = lines.reduce((s, l) => s + l.actual_pieces, 0);
-    if (!total) { wx.showToast({ title: '请填写实际开料产出件数', icon: 'none' }); return; }
+    if (!total && (run.sheet_batches || []).some(batch => batch.status === 'issued')) {
+      wx.showToast({ title: '零产出请先逐批登记实际余料', icon: 'none' }); return;
+    }
     const short = run.lines.filter(l => l.materialShort);
     if (short.length) { view.modal(this, { theme: 'warn', title: '库存不够', content: short.map(l => `${l.component_item_name} ${l.sizeText}：${l.materialText}`).join('\n') + '\n请先办好入库再结束。', showCancel: false }); return; }
     view.modal(this, {
@@ -168,7 +170,7 @@ Page({
         if (!res.confirm) return;
         this.setData({ busy: true });
         production.cuttingRunAction(run.id, { action: 'finish', expected_version: run.business_version, lines, remark: String(this.data.finishRemark || '').trim() || null }).then(response => {
-          wx.showToast({ title: response.data.status === 'finished' ? '开料已完工，可执行备料交接' : '产出已登记，请补齐余料登记', icon: 'none', duration: 2500 });
+          wx.showToast({ title: response.data.status === 'finished' ? (total ? '开料已完工，可执行备料交接' : '零产出已结算并停止计时') : '产出已登记，请补齐余料登记', icon: 'none', duration: 2500 });
           this.showRun(response.data);
           this.load();
         }).catch(error => view.modal(this, { theme: 'warn', title: '结算失败', content: view.errorText(error), showCancel: false }))
@@ -181,12 +183,12 @@ Page({
       theme: 'danger',
       title: '作废当前开料批次',
       infoMain: `开料批次：${run.run_no || ''}`,
-      infoSub: '仅在选错 BOM 且尚未领用板材时可作废；作废后本批次计时将不计入工时统计。确认作废？',
+      infoSub: '已有领料请先逐批登记实际余料。误领未切须全额退回；零产出有净耗须填写切废原因。作废将结算余料并停止全部人员计时。',
       confirmText: '确认作废',
       success: res => {
         if (!res.confirm) return;
         this.setData({ busy: true });
-        production.cuttingRunAction(run.id, { action: 'cancel' }).then(() => { this.setData({ panel: '', run: null }); this.stopTick(); this.load(); })
+        production.cuttingRunAction(run.id, { action: 'cancel', expected_version: run.business_version, remark: String(this.data.finishRemark || '').trim() || null }).then(() => { this.setData({ panel: '', run: null }); this.stopTick(); this.load(); })
           .catch(error => view.modal(this, { theme: 'warn', title: '作废失败', content: view.errorText(error), showCancel: false }))
           .finally(() => this.setData({ busy: false }));
       } });

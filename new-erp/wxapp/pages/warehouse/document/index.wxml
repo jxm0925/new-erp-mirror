@@ -11,7 +11,7 @@
     <button wx:if="{{!header.id && error}}" class="warehouse-secondary" bindtap="load">重新加载</button>
 
     <block wx:if="{{header.id}}">
-      <view wx:if="{{readonly && !receipt}}" class="warehouse-note">当前单据暂无可办理操作，可查看以下信息。</view>
+      <view wx:if="{{readonly && !receipt && !requiresSerialSelection}}" class="warehouse-note">当前单据暂无可办理操作，可查看以下信息。</view>
 
       <!-- 单据抬头信息卡 -->
       <view class="warehouse-card">
@@ -23,6 +23,12 @@
       </view>
 
       <!-- 销售出库：移至待发区 -->
+      <view wx:if="{{requiresSerialSelection}}" class="warehouse-card">
+        <view class="phase-heading">需先扫码选序列号</view>
+        <view class="warehouse-note">本单有待选码明细，请在发货拣配工位选择实际设备后移至待发区。</view>
+        <button wx:if="{{canPickShipment}}" class="warehouse-secondary" disabled="{{busy || pendingAction}}" bindtap="openShipmentPick">前往发货拣配</button>
+        <view wx:else class="warehouse-muted">请由有拣配权限的仓管办理。</view>
+      </view>
       <view wx:if="{{mainAction === 'sales_shipment.post'}}" class="warehouse-card">
         <view class="phase-heading">移至待发区</view>
         <button class="warehouse-secondary" disabled="{{busy || pendingAction}}" bindtap="openLocator">

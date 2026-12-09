@@ -3,6 +3,7 @@
 namespace App\Services\Erp\Crm;
 
 use App\Models\Erp\CrmAttachment;
+use App\Models\Erp\CrmDrawingRequest;
 use App\Models\Erp\CrmLead;
 use App\Models\Erp\CrmOpportunity;
 use App\Models\Erp\CrmOpportunityFile;
@@ -18,7 +19,7 @@ use Illuminate\Validation\ValidationException;
 /** 商机独立保存需求与归属；客户可见不等于可修改该客户的全部商机。 */
 final class CrmOpportunityApplicationService
 {
-    private array $managementDepartments = [];
+    private ?OpportunityOrderEligibilityService $orderEligibilityService = null;
     public const STAGES = CrmNineStepCatalog::OPPORTUNITY;
     public const STATUSES = ['open' => '进行中', 'won' => '已成交', 'lost' => '已丢单'];
     public const FILE_CATEGORIES = ['requirement' => '需求', 'solution' => '方案', 'quotation' => '报价', 'contract' => '合同'];
@@ -34,106 +35,58 @@ final class CrmOpportunityApplicationService
 
     public function permission(object $actor, string $code): void
     {
-        abort_unless($this->customers->can($actor, $code), 403, '没有该操作权限。');
+        $this->orderEligibility()->permission($actor, $code);
     }
 
     public function applyManageable(Builder $query, object $actor): void
     {
-        $this->applyManagementRange($query, $actor, 'erp_crm_opportunities');
+        $this->orderEligibility()->applyManageable($query, $actor);
     }
 
     public function applyVisible(Builder $query, object $actor): void
     {
-        if ($this->all($actor)) return;
-        $query->where(function ($visible) use ($actor) {
-            $visible->where(fn ($managed) => $this->applyManageable($managed, $actor))
-                ->orWhere(fn ($delegated) => $this->applyDelegated($delegated, $actor))
-                ->orWhereExists(fn ($collaboration) => $this->collaborationQuery($collaboration, $actor));
-        });
+        $this->orderEligibility()->applyVisible($query, $actor);
     }
 
     public function applyCollaborating(Builder $query, object $actor): void
     {
-        $query->whereExists(fn ($collaboration) => $this->collaborationQuery($collaboration, $actor));
+        $this->orderEligibility()->applyCollaborating($query, $actor);
     }
 
     public function applyDelegated(Builder $query, object $actor): void
     {
-        $query->whereIn('erp_crm_opportunities.owner_legacy_id', app(CrmSalesDelegationService::class)->activeOwners($actor));
+        $this->orderEligibility()->applyDelegated($query, $actor);
     }
 
     public function delegated(CrmOpportunity $opportunity, object $actor, bool $lock = false): bool
     {
-        return app(CrmSalesDelegationService::class)->delegatesFor($actor, (int) $opportunity->owner_legacy_id, $lock);
+        return $this->orderEligibility()->delegated($opportunity, $actor, $lock);
     }
 
     public function visible(int $id, object $actor, bool $lock = false): CrmOpportunity
     {
-        $query = CrmOpportunity::query();
-        $this->applyVisible($query, $actor);
-        if ($lock) {
-            // 客户归属终身固定，统一先锁客户再锁商机，和订单、跟进汇总保持同一顺序。
-            $customerId = (clone $query)->whereKey($id)->firstOrFail(['customer_id'])->customer_id;
-            SalesCustomer::query()->lockForUpdate()->findOrFail($customerId);
-        }
-        return $query->when($lock, fn ($q) => $q->lockForUpdate())->findOrFail($id);
+        return $this->orderEligibility()->visible($id, $actor, $lock);
     }
 
     public function canManage(CrmOpportunity $opportunity, object $actor): bool
     {
-        return $this->managesOwner((int) $opportunity->owner_legacy_id, (int) $opportunity->department_legacy_id, $actor);
-    }
-
-    private function sharedActions(CrmOpportunity $opportunity, object $actor, bool $lockCollaboration): array
-    {
-        $collaboration = $this->customers->collaboration((int) $opportunity->customer_id, (int) $actor->legacy_id, $lockCollaboration);
-        $scope = $collaboration ? (json_decode($collaboration->scope, true) ?: []) : [];
-        if (($scope['type'] ?? null) === 'owner_opportunity_delegation'
-            && (int) $opportunity->owner_legacy_id !== (int) $collaboration->created_by_legacy_id) return [];
-        $actions = $collaboration ? (json_decode($collaboration->actions, true) ?: []) : [];
-        $shared = !empty($actions['view']) && in_array((int) $opportunity->id, array_map('intval', $scope['opportunity_ids'] ?? []), true);
-        if (!$shared) return [];
-        if ((!empty($actions['stage']) || !empty($actions['order'])) && (!$collaboration->effective_to
-            || !$this->customers->can($actor, 'crm.opportunity.view') || !$this->assignments->activeSales((int) $actor->legacy_id, $lockCollaboration))) {
-            unset($actions['stage'], $actions['order']);
-        }
-        return $actions;
+        return $this->orderEligibility()->canManage($opportunity, $actor);
     }
 
     public function hasOrderDelegation(CrmOpportunity $opportunity, object $actor, bool $lockCollaboration = false): bool
     {
-        return $this->delegated($opportunity, $actor, $lockCollaboration)
-            || ((int) $actor->legacy_id !== (int) $opportunity->owner_legacy_id && !empty($this->sharedActions($opportunity, $actor, $lockCollaboration)['order']));
+        return $this->orderEligibility()->hasOrderDelegation($opportunity, $actor, $lockCollaboration);
     }
 
     /** 来源商机只授权使用本商机的客户，不能变成全客户选择权限。 */
     public function orderCustomerContext(int $opportunityId, int $customerId, object $actor, bool $lock = false): SalesCustomer
     {
-        $this->permission($actor, 'crm.opportunity.view');
-        $opportunity = $this->visible($opportunityId, $actor, $lock);
-        abort_unless($this->abilities($opportunity, $actor, $lock)['order'], 403, '当前商机不能新建订单。');
-        abort_unless((int) $opportunity->customer_id === $customerId, 422, '来源商机与订单客户不一致。');
-        return SalesCustomer::query()->when($lock, fn ($query) => $query->lockForUpdate())->findOrFail($customerId);
+        return $this->orderEligibility()->orderCustomerContext($opportunityId, $customerId, $actor, $lock);
     }
 
     public function abilities(CrmOpportunity $opportunity, object $actor, bool $lockCollaboration = false): array
     {
-        $delegated = $this->delegated($opportunity, $actor, $lockCollaboration);
-        $actions = $this->sharedActions($opportunity, $actor, $lockCollaboration);
-        $manages = fn ($action) => $this->managesOwner((int) $opportunity->owner_legacy_id, (int) $opportunity->department_legacy_id, $actor, 'crm.opportunity.'.$action);
-        $open = $opportunity->status === 'open';
-        $can = fn ($action) => $this->customers->can($actor, 'crm.opportunity.'.$action);
-        $abilities = [
-            'view' => $can('view') && ($manages('view') || $delegated || !empty($actions['view'])),
-            'edit' => $can('edit') && ($manages('edit') || $delegated) && $open,
-            'stage' => $can('stage') && ($manages('stage') || $delegated || !empty($actions['stage'])) && $open,
-            'lose' => $can('lose') && ($manages('lose') || $delegated) && $open && !$opportunity->won_at,
-            'follow' => $can('follow') && ($manages('follow') || $delegated || !empty($actions['follow'])) && $opportunity->status !== 'lost',
-            'file' => $can('file') && ($manages('file') || $delegated) && $opportunity->status !== 'lost',
-            'order' => $can('order') && ($manages('order') || $delegated || !empty($actions['order'])) && $opportunity->status !== 'lost'
-                && ($this->customers->can($actor, 'sales_order.create') || $this->customers->can($actor, 'sales.order.create')),
-        ];
-        return $abilities;
+        return $this->orderEligibility()->abilities($opportunity, $actor, $lockCollaboration);
     }
 
     public function applyConvertible(Builder $query, object $actor): void
@@ -349,8 +302,9 @@ final class CrmOpportunityApplicationService
             $opportunity = $this->visible($id, $actor, true);
             $this->version($opportunity, $data);
             abort_unless($this->abilities($opportunity, $actor, true)['file'], 403, '无权维护该商机文件。');
-            abort_if(trim((string) ($data['reason'] ?? '')) === '', 422, '请填写客户确认说明。');
             $file = CrmOpportunityFile::query()->available()->where('opportunity_id', $id)->lockForUpdate()->findOrFail($fileId);
+            abort_if($file->category === 'requirement', 422, '客户来图与需求资料无需客户确认。');
+            abort_if(trim((string) ($data['reason'] ?? '')) === '', 422, '请填写客户确认说明。');
             abort_unless($file->status === 'pending', 422, '只能确认待客户确认的版本。');
             $before = $file->attributesToArray();
             $this->retireCurrentFile($file);
@@ -364,12 +318,42 @@ final class CrmOpportunityApplicationService
         }, 3);
     }
 
-    public function presentFile(CrmOpportunityFile $file): array
+    public function presentFile(CrmOpportunityFile $file, ?array $drawingRequestRefs = null): array
     {
+        $drawingRequestRefs ??= $this->drawingRequestRefs($file->opportunity, [(int) $file->attachment_id]);
         return $file->attributesToArray() + ['category_label' => self::FILE_CATEGORIES[$file->category] ?? $file->category,
-            'status_label' => self::FILE_STATUSES[$file->status] ?? $file->status,
+            'status_label' => $file->category === 'requirement' && $file->attachment?->is_active ? '有效资料' : (self::FILE_STATUSES[$file->status] ?? $file->status),
+            'drawing_request_refs' => $drawingRequestRefs[$file->attachment_id] ?? ['pending_removal' => [], 'retained_history' => []],
             'technical_drawing' => app(\App\Services\Erp\TechnicalDrawingSourceService::class)->forFile('opportunity', $file->id),
             'attachment' => $file->attachment ? app(CrmAttachmentApplicationService::class)->present($file->attachment) : null];
+    }
+
+    public function drawingRequestRefs(CrmOpportunity $opportunity, array $attachmentIds): array
+    {
+        if (!$attachmentIds) return [];
+        $refs = [];
+        $requests = $this->drawingReferenceQuery($opportunity, $attachmentIds)
+            ->select(['id', 'request_no', 'title', 'status', 'reference_attachment_ids'])->withExists('revisions')->orderBy('id')->get();
+        foreach ($requests as $request) {
+            $group = $request->status === 'pending' && !$request->revisions_exists ? 'pending_removal' : 'retained_history';
+            foreach (array_intersect($request->reference_attachment_ids ?? [], $attachmentIds) as $attachmentId) {
+                $refs[$attachmentId] ??= ['pending_removal' => [], 'retained_history' => []];
+                $refs[$attachmentId][$group][] = $request->only(['id', 'request_no', 'title']);
+            }
+        }
+        return $refs;
+    }
+
+    private function drawingReferenceQuery(CrmOpportunity $opportunity, array $attachmentIds): Builder
+    {
+        return CrmDrawingRequest::query()->where('status', '!=', 'deleted')
+            ->where(function ($query) use ($opportunity) {
+                $query->where('opportunity_id', $opportunity->id);
+                // 转商机已迁入的需求与尚保留线索归属的历史需求都属于当前业务，不能串到其他商机。
+                if ($opportunity->source_lead_id) $query->orWhere(fn ($lead) => $lead->whereNull('opportunity_id')->where('lead_id', $opportunity->source_lead_id));
+            })->where(function ($query) use ($attachmentIds) {
+                foreach ($attachmentIds as $attachmentId) $query->orWhereJsonContains('reference_attachment_ids', (int) $attachmentId);
+            });
     }
 
     public function removeFile(int $id, int $fileId, array $data, object $actor): CrmOpportunity
@@ -385,6 +369,16 @@ final class CrmOpportunityApplicationService
             if (!$attachment->is_active) return $opportunity;
             $this->version($opportunity, $data);
             $before = $file->attributesToArray() + $attachment->only(['is_active', 'removed_at', 'removed_by_legacy_id']);
+            $requests = $this->drawingReferenceQuery($opportunity, [(int) $attachment->id])->orderBy('id')->lockForUpdate()->get();
+            foreach ($requests as $request) {
+                // 交图同样持需求锁；锁内用当前读检查交图事实，避免并发交图后误删历史依据。
+                if ($request->status !== 'pending' || $request->revisions()->lockForUpdate()->exists()) continue;
+                $requestBefore = $request->only(['id', 'request_no', 'title', 'reference_attachment_ids', 'version']);
+                $request->update(['reference_attachment_ids' => array_values(array_filter($request->reference_attachment_ids ?? [], fn ($attachmentId) => (int) $attachmentId !== (int) $attachment->id)),
+                    'version' => $request->version + 1, 'updated_by_legacy_id' => $actor->legacy_id, 'updated_by_name' => $this->actorName($actor)]);
+                $this->log($opportunity, 'drawing_reference_remove', '因商机业务附件删除，同步移除图纸需求 '.$request->request_no.' 的参考资料',
+                    $requestBefore, ['request_id' => $request->id, 'attachment_id' => $attachment->id] + $request->only(['request_no', 'title', 'reference_attachment_ids', 'version']), null, $actor, $file->id);
+            }
             $attachment->update(['is_active' => false, 'removed_at' => now(), 'removed_by_legacy_id' => $actor->legacy_id]);
             $opportunity->version++;
             $opportunity->save();
@@ -463,7 +457,7 @@ final class CrmOpportunityApplicationService
         abort_unless(!$attachment->subject_type && (int) $attachment->uploaded_by_legacy_id === (int) $actor->legacy_id, 403, '只能引用本人上传且尚未绑定的私有附件。');
         $version = (int) $opportunity->files()->where('category', $data['category'])->max('version_no') + 1;
         $file = CrmOpportunityFile::create(['opportunity_id' => $opportunity->id, 'attachment_id' => $attachment->id,
-            'category' => $data['category'], 'version_no' => $version, 'status' => $data['status'] ?? 'pending', 'note' => $data['note'] ?? null,
+            'category' => $data['category'], 'version_no' => $version, 'status' => $data['category'] === 'requirement' ? 'current' : ($data['status'] ?? 'pending'), 'note' => $data['note'] ?? null,
             'created_by_legacy_id' => $actor->legacy_id, 'created_by_name' => $this->actorName($actor)]);
         if ($file->status === 'current') $this->retireCurrentFile($file);
         $attachment->update(['subject_type' => 'opportunity_file', 'subject_id' => $file->id, 'category' => $file->category]);
@@ -473,6 +467,7 @@ final class CrmOpportunityApplicationService
 
     private function retireCurrentFile(CrmOpportunityFile $file): void
     {
+        if ($file->category === 'requirement') return;
         CrmOpportunityFile::query()->where('opportunity_id', $file->opportunity_id)->where('category', $file->category)
             ->where('status', 'current')->where('id', '!=', $file->id)->update(['status' => 'history']);
     }
@@ -514,43 +509,33 @@ final class CrmOpportunityApplicationService
         } else $opportunity->contact_name = null;
     }
 
-    private function all(object $actor, string $permission = 'crm.opportunity.view'): bool { return $this->customers->dataScope($actor, $permission) === 'all'; }
-    private function departmentUsers(object $actor, string $permission = 'crm.opportunity.view'): array { return $this->customers->dataScope($actor, $permission) === 'department' ? $this->customers->context($actor)['department_users'] : []; }
+    private function all(object $actor, string $permission = 'crm.opportunity.view'): bool
+    {
+        return $this->orderEligibility()->all($actor, $permission);
+    }
+    private function departmentUsers(object $actor, string $permission = 'crm.opportunity.view'): array
+    {
+        return $this->orderEligibility()->departmentUsers($actor, $permission);
+    }
     private function managedDepartments(object $actor): array
     {
-        return $this->managementDepartments[$actor->legacy_id] ??= $this->assignments->expandDepartments(DB::table('erp_department_users')
-            ->where('user_legacy_id', $actor->legacy_id)->where('is_principal', true)->pluck('department_legacy_id')->all());
+        return $this->orderEligibility()->managedDepartments($actor);
     }
 
     private function managesOwner(int $owner, ?int $department, object $actor, string $permission = 'crm.opportunity.view'): bool
     {
-        return $owner === (int) $actor->legacy_id || $this->all($actor, $permission) || in_array($owner, $this->departmentUsers($actor, $permission), true)
-            || ($this->customers->dataScope($actor, $permission) === 'department' && $department && in_array($department, $this->managedDepartments($actor), true));
+        return $this->orderEligibility()->managesOwner($owner, $department, $actor, $permission);
     }
 
     private function applyManagementRange(Builder $query, object $actor, string $table, string $permission = 'crm.opportunity.view'): void
     {
-        if ($this->all($actor, $permission)) return;
-        $users = $this->departmentUsers($actor, $permission);
-        $departments = $this->customers->dataScope($actor, $permission) === 'department' ? $this->managedDepartments($actor) : [];
-        $query->where(function ($q) use ($actor, $table, $users, $departments) {
-            $q->where($table.'.owner_legacy_id', $actor->legacy_id);
-            if ($users) $q->orWhereIn($table.'.owner_legacy_id', $users);
-            if ($departments) $q->orWhereIn($table.'.department_legacy_id', $departments);
-        });
-    }
-
-    private function collaborationQuery($query, object $actor)
-    {
-        return $query->from('erp_crm_customer_collaborators as c')->whereColumn('c.customer_id', 'erp_crm_opportunities.customer_id')
-            ->where('c.user_legacy_id', $actor->legacy_id)->where('c.status', 'active')->where('c.actions->view', true)
-            ->where(fn ($type) => $type->whereNull('c.scope->type')->orWhere('c.scope->type', '!=', 'owner_opportunity_delegation')
-                ->orWhere(fn ($own) => $own->whereColumn('c.created_by_legacy_id', 'erp_crm_opportunities.owner_legacy_id')
-                    ->whereExists(fn ($customer) => $customer->from('erp_sales_customers as grant_customer')->whereColumn('grant_customer.id', 'c.customer_id')
-                        ->whereColumn('grant_customer.owner_legacy_id', 'c.created_by_legacy_id'))))
-            ->where('c.effective_from', '<=', now()->toDateString())->where(fn ($q) => $q->whereNull('c.effective_to')->orWhere('c.effective_to', '>=', now()->toDateString()))
-            ->whereRaw("JSON_CONTAINS(c.scope, CAST(erp_crm_opportunities.id AS JSON), '$.opportunity_ids')");
+        $this->orderEligibility()->applyManagementRange($query, $actor, $table, $permission);
     }
 
     private function actorName(object $actor): string { return (string) (($actor->nickname ?? null) ?: ($actor->username ?? '')); }
+    private function orderEligibility(): OpportunityOrderEligibilityService
+    {
+        return $this->orderEligibilityService ??= new OpportunityOrderEligibilityService($this->customers, $this->assignments);
+    }
+
 }

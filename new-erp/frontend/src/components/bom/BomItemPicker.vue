@@ -2,10 +2,11 @@
   <el-dialog
     :visible.sync="picker.visible"
     append-to-body
-    :width="picker.mode === 'output' ? '1100px' : '1280px'"
-    top="5vh"
+    :width="picker.mode === 'output' ? 'min(1160px, calc(100vw - 32px))' : 'min(1320px, calc(100vw - 32px))'"
+    top="4vh"
     custom-class="item-picker-dialog bom-component-picker-dialog"
     :close-on-click-modal="false"
+    @opened="layoutTable"
   >
     <div slot="title" class="dialog-custom-header">
       <div class="dialog-title-left">
@@ -18,7 +19,7 @@
             <span class="dialog-title-tag">主数据物料库</span>
           </div>
           <p class="dialog-subtitle-text">
-            {{ picker.mode === 'output' ? '挑选本 BOM 方案产出的成品或半成品，自动带出标准计量单位' : '挑选组成子项物料，自动继承规格型号、计量单位与下料计算参数' }}
+            {{ picker.mode === 'output' ? '选择本 BOM 的成品或半成品；' : '' }}仅显示启用物料，单击整行即可选择
           </p>
         </div>
       </div>
@@ -30,22 +31,27 @@
           <i class="el-icon-folder-opened"></i>
           <span>物料分类</span>
         </div>
+        <el-input v-model="categoryKeyword" size="small" clearable prefix-icon="el-icon-search" placeholder="搜索分类" aria-label="搜索物料分类" class="category-search" />
         <el-button
           type="text"
           class="category-all-btn"
           :class="{ active: !picker.category_id }"
           @click="clearItemCategory"
         >全部分类</el-button>
-        <el-tree
-          ref="pickerCategoryTree"
-          :data="categories"
-          :props="{ label: 'category_name', children: 'children' }"
-          node-key="id"
-          highlight-current
-          :expand-on-click-node="false"
-          class="picker-category-tree"
-          @node-click="selectItemCategory"
-        />
+        <div class="picker-category-scroll">
+          <el-tree
+            ref="pickerCategoryTree"
+            :data="categories"
+            :props="{ label: 'category_name', children: 'children' }"
+            :filter-node-method="filterCategory"
+            :current-node-key="picker.category_id || null"
+            node-key="id"
+            highlight-current
+            :expand-on-click-node="false"
+            class="picker-category-tree"
+            @node-click="selectItemCategory"
+          />
+        </div>
       </aside>
       <div class="bom-item-results">
         <div class="picker-filter-toolbar">
@@ -56,9 +62,9 @@
           <el-select v-model="picker.item_type" size="small" clearable placeholder="物料类型" class="filter-select" @change="searchItems">
             <el-option label="成品" value="finished_product" />
             <el-option label="半成品" value="semi_finished" />
-            <el-option label="原材料" value="raw_material" />
-            <el-option label="包材" value="packaging" />
-            <el-option label="服务" value="service" />
+            <el-option v-if="picker.mode !== 'output'" label="原材料" value="raw_material" />
+            <el-option v-if="picker.mode !== 'output'" label="包材" value="packaging" />
+            <el-option v-if="picker.mode !== 'output'" label="服务" value="service" />
           </el-select>
           <div class="filter-actions">
             <el-button size="small" type="success" icon="el-icon-search" @click="searchItems">查询</el-button>
@@ -66,124 +72,115 @@
           </div>
         </div>
 
-        <div class="picker-tip-box">
-          <i class="el-icon-info"></i>
-          <span>{{ picker.multiple ? '仅显示启用物料；支持直接点击整行或勾选首列复选框批量选择，组成物料不可与产出物料相同。' : '仅显示启用物料；支持直接点击整行或点击操作按钮快速选定物料。' }}</span>
-        </div>
-
-        <el-table
-          :data="picker.rows"
-          border
-          size="mini"
-          height="340"
-          v-loading="picker.loading"
-          class="picker-table"
-          :row-class-name="pickerRowClassName"
-          @row-click="onPickerRowClick"
-        >
-          <el-table-column width="48" align="center">
-            <template slot="header" slot-scope="scope">
-              <el-checkbox
-                v-if="picker.multiple"
-                :key="scope.$index"
-                :value="isAllPickerPageSelected"
-                :indeterminate="isPickerPageIndeterminate"
-                :disabled="!canEdit || !selectablePickerPageRows.length"
-                aria-label="全选当前页物料"
-                class="picker-header-checkbox"
-                @change="toggleSelectAllPickerPage"
-              />
-              <span v-else>选择</span>
-            </template>
-            <template slot-scope="{ row }">
-              <div class="picker-select-cell" @click.stop>
+        <div class="picker-table-wrap">
+          <el-table
+            ref="table"
+            :data="picker.rows"
+            size="mini"
+            height="100%"
+            v-loading="picker.loading"
+            class="picker-table"
+            :row-class-name="pickerRowClassName"
+            @row-click="onPickerRowClick"
+          >
+            <el-table-column width="44" align="center">
+              <template slot="header" slot-scope="scope">
                 <el-checkbox
                   v-if="picker.multiple"
-                  :value="isPickerItemSelected(row)"
-                  :disabled="!canEdit || isItemDisabled(row)"
-                  :aria-label="`选择 ${row.item_code} ${row.item_name}`"
-                  @change="togglePickerItem(row, $event)"
+                  :key="scope.$index"
+                  :value="isAllPickerPageSelected"
+                  :indeterminate="isPickerPageIndeterminate"
+                  :disabled="!canEdit || !selectablePickerPageRows.length"
+                  aria-label="全选当前页物料"
+                  class="picker-header-checkbox"
+                  @change="toggleSelectAllPickerPage"
                 />
-                <el-radio
-                  v-else
-                  :value="currentSinglePickedItemId"
-                  :label="row.id"
-                  :disabled="!canEdit || isItemDisabled(row)"
-                  :aria-label="`选择 ${row.item_code} ${row.item_name}`"
-                  class="picker-row-radio"
-                  @change="selectItem(row)"
-                >&nbsp;</el-radio>
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column v-if="picker.mode !== 'output'" label="图片" width="70" align="center">
-            <template slot-scope="{ row }">
-              <el-image v-if="row.image_url" :src="row.image_url" :alt="row.item_name" :preview-src-list="[row.image_url]" fit="contain" class="picker-item-image" @click.native.stop><span slot="error" /></el-image>
-            </template>
-          </el-table-column>
-          <el-table-column prop="item_code" label="物料编码" min-width="115" show-overflow-tooltip>
-            <template slot-scope="{ row }">
-              <span class="code-mono font-bold">{{ row.item_code }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="item_name" label="物料名称" min-width="150" show-overflow-tooltip>
-            <template slot-scope="{ row }">
-              <div class="picker-name-cell">
-                <span class="picker-name-text">{{ row.item_name }}</span>
-                <el-tag v-if="picker.multiple && isPickerItemSelected(row)" size="mini" type="success" effect="plain" class="picked-inline-tag">已选</el-tag>
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column prop="spec" label="规格型号" min-width="120" show-overflow-tooltip>
-            <template slot-scope="{ row }">{{ row.spec || '—' }}</template>
-          </el-table-column>
-          <el-table-column label="物料类型" width="84" align="center">
-            <template slot-scope="{ row }">
-              <el-tag size="mini" type="info">{{ itemTypeText(row.item_type) }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="分类" min-width="96" show-overflow-tooltip>
-            <template slot-scope="{ row }">{{ row.category ? row.category.category_name : '-' }}</template>
-          </el-table-column>
-          <el-table-column label="单位" width="64" align="center">
-            <template slot-scope="{ row }">{{ row.unit ? row.unit.unit_name : '-' }}</template>
-          </el-table-column>
-          <el-table-column label="状态" width="72" align="center">
-            <template slot-scope="{ row }">
-              <span class="status-dot" :class="row.status === 'enabled' || row.status === 'active' ? 'enabled' : 'disabled'"></span>
-              {{ statusText(row.status) }}
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="92" align="center" fixed="right">
-            <template slot-scope="{ row }">
-              <div class="picker-select-cell" @click.stop>
-                <el-button
-                  v-if="picker.multiple"
-                  size="mini"
-                  :type="isPickerItemSelected(row) ? 'success' : 'default'"
-                  :plain="!isPickerItemSelected(row)"
-                  :disabled="!canEdit || isItemDisabled(row)"
-                  class="picker-action-btn"
-                  @click="togglePickerItem(row, !isPickerItemSelected(row))"
-                >
-                  {{ isItemDisabled(row) ? '不可选' : (isPickerItemSelected(row) ? '已选' : '选择') }}
-                </el-button>
-                <el-button
-                  v-else
-                  size="mini"
-                  plain
-                  type="success"
-                  :disabled="!canEdit || isItemDisabled(row)"
-                  class="picker-action-btn"
-                  @click="selectItem(row)"
-                >
-                  {{ isItemDisabled(row) ? '不可选' : '选择' }}
-                </el-button>
-                <small v-if="itemDisableReason(row)" class="disable-reason">{{ itemDisableReason(row) }}</small>
-              </div>
-            </template>
-          </el-table-column>
-        </el-table>
+                <span v-else>选择</span>
+              </template>
+              <template slot-scope="{ row }">
+                <div class="picker-select-cell" @click.stop>
+                  <el-checkbox
+                    v-if="picker.multiple"
+                    :value="isPickerItemSelected(row)"
+                    :disabled="!canEdit || isItemDisabled(row)"
+                    :aria-label="`选择 ${row.item_code} ${row.item_name}`"
+                    @change="togglePickerItem(row, $event)"
+                  />
+                  <el-radio
+                    v-else
+                    :value="currentSinglePickedItemId"
+                    :label="row.id"
+                    :disabled="!canEdit || isItemDisabled(row)"
+                    :aria-label="`选择 ${row.item_code} ${row.item_name}`"
+                    class="picker-row-radio"
+                    @change="selectItem(row)"
+                  >&nbsp;</el-radio>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="picker.mode !== 'output'" label="图片" width="66" align="center">
+              <template slot-scope="{ row }">
+                <el-image v-if="row.image_url" :src="ossImageThumbUrl(row.image_url, { width: 160 })" :alt="row.item_name" :preview-src-list="[row.image_url]" fit="contain" class="picker-item-image" @click.native.stop>
+                  <span slot="placeholder" class="picker-image-state"><i class="el-icon-loading" aria-label="图片加载中" /></span>
+                  <span slot="error" class="picker-image-state"><i class="el-icon-picture-outline" aria-label="图片加载失败" /></span>
+                </el-image>
+              </template>
+            </el-table-column>
+            <el-table-column prop="item_name" label="物料名称 / 编码" min-width="230">
+              <template slot-scope="{ row }">
+                <div class="picker-name-cell">
+                  <span class="picker-name-text">{{ row.item_name }}</span>
+                  <el-tag v-if="picker.multiple && isPickerItemSelected(row)" size="mini" type="success" effect="plain" class="picked-inline-tag">已选</el-tag>
+                </div>
+                <div class="manufacturing-tags">
+                  <span class="code-mono">{{ row.item_code }}</span>
+                  <el-tag v-for="tag in manufacturingTags(row)" :key="tag" size="mini" type="success" effect="plain">{{ tag }}</el-tag>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="spec" label="规格型号" min-width="140">
+              <template slot-scope="{ row }">{{ row.spec || '—' }}</template>
+            </el-table-column>
+            <el-table-column label="类型 / 分类" min-width="135">
+              <template slot-scope="{ row }">
+                <el-tag size="mini" type="info">{{ itemTypeText(row.item_type) }}</el-tag>
+                <div class="picker-category-name">{{ row.category ? row.category.category_name : '—' }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="单位" width="64" align="center">
+              <template slot-scope="{ row }">{{ row.unit ? row.unit.unit_name : '-' }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="86" align="center">
+              <template slot-scope="{ row }">
+                <div class="picker-select-cell" @click.stop>
+                  <el-button
+                    v-if="picker.multiple"
+                    size="mini"
+                    :type="isPickerItemSelected(row) ? 'success' : 'default'"
+                    :plain="!isPickerItemSelected(row)"
+                    :disabled="!canEdit || isItemDisabled(row)"
+                    class="picker-action-btn"
+                    @click="togglePickerItem(row, !isPickerItemSelected(row))"
+                  >
+                    {{ isItemDisabled(row) ? '不可选' : (isPickerItemSelected(row) ? '已选' : '选择') }}
+                  </el-button>
+                  <el-button
+                    v-else
+                    size="mini"
+                    plain
+                    type="success"
+                    :disabled="!canEdit || isItemDisabled(row)"
+                    class="picker-action-btn"
+                    @click="selectItem(row)"
+                  >
+                    {{ isItemDisabled(row) ? '不可选' : '选择' }}
+                  </el-button>
+                  <small v-if="itemDisableReason(row)" class="disable-reason">{{ itemDisableReason(row) }}</small>
+                </div>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
 
         <div v-if="picker.multiple" class="picker-selected">
           <div class="picker-selected-head">
@@ -195,30 +192,34 @@
           </div>
         </div>
 
-        <div class="picker-pager">
-          <span class="picker-total-text">共 {{ picker.total }} 条物料记录</span>
-          <el-pagination
-            background
-            small
-            layout="sizes, prev, pager, next"
-            :current-page.sync="picker.page"
-            :page-size.sync="picker.perPage"
-            :page-sizes="[10, 20, 50]"
-            :total="picker.total"
-            @current-change="loadItems"
-            @size-change="loadItems"
-          />
-        </div>
       </div>
     </div>
-    <span slot="footer" class="dialog-footer">
-      <el-button size="small" @click="picker.visible = false">{{ picker.multiple ? '取消' : '关闭' }}</el-button>
-      <el-button v-if="picker.multiple" size="small" type="success" :disabled="!canEdit || !picker.selected.length" @click="confirmPickerItems">确认添加（{{ picker.selected.length }}）</el-button>
-    </span>
+    <div slot="footer" class="picker-footer">
+      <div class="picker-pager">
+        <el-pagination
+          background
+          small
+          layout="total, sizes, prev, pager, next"
+          :current-page.sync="picker.page"
+          :page-size.sync="picker.perPage"
+          :page-sizes="[10, 20, 50]"
+          :pager-count="5"
+          :total="picker.total"
+          popper-class="bom-component-picker-popper"
+          @current-change="loadItems"
+          @size-change="searchItems"
+        />
+      </div>
+      <div class="picker-footer-actions">
+        <el-button size="small" @click="picker.visible = false">{{ picker.multiple ? '取消' : '关闭' }}</el-button>
+        <el-button v-if="picker.multiple" size="small" type="success" :disabled="!canEdit || !picker.selected.length" @click="confirmPickerItems">确认添加（{{ picker.selected.length }}）</el-button>
+      </div>
+    </div>
   </el-dialog>
 </template>
 
 <script>
+import { ossImageThumbUrl } from '@/utils/legacyMedia'
 export default {
   name: 'BomItemPicker',
   props: {
@@ -228,6 +229,7 @@ export default {
     currentSinglePickedItemId: { default: null },
     disabledReason: Function
   },
+  data: () => ({ categoryKeyword: '' }),
   computed: {
     selectablePickerPageRows() {
       return (this.picker.rows || []).filter(row => !this.isItemDisabled(row))
@@ -242,7 +244,23 @@ export default {
       return selectedCount > 0 && selectedCount < this.selectablePickerPageRows.length
     }
   },
+  watch: {
+    categoryKeyword(value) {
+      if (this.$refs.pickerCategoryTree) this.$refs.pickerCategoryTree.filter(value)
+    },
+    'picker.selected.length'() { this.layoutTable() }
+  },
   methods: {
+    ossImageThumbUrl,
+    layoutTable() {
+      this.$nextTick(() => {
+        if (this.$refs.table) this.$refs.table.doLayout()
+      })
+    },
+    filterCategory(value, data) {
+      const keyword = value.trim().toLowerCase()
+      return !keyword || String(data.category_name || '').toLowerCase().includes(keyword)
+    },
     selectItemCategory(row) {
       this.picker.category_id = row.id
       this.searchItems()
@@ -259,6 +277,7 @@ export default {
       this.loadItems()
     },
     resetItems() {
+      this.categoryKeyword = ''
       Object.assign(this.picker, { keyword: '', category_id: '', item_type: '', page: 1 })
       if (this.$refs.pickerCategoryTree && typeof this.$refs.pickerCategoryTree.setCurrentKey === 'function') {
         this.$refs.pickerCategoryTree.setCurrentKey(null)
@@ -304,7 +323,15 @@ export default {
     itemTypeText(value) {
       return ({ finished_product: '成品', semi_finished: '半成品', raw_material: '原材料', packaging: '包材', service: '服务' })[value] || value
     },
-    statusText(value) { return ({ enabled: '启用', active: '启用', disabled: '停用', inactive: '停用' })[value] || value || '-' },
+    manufacturingTags(item) {
+      const tags = []
+      const strategy = { phantom: '虚拟件', make: '自制', purchase: '外购' }[item.manufacturing_strategy]
+      if (strategy) tags.push(strategy)
+      const cuttingMode = item.cutting_mode || (item.is_length_cut_material ? 'length' : 'none')
+      if (cuttingMode === 'sheet') tags.push('板材下料')
+      if (cuttingMode === 'length') tags.push('管材下料')
+      return tags
+    },
     itemDisableReason(item) { return this.disabledReason ? this.disabledReason(item) : (['disabled', 'inactive'].includes(item.status) ? '停用物料不能选择' : '') },
     isItemDisabled(item) { return Boolean(this.itemDisableReason(item)) },
     loadItems() { this.$emit('load') },
@@ -317,23 +344,28 @@ export default {
 <style scoped>
 .bom-item-picker-body {
   display: grid;
-  grid-template-columns: 185px minmax(0, 1fr);
-  gap: 14px;
+  height: 100%;
+  min-height: 0;
+  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
   align-items: stretch;
   min-width: 0;
   box-sizing: border-box;
 }
 .bom-item-categories {
-  max-height: 460px;
-  overflow: auto;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-right: 1px solid #e2e8f0;
   background: #f8fafc;
-  padding: 10px;
+  padding: 12px;
   box-sizing: border-box;
   min-width: 0;
 }
 .category-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -348,7 +380,12 @@ export default {
   color: #008b4b;
   font-size: 15px;
 }
+.category-search {
+  flex-shrink: 0;
+  margin-bottom: 8px;
+}
 .category-all-btn {
+  flex-shrink: 0;
   display: flex !important;
   align-items: center;
   width: 100%;
@@ -374,6 +411,13 @@ export default {
 .picker-category-tree {
   background: transparent;
 }
+.picker-category-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  box-sizing: border-box;
+}
 .picker-category-tree ::v-deep .el-tree-node.is-current > .el-tree-node__content,
 .picker-category-tree ::v-deep .el-tree-node__content:hover {
   background: #f0fdf4;
@@ -381,22 +425,43 @@ export default {
 }
 .bom-item-results {
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  padding: 14px 16px;
+  background: #ffffff;
+  overflow: hidden;
   box-sizing: border-box;
 }
 @media (max-width: 860px) {
   .bom-item-picker-body {
     grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
+    grid-template-rows: 126px minmax(0, 1fr);
   }
   .bom-item-categories {
-    max-height: 140px;
+    display: grid;
+    grid-template-columns: 110px minmax(0, 1fr);
+    grid-template-rows: 32px minmax(0, 1fr);
+    gap: 8px;
+    border-right: 0;
+    border-bottom: 1px solid #e2e8f0;
+  }
+  .category-head {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .category-search {
+    margin-bottom: 0;
+  }
+  .category-all-btn {
+    align-self: start;
   }
 }
 
 /* 物料挑选弹窗内部筛选 */
 .picker-filter-toolbar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -408,7 +473,6 @@ export default {
 .filter-search {
   flex: 1 1 220px;
   min-width: 0;
-  max-width: 300px;
 }
 .filter-select {
   width: 140px;
@@ -421,17 +485,11 @@ export default {
   flex-wrap: wrap;
 }
 
-.picker-tip-box {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
-  border-radius: 4px;
-  padding: 6px 12px;
-  margin-bottom: 10px;
-  font-size: 12px;
-  color: #166534;
+.picker-table-wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   box-sizing: border-box;
 }
 
@@ -439,10 +497,13 @@ export default {
   width: 100%;
 }
 
-.picker-table :deep(th) {
+.picker-table ::v-deep th {
   background: #f8fafc !important;
   color: #1e293b;
   font-weight: 700;
+}
+.picker-table ::v-deep .cell {
+  overflow-wrap: anywhere;
 }
 
 .picker-table ::v-deep .picker-row-clickable {
@@ -468,9 +529,28 @@ export default {
 }
 
 .picker-name-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.manufacturing-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+  color: #64748b;
+}
+.picker-category-name {
+  margin-top: 4px;
+  color: #64748b;
+}
+
+.manufacturing-tags .el-tag {
+  color: #00763f;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
 }
 
 .picked-inline-tag {
@@ -511,8 +591,11 @@ export default {
   padding: 5px 10px !important;
 }
 .picker-selected {
-  margin-top: 10px;
-  padding: 8px 10px;
+  flex-shrink: 0;
+  max-height: 64px;
+  overflow: auto;
+  margin-top: 8px;
+  padding: 6px 10px;
   border: 1px solid #bbf7d0;
   border-radius: 6px;
   background: #f0fdf4;
@@ -534,8 +617,6 @@ export default {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  max-height: 88px;
-  overflow: auto;
   margin-top: 6px;
 }
 .picker-selected-tags .el-tag {
@@ -552,32 +633,37 @@ export default {
   white-space: normal;
 }
 
-.status-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  margin-right: 4px;
-}
-.status-dot.enabled {
-  background-color: #10b981;
-}
-.status-dot.disabled {
-  background-color: #94a3b8;
-}
-
-.picker-pager {
+.picker-footer {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
-  margin-top: 10px;
+  min-width: 0;
   box-sizing: border-box;
 }
-.picker-total-text {
-  font-size: 12px;
-  color: #64748b;
+.picker-pager {
+  min-width: 0;
+  overflow-x: auto;
+  box-sizing: border-box;
+}
+.picker-footer-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: auto;
+  box-sizing: border-box;
+}
+.picker-pager ::v-deep .el-pagination.is-background .el-pager li:not(.disabled).active {
+  background-color: #008b4b;
+}
+.picker-pager ::v-deep .el-pagination.is-background .el-pager li:not(.disabled):not(.active):hover,
+.picker-pager ::v-deep .el-pagination button:not(:disabled):hover {
+  color: #008b4b;
+}
+.bom-item-picker-body ::v-deep .el-input__inner:focus,
+.picker-pager ::v-deep .el-input__inner:focus {
+  border-color: #008b4b;
 }
 
 .picker-item-image {
@@ -585,18 +671,28 @@ export default {
   height: 40px;
   vertical-align: middle;
 }
+.picker-image-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  background: #f8fafc;
+  color: #94a3b8;
+  border-radius: 4px;
+}
 .code-mono {
   font-family: Consolas, Monaco, monospace;
 }
-.font-bold {
-  font-weight: 700;
-}
 @media (max-width: 768px) {
-  .filter-search,
-  .filter-select {
+  .filter-search {
     flex: 1 1 100%;
     max-width: 100%;
     width: 100%;
+  }
+  .filter-select {
+    flex: 1 1 110px;
+    width: 110px;
   }
   .picker-pager {
     justify-content: center;
@@ -606,16 +702,20 @@ export default {
 
 <style>
 .bom-component-picker-dialog.el-dialog {
+  height: min(88vh, 800px);
   display: flex;
   flex-direction: column;
   max-width: calc(100vw - 32px);
-  max-height: calc(92vh - 16px);
+  max-height: calc(100vh - 40px);
+  overflow: hidden;
   margin-bottom: 16px !important;
   box-sizing: border-box;
 }
 .bom-component-picker-dialog .el-dialog__body {
+  flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  padding: 0 !important;
+  overflow: hidden;
   box-sizing: border-box;
 }
 .bom-component-picker-dialog .el-dialog__header,
@@ -636,10 +736,6 @@ export default {
   border-bottom: 1px solid #e2e8f0 !important;
   border-radius: 8px 8px 0 0 !important;
   position: relative !important;
-}
-
-.item-picker-dialog .el-dialog__body {
-  padding: 16px 20px !important;
 }
 
 .item-picker-dialog .el-dialog__footer {
@@ -752,16 +848,16 @@ export default {
     width: calc(100vw - 16px) !important;
     max-width: calc(100vw - 16px) !important;
     margin-top: 2vh !important;
-    max-height: 96vh !important;
+    max-height: calc(100vh - 32px) !important;
   }
   .item-picker-dialog .el-dialog__header {
     padding: 12px 48px 10px 14px !important;
   }
-  .item-picker-dialog .el-dialog__body {
-    padding: 12px 14px !important;
-  }
   .item-picker-dialog .el-dialog__footer {
     padding: 10px 14px !important;
   }
+}
+.bom-component-picker-popper .el-select-dropdown__item.selected {
+  color: #008b4b;
 }
 </style>

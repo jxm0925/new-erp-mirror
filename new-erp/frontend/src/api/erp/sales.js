@@ -13,8 +13,6 @@ export const confirmSalesOrder = id => api.post(`/v1/erp/sales/orders/${id}/conf
   if (error.response && error.response.status === 422 && error.response.data && error.response.data.data && Array.isArray(error.response.data.data.checks)) return error.response
   throw error
 })
-export const formalConfirmSalesOrder = id => api.post(`/v1/erp/sales/orders/${id}/formal-confirm`)
-export const cancelSalesOrder = (id, data) => api.post(`/v1/erp/sales/orders/${id}/cancel`, data)
 // 短交关闭：剩余未发不再发，应收改为实发金额 + 运费。
 export const previewShortCloseSalesOrder = id => api.get(`/v1/erp/sales/orders/${id}/short-close-preview`)
 export const shortCloseSalesOrder = (id, data) => api.post(`/v1/erp/sales/orders/${id}/short-close`, data)
@@ -43,8 +41,6 @@ export const listConfirmedDrawingVersions = params => api.get('/v1/erp/crm/drawi
 export const readOrderConfirmedDrawing = (orderId, lineId, requestRevisionId, preview = false, fileId) => api.get(`/v1/erp/sales/orders/${orderId}/lines/${lineId}/confirmed-drawings/${requestRevisionId}/${preview ? 'preview' : 'download'}`, { params: { file_id: fileId }, responseType: 'blob' })
 export const readConfirmedDrawingCandidate = file => api.get(`/v1/erp/production/technical-drawings/revisions/${file.revision_id}/download`, { params: { usage_id: file.usage_id, file_id: file.file_id }, responseType: 'blob' })
 export const deleteSalesOrderDraft = id => api.delete(`/v1/erp/sales/orders/${id}`)
-export const listSalesOrderLogs = (id, params) => api.get(`/v1/erp/sales/orders/${id}/logs`, { params })
-export const listSalesOrderVersions = (id, params) => api.get(`/v1/erp/sales/orders/${id}/versions`, { params })
 export const listSalesOrderChanges = (id, params) => api.get(`/v1/erp/sales/orders/${id}/changes`, { params })
 export const searchSalesOrderSkus = params => api.get('/v1/erp/sales/orders/skus/search', { params })
 export const previewSalesOrderEditImpact = (id, data) => api.post(`/v1/erp/sales/orders/${id}/edit-impact/preview`, data)
@@ -54,11 +50,6 @@ export const submitSalesOrderEditImpact = (id, data) => api.post(`/v1/erp/sales/
 export const updateSalesOrderAgreedDeposit = (id, data) => api.put(`/v1/erp/sales/orders/${id}/agreed-deposit`, data)
 export const updateSalesOrderPlatformPayment = (id, data) => api.put(`/v1/erp/sales/orders/${id}/platform-payment`, data)
 export const adjustSalesOrderPriority = (id, data) => api.post(`/v1/erp/sales/orders/${id}/priority`, data)
-export const listSalesOrderChangeCandidates = (id, params) => api.get(`/v1/erp/sales/orders/${id}/change-candidates`, { params })
-export const decideSalesOrderChangeCandidate = (id, candidateId, data) => api.post(`/v1/erp/sales/orders/${id}/change-candidates/${candidateId}/decision`, data)
-// 销售订单详情后续接入退货记录时使用；服务端按订单数据权限分页返回。
-export const listSalesOrderReturns = (id, params) => api.get(`/v1/erp/sales/orders/${id}/returns`, { params })
-export const getSalesOrderContract = () => api.get('/v1/erp/sales/orders/interface-contract')
 export const getSalesOrderOptions = params => api.get('/v1/erp/sales/orders/options', { params })
 export const getProductionPreview = id => api.get(`/v1/erp/sales/orders/${id}/production-confirmation-preview`)
 export const getProductionBomMaterials = (id, params) => api.get(`/v1/erp/sales/orders/${id}/production-bom-materials`, { params })

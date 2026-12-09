@@ -51,7 +51,7 @@ final class BomOperationStandardService
             if ($canView) {
                 $mode = $row?->performance_mode ?: 'inherit';
                 $item += ['performance_mode' => $mode, 'performance_rate' => $mode === 'override' && $row->performance_rate !== null ? (float) $row->performance_rate : null,
-                    'resolved' => $this->resolveOne($mode, $row?->performance_rate, $fallback[(int) $node->operation_id] ?? null)];
+                    'resolved' => $this->resolver->resolvePerformanceRate($mode, $row?->performance_rate, $fallback[(int) $node->operation_id] ?? null)];
             }
             $rows[] = $item;
         }
@@ -144,7 +144,7 @@ final class BomOperationStandardService
             $hasRate = is_array($entry) && array_key_exists('performance_mode', $entry);
             $mode = $hasRate ? (string) $entry['performance_mode'] : ($row?->performance_mode ?: 'inherit');
             $rate = $hasRate ? ($entry['performance_rate'] ?? null) : $row?->performance_rate;
-            $resolved = $this->resolveOne($mode, $rate, $fallback[(int) $node->operation_id] ?? null);
+            $resolved = $this->resolver->resolvePerformanceRate($mode, $rate, $fallback[(int) $node->operation_id] ?? null);
             $result[(int) $node->id] = [
                 'setup_minutes' => $setup !== null ? (float) $setup : null,
                 'unit_minutes' => $unit !== null ? (float) $unit : null,
@@ -153,14 +153,6 @@ final class BomOperationStandardService
             ];
         }
         return $result;
-    }
-
-    private function resolveOne(string $mode, mixed $rate, ?array $fallback): array
-    {
-        if ($mode === 'override' && $rate !== null) return ['rate' => bcadd((string) $rate, '0', 6), 'source' => 'bom', 'template' => null];
-        if ($mode === 'zero') return ['rate' => '0.000000', 'source' => 'zero', 'template' => null];
-        if ($fallback) return ['rate' => $fallback['rate'], 'source' => $fallback['source'], 'template' => $fallback['template']];
-        return ['rate' => null, 'source' => 'missing', 'template' => null];
     }
 
     private function nodes(ProductionRouting $routing)

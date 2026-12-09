@@ -9,7 +9,7 @@ Page({
     page: 1, lastPage: 1, total: 0, actions: [], mainAction: '', mainLabel: '', locator: {}, locatorOpen: false, locatorTarget: '', quantity: '',
     fieldErrors: {}, allocationOpen: false, allocations: [], allocationLine: null, allocationError: '', pendingAction: '', conflictOpen: false,
     packages: [], packagesPage: 1, packagesLast: 1, receipt: null, readonly: false, relatedOpen: false,
-    shippedPackages: [], dispatches: [], locatorPurpose: '',
+    shippedPackages: [], dispatches: [], locatorPurpose: '', requiresSerialSelection: false, canPickShipment: false,
     returnSerialOpen: false, returnSerialLine: {}, returnSerialValue: {}, returnSerialExcluded: [], returnSerialConflict: false },
   onLoad(options) {
     this.drafts = {}; this.returnLineCache = {}; this.returnSerialQueue = [];
@@ -17,6 +17,7 @@ Page({
     this.load();
   },
   onUnload() { this.sequence = (this.sequence || 0) + 1; },
+  onShow() { if (this.returningFromPick) { this.returningFromPick = false; this.load(); } },
   onPullDownRefresh() { this.load().finally(() => wx.stopPullDownRefresh()); },
   load() {
     const sequence = this.sequence = (this.sequence || 0) + 1;
@@ -25,7 +26,10 @@ Page({
       if (sequence !== this.sequence) return;
       const result = response.data || response; const header = result.header; const paged = page.rows(result.lines);
       const canViewAmount = page.permissions()('inventory.amount.view');
-      const actions = result.actions || [];
+      const requiresSerialSelection = this.data.kind === 'sales_shipment' && Boolean(result.requires_serial_selection);
+      const can = page.permissions();
+      const canPickShipment = can('sales_order.shipment.post') || can('sales_order.shipment.packing.execute') || can('inventory.outbound.execute');
+      const actions = (result.actions || []).filter(action => !requiresSerialSelection || action !== 'sales_shipment.post');
       const mainAction = actions.find(action => action !== 'purchase.allocate') || '';
       const lines = paged.rows.map(raw => {
         const row = view.line(raw, canViewAmount);
@@ -44,7 +48,7 @@ Page({
         sales_shipment: ['sales_shipment.post'], purchase_return: ['purchase_return.post'] })[this.data.kind] || [];
       const pendingAction = known.find(action => warehouse.pending(action, this.data.id)) || '';
       this.setData({ header, headerFields: view.header(this.data.kind, header, this.data.stage, canViewAmount), lines, total: paged.total, page: paged.page, lastPage: paged.lastPage,
-        actions, mainAction, mainLabel: view.actionLabels[mainAction] || '', canAllocate: actions.includes('purchase.allocate'),
+        actions, mainAction, requiresSerialSelection, canPickShipment, mainLabel: view.actionLabels[mainAction] || '', canAllocate: actions.includes('purchase.allocate'),
         loading: false, pendingAction, receipt: result.receipt, readonly: !actions.length, item: header.item || {},
         quantity: this.data.quantity || page.quantity(header.remaining_qty), postingEligibility: result.posting_eligibility || null,
         shippedPackages: (result.dispatchable_packages || []).filter(row => row.package_status === 'shipped'),
@@ -54,6 +58,12 @@ Page({
     }).catch(error => { if (sequence === this.sequence) this.setData({ loading: false, error: page.errorText(error) }); });
   },
   turnPage(event) { const next = this.data.page + Number(event.currentTarget.dataset.delta); if (next > 0 && next <= this.data.lastPage && !this.data.busy) { this.setData({ page: next }); this.load(); } },
+  openShipmentPick() {
+    if (this.data.busy || this.data.pendingAction || !this.data.canPickShipment) return;
+    this.returningFromPick = true;
+    wx.navigateTo({ url: '/pages/production/shipment-packing/index?station=pick&keyword=' + encodeURIComponent(this.data.header.shipment_no || ''),
+      fail: () => { this.returningFromPick = false; this.setData({ error: '无法打开发货拣配，请重试' }); } });
+  },
   turnPackages(event) { const next = this.data.packagesPage + Number(event.currentTarget.dataset.delta); if (next > 0 && next <= this.data.packagesLast) { this.setData({ packagesPage: next }); this.load(); } },
   returnInput(event) {
     if (this.data.busy || this.data.pendingAction) return;
@@ -146,6 +156,7 @@ Page({
       payload = { items };
     }
     if (action === 'sales_shipment.post') {
+      if (this.data.requiresSerialSelection) return this.openShipmentPick();
       if (!this.data.locator.location_id) return this.setData({ error: '请选择待发仓库和库位' });
       payload = { expected_version: this.data.header.business_version, staging_location_id: this.data.locator.location_id };
     }

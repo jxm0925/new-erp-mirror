@@ -1,0 +1,32 @@
+<view wx:if="{{repairReturnOpen}}" class="packing-overlay packing-selector-overlay" catchtouchmove="stop">
+  <view class="packing-dialog">
+    <view class="packing-dialog-accent"></view>
+    <view class="packing-dialog-head">
+      <view class="packing-dialog-head-left">
+        <view class="packing-dialog-title">返修合格返回</view>
+        <view class="packing-dialog-sub">选择成品入库库位并自动转回当前发货单待发区</view>
+      </view>
+      <view class="packing-close-btn" bindtap="closeRepairReturn"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
+    </view>
+    <scroll-view scroll-y class="packing-dialog-body">
+      <view class="packing-info-banner">
+        <text class="mono" style="font-weight:700;color:#1f2329;">{{repairReturnSerial.serial_no}}</text> 已在车间完成返修。确认返回后将先入成品库位，再自动移转至当前发货单待发区重新试水。
+      </view>
+      <view class="packing-select-card" bindtap="openFinishedLocator">
+        <view class="packing-select-left">
+          <van-icon name="location-o" size="34rpx" color="#d81e06" />
+          <text class="{{finishedLocator.location_id ? 'packing-select-val' : 'packing-select-placeholder'}}">{{finishedLocator.location_id ? finishedLocator.warehouse_name + ' / ' + finishedLocator.location_name : '点击选择成品仓库和库位'}}</text>
+        </view>
+        <van-icon name="arrow" size="28rpx" color="#94a3b8" />
+      </view>
+      <textarea class="packing-textarea" value="{{repairReturnReason}}" bindinput="repairReturnInput" maxlength="500" placeholder="填写返修合格说明（如：更换密封圈后试压合格）"/>
+      <view wx:if="{{repairReturnError}}" class="packing-error">{{repairReturnError}}</view>
+    </scroll-view>
+    <view class="packing-dialog-footer">
+      <view class="packing-btn-cancel" bindtap="closeRepairReturn">取消</view>
+      <view class="packing-btn-confirm {{busy ? 'disabled' : ''}}" bindtap="saveRepairReturn">确认返回</view>
+    </view>
+  </view>
+</view>
+<warehouse-locator open="{{finishedLocatorOpen}}" value="{{finishedLocator}}" location-purpose="finished" bind:confirm="chooseFinishedLocator" bind:cancel="closeFinishedLocator"/>
+

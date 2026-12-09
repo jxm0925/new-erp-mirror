@@ -1,0 +1,89 @@
+<!-- 2. 协同人员配置 / 主管派工弹窗 -->
+<view wx:if="{{panel === 'people' || panel === 'assign'}}" class="tk-mask" catchtouchmove="stop">
+  <view class="tk-sheet tk-people-sheet">
+    <view class="tk-sheet-head-bar">
+      <view>
+        <view class="tk-sheet-title">{{panel === 'assign' ? '选择派工人员' : '配置协同人员'}}</view>
+        <view class="tk-sheet-sub">{{panel === 'assign' ? '指派具备本工序作业权限的主责人员' : '选择本工序协同人员；移出后保留已记录工时'}}</view>
+      </view>
+      <view class="tk-sheet-close" bindtap="closePanel"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
+    </view>
+
+    <!-- 搜索栏 -->
+    <view class="tk-search-bar">
+      <van-icon name="search" size="32rpx" color="#94a3b8" />
+      <input class="tk-search-input" value="{{peopleKeyword}}" bindinput="peopleInput" placeholder="搜索员工姓名 / 账号" confirm-type="search" bindconfirm="searchPeople" />
+      <view wx:if="{{peopleKeyword}}" class="tk-search-clear" bindtap="clearPeopleKeyword">
+        <van-icon name="clear" size="30rpx" color="#cbd5e1" />
+      </view>
+      <view class="tk-search-btn" bindtap="searchPeople">查询</view>
+    </view>
+
+    <scroll-view scroll-y class="tk-sheet-body tk-people-body">
+      <view class="tk-people-body-inner">
+      <block wx:if="{{panel === 'people'}}">
+        <!-- 已选协同人员卡 -->
+        <view class="tk-collab-card">
+          <view class="tk-collab-head">
+            <view style="display:flex;align-items:center;gap:10rpx;">
+              <text class="tk-collab-title">已选协同人员</text>
+              <van-tag color="#fff1f0" text-color="#d81e06" round>{{picked.length}} 人</van-tag>
+            </view>
+            <text wx:if="{{picked.length}}" class="mt-muted" style="font-size:22rpx;">点击右侧可移除</text>
+          </view>
+
+          <view wx:if="{{!picked.length}}" class="mt-muted" style="font-size:24rpx;padding:4rpx 0;">暂未选择协同人员，请点击下方员工卡片勾选添加</view>
+
+          <view wx:for="{{picked}}" wx:key="id" class="tk-share-row">
+            <view class="tk-share-left">
+              <text class="tk-share-name">{{item.name}}</text>
+              <van-tag color="#f1f5f9" text-color="#475569" round>协同人员</van-tag>
+            </view>
+            <view class="tk-share-right">
+              <view class="tk-remove-pill" data-id="{{item.id}}" data-name="{{item.name}}" bindtap="togglePerson">
+                <van-icon name="cross" size="22rpx" color="#d81e06" />
+                <text>移除</text>
+              </view>
+            </view>
+          </view>
+        </view>
+
+        <view class="tk-sec-label">可选作业人员 ({{peopleRows.length}})</view>
+      </block>
+
+      <view wx:if="{{!peopleRows.length}}" style="padding:16rpx 0;">
+        <van-empty image="search" description="未匹配到符合条件的人员" />
+      </view>
+      <view class="tk-people-list">
+        <view
+          wx:for="{{peopleRows}}"
+          wx:key="id"
+          class="tk-person-card {{item.selected ? 'active' : ''}}"
+          data-id="{{item.id}}"
+          data-name="{{item.name}}"
+          bindtap="personTap"
+        >
+          <view wx:if="{{panel === 'people'}}" class="tk-person-check {{item.selected ? 'checked' : ''}}">
+            <van-icon wx:if="{{item.selected}}" name="success" size="26rpx" color="#ffffff" />
+          </view>
+          <view class="tk-person-avatar {{item.selected ? 'active' : ''}}">{{item.avatarText || '工'}}</view>
+          <view class="tk-person-info">
+            <view class="tk-person-name">{{item.name}}</view>
+            <view wx:if="{{item.username || item.department_name}}" class="tk-person-sub">{{item.username ? '账号：' + item.username : ''}}{{item.department_name ? ' · ' + item.department_name : ''}}</view>
+          </view>
+          <van-tag wx:if="{{panel === 'assign'}}" color="#fff1f0" text-color="#d81e06" round size="medium">点击指派 ›</van-tag>
+          <van-tag wx:elif="{{item.selected}}" color="#fff1f0" text-color="#d81e06" round size="medium">已选协同</van-tag>
+          <van-tag wx:else plain color="#94a3b8" round size="medium">+ 添加</van-tag>
+        </view>
+      </view>
+      <view class="tk-people-pager"><button size="mini" disabled="{{peoplePage <= 1}}" data-delta="-1" bindtap="turnPeople">上一页</button><text>{{peoplePage}} / {{peopleLast}}</text><button size="mini" disabled="{{peoplePage >= peopleLast}}" data-delta="1" bindtap="turnPeople">下一页</button></view>
+      </view>
+    </scroll-view>
+
+    <view class="tk-sheet-foot">
+      <view class="tk-foot-btn cancel {{panel === 'assign' ? 'full' : ''}}" bindtap="closePanel">{{panel === 'assign' ? '关闭' : '取消'}}</view>
+      <view wx:if="{{panel === 'people'}}" class="tk-foot-btn confirm {{busy ? 'disabled' : ''}}" bindtap="savePeople">保存协同配置</view>
+    </view>
+  </view>
+</view>
+

@@ -263,28 +263,6 @@ class InventoryReservationService
         }, 5);
     }
 
-    public function adjustReservation(SalesOrder $order, string $reason = '订单备货数量变更'): array
-    {
-        return DB::transaction(function () use ($order, $reason) {
-            $this->releaseForSalesOrder($order, $reason);
-            return $this->reserveForSalesOrder($order->fresh('fulfillments'));
-        });
-    }
-
-    public function convertToShipmentReservation(array $reservationIds, string $shipmentNo): int
-    {
-        return DB::transaction(function () use ($reservationIds, $shipmentNo) {
-            $reservations = InventoryReservation::whereIn('id', $reservationIds)
-                ->where('reservation_status', 'active')->lockForUpdate()->get();
-            foreach ($reservations as $reservation) {
-                $snapshot = is_array($reservation->reservation_snapshot) ? $reservation->reservation_snapshot : [];
-                $snapshot['shipment_no'] = $shipmentNo;
-                $reservation->update(['reservation_status' => 'converted_to_shipment', 'reservation_snapshot' => $snapshot]);
-            }
-            return $reservations->count();
-        });
-    }
-
     /**
      * Moves only the requested part of an active sales reservation to one shipment.
      * The lock quantity is deliberately unchanged here: it was already locked by the
@@ -355,33 +333,6 @@ class InventoryReservationService
                     'release_reason' => null,
                     'reservation_snapshot' => $snapshot,
                 ]);
-            }
-            return $reservations->count();
-        });
-    }
-
-    public function consumeReservationOnShipment(array $reservationIds, string $reason = '发货出库核销'): int
-    {
-        return DB::transaction(function () use ($reservationIds, $reason) {
-            $reservations = InventoryReservation::whereIn('id', $reservationIds)
-                ->where('reservation_status', 'converted_to_shipment')
-                ->lockForUpdate()->get();
-            foreach ($reservations as $reservation) {
-                $balance = InventoryBalance::whereKey($reservation->inventory_balance_id)->lockForUpdate()->first();
-                if (!$balance || (float) $balance->quantity_on_hand < (float) $reservation->reserved_qty) {
-                    throw new \RuntimeException('发货核销库存不足');
-                }
-                $locked = max(0, (float) ($balance->quantity_locked ?? 0) - (float) $reservation->reserved_qty);
-                $onHand = (float) $balance->quantity_on_hand - (float) $reservation->reserved_qty;
-                $balance->update([
-                    'quantity_on_hand' => $onHand,
-                    'quantity_locked' => $locked,
-                    'quantity_available' => $this->availability->calculate($onHand, $locked, (float) $balance->quantity_defective, (float) $balance->quantity_pending),
-                    'last_transaction_at' => now(),
-                ]);
-                $this->refreshAlert($balance, 'sales_order_shipment');
-                $this->consumeLocationReservation($balance, (float) $reservation->reserved_qty);
-                $reservation->update(['reservation_status' => 'consumed', 'released_at' => now(), 'release_reason' => $reason]);
             }
             return $reservations->count();
         });
@@ -512,27 +463,5 @@ class InventoryReservationService
     private function changeLocationLock(InventoryBalance $balance, float $change): void
     {
         $this->kernel->adjustLocationBucket($balance, 'quantity_locked', $change);
-    }
-
-    private function consumeLocationReservation(InventoryBalance $balance, float $qty): void
-    {
-        $location = InventoryLocationBalance::where([
-            'item_id' => $balance->item_id,
-            'warehouse_id' => $balance->warehouse_id,
-            'location_id' => $balance->location_id,
-        ])->lockForUpdate()->first();
-        if (!$location) return;
-        $onHand = max(0, (float) $location->quantity_on_hand - $qty);
-        $locked = max(0, (float) $location->quantity_locked - $qty);
-        $location->update([
-            'quantity_on_hand' => $onHand,
-            'quantity_locked' => $locked,
-            'quantity_available' => $this->availability->calculate($onHand, $locked, (float) $location->quantity_defective, (float) $location->quantity_pending),
-            'last_transaction_at' => now(),
-        ]);
-    }
-    public function queryReservation(SalesOrder $order)
-    {
-        return InventoryReservation::where('source_type', InventoryReservation::SOURCE_SALES_ORDER)->where('source_order_id', $order->id)->get();
     }
 }

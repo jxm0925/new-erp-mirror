@@ -3,10 +3,9 @@ import { submitWarehouseCommand } from './warehouse'
 
 const api = createErpApi()
 
-export const reserveProductionNumber = (documentType, creationSessionId, page) => api.post('/v1/erp/document-numbers/reserve', { document_type: documentType, creation_session_id: creationSessionId, page })
 export const searchProductionOptions = (type, params) => api.get(`/v1/erp/production/select-options/${type}`, { params })
 export const listProductionOperations = params => api.get('/v1/erp/production/operations', { params })
-export const getProductionOperation = id => api.get(`/v1/erp/production/operations/${id}`)
+export const getProductionOperation = (id, params = {}) => api.get(`/v1/erp/production/operations/${id}`, { params })
 export const createProductionOperation = data => api.post('/v1/erp/production/operations', data)
 export const updateProductionOperation = (id, data) => api.put(`/v1/erp/production/operations/${id}`, data)
 export const enableProductionOperation = (id, data) => api.post(`/v1/erp/production/operations/${id}/enable`, data)
@@ -29,9 +28,7 @@ export const getPerformanceTemplate = id => api.get(`/v1/erp/production/performa
 export const createPerformanceTemplate = data => api.post('/v1/erp/production/performance/templates', data)
 export const updatePerformanceTemplate = (id, data) => api.put(`/v1/erp/production/performance/templates/${id}`, data)
 export const deletePerformanceTemplate = id => api.delete(`/v1/erp/production/performance/templates/${id}`)
-export const bindPerformanceTemplateCategories = (id, data) => api.post(`/v1/erp/production/performance/templates/${id}/categories`, data)
 export const syncPerformanceTemplateCategories = (id, data) => api.put(`/v1/erp/production/performance/templates/${id}/categories`, data)
-export const unbindPerformanceTemplateCategories = (id, data) => api.post(`/v1/erp/production/performance/templates/${id}/categories/unbind`, data)
 export const setDefaultPerformanceTemplate = id => api.post(`/v1/erp/production/performance/templates/${id}/set-default`)
 export const listPerformanceTemplateOperations = params => api.get('/v1/erp/production/performance/template-operations', { params })
 
@@ -56,7 +53,6 @@ export const settleWorkOrderScrap = (id, data) => api.post(`/v1/erp/production/w
 export const getMaterialReturnOptions = (id, operationId, params) => api.get(`/v1/erp/production/work-orders/${id}/operations/${operationId}/return-options`, { params })
 export const createMaterialReturn = (id, operationId, data) => submitWarehouseCommand('material_return.request', operationId, { ...data, work_order_id: id }).then(result => ({ data: { data: result } }))
 export const listMaterialReturns = params => api.get('/v1/erp/production/material-returns', { params })
-export const getMaterialReturn = id => api.get(`/v1/erp/production/material-returns/${id}`)
 export const approveMaterialReturn = (id, data) => submitWarehouseCommand('material_return.approve', id, data).then(result => ({ data: result }))
 export const rejectMaterialReturn = (id, data) => submitWarehouseCommand('material_return.reject', id, data).then(result => ({ data: result }))
 export const cancelMaterialReturn = (id, data) => submitWarehouseCommand('material_return.cancel', id, data).then(result => ({ data: result }))

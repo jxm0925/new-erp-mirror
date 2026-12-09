@@ -21,15 +21,40 @@ final class ShipmentPickSerialService
         $mode = $line->item?->serialTrackingMode() ?? 'none';
         $candidates = [];
         if ($mode !== 'none' && empty($line->serial_snapshot['inventory_serial_ids'])) {
-            $held = $this->orderReservations($line)->get()->groupBy('inventory_balance_id');
-            $balances = $this->availability->outboundBalanceQuery([(int) $line->item_id])->get()
-                ->filter(fn ($balance) => (int) $balance->unit_id === (int) $line->unit_id
-                    && $this->availability->availableForOutbound($balance, (float) $held->get($balance->id, collect())->sum('reserved_qty')) >= 1);
-            $candidates = InventorySerial::query()->where('item_id', $line->item_id)->where('serial_status', 'available')
-                ->whereIn('inventory_balance_id', $balances->modelKeys())->orderBy('id')
+            $candidates = $this->candidateQuery($line)->orderBy('id')
                 ->get(['id', 'serial_no', 'batch_no', 'warehouse_id', 'location_id'])->toArray();
         }
         return ['serial_tracking_mode' => $mode, 'requires_serial_scan' => $mode === 'required', 'candidate_serials' => $candidates];
+    }
+
+    public function needsSelection(SalesShipmentLine $line): bool
+    {
+        return $line->line_status === 'pending_outbound' && empty($line->serial_snapshot['inventory_serial_ids'])
+            && ($line->item?->serialTrackingMode() === 'required'
+                || ($line->item?->serialTrackingMode() === 'optional' && ! empty($line->serial_snapshot['deferred_serial_selection'])));
+    }
+
+    public function candidates(SalesShipmentLine $line, array $filters, object $actor): \Illuminate\Contracts\Pagination\LengthAwarePaginator
+    {
+        $warehouses = \App\Services\Erp\Inventory\InventoryTransferService::warehouseIds($actor);
+        abort_unless($warehouses === null || in_array((int) $line->warehouse_id, $warehouses, true), 403, '发货明细不在当前账号的仓库范围内。');
+        $keyword = trim((string) ($filters['keyword'] ?? ''));
+        return $this->candidateQuery($line)
+            ->when($warehouses !== null, fn ($q) => $q->whereIn('warehouse_id', $warehouses))
+            ->when($keyword !== '', fn ($q) => $q->where('serial_no', 'like', '%'.$keyword.'%'))
+            ->orderBy('id')->paginate((int) ($filters['per_page'] ?? 10), ['id', 'serial_no', 'batch_no', 'warehouse_id', 'location_id']);
+    }
+
+    private function candidateQuery(SalesShipmentLine $line): \Illuminate\Database\Eloquent\Builder
+    {
+        $query = InventorySerial::query()->where('item_id', $line->item_id)->where('serial_status', 'available');
+        if ($line->line_status !== 'pending_outbound' || ($line->item?->serialTrackingMode() ?? 'none') === 'none'
+            || ! empty($line->serial_snapshot['inventory_serial_ids'])) return $query->whereRaw('1 = 0');
+        $held = $this->orderReservations($line)->get()->groupBy('inventory_balance_id');
+        $balances = $this->availability->outboundBalanceQuery([(int) $line->item_id])->get()
+            ->filter(fn ($balance) => (int) $balance->unit_id === (int) $line->unit_id
+                && $this->availability->availableForOutbound($balance, (float) $held->get($balance->id, collect())->sum('reserved_qty')) >= 1);
+        return $query->whereIn('inventory_balance_id', $balances->modelKeys());
     }
 
     private function orderReservations(SalesShipmentLine $line)

@@ -175,19 +175,7 @@ class PurchasePayableQueryService
         $ids = $sources->pluck('id')->map(fn ($id) => (int) $id)->all();
         if ($ids === []) return [];
 
-        $prepayments = FinanceAllocation::query()
-            ->join('erp_finance_cash_documents as documents', 'documents.id', '=', 'erp_finance_allocations.cash_document_id')
-            ->join('erp_purchase_settlement_sources as sources', 'sources.id', '=', 'erp_finance_allocations.source_document_id')
-            ->where('erp_finance_allocations.source_business_type', FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE)
-            ->where('erp_finance_allocations.status', FinanceConstants::ALLOCATION_ACTIVE)
-            ->where('documents.direction', FinanceConstants::DIRECTION_PAYMENT)
-            ->where('documents.status', FinanceConstants::STATUS_CONFIRMED)
-            ->where('documents.currency', 'CNY')
-            ->whereIn('erp_finance_allocations.source_document_id', $ids)
-            ->whereColumn('documents.business_date', '<', 'sources.business_date')
-            ->groupBy('erp_finance_allocations.source_document_id')
-            ->selectRaw('erp_finance_allocations.source_document_id, SUM(erp_finance_allocations.allocated_amount) AS amount')
-            ->pluck('amount', 'erp_finance_allocations.source_document_id');
+        $prepayments = app(PurchaseOrderFinanceSummaryService::class)->prepaymentsBySource($ids);
 
         $lineIds = $sources->pluck('source_line_id')->map(fn ($id) => (int) $id)->all();
         $refundsByLine = PurchaseReturnItem::query()

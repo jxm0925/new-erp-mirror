@@ -76,7 +76,7 @@
           <el-input v-model="filters.keyword" placeholder="物料编码 / 名称" clearable @keyup.enter.native="search" @clear="search" />
         </el-form-item>
         <el-form-item label="物料分类">
-          <paged-record-select v-model="filters.category_id" entity="categories" :params="{ category_type: 'item' }" title="选择物料分类" placeholder="全部分类" />
+          <paged-record-select v-model="filters.category_id" entity="categories" :request="listItemCategories" title="选择物料分类" placeholder="全部分类" />
         </el-form-item>
         <el-form-item label="仓库">
           <paged-record-select v-model="filters.warehouse_id" entity="warehouses" title="选择仓库" placeholder="全部仓库" />
@@ -367,7 +367,7 @@
                 <h4>公司默认预警阈值</h4>
                 <small>未单独设置仓库覆盖规则时，默认按以下阈值判断库存水位</small>
               </div>
-              <el-switch v-model="configForm.enabled" active-color="#07883f" active-text="启用预警" inactive-text="停用" />
+              <el-switch v-model="configForm.enabled" active-color="#008b4b" active-text="启用预警" inactive-text="停用" />
             </div>
             <div class="threshold-form-grid">
               <label>
@@ -460,8 +460,9 @@
 
 <script>
 import { erpDateTime } from '../../../utils/dateTime'
-import { listInventoryAlerts, getInventoryAlert, markInventoryAlertRead, createPurchaseRequestFromInventoryAlert, getInventoryAlertPolicy, saveInventoryAlertPolicy, activateInventoryAlertPolicy, disableInventoryAlertPolicy } from '@/api/erp/inventory'
+import { listInventoryAlerts, getInventoryAlert, markInventoryAlertRead, createPurchaseRequestFromInventoryAlert, getInventoryAlertPolicy, saveInventoryAlertPolicyBatch, disableInventoryAlertPolicy } from '@/api/erp/inventory'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
+import { listItemCategories } from '@/api/erp/master'
 
 const emptyConfigForm = () => ({
   enabled: true,
@@ -557,6 +558,7 @@ export default {
     this.load()
   },
   methods: {
+    listItemCategories,
     async load() {
       this.loading = true
       try {
@@ -724,16 +726,16 @@ export default {
       }
       this.configSaving = true
       try {
-        if (activate && !this.configForm.enabled) {
+        if (activate && !this.configForm.enabled && !this.configOverrides.length) {
           await disableInventoryAlertPolicy(this.configItem.id)
           this.$message.success('库存预警规则已停用')
         } else {
-          const fn = activate ? activateInventoryAlertPolicy : saveInventoryAlertPolicy
-          await fn(this.configItem.id, { ...this.configForm, enabled: activate ? true : this.configForm.enabled })
-          for (const row of this.configOverrides.filter(x => x.warehouse_id)) {
-            await fn(this.configItem.id, { ...row, enabled: true })
-          }
-          this.$message.success(activate ? '库存预警规则已保存并启用' : '库存预警规则草稿已保存')
+          await saveInventoryAlertPolicyBatch(this.configItem.id, {
+            company: { ...this.configForm },
+            overrides: this.configOverrides.map(row => ({ ...row, enabled: true })),
+            activate
+          })
+          this.$message.success(activate ? (this.configForm.enabled ? '库存预警规则已保存并启用' : '公司规则已停用，仓库覆盖规则已保存并启用') : '库存预警规则草稿已保存')
         }
         this.configVisible = false
         await this.load()

@@ -22,10 +22,11 @@
       </el-table>
       <footer class="crm-pager"><el-pagination background layout="total, sizes, prev, pager, next, jumper" :total="total" :current-page.sync="query.page" :page-size.sync="query.per_page" :page-sizes="[10,20,50]" @size-change="search" @current-change="load" /></footer>
     </section>
-    <crm-opportunity-form-dialog ref="form" @saved="saved" /><crm-opportunity-detail-dialog ref="detail" @changed="load" /><crm-followup-dialog ref="follow" @saved="load" /><customer-detail-dialog ref="customer" />
+    <crm-opportunity-form-dialog ref="form" @saved="saved" /><entity-detail-dialog-host entity="opportunity" ref="detail" @changed="load" /><crm-followup-dialog ref="follow" @saved="load" /><entity-detail-dialog-host entity="customer" ref="customer" />
   </div>
 </template>
 <script>
+import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import { poolNames, stageOptions, stageLabel } from '@/utils/crmProgress'
 import { crmDepartmentTree } from '@/utils/crmDepartmentTree'
 import CrmProgressControls from '@/components/crm/CrmProgressControls.vue'
@@ -33,7 +34,7 @@ import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { getCrmOpportunityMetadata, listCrmOpportunities, crmDate, crmError } from '@/api/erp/crm'
 import { erpDateTime } from '@/utils/dateTime'
 import CrmOpportunityFormDialog from '@/components/crm/CrmOpportunityFormDialog.vue'
-import CrmOpportunityDetailDialog from '@/components/crm/CrmOpportunityDetailDialog.vue'
+
 import CrmFollowupDialog from '@/components/crm/CrmFollowupDialog.vue'
 import CrmListViewControls from '@/components/crm/CrmListViewControls.vue'
 import { opportunityColumnGroups, orderedColumnGroups, listViewQuery, listViewGroupSpan } from '@/components/crm/listViewColumns'
@@ -41,7 +42,7 @@ import '@/styles/crm.css'
 const blank = (perPage = 10, tab = 'all') => ({tab,keyword:'',business_line:'',customer_pool:'',status:'',stage:'',department_legacy_id:'',page:1,per_page:perPage})
 export default {
   name:'CrmOpportunityList',
-  components:{CrmProgressControls,CrmListViewControls,CrmOpportunityFormDialog,CrmOpportunityDetailDialog,CrmFollowupDialog,CustomerDetailDialog:() => import('@/components/sales/CustomerDetailDialog.vue')},
+  components: { EntityDetailDialogHost, CrmProgressControls, CrmListViewControls, CrmOpportunityFormDialog, CrmFollowupDialog },
   data:() => ({columnGroups:opportunityColumnGroups,viewConfiguration:{columns:opportunityColumnGroups.flatMap(group => group.fields),filters:{},sort:{field:'',direction:'desc'},group_by:''},metadata:{},query:blank(),dateRange:[],rows:[],total:0,counts:{},stageCounts:{},expectedAmounts:[],loading:false,error:'',sequence:0}),
   computed:{
     pools() { return poolNames(this.metadata, 'opportunity', this.query.customer_pool) },

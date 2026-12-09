@@ -291,6 +291,17 @@ class ApprovalController extends Controller
         return response()->json(['data' => $service->validateDefinition($payload['definition'])]);
     }
 
+    public function validateFlows(Request $request, ApprovalFlowApplicationService $service)
+    {
+        $this->context($request, 'approval.flow.view');
+        $filters = $request->validate([
+            'ids' => ['sometimes', 'array', 'min:1'], 'ids.*' => ['required', 'integer', 'min:1', 'distinct', 'exists:erp_approval_flow_templates,id'],
+            'business_module' => ['nullable', 'string', 'max:80'], 'business_type' => ['nullable', 'string', 'max:100'],
+            'status' => ['nullable', Rule::in(['draft', 'enabled', 'disabled'])], 'keyword' => ['nullable', 'string', 'max:120'],
+        ]);
+        return response()->json(['data' => $service->validateBatch($filters)]);
+    }
+
     public function publishFlow(Request $request, int $id, ApprovalFlowApplicationService $service)
     {
         [$user] = $this->context($request, 'approval.flow.publish');

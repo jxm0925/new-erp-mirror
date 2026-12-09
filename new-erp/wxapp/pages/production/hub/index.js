@@ -30,6 +30,7 @@ function hubAccess() {
   const can = view.permissions();
   return {
     workOrder: can('production.task.execute') || can('production.task.view'),
+    cutting: can('production.task.execute') || can('production.work_order.edit'),
     warehouse: ['inventory.post.view', 'sales_return.view', 'sales_order.shipment.view', 'sales_order.shipment.post', 'purchase_return.view'].some(can),
     shipment: ['sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality', 'sales_order.shipment.packing.view', 'sales_order.shipment.post', 'sales_order.shipment.dispatch', 'sales_order.shipment.view', 'inventory.outbound.execute'].some(can),
     stats: can('production.board') || can('production.task.view'),
@@ -40,7 +41,7 @@ function hubAccess() {
 Page({
   data: {
     hasToken: false,
-    access: { workOrder: false, warehouse: false, shipment: false, stats: false, scan: false },
+    access: { workOrder: false, cutting: false, warehouse: false, shipment: false, stats: false, scan: false },
     loading: false,
     moduleStates: {},
     loadErrors: [],
@@ -140,7 +141,7 @@ Page({
       this._loadPromise = null;
       this.setData({
         loading: false,
-        access: hasToken ? hubAccess() : { workOrder: false, warehouse: false, shipment: false, stats: false, scan: false },
+        access: hasToken ? hubAccess() : { workOrder: false, cutting: false, warehouse: false, shipment: false, stats: false, scan: false },
         showStatsModal: false,
         serialScanResult: null
       });
@@ -464,6 +465,10 @@ Page({
 
   navigateByModuleKey(moduleKey, tab) {
     if (!this.ensureAccess(moduleKey)) return;
+    if (moduleKey === 'cutting') {
+      wx.navigateTo({ url: '/pages/production/cutting-run/index' });
+      return;
+    }
     if (moduleKey === 'workOrder') {
       wx.navigateTo({ url: `/pages/production/tasks/index?tab=${tab === 'available' ? 'available' : 'mine'}` });
       return;

@@ -1,0 +1,73 @@
+<?php
+
+namespace App\Services\Erp\SalesOrderChange;
+
+use App\Models\Erp\SalesOrder;
+use App\Models\Erp\SalesCustomer;
+
+final class OrderChangeCrmHandler
+{
+    public function validateCustomerIdentity(SalesOrder $order, array $header, bool $bind = false, ?object $actor = null): void
+    {
+        $changed = false;
+        foreach (['customer_id', 'platform', 'platform_buyer_id'] as $field) {
+            if (array_key_exists($field, $header) && trim((string) $header[$field]) !== trim((string) $order->getAttribute($field))) $changed = true;
+        }
+        if (!$changed) return;
+        $customerId = (int) ($header['customer_id'] ?? $order->customer_id);
+        $platform = (int) ($header['platform'] ?? $order->platform);
+        $buyerId = trim((string) (array_key_exists('platform_buyer_id', $header) ? $header['platform_buyer_id'] : $order->platform_buyer_id));
+        $identities = app(\App\Services\Erp\Crm\CrmPlatformIdentityService::class);
+        $resolved = $identities->assertCustomer($customerId, $platform ?: null, $buyerId, $bind);
+        // 预览只检查，审批生效时重新加锁检查并登记；回滚订单时身份一并回滚。
+        if ($bind && $resolved['key']) {
+            $customer = SalesCustomer::query()->lockForUpdate()->findOrFail($customerId);
+            abort_if(in_array($customer->status, ['disabled', 'blacklisted'], true), 422, '该客户已停用或在黑名单，不能登记订单平台身份。');
+            if ($actor && app(\App\Services\Erp\Crm\CrmCustomerAccessService::class)->abilities($customer, $actor)['bind_identity']) {
+                $identities->bind($customer, $platform, $buyerId, 'order', $actor, '订单变更生效时登记');
+            }
+        }
+    }
+
+    public function syncCustomerSnapshot(SalesOrder $order, OrderChangeExecutionPlan $plan): bool
+    {
+        if (array_intersect($plan->changedHeaders, ['customer_id', 'customer_name', 'customer_contact_id', 'customer_address_id', 'contact_name', 'contact_phone', 'full_address', 'address', 'customer_kind', 'platform_buyer_id'])) {
+            $addressText = array_key_exists('full_address', $plan->candidate['header']) ? $order->full_address
+                : (array_key_exists('address', $plan->candidate['header']) ? $order->address : $order->full_address);
+            $address = array_replace((array) $order->shipping_address_snapshot, [
+                'address_id' => $order->customer_address_id, 'receiver_name' => $order->contact_name,
+                'receiver_phone' => $order->contact_phone, 'detail_address' => $addressText, 'full_address' => $addressText,
+            ]);
+            if (array_intersect($plan->changedHeaders, ['full_address', 'address', 'customer_address_id'])) {
+                // 手工地址不能沿用旧快照中的省市区，避免发货仍读取旧地区。
+                $address = array_replace($address, ['province' => null, 'city' => null, 'district' => null]);
+            }
+            $order->update([
+                'address' => $addressText, 'full_address' => $addressText,
+                'customer_name_snapshot' => $order->customer_name,
+                'contact_name_snapshot' => $order->contact_name, 'contact_phone_snapshot' => $order->contact_phone, 'customer_phone' => $order->contact_phone,
+                'shipping_address_snapshot' => $address,
+                'customer_snapshot' => $this->customerSnapshot($order, $address, in_array('customer_id', $plan->changedHeaders, true)),
+            ]);
+            return true;
+        }
+        return false;
+    }
+
+    private function customerSnapshot(SalesOrder $order, array $address, bool $customerChanged): array
+    {
+        $snapshot = (array) $order->customer_snapshot;
+        if ($customerChanged && ($customer = SalesCustomer::query()->find($order->customer_id))) {
+            $snapshot = array_replace($snapshot, [
+                'customer_code' => $customer->customer_code,
+                'source_platform' => $customer->source_platform,
+            ]);
+        }
+        return array_replace($snapshot, [
+            'id' => $order->customer_id, 'name' => $order->customer_name,
+            'customer_kind' => $order->customer_kind, 'platform_buyer_id' => $order->platform_buyer_id,
+            'contact' => ['id' => $order->customer_contact_id, 'name' => $order->contact_name, 'phone' => $order->contact_phone],
+            'address' => $address,
+        ]);
+    }
+}

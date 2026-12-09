@@ -98,6 +98,7 @@
     <scroll-view scroll-y class="tk-sheet-body">
       <block wx:if="{{batch.editable}}">
         <view class="mt-muted">请按实际来源登记可复用余料：管材填长度，板材填面积；无余料填 0，有余料请选择实际存放库位。</view>
+        <button class="mt-btn ghost mt-btn-mini mt-gap" disabled="{{busy}}" bindtap="returnAll">误领未切，全额退回</button>
         <view wx:for="{{remnants}}" wx:key="source_key" class="ct-row">
           <view class="ct-line">
             <text class="k"><text class="mono">{{item.physical_no}}</text> <text class="mt-muted">{{item.sizeText}}</text></text>
@@ -109,7 +110,7 @@
             <text class="ct-locator" data-index="{{index}}" bindtap="openLocator">{{item.location_id ? item.warehouse_name + ' / ' + item.location_name : '选择仓库与库位'}} ›</text>
           </view>
         </view>
-        <textarea class="tk-textarea mt-gap" value="{{remark}}" maxlength="500" placeholder="填写余料登记备注（选填）" bindinput="remarkInput" />
+        <textarea class="tk-textarea mt-gap" value="{{remark}}" maxlength="500" placeholder="零产出有净耗请填写切废原因；全退请核对回库位置" bindinput="remarkInput" />
         <view class="ct-confirm" bindtap="toggleConfirmed">
           <view class="tk-check {{confirmed ? 'on' : ''}}">{{confirmed ? '✓' : ''}}</view><text>已人工核对实际余料与存放库位</text>
         </view>

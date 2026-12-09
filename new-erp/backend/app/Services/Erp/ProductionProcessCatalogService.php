@@ -54,6 +54,9 @@ class ProductionProcessCatalogService
                     'request_hash' => $hash, 'catalog_type' => $type, 'operator_legacy_id' => $actorId, 'created_at' => now(), 'updated_at' => now()]);
                 $row = $id ? $model::query()->whereKey($id)->lockForUpdate()->firstOrFail() : new $model;
                 if ($id && (int) $row->business_version !== (int) ($data['expected_version'] ?? 0)) throw ValidationException::withMessages(['expected_version' => '档案已变化，请刷新后重试。']);
+                if ($type === 'stages' && $row->exists && $row->code === 'ASSEMBLY' && trim($data['code']) !== 'ASSEMBLY') {
+                    throw ValidationException::withMessages(['code' => '系统总装展示依赖阶段编码 ASSEMBLY，不能修改其编码']);
+                }
                 if ($type === 'packaging-schemes' && $row->exists) $row->load('items.item.unit');
                 $before = $row->exists ? $row->toArray() : null;
                 if (($data['status'] ?? 'enabled') === 'disabled' && $id && $row->status !== 'disabled') {

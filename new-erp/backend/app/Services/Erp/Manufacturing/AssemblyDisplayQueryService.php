@@ -580,7 +580,8 @@ final class AssemblyDisplayQueryService
             $ms = WorkOrderQueryService::materialSpecInfo($compItems->get($m->component_item_id), $bomLines->get($m->bom_item_id));
             $req = (float) $m->required_qty;
             $iss = (float) $m->issued_qty;
-            $isShort = $m->participates_in_kitting && ($iss + 0.0001 < $req);
+            $isShort = $m->participates_in_kitting && ! in_array($m->supply_mode, MaterialDeliveryService::NOT_DELIVERED, true)
+                && ($iss + 0.0001 < $req);
             return [
                 'id' => $m->id,
                 'component_item_id' => (int) $m->component_item_id,

@@ -1,42 +1,28 @@
 import api from './master'
 import { executeProductionDecision } from './production-decisions'
+import { createIdempotentCommand } from '../../utils/idempotentCommand'
 
 export const shipmentCommandId = () => `packing-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`
-const pendingKey = (kind, id) => {
-  let actor = {}
-  try { actor = JSON.parse(localStorage.getItem('erp_user') || '{}') } catch (_) { /* No valid saved profile. */ }
-  return `erp_packing_pending:${process.env.VUE_APP_BASE_API}:${actor.legacy_id || actor.id || ''}:${kind}:${id}`
-}
-export const pendingPackingCommand = (kind, id) => {
-  try { return JSON.parse(localStorage.getItem(pendingKey(kind, id)) || 'null') } catch (_) { return null }
-}
-const inflight = new Map()
-const packingCommand = (kind, id, path, payload) => {
-  const key = pendingKey(kind, id)
-  if (inflight.has(key)) return inflight.get(key)
-  const old = pendingPackingCommand(kind, id)
-  const job = old || { path, payload: JSON.parse(JSON.stringify({ ...payload, client_command_id: shipmentCommandId() })) }
-  if (!old) localStorage.setItem(key, JSON.stringify(job))
-  const operation = Promise.resolve().then(async () => {
-    if (old) {
-      const { data } = await api.get('/v1/erp/production/shipment-packing/commands/result', { params: { client_command_id: job.payload.client_command_id } })
-      if (pendingKey(kind, id) !== key) throw Object.assign(new Error('登录账号已变化，请重新打开当前页面。'), { userMessage: '登录账号已变化，请重新打开当前页面。' })
-      if (data.data.status === 'SUCCEEDED') { localStorage.removeItem(key); return { data: { data: data.data.response } } }
-    }
-    const response = await api.post(job.path, job.payload)
-    if (pendingKey(kind, id) !== key) throw Object.assign(new Error('登录账号已变化，请重新打开当前页面。'), { userMessage: '登录账号已变化，请重新打开当前页面。' })
-    localStorage.removeItem(key)
-    return response
-  }).catch(error => {
-    if (error.response && (error.response.status === 422 || error.response.status === 409 && error.response.data?.error_code === 'packing_routing_changed')) localStorage.removeItem(key)
-    error.pendingCommand = Boolean(localStorage.getItem(key))
-    throw error
-  }).finally(() => inflight.delete(key))
-  inflight.set(key, operation)
-  return operation
-}
+const commands = createIdempotentCommand('erp_packing_pending', context =>
+  `erp_packing_pending:${process.env.VUE_APP_BASE_API}:${context.actorLegacyId}:`)
+export const pendingPackingCommand = (kind, id) => commands.read(`${kind}:${id}`)
+const packingCommand = (kind, id, path, payload) => commands.execute(`${kind}:${id}`, () => ({
+  path, payload: { ...payload, client_command_id: shipmentCommandId() }
+}), {
+  queryResult: async clientCommandId => {
+    const { data } = await api.get('/v1/erp/production/shipment-packing/commands/result', { params: { client_command_id: clientCommandId } })
+    return data.data || data
+  },
+  recoverResponse: response => ({ data: { data: response } }),
+  send: job => api.post(job.path, job.payload)
+})
 export const listShipments = params => api.get('/v1/erp/sales/shipments', { params })
 export const getShipment = id => api.get(`/v1/erp/sales/shipments/${id}`)
+export const listShipmentOutboundApplications = params => api.get('/v1/erp/inventory/shipment-outbound-applications', { params })
+export const getShipmentOutboundApplication = id => api.get(`/v1/erp/inventory/shipment-outbound-applications/${id}`)
+export const reviewShipmentOutboundApplication = (id, data) => packingCommand('review-outbound', id, `/v1/erp/inventory/shipment-outbound-applications/${id}/review`, data)
+export const listShipmentPickSerials = (id, lineId, params) => api.get(`/v1/erp/sales/shipments/${id}/lines/${lineId}/pick-serials`, { params })
+export const pickAndStageShipment = (id, data) => packingCommand('pick-and-stage', id, '/v1/erp/production/shipment-packing/pick-and-stage', { ...data, shipment_id: id })
 export const createShipment = data => executeProductionDecision('shipment_create_' + data.sales_order_id, data, payload =>
   api.post(payload.lines?.length || payload.shipment_id ? '/v1/erp/sales/shipments' : '/v1/erp/sales/shipments/pending', payload))
 export const createPendingShipment = orderId => executeProductionDecision('shipment_plan_' + orderId, { sales_order_id: orderId },

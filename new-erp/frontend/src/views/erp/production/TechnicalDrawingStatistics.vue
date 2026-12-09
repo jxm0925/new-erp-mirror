@@ -23,7 +23,7 @@
               <el-table-column label="版本 / 类型" min-width="100"><template slot-scope="{row}">V{{ row.version_no }} · {{ row.action_label || (row.action === 'new' ? '新画' : '修改') }}</template></el-table-column>
               <el-table-column prop="designer_name" label="绘制人" min-width="90" />
               <el-table-column label="完成日期" min-width="110"><template slot-scope="{row}">{{ date(row.completed_date) }}</template></el-table-column>
-              <el-table-column label="来源业务" min-width="260"><template slot-scope="{row}"><technical-drawing-source-info :source="row" @changed="load" /></template></el-table-column>
+              <el-table-column label="来源业务" min-width="260"><template slot-scope="{row}"><entity-detail-dialog-host entity="drawing-source" :source="row" @changed="load" /></template></el-table-column>
               <el-table-column label="首次确认日期" min-width="120"><template slot-scope="{row}">{{ row.first_confirmation ? date(row.confirmed_at) : '—' }}</template></el-table-column>
               <el-table-column label="本期计入" min-width="135"><template slot-scope="{row}">{{ countedText(row) }}</template></el-table-column>
             </el-table>
@@ -38,21 +38,22 @@
       <div class="drawing-pager"><el-pagination background :layout="'total, sizes, prev, pager, next'" :current-page.sync="page" :page-size.sync="perPage" :page-sizes="[10,20,50,100]" :total="total" @current-change="load" @size-change="query" /></div>
     </div>
     <p class="drawing-note">同一图纸跨商机、定制BOM和工单沿用只计一次；新画和修改按完成日期，首次确认按确认日期。</p>
-    <technical-drawing-detail-dialog ref="detail" @changed="load" />
+    <entity-detail-dialog-host entity="drawing" ref="detail" @changed="load" />
   </section>
 </template>
 
 <script>
+import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
-import TechnicalDrawingDetailDialog from '@/components/technical-drawings/TechnicalDrawingDetailDialog.vue'
-import TechnicalDrawingSourceInfo from '@/components/technical-drawings/TechnicalDrawingSourceInfo.vue'
+
+
 import { getTechnicalDrawingMetadata, listTechnicalDrawingEmployees, listTechnicalDrawingPeople, listTechnicalDrawings, drawingError } from '@/api/erp/technicalDrawings'
 import { erpDateTime } from '@/utils/dateTime'
 import '@/styles/technical-drawings.css'
 const emptyFilters = today => ({ date_from: today ? `${today.slice(0, 7)}-01` : '', date_to: today || '', designer_legacy_id: null, source_type: '', keyword: '' })
 export default {
   name: 'TechnicalDrawingStatistics',
-  components: { PagedRecordSelect, TechnicalDrawingDetailDialog, TechnicalDrawingSourceInfo },
+  components: { EntityDetailDialogHost, PagedRecordSelect },
   data: () => ({ tab: 'people', metadata: {}, filters: emptyFilters(''), selectedEmployees: [], rows: [], expandedGroups: [], summary: {}, page: 1, perPage: 10, total: 0, loading: false, error: '', sequence: 0, employeeColumns: [{ prop: 'name', label: '姓名' }, { prop: 'department_name', label: '部门' }] }),
   created() { this.initialize() },
   beforeDestroy() { this.sequence += 1 },

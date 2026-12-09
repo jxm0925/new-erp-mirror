@@ -91,14 +91,25 @@ class SalesShipmentController extends Controller
     {
         $actor = $this->authorizePermission($request, 'sales_order.shipment.view');
         $query = SalesShipment::query()->withProgress()->with([
-            'order.lines', 'lines.orderLine.item', 'lines.reservation', 'packages', 'logs', 'dispatches',
+            'order.lines', 'lines.orderLine.item', 'lines.item', 'lines.reservation', 'packages', 'logs', 'dispatches',
         ])->whereKey($id);
         $this->applySalesOrderVisibility($query, $request, true);
         $shipment = $query->firstOrFail();
+        foreach ($shipment->lines as $line) $line->setAttribute('serial_tracking_mode', $line->item?->serialTrackingMode() ?? 'none');
+        $shipment->setAttribute('funding_gate', app(SalesShipmentApplicationService::class)->fundingGate($shipment));
         $shipment->setAttribute('pending_lines', app(PendingShipmentLines::class)->forShipment($shipment));
         $shipment->setAttribute('serial_results', app(\App\Services\Erp\ShipmentSerialApplicationService::class)->projection($shipment, $actor));
         $shipment->setAttribute('dispatchable_packages', app(\App\Services\Erp\ShipmentPackingApplicationService::class)->dispatchablePackages($shipment));
         return $this->costSafeJson(['data' => $shipment]);
+    }
+
+    public function pickSerials(Request $request, int $id, int $lineId, \App\Services\Erp\ShipmentPickSerialService $picking)
+    {
+        $actor = $this->authorizePermission($request, 'sales_order.shipment.post');
+        $filters = $request->validate(['keyword' => 'nullable|string|max:120', 'page' => 'nullable|integer|min:1',
+            'per_page' => 'nullable|integer|min:1|max:100']);
+        $line = $this->visibleShipment($request, $id)->lines()->with(['item', 'shipment'])->findOrFail($lineId);
+        return response()->json(['data' => $picking->candidates($line, $filters, $actor)]);
     }
 
     public function store(Request $request, SalesShipmentApplicationService $service)

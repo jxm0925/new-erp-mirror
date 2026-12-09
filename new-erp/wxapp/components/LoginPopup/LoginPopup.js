@@ -25,16 +25,13 @@ Component({
     account_error: false,
     password_error: false,
     errorMessage: '',
+    canUseIndependentLogin: false,
     userInfo: {},
     loginMode: 'unified',
     loading: false,
   },
 
   attached() {
-    const lastAccount = wx.getStorageSync('last_login_account') || '';
-    if (lastAccount && !this.data.account) {
-      this.setData({ account: lastAccount, lastAccount });
-    }
     const { isShow } = this.data;
     if (isShow && isShow == 1) {
       this.open();
@@ -48,11 +45,11 @@ Component({
     open(mode) {
       if (this.data.loading) return;
       const selectedMode = mode === 'production' || mode === 'unified' ? mode : this.data.defaultMode;
-      const lastAccount = wx.getStorageSync('last_login_account') || '';
+      const lastAccount = wx.getStorageSync(selectedMode === 'production' ? 'erp_last_login_account' : 'last_login_account') || '';
       this.setData({
         show: true,
         loginMode: selectedMode === 'production' ? 'production' : 'unified',
-        account: this.data.account || lastAccount || '',
+        account: lastAccount,
         password: '',
         lastAccount: lastAccount,
         showPassword: false,
@@ -60,29 +57,35 @@ Component({
         account_error: false,
         password_error: false,
         errorMessage: '',
+        canUseIndependentLogin: false,
       });
     },
 
     switchMode() {
-      if (this.data.loading) return;
-      const nextMode = this.data.loginMode === 'production' ? 'unified' : 'production';
-      this.setData({
-        loginMode: nextMode,
-        account_error: false,
-        password_error: false,
-        errorMessage: '',
-      });
+      this.selectMode(this.data.loginMode === 'production' ? 'unified' : 'production');
     },
 
     onSelectMode(e) {
-      if (this.data.loading) return;
       const mode = e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.mode;
-      if (!mode || mode === this.data.loginMode) return;
+      this.selectMode(mode);
+    },
+
+    useIndependentLogin() {
+      this.selectMode('production');
+    },
+
+    selectMode(mode) {
+      if (this.data.loading || !['production', 'unified'].includes(mode) || mode === this.data.loginMode) return;
+      const lastAccount = wx.getStorageSync(mode === 'production' ? 'erp_last_login_account' : 'last_login_account') || '';
       this.setData({
-        loginMode: mode === 'production' ? 'production' : 'unified',
+        loginMode: mode,
+        account: lastAccount || this.data.account,
+        lastAccount,
+        password: '',
         account_error: false,
         password_error: false,
         errorMessage: '',
+        canUseIndependentLogin: false,
       });
     },
 
@@ -99,6 +102,10 @@ Component({
           password_error: false,
           errorMessage: '',
         });
+        if (this.sessionChanged) {
+          this.sessionChanged = false;
+          util.refreshPage();
+        }
       }
     },
 
@@ -220,6 +227,7 @@ Component({
         account_error: false,
         password_error: false,
         errorMessage: '',
+        canUseIndependentLogin: false,
       });
       wx.showLoading({
         title: '正在登录',
@@ -233,12 +241,14 @@ Component({
       return Promise.resolve().then(() => that.data.loginMode === 'production'
         ? erpAuth.login(account, password).then(erpResult => ({ erpResult }))
         : that.unifiedLogin(account, password))
-        .then(({ erpResult, legacyResult }) => that.saveSession(erpResult, legacyResult, account))
+        .then(({ erpResult, legacyResult, warning }) => that.saveSession(erpResult, legacyResult, account, warning))
         .then(finish)
         .catch(function (error) {
           finish();
           const message = (error && (error.message || error.errMsg)) || (typeof error === 'string' && error) || '登录失败，请重试';
-          that.showErrorFeedback(message);
+          const legacyFailed = that.data.loginMode === 'unified';
+          that.setData({ canUseIndependentLogin: legacyFailed });
+          that.showErrorFeedback(legacyFailed ? `${message}；可切换新 ERP 独立登录，使用新 ERP 账号继续作业。` : message);
         });
     },
 
@@ -278,50 +288,53 @@ Component({
         }
         const ticket = legacyResult.data.erp_sso_ticket;
         if (!ticket) {
-          throw new Error('旧 ERP 未返回统一登录票据，请确认认证服务已更新');
+          return { legacyResult, warning: '旧 ERP 已登录，但未提供新 ERP 登录票据。新 ERP 原会话保留，可使用新 ERP 账号独立登录。' };
         }
         stage = '新 ERP 认证';
-        return erpAuth.sso(ticket).then(erpResult => ({ erpResult, legacyResult }));
+        return erpAuth.sso(ticket).then(erpResult => {
+          if (!erpResult || !erpResult.token || !erpResult.user || !erpResult.user.legacy_id) throw new Error('未返回有效登录信息');
+          return { erpResult, legacyResult };
+        }).catch(error => ({ legacyResult, warning: `旧 ERP 已登录，新 ERP 统一认证失败：${error.message || '请稍后重试'}。新 ERP 原会话保留，可独立登录。` }));
       }).catch(error => {
         const message = (error && (error.message || error.errMsg)) || (typeof error === 'string' && error) || '请重试';
         throw new Error(`${stage}失败：${message}`);
       });
     },
 
-    saveSession(erpResult, legacyResult, account) {
-      if (!erpResult || !erpResult.token || !erpResult.user || !erpResult.user.legacy_id) {
-        throw new Error('新 ERP 认证失败：未返回有效登录信息，请重试');
-      }
-      return erpAuth.logoutAll().then(() => {
+    saveSession(erpResult, legacyResult, account, warning) {
+      if (!erpResult && !legacyResult) throw new Error('未返回有效登录信息，请重试');
+      // 两套凭证分别保存；独立登录不注销旧 ERP，SSO 失败不覆盖新 ERP 原会话。
+      if (legacyResult) erpAuth.persistLegacySession(legacyResult);
+      if (erpResult) {
         try {
-          if (legacyResult) {
-            const legacyUser = legacyResult.data.staff_info || {};
-            legacyUser.is_login = 1;
-            wx.setStorageSync('userInfo', legacyUser);
-            wx.setStorageSync('token', legacyResult.data.token);
-          }
           erpAuth.persistSession(erpResult);
-          if (account) {
-            wx.setStorageSync('last_login_account', account);
-          }
-        } catch (storageError) {
-          wx.removeStorageSync('userInfo');
-          wx.removeStorageSync('token');
-          erpAuth.clearSession();
-          throw new Error('保存登录信息失败');
+        } catch (error) {
+          if (!legacyResult) throw error;
+          warning = '旧 ERP 已登录，新 ERP 会话保存失败，请独立登录后重试。';
         }
-        this.setData({
-          show: false,
-          userInfo_tank: false,
-          password: '',
-          lastAccount: account || this.data.lastAccount,
-          errorMessage: '',
-        });
-        this.getUserInfo();
+      }
+      if (account) {
+        try {
+          wx.setStorageSync(legacyResult ? 'last_login_account' : 'erp_last_login_account', account);
+        } catch (error) { /* 账号回填失败不影响已经保存的会话。 */ }
+      }
+      this.setData({
+        show: Boolean(warning),
+        userInfo_tank: false,
+        password: '',
+        lastAccount: account || this.data.lastAccount,
+        errorMessage: warning || '',
+        canUseIndependentLogin: Boolean(warning),
       });
+      if (warning) {
+        this.sessionChanged = true;
+        return;
+      }
+      this.getUserInfo();
     },
 
     async getUserInfo() {
+      this.sessionChanged = false;
       util.refreshPage();
       try {
         Notify({ type: 'success', zIndex: 10001, message: '登录成功' });

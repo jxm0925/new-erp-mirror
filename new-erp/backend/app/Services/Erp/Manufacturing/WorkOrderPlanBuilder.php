@@ -83,12 +83,12 @@ final class WorkOrderPlanBuilder
 
     /**
      * 每道工序料够不够：已收的料 + 当前可用库存。
-     * 按数量管理的料要在工单里“收料”才扣库存（issue_mode=receive）；按实物管理的板料走开料领用（issue_mode=cutting），按在库板料估算。
+     * 板材、管材统一开料领用（issue_mode=cutting），其余物料按工序收料。
      */
     public function kitting(array $materials, array $operations): array
     {
         $ids = array_values(array_unique(array_map('intval', array_column($materials, 'component_item_id'))));
-        [$available, $physical] = $this->availableForKitting($ids);
+        [$available] = $this->availableForKitting($ids);
         $remaining = $available;
         $result = [];
         foreach ($operations as $op) {
@@ -97,14 +97,16 @@ final class WorkOrderPlanBuilder
             $rows = [];
             foreach ($materials as $m) {
                 if ($m['operation_key'] !== $key) continue;
-                $need = max(0, (float) $m['required_qty'] - (float) ($m['issued_qty'] ?? 0));
+                $m['participates_in_kitting'] = $m['participates_in_kitting'] && ! in_array($m['supply_mode'] ?? null, MaterialDeliveryService::NOT_DELIVERED, true);
+                $coveredQty = (float) ($m['cutting_covered_qty'] ?? $m['issued_qty'] ?? 0);
+                $need = max(0, (float) $m['required_qty'] - $coveredQty);
                 $have = (float) ($remaining[$m['component_item_id']] ?? 0);
                 $use = min($need, $have);
                 if ($m['participates_in_kitting']) $remaining[$m['component_item_id']] = $have - $use;
                 $rows[] = $m + [
-                    'issue_mode' => in_array((int) $m['component_item_id'], $physical, true) ? 'cutting' : 'receive',
+                    'issue_mode' => in_array($m['cutting_mode'] ?? null, ['sheet', 'length'], true) ? 'cutting' : 'receive',
                     'available_qty' => round((float) ($available[$m['component_item_id']] ?? 0), 4),
-                    'covered_qty' => round($use + (float) ($m['issued_qty'] ?? 0), 4),
+                    'covered_qty' => round($use + $coveredQty, 4),
                     'shortage_qty' => $m['participates_in_kitting'] ? round(max(0, $need - $use), 4) : 0,
                 ];
             }
@@ -125,7 +127,10 @@ final class WorkOrderPlanBuilder
         $available = $this->availability->availableBaseQuantities($ids);
         $physical = $ids ? Item::query()->whereIn('id', $ids)->get()->filter(fn (Item $i) => $i->materialManagementMode() === 'physical')->pluck('id')->map(fn ($id) => (int) $id)->all() : [];
         if ($physical) {
-            foreach ($this->availability->outboundBalanceQuery($physical)->get() as $b) {
+            foreach ($physical as $id) $available[$id] = 0;
+            foreach ($this->availability->outboundBalanceQuery($physical)
+                ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('erp_material_lots as lot')
+                    ->whereColumn('lot.id', 'erp_inventory_balances.material_lot_id')->where('lot.material_form', 'REMNANT'))->get() as $b) {
                 $available[(int) $b->item_id] = ($available[(int) $b->item_id] ?? 0) + $this->availability->calculate((float) $b->quantity_on_hand, (float) $b->quantity_locked, (float) $b->quantity_defective, (float) $b->quantity_pending);
             }
         }
@@ -259,8 +264,10 @@ final class WorkOrderPlanBuilder
                 if (! $bomTarget) $blocks[] = 'BOM 物料 '.($line['component_item_name'] ?? '').' 指定的用料工序不在工艺路线的车间工序中，请调整 BOM 或路线';
             }
             $bomRule = $bomTarget ? $componentRules->first(fn ($rule) => (int) $rule['target_routing_operation_id'] === (int) $bomTarget['routing_operation_id']) : null;
+            $lineRule = $lineTarget ? $componentRules->first(fn ($rule) => (int) $rule['target_routing_operation_id'] === $lineTarget) : null;
             $targets = $lineTarget
-                ? [['key' => $byRouting->get($lineTarget)['key'], 'ratio' => 1.0, 'supply_mode' => null, 'kitting' => true]]
+                ? [['key' => $byRouting->get($lineTarget)['key'], 'ratio' => 1.0, 'supply_mode' => $lineRule['supply_mode'] ?? null,
+                    'kitting' => (bool) ($lineRule['participates_in_kitting'] ?? true)]]
                 : ($bomTarget ? [['key' => $bomTarget['key'], 'ratio' => 1.0, 'supply_mode' => $bomRule['supply_mode'] ?? null,
                     'kitting' => (bool) ($bomRule['participates_in_kitting'] ?? true)]]
                 : ($componentRules->isNotEmpty()
@@ -269,6 +276,13 @@ final class WorkOrderPlanBuilder
                     'kitting' => (bool) ($rule['participates_in_kitting'] ?? true)])->values()->all()
                 : [['key' => $firstKey, 'ratio' => 1.0, 'supply_mode' => null, 'kitting' => true]]));
             $item = $items->get($componentId);
+            // 只防多工序路线的歧义默认归属；明确配置、单工序及真正的开料首道仍沿用原规则。
+            $firstName = (string) ($production[0]['operation_name'] ?? '');
+            if (count($production) > 1 && ! $lineTarget && ! $bomTarget && $componentRules->isEmpty()
+                && in_array($item?->cuttingMode(), ['sheet', 'length'], true)
+                && preg_match('/焊接|打磨|总装/u', $firstName) && ! preg_match('/下料|开料|切割/u', $firstName)) {
+                $blocks[] = '板材／管材 '.($line['component_item_name'] ?? $item?->item_name).' 未指定用料工序，不能默认归到首道'.$firstName.'并将其视为开料。请在 BOM 或路线用料规则中明确实际用料工序；已制成零件请使用对应半成品物料';
+            }
             foreach ($targets as $target) {
                 $rows[] = [
                     'operation_key' => $target['key'], 'bom_item_id' => $line['id'] ?? null,
@@ -278,7 +292,8 @@ final class WorkOrderPlanBuilder
                     'unit_name' => $line['component_snapshot']['unit_name'] ?? $item?->unit?->unit_name,
                     'unit_qty' => $unitQty, 'loss_rate' => $loss, 'fixed_qty' => $fixed, 'qty_ratio' => $target['ratio'],
                     'required_qty' => round($total * $target['ratio'], 4), 'issued_qty' => 0,
-                    'supply_mode' => $target['supply_mode'], 'participates_in_kitting' => $target['kitting'],
+                    'supply_mode' => $target['supply_mode'],
+                    'participates_in_kitting' => $target['kitting'] && ! in_array($target['supply_mode'], MaterialDeliveryService::NOT_DELIVERED, true),
                     'cutting_mode' => $item ? $item->cuttingMode() : null,
                     'position_path' => $line['position_path'] ?? $line['position_uid'] ?? null,
                     'remark' => ($line['phantom_item_name'] ?? null) ? trim('来自虚拟件 '.$line['phantom_item_name'].' '.($line['remark'] ?? '')) : ($line['remark'] ?? null),

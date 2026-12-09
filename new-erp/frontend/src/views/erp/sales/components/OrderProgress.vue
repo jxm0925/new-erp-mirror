@@ -46,7 +46,9 @@
             <el-image
               v-if="entry.node.image_url"
               class="node-image"
-              :src="entry.node.image_url"
+              :src="ossImageThumbUrl(entry.node.image_url, { width: 160 })"
+              :preview-src-list="[entry.node.image_url]"
+              @click.native.stop
               fit="contain"
             />
             <span v-else class="node-type">{{ nodeType(entry.node) }}</span>
@@ -111,7 +113,8 @@
             <el-image
               v-if="subject.image_url"
               class="subject-image"
-              :src="subject.image_url"
+              :src="ossImageThumbUrl(subject.image_url, { width: 160 })"
+              :preview-src-list="[subject.image_url]"
               fit="contain"
             />
             <div v-else class="subject-image subject-image--empty">
@@ -619,13 +622,9 @@
 </template>
 
 <script>
-import {
-  getSalesOrderProgressTree,
-  listSalesOrderProgressUnits,
-  getSalesOrderLineProgress,
-  getSalesOrderWorkOrderProgress
-} from '@/api/erp/sales'
+import { getSalesOrderProgressTree, listSalesOrderProgressUnits, getSalesOrderLineProgress, getSalesOrderWorkOrderProgress } from '@/api/erp/sales'
 import { erpDateTime } from '@/utils/dateTime'
+import { ossImageThumbUrl } from '@/utils/legacyMedia'
 
 export default {
   props: { orderId: { type: [Number, String], required: true } },
@@ -784,6 +783,7 @@ export default {
     this.unitsSequence++
   },
   methods: {
+    ossImageThumbUrl,
     date(value, length = 16) {
       return erpDateTime(value, length)
     },
@@ -1381,7 +1381,7 @@ export default {
 .materials-toggle-btn {
   background: transparent;
   border: none;
-  color: #0284c7;
+  color: #008b4b;
   font-size: 12px;
   cursor: pointer;
   display: inline-flex;
@@ -1396,7 +1396,7 @@ export default {
   border-radius: 4px;
   overflow: hidden;
 }
-.materials-compact-table :deep(th) {
+.materials-compact-table ::v-deep th {
   background: #f8fafc !important;
   color: #475569;
   font-size: 11px;

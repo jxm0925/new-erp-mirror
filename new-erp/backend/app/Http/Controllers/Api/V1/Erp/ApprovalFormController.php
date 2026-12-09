@@ -80,6 +80,17 @@ class ApprovalFormController extends Controller
         return response()->json(['data' => $service->validateSchema($payload['schema'])]);
     }
 
+    public function validateForms(Request $request, ApprovalFormApplicationService $service)
+    {
+        $this->context($request, 'approval.form.view');
+        $filters = $request->validate([
+            'ids' => ['sometimes', 'array', 'min:1'], 'ids.*' => ['required', 'integer', 'min:1', 'distinct', 'exists:erp_approval_form_templates,id'],
+            'status' => ['nullable', Rule::in(['draft', 'enabled', 'disabled'])],
+            'business_module' => ['nullable', 'string', 'max:80'], 'keyword' => ['nullable', 'string', 'max:120'],
+        ]);
+        return response()->json(['data' => $service->validateBatch($filters)]);
+    }
+
     public function submit(Request $request, int $id, ApprovalFormApplicationService $service)
     {
         [$user] = $this->context($request, 'approval.form.submit');

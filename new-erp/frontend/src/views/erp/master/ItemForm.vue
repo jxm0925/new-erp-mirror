@@ -198,7 +198,7 @@
 
               <el-form-item label="物料图片" class="col-span-2">
                 <div class="item-image-editor">
-                  <el-image v-if="form.image_url" class="item-image-preview" :src="form.image_url" :alt="form.item_name || '物料图片'" fit="contain" :preview-src-list="[form.image_url]" />
+                  <el-image v-if="form.image_url" class="item-image-preview" :src="ossImageThumbUrl(form.image_url, { width: 320 })" :alt="form.item_name || '物料图片'" fit="contain" :preview-src-list="[form.image_url]" />
                   <el-upload action="#" :show-file-list="false" accept="image/jpeg,image/png,image/webp,image/gif"
                     :disabled="loading || uploadingImage" :http-request="uploadImage">
                     <el-button size="mini" plain icon="el-icon-upload2" :loading="uploadingImage">{{ form.image_url ? '替换图片' : '上传图片' }}</el-button>
@@ -738,6 +738,7 @@
 </template>
 
 <script>
+import { ossImageThumbUrl } from '@/utils/legacyMedia'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
 import cachedPageRoute from '../../../utils/cachedPageRoute'
@@ -1094,6 +1095,7 @@ export default {
     }
   },
   methods: {
+    ossImageThumbUrl,
     async loadPage() {
       const version = ++this.pageLoadVersion
       this.uploadingImage = false
@@ -1457,8 +1459,15 @@ export default {
 </script>
 
 <style scoped>
-.item-image-editor { display: flex; align-items: center; gap: 12px; }
-.item-image-preview { width: 56px; height: 56px; }
+.item-image-editor {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.item-image-preview {
+  width: 56px;
+  height: 56px;
+}
 .item-form-page {
   min-width: 0;
   max-width: 100%;
@@ -1562,7 +1571,12 @@ export default {
   box-sizing: border-box;
 }
 
-.head-code-chip strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.head-code-chip strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .head-actions {
   display: flex;
@@ -2480,11 +2494,30 @@ export default {
 }
 
 @media (max-width: 768px) {
-  .tab-bottom-nav { flex-wrap: wrap; min-width: 0; gap: 10px; }
-  .tab-bottom-nav .el-button { width: 100%; max-width: 100%; margin-left: 0; white-space: normal; }
-  .nav-hint { min-width: 0; max-width: 100%; }
-  .quick-unit { flex-wrap: wrap; min-width: 0; max-width: 100%; }
-  .quick-unit.template-unit ::v-deep .el-select { width: 100%; max-width: 100%; }
+  .tab-bottom-nav {
+    flex-wrap: wrap;
+    min-width: 0;
+    gap: 10px;
+  }
+  .tab-bottom-nav .el-button {
+    width: 100%;
+    max-width: 100%;
+    margin-left: 0;
+    white-space: normal;
+  }
+  .nav-hint {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .quick-unit {
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .quick-unit.template-unit ::v-deep .el-select {
+    width: 100%;
+    max-width: 100%;
+  }
   .item-form-page {
     padding: 10px 10px 90px;
   }
@@ -2541,6 +2574,10 @@ export default {
     flex-wrap: wrap;
     min-width: 0;
   }
-  .footer-actions .el-button { flex: 1 1 120px; max-width: 100%; margin-left: 0; }
+  .footer-actions .el-button {
+    flex: 1 1 120px;
+    max-width: 100%;
+    margin-left: 0;
+  }
 }
 </style>

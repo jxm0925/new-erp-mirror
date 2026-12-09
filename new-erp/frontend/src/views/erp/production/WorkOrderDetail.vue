@@ -738,7 +738,7 @@
                     </div>
                     <div class="kitting-op-actions">
                       <el-button
-                        v-if="k.receive_pending && canReceiveMaterials"
+                        v-if="canReceiveKit(k) && canReceiveMaterials"
                         type="text"
                         size="mini"
                         :disabled="saving"
@@ -747,7 +747,7 @@
                         收料
                       </el-button>
                       <el-button
-                        v-if="k.receive_pending && canReceiveMaterials && $can('production.serial.assign')"
+                        v-if="canReceiveKit(k) && canReceiveMaterials && $can('production.serial.assign')"
                         type="text"
                         size="mini"
                         :disabled="saving"
@@ -1129,11 +1129,12 @@
       :operation-name="returnDialog.opName"
       @done="load"
     />
-    <technical-drawing-file-dialog ref="drawingFile" />
+    <entity-detail-dialog-host entity="drawing-files" ref="drawingFile" />
   </div>
 </template>
 
 <script>
+import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import { getWorkOrder, getWorkOrderOptions, updateWorkOrder, releaseWorkOrder, pauseWorkOrder, resumeWorkOrder, cancelWorkOrder, createSemiWorkOrder, receiveOperationMaterials, getOperationSerialOptions, swapUnitComponents, assignUnitComponent, settleWorkOrderScrap, cancelMaterialReturn, materialDeliveryAction, taskAction, listTaskPeople, updateWorkOrderOperationSupervisorNote } from '../../../api/erp/production'
 import { HERO_PILL, qty, money, shortDate, bomLabel, errorText, isCancel, searchProductionUsers } from './mfg-helpers'
 import WorkOrderCuttingPanel from './WorkOrderCuttingPanel.vue'
@@ -1143,7 +1144,7 @@ import MaterialReturnDialog from './MaterialReturnDialog.vue'
 import ShortagePurchaseDialog from '../purchase/ShortagePurchaseDialog.vue'
 import unitOptionsMixin from './unit-options-mixin'
 import TechnicalDrawingSourcePanel from '@/components/technical-drawings/TechnicalDrawingSourcePanel.vue'
-import TechnicalDrawingFileDialog from '@/components/technical-drawings/TechnicalDrawingFileDialog.vue'
+
 
 const STEPS = [
   { value: 'planned', label: '计划制令' },
@@ -1155,7 +1156,7 @@ const STEPS = [
 
 export default {
   name: 'WorkOrderDetail',
-  components: { CancellationDispositions, SystemRecordPicker, WorkOrderCuttingPanel, MaterialReturnDialog, ShortagePurchaseDialog, TechnicalDrawingSourcePanel, TechnicalDrawingFileDialog },
+  components: { EntityDetailDialogHost, CancellationDispositions, SystemRecordPicker, WorkOrderCuttingPanel, MaterialReturnDialog, ShortagePurchaseDialog, TechnicalDrawingSourcePanel },
   mixins: [unitOptionsMixin],
   data: () => ({
     loading: false,
@@ -1513,7 +1514,10 @@ export default {
       if (await this.run(() => receiveOperationMaterials(this.wo.id, f.opId, payload), '已收料')) f.visible = false
     },
     kitIssued(k) {
-      return (k.materials || []).some(m => m.issue_mode !== 'cutting' && Number(m.issued_qty) > 0)
+      return (k.materials || []).some(m => !['sheet', 'length'].includes(m.cutting_mode) && m.issue_mode !== 'cutting' && Number(m.issued_qty) > 0)
+    },
+    canReceiveKit(k) {
+      return k.receive_pending && (k.materials || []).some(m => !['sheet', 'length'].includes(m.cutting_mode) && m.issue_mode !== 'cutting' && m.participates_in_kitting && Number(m.required_qty) > Number(m.issued_qty))
     },
     openReturn(k) {
       this.returnDialog = { visible: true, opId: Number(String(k.operation_key).replace(/^o/, '')), opName: k.operation_name }

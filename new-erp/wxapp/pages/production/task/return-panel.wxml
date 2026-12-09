@@ -1,0 +1,53 @@
+<!-- 3. 生产退料申请弹窗 -->
+<view wx:if="{{panel === 'return'}}" class="tk-mask" catchtouchmove="stop">
+  <view class="tk-sheet">
+    <view class="mt-row tk-sheet-head"><text class="mt-title">生产退料申请</text><text class="mt-muted">{{task.operation_name}} · {{returnForm.planAction ? (returnForm.planNeedsReview ? '需 ' + returnForm.planReviewers + ' 审核' : '提交即生效') : '仓管审核后入库'}}</text></view>
+    <view wx:if="{{returnForm.dispositionId}}" class="mt-muted mt-gap">本次只退 {{returnForm.unitText || '所选编号'}} 的材料</view>
+    <scroll-view scroll-y class="tk-sheet-body">
+      <view class="mt-card-title">退料类型</view>
+      <view wx:for="{{returnForm.types}}" wx:key="value" class="tk-radio" data-type="{{item.value}}" bindtap="pickReturnType">
+        <view class="tk-dot {{returnForm.type === item.value ? 'on' : ''}}"></view><text>{{item.label}}</text>
+      </view>
+      <view wx:if="{{!returnForm.rows.length}}" class="mt-muted mt-gap">当前退料类型下暂无可退物料。</view>
+      <block wx:for="{{returnForm.rows}}" wx:key="material_id" wx:for-item="row">
+        <view class="mt-card-title mt-gap"><text>{{row.component_item_name}}<text wx:if="{{row.specText}}" class="mt-muted">（{{row.specText}}）</text></text><text class="mt-muted">已领 {{row.issued_qty}} {{row.unit_name || ''}}</text></view>
+        <view wx:if="{{row.showSerials}}" class="tk-chips">
+          <text wx:for="{{row.serials}}" wx:key="id" class="tk-chip {{returnForm.picked[item.id] ? 'on' : ''}}" data-id="{{item.id}}" bindtap="toggleReturnSerial">{{item.serial_no}}{{item.unit_serial_no ? ' · ' + item.unit_serial_no : ''}}</text>
+        </view>
+        <view wx:if="{{row.showQty}}" class="mt-kv">
+          <text class="k">{{row.by_number ? '无序列号部分' : ''}}退回数量（上限 {{row.limit}}）</text>
+          <input class="v tk-qty" type="digit" value="{{returnForm.qty[row.material_id]}}" data-id="{{row.material_id}}" bindinput="returnQtyInput" placeholder="0" />
+        </view>
+      </block>
+      <block wx:if="{{returnForm.hasMade}}">
+        <view class="mt-card-title mt-gap"><text>自制半成品处置方案</text><text class="mt-muted">未选择时由仓管判定处置</text></view>
+        <view wx:for="{{returnForm.planActions}}" wx:key="value" class="tk-radio" data-action="{{item.value}}" bindtap="pickPlanAction">
+          <view class="tk-dot {{returnForm.planAction === item.value ? 'on' : ''}}"></view><text>{{item.label}}</text>
+          <text class="mt-muted">{{item.value === 'rework' ? '（下达返工子工单，返工完成后解冻回库存）' : (item.value === 'scrap' ? '（报废核销，缺口可重新下达半成品子工单）' : '（判定合格，直接退回仓库可用库存）')}}</text>
+        </view>
+        <block wx:if="{{returnForm.planAction === 'rework'}}">
+          <block wx:for="{{returnForm.rows}}" wx:key="material_id" wx:for-item="row">
+            <block wx:if="{{row.made && row.rework_operations.length}}">
+              <view class="mt-muted mt-gap">{{row.component_item_name}} 返工起始工序：</view>
+              <view class="tk-chips">
+                <text wx:for="{{row.rework_operations}}" wx:key="sequence" class="tk-chip {{returnForm.planMaterial === row.material_id && returnForm.planStart === item.sequence ? 'on' : ''}}" data-material="{{row.material_id}}" data-seq="{{item.sequence}}" bindtap="pickPlanStart">{{item.operation_name}}</text>
+              </view>
+            </block>
+          </block>
+        </block>
+        <block wx:if="{{returnForm.planAction}}">
+          <view wx:if="{{returnForm.planAction === 'scrap' && !returnForm.planNeedsReview}}" class="mt-muted mt-gap">报废直接生效，至少上传 1 张照片</view>
+          <production-media value="{{returnForm.planMedia}}" label="处置图片 / 视频（选填）" bind:change="planMediaChanged" bind:busy="mediaBusy" bind:activity="mediaActivity" />
+        </block>
+        <view wx:if="{{returnForm.planAction}}" class="mt-muted mt-gap">{{returnForm.planNeedsReview ? '提交后由 ' + returnForm.planReviewers + ' 在小程序「待审核」中审批。' : '当前无需审批（或您具备审批权限），提交后直接生效。'}}</view>
+      </block>
+      <view class="mt-card-title mt-gap">退料原因</view>
+      <textarea class="tk-textarea" value="{{returnForm.reason}}" maxlength="500" placeholder="请填写退料原因（如：余料退回、规格领错、来料不良）" bindinput="returnReasonInput" />
+      <view class="mt-muted mt-gap">{{returnForm.hint}}</view>
+    </scroll-view>
+    <view class="tk-sheet-foot">
+      <button class="mt-btn ghost side" disabled="{{busy}}" bindtap="closePanel">取消</button>
+      <button class="mt-btn" disabled="{{busy || uploading}}" bindtap="submitMaterialReturn">{{returnForm.planAction ? '提交不良处置申请' : '提交退料申请'}}</button>
+    </view>
+  </view>
+</view>

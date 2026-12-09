@@ -5,7 +5,6 @@ namespace App\Services\Erp;
 use App\Services\Erp\Inventory\PurchaseInventoryPosting;
 use App\Models\Erp\PurchaseDefectHandling;
 use App\Models\Erp\PurchaseDefectHandlingLog;
-use App\Models\Erp\PurchaseReceipt;
 use App\Models\Erp\PurchaseReceiptItem;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -189,93 +188,6 @@ class PurchaseDefectApplicationService
         $result = trim((string) ($payload['result_description'] ?? ''));
         if ($result === '') throw ValidationException::withMessages(['result_description' => '报废执行完成必须填写实物处置结果。']);
         $this->complete($handling, 'scrap_completed', $result, $operatorName);
-    }
-
-    private function confirmExchangeReturn(PurchaseDefectHandling $handling, array $payload, ?string $operatorName): void
-    {
-        $this->assertStep($handling, 'exchange', 'exchange_pending_original_return');
-        $receipt = $this->createReplacementReceipt($handling);
-        $handling->update([
-            'current_step' => 'exchange_pending_replacement_receipt',
-            'replacement_receipt_id' => $receipt->id,
-            'started_at' => now(),
-            'result_description' => $payload['result_description'] ?? '原不合格品已退回，等待替换品到货验收。',
-            'updated_by' => $operatorName,
-        ]);
-    }
-
-    private function completeExchange(PurchaseDefectHandling $handling, array $payload, ?string $operatorName): void
-    {
-        $this->assertStep($handling, 'exchange', 'exchange_pending_replacement_receipt');
-        $receipt = $handling->replacementReceipt;
-        if (!$receipt || $receipt->confirm_status !== 'confirmed') {
-            throw ValidationException::withMessages(['replacement_receipt_id' => '替换品到货单尚未完成验收确认，不能完成换货。']);
-        }
-        $qualified = (float) $receipt->items()->sum('qualified_base_qty');
-        if ($qualified + 0.00000001 < (float) $handling->handling_qty) {
-            throw ValidationException::withMessages(['replacement_receipt_id' => '替换品验收合格数量不足，不能完成换货。']);
-        }
-        $this->complete($handling, 'exchange_completed', $payload['result_description'] ?? '替换品已到货并验收合格。', $operatorName);
-    }
-
-    private function createReplacementReceipt(PurchaseDefectHandling $handling): PurchaseReceipt
-    {
-        $source = $handling->receiptItem()->with(['receipt', 'item'])->firstOrFail();
-        $baseQuantity = (float) $handling->handling_qty;
-        $actualBase = (float) ($source->actual_base_qty ?: $source->standard_base_qty ?: $source->receipt_qty);
-        $purchaseQuantity = $actualBase > 0
-            ? round($baseQuantity * (float) $source->receipt_qty / $actualBase, 8)
-            : $baseQuantity;
-        $replacementCost = $this->finance->proportionalFacts($source, $baseQuantity)['inventory_cost_amount'];
-
-        $receipt = PurchaseReceipt::create([
-            'receipt_no' => $this->numbers->next('purchase_receipt', 'PRC'),
-            'order_id' => $source->receipt->order_id,
-            'supplier_id' => $source->receipt->supplier_id,
-            'receipt_date' => now()->toDateString(),
-            'receipt_status' => 'draft',
-            'confirm_status' => 'draft',
-            'stock_post_status' => 'pending',
-            'total_receipt_qty' => $purchaseQuantity,
-            'total_qualified_qty' => 0,
-            'total_unqualified_qty' => 0,
-            'total_amount' => $replacementCost,
-            'settlement_mode' => 'replacement_no_charge',
-            'remark' => "换货处理 {$handling->handling_no} 的替换品到货单",
-            'data_source' => 'system',
-        ]);
-
-        PurchaseReceiptItem::create([
-            'receipt_id' => $receipt->id,
-            'order_item_id' => $source->order_item_id,
-            'item_id' => $source->item_id,
-            'purchase_unit_id' => $source->purchase_unit_id,
-            'purchase_unit_name_snapshot' => $source->purchase_unit_name_snapshot,
-            'conversion_factor_snapshot' => $source->conversion_factor_snapshot,
-            'base_unit_id' => $source->base_unit_id,
-            'base_unit_name_snapshot' => $source->base_unit_name_snapshot,
-            'warehouse_id' => $source->warehouse_id,
-            'location_id' => $source->location_id,
-            'receipt_qty' => $purchaseQuantity,
-            'qualified_qty' => 0,
-            'unqualified_qty' => 0,
-            'standard_base_qty' => $baseQuantity,
-            'actual_base_qty' => $baseQuantity,
-            'qualified_base_qty' => 0,
-            'unqualified_base_qty' => 0,
-            'difference_qty' => 0,
-            'allow_actual_conversion' => $source->allow_actual_conversion,
-            'inventory_posting_status' => 'pending',
-            'unit_price' => $source->unit_price,
-            'tax_rate' => $source->tax_rate,
-            'receipt_cost' => $replacementCost,
-            'batch_no' => $this->numbers->next('inventory_batch', 'BAT'),
-            'serial_number_source' => $source->serial_number_source,
-            'remark' => "来源不合格品换货处理 {$handling->handling_no}",
-            'data_source' => 'system',
-        ]);
-
-        return $receipt->fresh(['items.item']);
     }
 
     private function acceptIntoQualified(PurchaseReceiptItem $line, float $baseQuantity): void

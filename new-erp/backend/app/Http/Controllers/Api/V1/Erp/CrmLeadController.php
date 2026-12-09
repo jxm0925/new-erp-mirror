@@ -63,7 +63,9 @@ final class CrmLeadController extends Controller
             'customer_tags' => $dictionaries['customer_tags'], 'custom_tags' => $dictionaries['custom_tags'],
             'dictionaries' => ['business_lines' => $dictionaries['business_lines']],
             'platforms' => DB::table('erp_sales_order_trade_platforms')->where('parent_legacy_id', 0)->where('enabled', true)->orderBy('sort')->orderBy('legacy_id')
-                ->get(['legacy_id', 'name', 'legacy_payload'])->map(fn ($row) => ['id' => (int) $row->legacy_id, 'name' => $row->name] + TradePlatformApplicationService::buyerIdentity($row->legacy_payload))->values(),
+                ->get(['legacy_id', 'name', 'legacy_payload'])
+                ->filter(fn ($row) => TradePlatformApplicationService::paymentMode($row->legacy_payload) === 'online')
+                ->map(fn ($row) => ['id' => (int) $row->legacy_id, 'name' => $row->name, 'payment_mode' => 'online'] + TradePlatformApplicationService::buyerIdentity($row->legacy_payload))->values(),
             'entry_methods' => ['self' => '销售自录', 'operations' => '运营代录'],
             'entry_department_ids' => $entryDepartmentIds,
             'departments' => DB::table('erp_departments')->whereIn('legacy_id', $ids)->whereNull('deleted_at')->where('status', 'normal')

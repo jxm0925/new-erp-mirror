@@ -3,6 +3,7 @@ import api from './master'
 export const listPurchase = (type, params) => api.get(`/v1/erp/purchase/${type}`, { params })
 export const getPurchase = (type, id, params) => api.get(`/v1/erp/purchase/${type}/${id}`, { params })
 export const previewPurchaseConversion = data => api.post('/v1/erp/purchase/conversion-preview', data)
+export const batchPreviewPurchaseConversions = data => api.post('/v1/erp/purchase/conversion-preview/batch', data)
 export const savePurchaseRequest = data => data.id ? api.put(`/v1/erp/purchase/requests/${data.id}`, data) : api.post('/v1/erp/purchase/requests', data)
 export const listPurchaseSalesCandidates = params => api.get('/v1/erp/purchase/requests/sales-candidates', { params })
 export const listPurchaseWorkOrderCandidates = params => api.get('/v1/erp/purchase/requests/work-order-candidates', { params })
@@ -42,7 +43,6 @@ export const listPurchaseExchangeOrders = params => api.get('/v1/erp/purchase/ex
 export const getPurchaseExchangeOrder = id => api.get(`/v1/erp/purchase/exchange-orders/${id}`)
 export const actionPurchaseExchangeOrder = (id, data) => api.post(`/v1/erp/purchase/exchange-orders/${id}/actions`, data)
 export const listPriceHistories = params => api.get('/v1/erp/purchase/price-histories', { params })
-export const listSupplierItemStats = params => api.get('/v1/erp/purchase/supplier-item-stats', { params })
 export const getSupplierRecommendations = (itemId, params) => api.get(`/v1/erp/purchase/items/${itemId}/supplier-recommendations`, { params })
 
 export const listPurchaseReturns = params => api.get('/v1/erp/purchase/returns', { params })

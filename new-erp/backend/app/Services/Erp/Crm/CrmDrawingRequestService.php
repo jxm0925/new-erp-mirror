@@ -186,7 +186,7 @@ final class CrmDrawingRequestService
                 if ($subject instanceof CrmOpportunity) {
                     $version = (int) $subject->version;
                     foreach ($newIds as $attachmentId) app(CrmOpportunityApplicationService::class)->saveFile((int) $subject->id,
-                        ['version' => $version++, 'attachment_id' => $attachmentId, 'category' => 'requirement', 'status' => 'pending', 'note' => '图纸需求 '.$request->request_no.' 的客户参考资料'], $actor);
+                        ['version' => $version++, 'attachment_id' => $attachmentId, 'category' => 'requirement', 'status' => 'current', 'note' => '图纸需求 '.$request->request_no.' 的客户参考资料'], $actor);
                 } elseif ($newIds) {
                     $files = app(CrmAttachmentApplicationService::class);
                     $files->bind(array_merge($files->ids('lead', (int) $subject->id), $newIds), 'lead', (int) $subject->id, $actor);
@@ -490,7 +490,9 @@ final class CrmDrawingRequestService
             $replacement = $byId->get((int) $facts['request_revision_id']);
             if ($returned && isset($states[$requestId]['returns'][$returnedId]) && $replacement->revision->action === 'modify'
                 && (int) $returned->request_id === $requestId && (int) $returned->revision->drawing_id === (int) $replacement->revision->drawing_id
-                && $replacement->revision->version_no > $returned->revision->version_no) $states[$requestId]['resolutions'][$returnedId] = $facts;
+                && $replacement->revision->version_no > $returned->revision->version_no) {
+                $states[$requestId]['resolutions'][$returnedId] = $facts + ['resolved_version_no' => $replacement->revision->version_no];
+            }
         }
         foreach ($states as &$state) {
             foreach ($state['returns'] as $rowId => $facts) if (!isset($state['resolutions'][$rowId])) $state['pending_by_drawing'][$byId->get($rowId)->revision->drawing_id] = (int) $rowId;
@@ -509,12 +511,14 @@ final class CrmDrawingRequestService
         $status = $returned ? 'returned' : ($row->confirmed_at ? 'confirmed' : ($latest ? 'pending' : 'history'));
         $canConfirm = !$returned && !$row->confirmed_at && !$pending && $review['abilities']['confirm'];
         return ['review_status' => $status,
+            'is_latest_in_request' => (bool) $latest,
             'review_status_label' => $returned ? ($resolved ? '已提交修改版' : '待技术修改') : ['confirmed' => '客户已确认', 'pending' => '待客户确认', 'history' => '历史交版'][$status],
             'review_confirmed_at' => $row->confirmed_at?->toDateTimeString(),
             'return_reason' => $returned['reason'] ?? null, 'returned_at' => $returned['returned_at'] ?? null,
             'returned_by_legacy_id' => $returned['returned_by_legacy_id'] ?? null, 'returned_by_name' => $returned['returned_by_name'] ?? null,
             'return_request_revision_id' => $returned ? (int) $row->id : null,
             'return_resolved_revision_id' => isset($resolved['revision_id']) ? (int) $resolved['revision_id'] : null,
+            'resolved_version_no' => isset($resolved['resolved_version_no']) ? (int) $resolved['resolved_version_no'] : null,
             'current_revision_id' => (int) $revision->drawing->current_revision_id,
             'current_version' => (int) ($review['current_versions'][$revision->drawing->current_revision_id] ?? $revision->version_no),
             'can_confirm' => $canConfirm, 'can_request_changes' => $canConfirm && $latest,
@@ -561,7 +565,10 @@ final class CrmDrawingRequestService
                 if ($version && (int) $version->attachment_id === (int) $file->id) {
                     $sourceLabel = '商机'.(CrmOpportunityApplicationService::FILE_CATEGORIES[$version->category] ?? $version->category).'资料';
                     $sourceNo = $version->opportunity?->opportunity_no;
-                    if ($file->is_active) { $status = $version->status; $statusLabel = CrmOpportunityApplicationService::FILE_STATUSES[$version->status] ?? $version->status; }
+                    if ($file->is_active) {
+                        $status = $version->status;
+                        $statusLabel = $version->category === 'requirement' ? '有效资料' : (CrmOpportunityApplicationService::FILE_STATUSES[$version->status] ?? $version->status);
+                    }
                 } else $version = null;
             } elseif ($file->subject_type === 'lead') {
                 $sourceLabel = '线索资料'; $sourceNo = $leads->get($file->subject_id);

@@ -26,9 +26,15 @@ class SalesShipmentApplicationService
         private readonly InventoryReservationService $reservations,
         private readonly SalesInventoryPosting $inventory,
         private readonly SalesOrderStateCoordinator $orderStates,
-        private readonly ShipmentPackingApplicationService $packing,
+        private readonly ShipmentPackageReadinessChecker $readiness,
         private readonly ShipmentCommandService $commands,
     ) {}
+
+    public function fundingGate(SalesShipment $shipment): array
+    {
+        $status = $this->fundingGates->status($shipment->order);
+        return ['can_ship' => (bool) $status['shipment_funds_satisfied'], 'message' => (string) ($status['shipment_block_message'] ?? '')];
+    }
 
     public function create(int $orderId, array $payload, string $operator, object $actor): SalesShipment
     {
@@ -76,9 +82,9 @@ class SalesShipmentApplicationService
     }
 
     /** 自动备货先占数量，设备身份由仓库现场扫码确定。 */
-    public function issueForOrderWithReservedItems(SalesOrder $order, string $operator): ?SalesShipment
+    public function issueForOrderWithReservedItems(SalesOrder $order, string $operator, bool $refreshOrder = true): ?SalesShipment
     {
-        return DB::transaction(function () use ($order, $operator): ?SalesShipment {
+        return DB::transaction(function () use ($order, $operator, $refreshOrder): ?SalesShipment {
             $order = SalesOrder::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
             $order->assertCurrentBusiness();
             $order->setRelation('lines', $order->lines()->orderBy('id')->lockForUpdate()->get());
@@ -140,7 +146,7 @@ class SalesShipmentApplicationService
             }
             // 统一走人工追加入口的快照、预留切分、状态、包装冻结、版本和日志规则。
             // 整段持有订单及预留锁；重试只会看到剩余 active 数量，不会重复生成明细。
-            return $rows === [] ? $shipment : $this->createDraft((int) $order->id, ['shipment_id' => $shipment->id, 'lines' => $rows, 'allow_deferred_serials' => true], $operator);
+            return $rows === [] ? $shipment : $this->createDraft((int) $order->id, ['shipment_id' => $shipment->id, 'lines' => $rows, 'allow_deferred_serials' => true], $operator, $refreshOrder);
         }, 5);
     }
 
@@ -197,9 +203,9 @@ class SalesShipmentApplicationService
         ]);
     }
 
-    private function createDraft(int $orderId, array $payload, string $operator): SalesShipment
+    private function createDraft(int $orderId, array $payload, string $operator, bool $refreshOrder = true): SalesShipment
     {
-        return DB::transaction(function () use ($orderId, $payload, $operator): SalesShipment {
+        return DB::transaction(function () use ($orderId, $payload, $operator, $refreshOrder): SalesShipment {
             $order = SalesOrder::query()->with('lines')->lockForUpdate()->findOrFail($orderId);
             $order->assertCurrentBusiness();
             if (!in_array($order->order_status, ['confirmed'], true)) {
@@ -398,8 +404,9 @@ class SalesShipmentApplicationService
             InventorySerial::query()->whereIn('id', $usedSerialIds)->update(['serial_status' => 'shipment_reserved', 'reserved_at' => now()]);
             if (!$shipment->lines()->whereNotIn('id', $existingLineIds)->exists()) throw ValidationException::withMessages(['lines' => '发货单至少需要一行有库存预留的订单明细。']);
             $this->syncPackages($shipment, (array) ($payload['packages'] ?? []));
-            $this->packing->freezeRequirements($shipment);
-            $this->reservations->refreshSalesOrderExecution((int) $shipment->sales_order_id);
+            app(ShipmentPackagePreparationService::class)->freezeRequirements($shipment);
+            // 生产确认在同一事务末尾统一刷新；其他入口仍独立刷新。
+            if ($refreshOrder) $this->reservations->refreshSalesOrderExecution((int) $shipment->sales_order_id);
             if ($appended) {
                 if ($beforeStatus === 'draft') {
                     $shipment->update(['shipment_status' => 'pending_outbound', 'confirmed_at' => $shipment->confirmed_at ?: now(), 'confirmed_by' => $shipment->confirmed_by ?: $operator]);
@@ -456,148 +463,49 @@ class SalesShipmentApplicationService
                     throw ValidationException::withMessages(['serial_ids' => '请先选择或扫描本次发出的设备序列号后再移至待发区。']);
                 app(ShipmentPickSerialService::class)->assertAnonymousCapacity($line);
             }
-            $this->packing->freezeRequirements($shipment);
+            app(ShipmentPackagePreparationService::class)->freezeRequirements($shipment);
             $picks = app(ShipmentPickTaskService::class);
             $picks->ensureForLines($pending);
             foreach ($pending as $line) {
                 $this->inventory->moveSalesShipmentLine($line, (int) $target->id, 'stage', $actor);
                 $line->update(['line_status' => 'prepared', 'prepared_at' => now()]);
-                $this->packing->resetSerialRound($line);
+                app(ShipmentPackingStateService::class)->resetSerialRound($line);
             }
             $after = $shipment->lines()->where('line_status', 'shipped')->exists() ? 'partially_shipped' : 'prepared';
             $shipment->update(['shipment_status' => $after, 'staged_at' => $shipment->staged_at ?: now()]);
             $picks->completeForStagedLines($shipment, $pending->modelKeys(), (int) $target->id,
                 (array) ($payload['companion_employee_ids'] ?? []), $actor);
-            $this->packing->appendLinePackages($shipment, $pending->modelKeys(), $actor);
+            app(ShipmentPackagePreparationService::class)->appendLinePackages($shipment, $pending->modelKeys(), $actor);
             $this->log($shipment, 'prepare', $before, $after, $operator, ($before === 'pending_outbound' ? '' : "追加的 {$pending->count()} 行明细").'移至待发区并保持库存占用，公司总库存及成本不变。');
         });
     }
 
     public function dispatch(SalesShipment $shipment, string $operator, array $payload, object $actor): SalesShipment
     {
-        return $this->mutate('dispatch_shipment', $shipment, $payload, $actor, function ($shipment) use ($payload, $actor, $operator): void {
-            $this->postDispatch($shipment, $operator, $payload, $actor);
-        });
+        return app(ShipmentDispatchApplicationService::class)->dispatch($shipment, $operator, $payload, $actor);
     }
 
     /** 调用方已在工序命令中锁定订单、发货单和当前已审批的申请。 */
     public function dispatchApproved(SalesShipment $shipment, ShipmentOutboundApplication $application, object $actor): ShipmentDispatch
     {
-        if ($application->kind !== 'dispatch' || $application->status !== 'approved' || (int) $application->shipment_id !== (int) $shipment->id
-            || (int) $application->applicant_legacy_id !== (int) $actor->legacy_id) {
-            throw ValidationException::withMessages(['shipment' => '只有申请人可以确认本单已经审核通过的发货申请。']);
-        }
-        $dispatch = $this->postDispatch($shipment, $application->applicant_name,
-            $application->only(['package_ids', 'delivery_mode', 'carrier_name', 'tracking_no']), $actor, $application);
-        $this->reservations->refreshSalesOrderExecution((int) $shipment->sales_order_id);
-        $shipment->increment('business_version');
-
-        return $dispatch;
+        return app(ShipmentDispatchApplicationService::class)->dispatchApproved($shipment, $application, $actor);
     }
 
     /** 调用方已锁定发货单并验证作业参与人。 */
     public function dispatchFromPacking(SalesShipment $shipment, array $payload, object $actor): ShipmentDispatch
     {
-        $dispatch = $this->postDispatch($shipment, $actor->nickname ?: $actor->username, $payload, $actor);
-        $this->reservations->refreshSalesOrderExecution((int) $shipment->sales_order_id);
-        $shipment->increment('business_version');
-
-        return $dispatch;
+        return app(ShipmentDispatchApplicationService::class)->dispatchFromPacking($shipment, $payload, $actor);
     }
 
     /** 在已锁定发货单的命令事务中补录实际批次的运单。 */
     public function recordTracking(SalesShipment $shipment, ShipmentDispatch $batch, string $tracking, string $operator): void
     {
-        $tracking = trim($tracking);
-        if ($batch->delivery_mode !== 'dispatch' || $tracking === '') throw ValidationException::withMessages(['tracking_no' => '请选择物流发货批次并填写运单号。']);
-        if ($batch->tracking_no === $tracking) return;
-        if ($batch->tracking_no !== null && $batch->tracking_no !== '') throw ValidationException::withMessages(['tracking_no' => '该批次已登记运单号，请刷新核对。']);
-        $batch->update(['tracking_no' => $tracking]);
-        $shipment->packages()->whereIn('id', $batch->package_ids)->update(['tracking_no' => $tracking]);
-        $shipment->increment('business_version');
-        $this->log($shipment, 'add_tracking', $shipment->shipment_status, $shipment->shipment_status, $operator, "批次 {$batch->dispatch_no} 补录运单号 {$tracking}");
+        app(ShipmentDispatchApplicationService::class)->recordTracking($shipment, $batch, $tracking, $operator);
     }
 
     public function dispatchSelection(SalesShipment $shipment, array $packageIds, bool $lock = true): array
     {
-        if (! in_array($shipment->shipment_status, ['prepared', 'partially_shipped', 'outbound_posted'], true)) throw ValidationException::withMessages(['shipment' => '只有待发货的包裹可以申请或确认发货。']);
-        $packages = $shipment->packages()->whereIn('id', $packageIds)->whereNotIn('package_status', ['shipped', 'cancelled'])
-            ->orderBy('id')->when($lock, fn ($query) => $query->lockForUpdate())->get();
-        if ($packageIds === [] || $packages->count() !== count($packageIds)) throw ValidationException::withMessages(['package_ids' => '请选择本单尚未发货的真实包裹。']);
-        $this->packing->assertReady($shipment, $packageIds);
-        app(ShipmentPackingKittingService::class)->assertDispatchReady($shipment, $packageIds);
-        $contents = $shipment->packingContents()->current()->whereIn('package_id', $packageIds)->get()->groupBy('shipment_line_id');
-        $lines = $shipment->lines()->whereIn('id', $contents->keys())->orderBy('id')->when($lock, fn ($query) => $query->lockForUpdate())->get();
-        if ($lines->isEmpty()) throw ValidationException::withMessages(['package_ids' => '包裹没有可发货的产品明细。']);
-        foreach ($lines as $line) {
-            $quantity = $contents[$line->id]->reduce(fn (string $sum, $content) => bcadd($sum, (string) $content->base_qty, 8), '0');
-            if (in_array($line->line_status, ['shipped', 'replaced', 'repair', 'cancelled'], true)
-                || bccomp($quantity, (string) $line->base_qty, 8) !== 0) {
-                throw ValidationException::withMessages(['package_ids' => '所选包裹必须完整覆盖对应发货明细，返修、换出或已发设备不能发货。']);
-            }
-        }
-
-        return [$packages, $lines];
-    }
-
-    private function postDispatch(SalesShipment $shipment, string $operator, array $payload, object $actor, ?ShipmentOutboundApplication $application = null): ShipmentDispatch
-    {
-        $this->fundingGates->assertCanShip($shipment->sales_order_id);
-        $packageIds = array_values(array_unique(array_map('intval', $payload['package_ids'] ?? [])));
-        $mode = $payload['delivery_mode'] ?? '';
-        if (! in_array($mode, ['dispatch', 'pickup'], true)) throw ValidationException::withMessages(['delivery_mode' => '请选择发货或客户提货。']);
-        $outbound = app(ShipmentOutboundApplicationService::class);
-        [$packages, $lines] = $this->dispatchSelection($shipment, $packageIds);
-        if (! $application) $outbound->withdrawLegacyDispatch($shipment, $packageIds, $actor);
-        if (array_intersect($packageIds, $outbound->openDispatchPackageIds((int) $shipment->id, $application?->id)) !== []) {
-            throw ValidationException::withMessages(['package_ids' => '所选包裹已有出库申请，请由车间申请人按审核结果确认发货。']);
-        }
-        if ($application) $outbound->assertDispatchSnapshot($application, $lines);
-        $lineIds = $lines->pluck('id')->map('intval')->all();
-        // 旧单已经扣库的事实只认真实过账，状态本身不是免扣库凭证。
-        $legacy = DB::table('erp_inventory_transactions')->where('source_type', 'sales_shipment')->where('source_id', $shipment->id)
-            ->where('transaction_type', 'sales_shipment_outbound')->where('posting_status', 'posted')->first();
-        if ($shipment->shipment_status === 'outbound_posted' && ! $legacy) throw ValidationException::withMessages(['shipment' => '历史发货单缺少真实销售出库事实，不能跳过库存记账。']);
-        if ($legacy) foreach ($lines as $line) {
-            $proof = DB::table('erp_inventory_transaction_items')->where('transaction_id', $legacy->id)->where('source_type', 'sales_shipment')
-                ->where('source_id', $shipment->id)->where('source_item_id', $line->id)->where('item_id', $line->item_id)
-                ->where('warehouse_id', $line->warehouse_id)->where('location_id', $line->location_id)->where('batch_no', $line->batch_no)
-                ->where('change_qty', bcsub('0', (string) $line->base_qty, 8))->exists();
-            if (! $proof) throw ValidationException::withMessages(['shipment' => '历史销售出库与本次所选明细不符，不能免记库存。']);
-        }
-        // 这次选中的包裹共用一个快递公司和运单号（海运填柜号），填一次即可
-        $carrier = trim((string) ($payload['carrier_name'] ?? '')) ?: null;
-        $tracking = trim((string) ($payload['tracking_no'] ?? '')) ?: null;
-        $dispatch = ShipmentDispatch::create(['dispatch_no' => $this->numbers->next('shipment_dispatch', 'DSP'), 'shipment_id' => $shipment->id,
-            'delivery_mode' => $mode, 'carrier_name' => $carrier, 'tracking_no' => $tracking, 'package_ids' => $packageIds, 'shipment_line_ids' => $lineIds,
-            'operator_legacy_id' => (int) $actor->legacy_id, 'operator_name' => $operator, 'dispatched_at' => now()]);
-        $transaction = $legacy ?: $this->inventory->postSalesShipmentDispatch($dispatch, $shipment, $lineIds, $actor);
-        $dispatch->update(['inventory_transaction_id' => $transaction->id]);
-        // 半成品单独销售：发货冻结其当前默认 BOM 的节点提成（步骤 1 解析）与下位置整套提成；整机行留空（走产出工单的计划）。
-        $semiService = app(\App\Services\Erp\BomPositionPerformanceService::class);
-        $matcher = app(\App\Services\Erp\BomMatcher::class);
-        foreach ($lines as $line) {
-            $update = ['line_status' => 'shipped', 'dispatched_at' => now()];
-            $itemType = \Illuminate\Support\Facades\DB::table('erp_items')->where('id', $line->item_id)->value('item_type');
-            if ($itemType === 'semi_finished') {
-                $match = $matcher->match(null, null, (int) $line->item_id, null);
-                $bom = ($match['status'] ?? null) === 'matched' ? \App\Models\Erp\Bom::query()->find($match['bom_id']) : null;
-                // 无默认 BOM 也明确冻结为单独销售缺配置，统计不能回退生产时的旧比例。
-                $update['performance_plan'] = $bom ? $semiService->freezeAloneSale($bom)
-                    : ['source' => 'alone_sale', 'bom_id' => null, 'bom_no' => null, 'own_nodes' => [], 'positions' => [], 'frozen_at' => now()->toDateTimeString()];
-            }
-            $line->update($update);
-        }
-        // 本次填的快递公司、运单号同时记到这次发出的每个包裹上
-        $shipment->packages()->whereIn('id', $packageIds)->update(array_merge(['package_status' => 'shipped'], array_filter(['carrier_name' => $carrier, 'tracking_no' => $tracking])));
-        $remaining = $shipment->lines()->whereNotIn('line_status', ['shipped', 'replaced', 'cancelled'])->exists();
-        $before = $shipment->shipment_status;
-        $shipment->update(['shipment_status' => $remaining ? 'partially_shipped' : 'shipped', 'delivery_mode' => $mode,
-            'shipped_at' => now(), 'outbound_posted_at' => $shipment->outbound_posted_at ?: now(), 'outbound_posted_by' => $operator]);
-        $this->orderStates->handle(SalesOrderStateCoordinator::SHIPMENT_CHANGED, (int) $shipment->sales_order_id);
-        $this->log($shipment, 'dispatch', $before, $shipment->shipment_status, $operator, ($mode === 'pickup' ? '客户已提货' : '物流已发货').'，批次 '.$dispatch->dispatch_no
-            .'，'.$packages->count().' 个包裹'.($carrier || $tracking ? '，'.trim(($carrier ?? '').' '.($tracking ?? '')) : '').'；正式出库 '.$transaction->transaction_no);
-        return $dispatch;
+        return $this->readiness->dispatchSelection($shipment, $packageIds, $lock);
     }
 
     /** 只同步未发货单的收货信息；调用方已锁订单并校验没有实发事实。 */
@@ -641,6 +549,7 @@ class SalesShipmentApplicationService
                 if ($lines->isEmpty()) return;
                 if (SalesOrderFulfillmentPolicy::shippedLines()->whereIn('id', $lines->pluck('id'))->exists())
                     throw ValidationException::withMessages(['shipment' => '本次待发范围已经正式销售出库，请刷新订单后重新选择剩余未发部分。']);
+                app(ShipmentPackagePreparationService::class)->assertMaterialsCanCancel($locked, $lines->modelKeys());
                 app(ShipmentPickTaskService::class)->cancelForLines($lines->modelKeys());
                 foreach ($lines as $line) {
                     if ($inventorySerialIds !== null && array_diff((array) ($line->serial_snapshot['inventory_serial_ids'] ?? []), $inventorySerialIds))
@@ -648,7 +557,7 @@ class SalesShipmentApplicationService
                     if ($line->line_status === 'repair') {
                         $this->reservations->releaseShipmentReservation((int) $line->inventory_reservation_id, '订单商品变更，失败设备保留返修：'.$reason);
                     } else {
-                        if ($line->prepared_at) $this->inventory->moveSalesShipmentLine($line, (int) data_get($line->preparation_snapshot, 'location_id'), 'return', $actor);
+                        if ($line->prepared_at) $this->inventory->moveSalesShipmentLine($line, $this->cancellationLocationId($line), 'return', $actor);
                         $this->reservations->restoreShipmentReservationToOrder([(int) $line->inventory_reservation_id], $reason);
                         InventorySerial::query()->whereIn('id', $line->serial_snapshot['inventory_serial_ids'] ?? [])->where('serial_status', '!=', 'repair')
                             ->update(['serial_status' => 'available', 'reserved_at' => null]);
@@ -656,7 +565,7 @@ class SalesShipmentApplicationService
                     $line->update(['line_status' => 'cancelled']);
                 }
                 // 同一事务内只撤销涉及的作业；共享作业的冻结成员和已发生工时、耗料仍保留。
-                $this->packing->cancelOrderLines($locked, $lines->pluck('id')->map('intval')->all(), $actor);
+                app(ShipmentPackagePreparationService::class)->cancelOrderLines($locked, $lines->pluck('id')->map('intval')->all(), $actor);
                 $before = $locked->shipment_status;
                 if (! $locked->lines()->current()->exists()) {
                     $locked->update(['shipment_status' => 'cancelled', 'cancelled_at' => now(), 'cancel_reason' => $reason]);
@@ -676,6 +585,7 @@ class SalesShipmentApplicationService
             if (! in_array($shipment->shipment_status, ['draft', 'pending_outbound', 'prepared'], true)) {
                 throw ValidationException::withMessages(['shipment' => '已经正式出库或部分发货的单据不能整单取消。']);
             }
+            app(ShipmentPackagePreparationService::class)->assertMaterialsCanCancel($shipment);
             if ($shipment->packingOperations()->whereHas('laborSessions', fn ($q) => $q->where('status', 'ACTIVE'))->exists()) throw ValidationException::withMessages(['shipment' => '请参与人员先暂停本人工时，再取消待发准备。']);
             $pickLineIds = $shipment->lines()->current()->pluck('id')->all();
             app(ShipmentPickTaskService::class)->assertCanCancel($pickLineIds);
@@ -685,7 +595,7 @@ class SalesShipmentApplicationService
                     $this->reservations->releaseShipmentReservation((int) $line->inventory_reservation_id, '取消发货，失败设备保留返修：'.$reason);
                     continue;
                 }
-                if ($line->prepared_at) $this->inventory->moveSalesShipmentLine($line, (int) data_get($line->preparation_snapshot, 'location_id'), 'return', $actor);
+                if ($line->prepared_at) $this->inventory->moveSalesShipmentLine($line, $this->cancellationLocationId($line), 'return', $actor);
                 $this->reservations->restoreShipmentReservationToOrder([(int) $line->inventory_reservation_id], '发货单取消，恢复原订单库存锁定：'.$reason);
                 InventorySerial::query()->whereIn('id', $line->serial_snapshot['inventory_serial_ids'] ?? [])->where('serial_status', '!=', 'repair')->update(['serial_status' => 'available', 'reserved_at' => null]);
             }
@@ -712,15 +622,19 @@ class SalesShipmentApplicationService
             if ($shipment->packingOperations()->whereHas('laborSessions', fn ($q) => $q->where('status', 'ACTIVE'))->exists()) throw ValidationException::withMessages(['shipment' => '请参与人员先暂停本人工时，再取消剩余未发。']);
             $lines = $shipment->lines()->whereNotIn('line_status', ['shipped', 'replaced', 'cancelled'])->orderBy('id')->lockForUpdate()->get();
             if ($lines->isEmpty()) throw ValidationException::withMessages(['shipment' => '发货单没有剩余未发明细。']);
+            app(ShipmentPackagePreparationService::class)->assertMaterialsCanCancel($shipment, $lines->modelKeys());
             app(ShipmentPickTaskService::class)->assertCanCancel($lines->modelKeys());
             app(ShipmentPickTaskService::class)->cancelForLines($lines->modelKeys());
             $cancelled = 0;
             foreach ($lines as $line) {
                 if ($line->line_status === 'repair') {
                     $this->reservations->releaseShipmentReservation((int) $line->inventory_reservation_id, '取消剩余未发，失败设备保留返修：'.$reason);
+                    // 返修单和设备状态独立保留；撤销发货行才能从 current 数量中释放订单额度。
+                    $line->update(['line_status' => 'cancelled']);
+                    $cancelled++;
                     continue;
                 }
-                if ($line->prepared_at) $this->inventory->moveSalesShipmentLine($line, (int) data_get($line->preparation_snapshot, 'location_id'), 'return', $actor);
+                if ($line->prepared_at) $this->inventory->moveSalesShipmentLine($line, $this->cancellationLocationId($line), 'return', $actor);
                 $this->reservations->restoreShipmentReservationToOrder([(int) $line->inventory_reservation_id], '取消剩余未发，恢复原订单库存锁定：'.$reason);
                 InventorySerial::query()->whereIn('id', $line->serial_snapshot['inventory_serial_ids'] ?? [])->where('serial_status', '!=', 'repair')->update(['serial_status' => 'available', 'reserved_at' => null]);
                 $line->update(['line_status' => 'cancelled']);
@@ -747,6 +661,18 @@ class SalesShipmentApplicationService
         return SalesShipment::with(['lines', 'packages', 'dispatches'])->findOrFail($response['shipment_id']);
     }
 
+    private function cancellationLocationId(SalesShipmentLine $line): int
+    {
+        $originId = (int) data_get($line->preparation_snapshot, 'location_id');
+        $origin = \App\Models\Erp\Location::query()->find($originId);
+        if ($origin?->location_purpose !== 'shipping_staging') return $originId;
+        // 完工直交的原位就是待发区；优先回本仓已配置的成品位，无成品位沿用原位。
+        return (int) (\App\Models\Erp\Location::query()->where('warehouse_id', $origin->warehouse_id)
+            ->where('location_purpose', 'finished')->whereIn('status', ['enabled', 'active'])
+            ->whereHas('warehouse', fn ($query) => $query->whereIn('status', ['enabled', 'active']))
+            ->orderBy('id')->value('id') ?: $originId);
+    }
+
     private function location(int $id, string $purpose): \App\Models\Erp\Location
     {
         $location = \App\Models\Erp\Location::query()->whereKey($id)->where('location_purpose', $purpose)
@@ -769,7 +695,7 @@ class SalesShipmentApplicationService
             if ($shipment->lines()->where('line_status', 'cancelled')->exists()) {
                 throw ValidationException::withMessages(['shipment' => '该草稿已有订单变更撤销记录，请取消发货单并保留追溯。']);
             }
-            $this->packing->assertCanCancel($shipment);
+            app(ShipmentPackagePreparationService::class)->assertCanCancel($shipment);
             if (DB::table('erp_inventory_transactions')
                 ->where('source_type', 'sales_shipment')->where('source_id', $shipment->id)->exists()) {
                 throw ValidationException::withMessages(['shipment' => '该发货单已产生库存流水，不能删除；请走取消、退货或红冲流程。']);

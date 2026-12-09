@@ -14,10 +14,11 @@ final class SalesOrderCompletionService
 {
     private const OPEN_RETURN_STATUSES = ['pending_receipt', 'partial_received', 'received'];
 
+    /** 模型由调用方加锁并保持最新；按 ID 调用时自行锁读。 */
     public function refresh(SalesOrder|int|null $order): void
     {
         if ($order === null) return;
-        $order = SalesOrder::query()->lockForUpdate()->find($order instanceof SalesOrder ? $order->id : $order);
+        $order = $order instanceof SalesOrder ? $order : SalesOrder::query()->lockForUpdate()->find($order);
         if (! $order || ! in_array($order->order_status, ['confirmed', 'closed'], true)) return;
         if ($order->isLegacyHistory()) return;
         $done = $order->production_confirm_status === 'confirmed'

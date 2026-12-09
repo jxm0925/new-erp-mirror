@@ -188,9 +188,9 @@ class ItemCategoryApplicationService
         $this->assertStatus($current, 'enabled', $current->parent_id, $all);
     }
 
-    public function descendantIds(int $rootId): array
+    public function descendantIds(int $rootId, string $categoryType = 'item'): array
     {
-        $all = ItemCategory::where('category_type', 'item')->get(['id', 'parent_id', 'category_type', 'management_scope']);
+        $all = ItemCategory::where('category_type', $categoryType)->get(['id', 'parent_id', 'category_type', 'management_scope']);
         return (new CategoryTreeEngine($all))->descendantIds($rootId);
     }
 }

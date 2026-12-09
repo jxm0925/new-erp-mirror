@@ -394,30 +394,6 @@ class InventoryQualityApplicationService
         ]);
     }
 
-    private function businessDocumentType(string $method): string
-    {
-        return match ($method) {
-            'repair' => 'inventory_repair_order',
-            'return_supplier' => 'inventory_supplier_return_request',
-            'exchange' => 'inventory_exchange_order',
-            'scrap' => 'inventory_scrap_request',
-            'continue_use' => 'inventory_concession_request',
-            default => 'inventory_quality_action',
-        };
-    }
-
-    private function businessPrefix(string $method): string
-    {
-        return match ($method) {
-            'repair' => 'RPR',
-            'return_supplier' => 'ISR',
-            'exchange' => 'EXC',
-            'scrap' => 'SCR',
-            'continue_use' => 'CON',
-            default => 'IQA',
-        };
-    }
-
     private function load(InventoryQualityEvent $event): InventoryQualityEvent
     {
         return $event->fresh([

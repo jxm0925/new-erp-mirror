@@ -1,0 +1,110 @@
+<!-- 试水检验 / 作业质检弹窗 -->
+<view wx:if="{{inspectionOpen}}" class="packing-overlay packing-selector-overlay" catchtouchmove="stop">
+  <view class="packing-dialog">
+    <view class="packing-dialog-accent"></view>
+    <view class="packing-dialog-head">
+      <view class="packing-dialog-head-left">
+        <view class="packing-dialog-title">{{operation.shipment_operation_type === 'water_test' ? '试水检验并完工' : '作业质检'}}</view>
+        <view class="packing-dialog-sub">{{operationSerialIds.length ? '本次检验设备：' + operationSerialIds.length + ' 台' : '请确认本次质检结论'}}</view>
+      </view>
+      <view class="packing-close-btn" bindtap="closeInspection"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
+    </view>
+    <scroll-view scroll-y class="packing-dialog-body">
+      <radio-group bindchange="inspectionChange" class="packing-radio-group">
+        <label class="packing-radio-card {{inspectionResult === 'passed' ? 'active-pass' : ''}}">
+          <radio value="passed" checked="{{inspectionResult === 'passed'}}" color="#059669"/>
+          <view class="packing-radio-info">
+            <text class="packing-radio-title">检验合格</text>
+            <text class="packing-radio-desc">设备流转至下一道发货/打包工序</text>
+          </view>
+        </label>
+        <label class="packing-radio-card {{inspectionResult === 'failed' ? 'active-fail' : ''}}">
+          <radio value="failed" checked="{{inspectionResult === 'failed'}}" color="#d81e06"/>
+          <view class="packing-radio-info">
+            <text class="packing-radio-title">不合格，转返修</text>
+            <text class="packing-radio-desc">{{inspectionNeedsReturn ? '移入返修库位并退回对应生产工序返修' : '移入返修库位，返修合格后返回试水'}}</text>
+          </view>
+        </label>
+      </radio-group>
+      <block wx:if="{{inspectionResult === 'failed' && operation.serialResults.length}}">
+        <view class="packing-select-card" bindtap="openRepairLocator">
+          <view class="packing-select-left">
+            <van-icon name="location-o" size="34rpx" color="#d81e06" />
+            <text class="{{repairLocator.location_id ? 'packing-select-val' : 'packing-select-placeholder'}}">{{repairLocator.location_id ? repairLocator.warehouse_name + ' / ' + repairLocator.location_name : '选择返修仓库和库位'}}</text>
+          </view>
+          <van-icon name="arrow" size="28rpx" color="#94a3b8" />
+        </view>
+        <view wx:if="{{inspectionNeedsReturn}}" class="packing-select-card" bindtap="openReworkOperations">
+          <view class="packing-select-left">
+            <van-icon name="replay" size="34rpx" color="#d81e06" />
+            <text class="{{returnOperation ? 'packing-select-val' : 'packing-select-placeholder'}}">{{returnOperation ? returnOperation.operation_name : '选择退回返工工序'}}</text>
+          </view>
+          <van-icon name="arrow" size="28rpx" color="#94a3b8" />
+        </view>
+      </block>
+      <textarea class="packing-textarea" value="{{inspectionReason}}" bindinput="inspectionInput" maxlength="500" placeholder="填写检验说明（不合格时必填原因）"/>
+      <production-media value="{{inspectionMedia}}" label="质检图片 / 视频（选填）" readonly="{{busy || pending}}" bind:change="inspectionMediaChanged" bind:busy="mediaBusy" bind:activity="mediaActivity" />
+      <view wx:if="{{inspectionError}}" class="packing-error">{{inspectionError}}</view>
+    </scroll-view>
+    <view class="packing-dialog-footer">
+      <view class="packing-btn-cancel" bindtap="closeInspection">取消</view>
+      <view class="packing-btn-confirm {{busy || pending || mediaBusy ? 'disabled' : ''}}" bindtap="saveInspection">{{operation.shipment_operation_type === 'water_test' ? (inspectionResult === 'passed' ? '合格并完工' : '不合格，转返修') : '确认检验结果'}}</view>
+    </view>
+  </view>
+</view>
+<warehouse-locator open="{{repairLocatorOpen}}" value="{{repairLocator}}" location-purpose="repair" bind:confirm="chooseRepairLocator" bind:cancel="closeRepairLocator"/>
+
+<!-- 选择返工工序弹窗 -->
+<view wx:if="{{reworkOpen}}" class="packing-overlay packing-identity-overlay" catchtouchmove="stop">
+  <view class="packing-dialog">
+    <view class="packing-dialog-accent"></view>
+    <view class="packing-dialog-head">
+      <view class="packing-dialog-head-left">
+        <view class="packing-dialog-title">选择返工工序</view>
+        <view class="packing-dialog-sub">选择设备退回重做的起始生产工序</view>
+      </view>
+      <view class="packing-close-btn" bindtap="closeReworkOperations"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
+    </view>
+    <scroll-view scroll-y class="packing-dialog-body">
+      <view class="packing-search-box">
+        <van-icon name="search" size="32rpx" color="#94a3b8" />
+        <input class="packing-search-input" value="{{reworkKeyword}}" bindinput="reworkInput" placeholder="搜索工序名称" confirm-type="search" bindconfirm="searchReworkOperations"/>
+        <view class="packing-search-btn" bindtap="searchReworkOperations">查询</view>
+      </view>
+      <view class="collab-list">
+        <view wx:for="{{reworkRows}}" wx:key="id" class="collab-person-item {{returnOperation && returnOperation.id === item.id ? 'active' : ''}}" data-id="{{item.id}}" bindtap="chooseReworkOperation">
+          <view class="collab-person-info">
+            <view class="collab-person-name">工序 {{item.sequence}} · {{item.operation_name}}</view>
+          </view>
+          <van-icon name="arrow" size="28rpx" color="#94a3b8" />
+        </view>
+      </view>
+      <view class="packing-pager">
+        <view class="packing-page-btn {{reworkPage <= 1 ? 'disabled' : ''}}" data-delta="-1" bindtap="turnReworkOperations">
+          <van-icon name="arrow-left" size="24rpx" color="{{reworkPage <= 1 ? '#cbd5e1' : '#d81e06'}}" />
+          <text>上一页</text>
+        </view>
+        <text class="packing-page-num">{{reworkPage}} / {{reworkLast}}</text>
+        <view class="packing-page-btn {{reworkPage >= reworkLast ? 'disabled' : ''}}" data-delta="1" bindtap="turnReworkOperations">
+          <text>下一页</text>
+          <van-icon name="arrow" size="24rpx" color="{{reworkPage >= reworkLast ? '#cbd5e1' : '#d81e06'}}" />
+        </view>
+      </view>
+      <view wx:if="{{reworkError}}" class="packing-error">{{reworkError}}</view>
+    </scroll-view>
+  </view>
+</view>
+<view wx:if="{{replacementOpen}}" class="packing-overlay packing-selector-overlay" catchtouchmove="stop">
+  <view class="packing-dialog">
+    <view class="packing-dialog-head"><view class="packing-dialog-title">更换设备 · {{replacementLine.serial_no}}</view><text class="f-link" bindtap="closeReplacement">关闭</text></view>
+    <scroll-view scroll-y class="packing-dialog-body">
+      <view class="station-input-row"><input class="station-input" value="{{replacementKeyword}}" data-field="replacementKeyword" bindinput="replacementInput" bindconfirm="searchReplacements" placeholder="搜索替换设备 SN" /><button class="mt-btn ghost mt-btn-mini" bindtap="scanReplacement">扫码</button><button class="mt-btn ghost mt-btn-mini" bindtap="searchReplacements">查询</button></view>
+      <view wx:for="{{replacementRows}}" wx:key="id" class="station-unit" data-id="{{item.id}}" bindtap="chooseReplacement"><view class="station-check {{replacementSerial && replacementSerial.id === item.id ? 'on' : ''}}"></view><view class="station-unit-main"><view class="mono">{{item.serial_no}}</view><view class="f-muted">{{item.warehouse_name}} · {{item.location_name}} · {{item.batch_no}}</view></view></view>
+      <view class="mt-pager"><button class="mt-btn ghost mt-btn-mini" data-delta="-1" bindtap="turnReplacements" disabled="{{replacementPage <= 1}}">上一页</button><text>{{replacementPage}} / {{replacementLast}}</text><button class="mt-btn ghost mt-btn-mini" data-delta="1" bindtap="turnReplacements" disabled="{{replacementPage >= replacementLast}}">下一页</button></view>
+      <view wx:if="{{replacementSerial}}" class="f-green">已选 {{replacementSerial.serial_no}}</view>
+      <textarea class="packing-textarea" value="{{replacementReason}}" data-field="replacementReason" bindinput="replacementInput" placeholder="填写换机原因" maxlength="500" />
+      <view wx:if="{{replacementError}}" class="packing-error">{{replacementError}}</view>
+    </scroll-view>
+    <view class="packing-dialog-footer"><button class="mt-btn ghost side" bindtap="closeReplacement" disabled="{{busy}}">取消</button><button class="mt-btn" bindtap="saveReplacement" disabled="{{busy || pending}}">确认换机</button></view>
+  </view>
+</view>

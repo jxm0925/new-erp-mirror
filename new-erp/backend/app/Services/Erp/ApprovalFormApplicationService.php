@@ -5,6 +5,7 @@ namespace App\Services\Erp;
 use App\Models\Erp\ApprovalFormSubmission;
 use App\Models\Erp\ApprovalFormTemplate;
 use App\Models\Erp\ApprovalFormVersion;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -17,13 +18,7 @@ class ApprovalFormApplicationService
 
     public function paginate(array $filters): LengthAwarePaginator
     {
-        $query = ApprovalFormTemplate::query()->withCount('submissions');
-        if ($status = trim((string) ($filters['status'] ?? ''))) $query->where('status', $status);
-        if ($module = trim((string) ($filters['business_module'] ?? ''))) $query->where('business_module', $module);
-        if ($keyword = trim((string) ($filters['keyword'] ?? ''))) {
-            $query->where(fn ($q) => $q->where('form_code', 'like', "%{$keyword}%")
-                ->orWhere('form_name', 'like', "%{$keyword}%"));
-        }
+        $query = $this->filteredQuery($filters)->withCount('submissions');
         $page = $query->orderByDesc('updated_at')->paginate(min(max((int) ($filters['per_page'] ?? 10), 1), 100));
         $page->getCollection()->transform(function (ApprovalFormTemplate $form) {
             $version = ApprovalFormVersion::query()->where('form_template_id', $form->id)
@@ -41,6 +36,41 @@ class ApprovalFormApplicationService
             return $form;
         });
         return $page;
+    }
+
+    private function filteredQuery(array $filters): Builder
+    {
+        $query = ApprovalFormTemplate::query();
+        if ($status = trim((string) ($filters['status'] ?? ''))) $query->where('status', $status);
+        if ($module = trim((string) ($filters['business_module'] ?? ''))) $query->where('business_module', $module);
+        if ($keyword = trim((string) ($filters['keyword'] ?? ''))) {
+            $query->where(fn ($q) => $q->where('form_code', 'like', "%{$keyword}%")
+                ->orWhere('form_name', 'like', "%{$keyword}%"));
+        }
+        return $query;
+    }
+
+    public function validateBatch(array $filters): array
+    {
+        $query = $this->filteredQuery($filters);
+        if (isset($filters['ids'])) $query->whereIn('id', $filters['ids']);
+        $results = [];
+        // 与编辑详情保持一致：优先最新草稿，否则校验当前发布版；只读取，不改校验快照。
+        $query->with(['versions' => fn ($q) => $q->orderByDesc('version_no')])
+            ->chunkById(100, function ($templates) use (&$results) {
+                foreach ($templates as $template) {
+                    $version = $template->versions->firstWhere('version_status', 'draft')
+                        ?: $template->versions->firstWhere('version_no', $template->current_version);
+                    $results[] = [
+                        'id' => (int) $template->id, 'name' => $template->form_name,
+                        'version_no' => $version?->version_no,
+                        'validation' => $this->validateSchema((array) ($version?->schema_snapshot ?? [])),
+                    ];
+                }
+            });
+        $invalid = count(array_filter($results, fn ($row) => !$row['validation']['valid']));
+        return ['scope' => isset($filters['ids']) ? 'ids' : 'filtered', 'total' => count($results),
+            'valid' => count($results) - $invalid, 'invalid' => $invalid, 'results' => $results];
     }
 
     public function summary(): array

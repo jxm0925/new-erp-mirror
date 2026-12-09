@@ -46,7 +46,7 @@ function action(id, payload) {
 module.exports = {
   pending, action,
   workstations: query => get(`${base}/workstations`, Object.assign({ per_page: 10 }, query)),
-  workstationDetail: (station, id) => get(`${base}/workstations/${station}/${Number(id)}`),
+  workstationDetail: (station, id, query) => get(`${base}/workstations/${station}/${Number(id)}`, query),
   workstationPeople: query => {
     const params = Object.assign({ per_page: 10 }, query);
     // erp-request 的普通值编码会把数组转成逗号串，Laravel 数组字段须用索引键。
@@ -69,11 +69,8 @@ module.exports = {
   loadingCollaborators: (id, payload) => request.write(`${base}/shipments/${Number(id)}/loading-collaborators`, payload, { loading: false, commandPrefix: 'loading' }),
   replacementSerials: (id, lineId, query) => get(`sales/shipments/${Number(id)}/serials/${Number(lineId)}/replacement-serials`, Object.assign({ per_page: 10 }, query)),
   replaceSerial: (id, lineId, payload) => request.write(`sales/shipments/${Number(id)}/serials/${Number(lineId)}/replace`, payload, { loading: false, commandPrefix: 'replace' }),
-  pendingShipments: query => get(`${base}/pending-shipments`, query),
-  pendingShipment: id => get(`${base}/pending-shipments/${Number(id)}`),
   operations: query => get(`${base}/operations`, query),
   operation: id => get(`${base}/operations/${Number(id)}`),
-  dispatchChoices: (id, query) => get(`${base}/operations/${Number(id)}/dispatch-choices`, query),
   people: (id, query) => get(`${base}/operations/${Number(id)}/people`, query),
   materials: (id, query) => get(`${base}/operations/${Number(id)}/material-sources`, query),
   identities: (id, query) => get(`${base}/operations/${Number(id)}/material-identities`, query),

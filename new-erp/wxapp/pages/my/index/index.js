@@ -39,7 +39,6 @@ Page({
       erpUser: erpLoggedIn ? wx.getStorageSync('erp_user') || null : null,
       erpLoggedIn
     });
-    console.log(userInfo);
     if (userInfo && userInfo.is_login) {
       this.getAdminInfo();
     }
@@ -58,13 +57,16 @@ Page({
 
   getAdminInfo() {
     var that = this;
-    util.request(api.getAdminInfo).then(function (res) {
-      console.log(res);
+    const token = wx.getStorageSync('token');
+    util.request(api.getAdminInfo, {}, 'POST', 'application/x-www-form-urlencoded', 0, { loading: false, timeout: 15000 }).then(function (res) {
+      if (token !== wx.getStorageSync('token')) return;
       if (res && res.data) {
         that.setData({
           score: res.data.score || 0
         });
       }
+    }).catch(() => {
+      if (token === wx.getStorageSync('token')) Notify({ type: 'warning', message: '旧 ERP 个人信息暂不可用，新 ERP 作业不受影响' });
     });
   },
 
@@ -129,21 +131,35 @@ Page({
       util.BadgePopup();
       return;
     }
-    util.request(api.CheckAccess).then(function (res) {
-      console.log(res);
-    });
+    util.request(api.CheckAccess).catch(() => {});
     wx.navigateTo({
       url: '/pages/suggests/manage/index'
     });
   },
 
+  chooseLogout() {
+    if (this.data.logoutBusy) return;
+    const scopes = this.data.erpLoggedIn ? [false, true] : [true];
+    wx.showActionSheet({
+      itemList: scopes.map(all => all ? '退出全部（清理两套本机会话）' : '仅退出新 ERP（保留旧 ERP）'),
+      success: result => this.endSession(scopes[result.tapIndex]),
+    });
+  },
+
   logoutAll() {
+    return this.endSession(true);
+  },
+
+  endSession(all) {
     if (this.data.logoutBusy) return;
     this.setData({ logoutBusy: true });
-    erpAuth.logoutAll().then(() => {
-        this.setData({ userInfo: { is_login: 0 }, erpUser: null, erpLoggedIn: false, score: 0 });
-        Notify({ type: 'success', message: '已退出登录' });
-      })
+    const logout = all ? erpAuth.logoutAll() : erpAuth.logout();
+    this.setData({
+      userInfo: wx.getStorageSync('userInfo') || { is_login: 0 },
+      erpUser: null, erpLoggedIn: false,
+      score: all ? 0 : this.data.score,
+    });
+    return logout.then(() => Notify({ type: 'success', message: all ? '已清理全部本机会话' : '已退出新 ERP，旧 ERP 会话保留' }))
       .finally(() => this.setData({ logoutBusy: false }));
   }
 });

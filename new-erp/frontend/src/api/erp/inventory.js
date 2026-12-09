@@ -2,14 +2,11 @@ import api from './master'
 import { submitWarehouseCommand } from './warehouse'
 
 export const listPendingReceipts = params => api.get('/v1/erp/inventory/posting/pending-receipts', { params })
-export const getPostingReceipt = id => api.get(`/v1/erp/inventory/posting/receipts/${id}`)
 export const repairPostingReceiptAllocations = (id, data) => api.put(`/v1/erp/inventory/posting/receipts/${id}/allocations`, data)
 export const postPostingReceipt = (id, payload = {}) => api.post(`/v1/erp/inventory/posting/receipts/${id}/post`, payload)
 
 export const listInventoryBalances = params => api.get('/v1/erp/inventory/balances', { params })
-export const getInventoryBalance = id => api.get(`/v1/erp/inventory/balances/${id}`)
 export const listInventoryItemBatches = (itemId, params) => api.get(`/v1/erp/inventory/balances/items/${itemId}/batches`, { params })
-export const getInventoryBatchContext = (itemId, params) => api.get(`/v1/erp/inventory/balances/items/${itemId}/batch-context`, { params })
 export const listInventoryBalanceSerials = (balanceId, params) => api.get(`/v1/erp/inventory/balances/${balanceId}/serials`, { params })
 
 export const getInventoryQualityContext = balanceId => api.get(`/v1/erp/inventory/quality-events/context/${balanceId}`)
@@ -17,7 +14,6 @@ export const listInventoryQualityEvents = params => api.get('/v1/erp/inventory/q
 export const createInventoryQualityEvent = data => api.post('/v1/erp/inventory/quality-events', data)
 
 export const listInventoryTransactions = params => api.get('/v1/erp/inventory/transactions', { params })
-export const getInventoryTransaction = id => api.get(`/v1/erp/inventory/transactions/${id}`)
 
 export const listInventoryAdjustments = params => api.get('/v1/erp/inventory/adjustments', { params })
 export const listInventoryAdjustmentReasons = () => api.get('/v1/erp/inventory/adjustments/reasons')
@@ -30,7 +26,7 @@ export const deleteInventoryAdjustment = id => api.delete(`/v1/erp/inventory/adj
 export const listInventoryAlerts = params => api.get('/v1/erp/inventory/alerts', { params })
 export const getInventoryAlert = (id, params = {}) => api.get(`/v1/erp/inventory/alerts/${id}`, { params })
 export const getInventoryAlertPolicy = itemId => api.get(`/v1/erp/inventory/alerts/policies/${itemId}`)
-export const saveInventoryAlertPolicy = (itemId, data) => api.put(`/v1/erp/inventory/alerts/policies/${itemId}`, data)
+export const saveInventoryAlertPolicyBatch = (itemId, data) => api.post(`/v1/erp/inventory/alerts/policies/${itemId}/batch-save`, data)
 export const activateInventoryAlertPolicy = (itemId, data) => api.post(`/v1/erp/inventory/alerts/policies/${itemId}/activate`, data)
 export const disableInventoryAlertPolicy = (itemId, data = {}) => api.post(`/v1/erp/inventory/alerts/policies/${itemId}/disable`, data)
 export const markInventoryAlertRead = id => api.post(`/v1/erp/inventory/alerts/${id}/read`)
@@ -38,7 +34,6 @@ export const listUnreadInventoryAlerts = params => api.get('/v1/erp/inventory/al
 export const createPurchaseRequestFromInventoryAlert = id => api.post(`/v1/erp/inventory/alerts/${id}/purchase-request`)
 
 export const listStocktakes = params => api.get('/v1/erp/inventory/stocktakes', { params })
-export const getStocktakeOptions = () => api.get('/v1/erp/inventory/stocktakes/options')
 export const listActiveStocktakes = params => api.get('/v1/erp/inventory/stocktakes/active', { params })
 export const getStocktake = (id, params = {}) => api.get(`/v1/erp/inventory/stocktakes/${id}`, { params })
 export const getStocktakeLocationPreview = params => api.get('/v1/erp/inventory/stocktakes/location-preview', { params })

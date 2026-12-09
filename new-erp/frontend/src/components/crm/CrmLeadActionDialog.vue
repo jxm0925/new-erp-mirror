@@ -80,8 +80,8 @@
             <el-option v-for="item in reasonOptions" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
-        <el-form-item v-if="['assign','transfer'].includes(action)" :label="action === 'assign' ? '分配说明' : '转交原因'" required>
-          <el-input v-model.trim="form.reason" type="textarea" :rows="2" maxlength="500" placeholder="请填写分配说明或转交原因，供接收销售参考" />
+        <el-form-item v-if="['assign','transfer'].includes(action)" :label="action === 'assign' ? '分配说明' : '转交原因'" :required="action === 'transfer'">
+          <el-input v-model.trim="form.reason" type="textarea" :rows="2" maxlength="500" :placeholder="action === 'assign' ? '选填，可补充分配说明供接收销售参考' : '请填写转交原因，供接收销售参考'" />
         </el-form-item>
         <el-form-item v-if="['assign','transfer'].includes(action)" label="分配附件">
           <crm-attachments ref="attachments" v-model="attachments" @busy="uploading = $event" />
@@ -224,8 +224,10 @@ export default {
         const response = await getCrmLead(id)
         const current = response.data.data || response.data
         if (!(current.abilities || {})[action]) throw new Error('该线索状态或权限已变化，请刷新后重新选择')
-        await actCrmLead(id, action, { version: current.version, business_version: current.business_version || current.version })
-        this.$message.success(action === 'claim' ? '已领取线索，进入第1步｜营销自己' : '已接收线索，进入第1步｜营销自己')
+        const acted = await actCrmLead(id, action, { version: current.version, business_version: current.business_version || current.version })
+        const stageLabel = acted?.data?.data?.stage_label || acted?.data?.stage_label
+        const prefix = action === 'claim' ? '已领取线索' : '已接收线索'
+        this.$message.success(stageLabel ? `${prefix}，进入${stageLabel}` : prefix)
         this.$emit('changed')
       } catch (error) { this.$message.error(crmError(error, error.message || '操作未成功')); this.$emit('changed') }
       finally { this.saving = false; this.$emit('busy', null) }
@@ -300,7 +302,7 @@ export default {
       if (this.saving || this.loading || this.uploading || this.error || !this.allowed[this.action]) return
       if (this.action === 'recycle' && !this.recycleDepartment) return this.$message.warning('请选择有效的目标公海')
       if (['assign', 'transfer'].includes(this.action) && !this.form.to_user_legacy_id) return this.$message.warning('请选择接收销售')
-      if (['assign', 'transfer', 'return', 'recycle', 'invalidate'].includes(this.action) && !this.form.reason) return this.$message.warning('请填写原因或说明')
+      if (['transfer', 'return', 'recycle', 'invalidate'].includes(this.action) && !this.form.reason) return this.$message.warning('请填写原因或说明')
       if (['return', 'recycle', 'invalidate'].includes(this.action) && this.form.reason === '其他' && !this.form.note) return this.$message.warning('请填写说明')
       if (this.action === 'pool' && !this.form.customer_pool) return this.$message.warning('请选择客户池')
       const session = this.session

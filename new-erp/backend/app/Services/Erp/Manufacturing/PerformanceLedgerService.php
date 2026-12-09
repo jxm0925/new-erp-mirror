@@ -751,9 +751,11 @@ final class PerformanceLedgerService
         $allNormalWoIds = array_values(array_diff(array_keys($this->wos), array_map('intval', $reworkWos)));
         $fixedAll = DB::table('erp_mfg_task_participants')->whereIn('work_order_id', $allNormalWoIds ?: [0])->where('lane', 'normal')->where('is_active', true)->get();
         $fixed = $fixedAll->groupBy('work_order_operation_id');
+        $contributions = $this->resolver->manufacturingContributors(DB::table('erp_mfg_work_order_operations')->whereIn('work_order_id', $allNormalWoIds ?: [0])->pluck('id')->all());
         $laborWoIds = array_map(fn ($k) => (int) substr($k, 1), array_filter(array_keys($this->labor), fn ($k) => $k[0] === 'W'));
         $partWoIds = $fixedAll->pluck('work_order_id')->map(fn ($v) => (int) $v)->unique()->all();
-        $woIds = array_values(array_unique(array_merge($laborWoIds, $partWoIds)));
+        $reportWoIds = DB::table('erp_mfg_work_order_operations')->whereIn('id', array_keys(array_filter($contributions)) ?: [0])->pluck('work_order_id')->all();
+        $woIds = array_values(array_unique(array_merge($laborWoIds, $partWoIds, $reportWoIds)));
         foreach (DB::table('erp_mfg_work_order_operations')->whereIn('work_order_id', $woIds ?: [0])->get() as $op)
             $this->ops['W'.$op->work_order_id][(int) $op->id] = ['name' => $op->operation_name, 'rate' => 'event', 'operation' => $op];
         foreach ($woIds as $woId) {
@@ -764,10 +766,12 @@ final class PerformanceLedgerService
                 $people = $fixed->get($opId, collect());
                 foreach ($people as $p) $this->shares[$key.'#names'][(int) $p->employee_legacy_id] ??= $p->employee_name;
                 $activeIds = array_values(array_unique($people->pluck('employee_legacy_id')->map(fn ($v) => (int) $v)->all()));
+                $actual = $contributions[$opId] ?? [];
+                foreach ($actual as $id => $person) $this->shares[$key.'#names'][$id] ??= $person['name'];
                 $runs = $this->runMinutes[$woId][$opId] ?? [];
                 // 并入集中开料的工序：本道计时的人与开料人一起按工时分（runShare 另算开料人），不套负责人规则。
-                // 普通工序按当前有效参与人（is_active=true）分提成，避免中途被换下/移除的人白分协同比例；若无有效参与人再兜底按有工时的人。
-                $ids = $runs ? array_values(array_unique(array_merge(array_keys($emps), $activeIds))) : ($activeIds ?: array_keys($emps));
+                // 换下的人有真实工时或合格报工就保留；未出工的历史挂名不进入分摊池。
+                $ids = array_values(array_unique(array_merge($runs ? array_keys($emps) : array_keys($actual), $activeIds)));
                 if ($ids === []) continue;
                 $labor = $runs ? $this->opShares($emps, $runs) : null;
                 if ($labor !== null) $this->shares[$key][$opId] = $labor;

@@ -345,10 +345,7 @@ final class CancellationProductionService
 
     private function refreshWorkOrder(MfgWorkOrder $wo, ?object $actor): void
     {
-        $states = MfgWorkOrderUnit::where('work_order_id', $wo->id)->pluck('status');
-        if ($states->isEmpty() || self::pending((int) $wo->id)) return;
-        if ($states->every(fn ($status) => in_array($status, ['cancelled', 'scrapped'], true))) {
-            $wo->update(['status' => 'cancelled', 'cancelled_at' => now(), 'cancel_reason' => '本工单全部编号已分别办结', 'business_version' => $wo->business_version + 1]);
-        } else app(WorkOrderService::class)->refreshCompletion($wo, $actor);
+        // 与退料、开料结算后的刷新共用终态规则，不能让“部分报废、其余取消”绕开结案检查。
+        app(WorkOrderService::class)->refreshCompletion($wo, $actor);
     }
 }

@@ -310,7 +310,7 @@ final class PurchaseCostManufacturingRecalculator
                 $net = (string) ($batch->status === 'settled' ? $batch->net_cost_amount : $batch->input_cost_amount);
                 $batchCosts[$batch->id] = $net;
                 if (isset($collectWorkOrders[(int) $batch->work_order_id]) && $batch->status !== 'cancelled')
-                    $this->addUnitShares($net, $net, $this->cohort(data_get($inputs, '0.unit_ids')), $unitCosts, $unitDeltas);
+                    $this->addUnitShares($net, $net, $this->cohort(data_get($inputs, '0.completed_unit_ids', data_get($inputs, '0.unit_ids'))), $unitCosts, $unitDeltas);
                 continue;
             }
             foreach ($inputs as &$input) {
@@ -350,7 +350,7 @@ final class PurchaseCostManufacturingRecalculator
             }
             if ($batch->work_order_id && $batch->status !== 'cancelled' && ($changed || isset($collectWorkOrders[(int) $batch->work_order_id]))) {
                 $old = (string) ($batch->status === 'settled' ? $batch->net_cost_amount : $batch->input_cost_amount);
-                $this->addUnitShares($net, $old, $this->cohort(data_get($inputs, '0.unit_ids')), $unitCosts, $unitDeltas);
+                $this->addUnitShares($net, $old, $this->cohort(data_get($inputs, '0.completed_unit_ids', data_get($inputs, '0.unit_ids'))), $unitCosts, $unitDeltas);
             }
         }
         $allocationCosts = [];
@@ -387,7 +387,7 @@ final class PurchaseCostManufacturingRecalculator
                 $itemId = $line['component_item_id'];
                 if ($changed && isset($totals[$itemId])) {
                     $measure = CuttingRunService::lineMeasure($line);
-                    $line['material_cost'] = $this->share($totals[$itemId], $measures[$itemId], $measure);
+                    $line['material_cost'] = bccomp($measures[$itemId], '0', 8) === 0 ? $totals[$itemId] : $this->share($totals[$itemId], $measures[$itemId], $measure);
                     $totals[$itemId] = bcsub($totals[$itemId], $line['material_cost'], 4); $measures[$itemId] = bcsub($measures[$itemId], $measure, 8);
                 }
                 $leftCost = (string) ($line['material_cost'] ?? '0'); $leftPieces = (string) $line['actual_pieces']; $allocated = '0';
@@ -722,7 +722,9 @@ final class PurchaseCostManufacturingRecalculator
                 } elseif ($source['kind'] === 'cutting_batch' && isset($batchCosts[$source['id']])) {
                     $batch = $f['mfg_cutting_batches'][$source['id']];
                     $old = (string) ($batch->status === 'settled' ? $batch->net_cost_amount : $batch->input_cost_amount);
-                    if (!$this->different($batchCosts[$source['id']], $old)) { $total = bcadd($total, (string) $source['allocated_cost'], 4); continue; }
+                    $cohort = data_get($this->json($batch->input_lines), '0.completed_unit_ids', $source['unit_ids'] ?? null);
+                    if (!$this->different($batchCosts[$source['id']], $old) && $cohort === ($source['unit_ids'] ?? null)) { $total = bcadd($total, (string) $source['allocated_cost'], 4); continue; }
+                    $source['unit_ids'] = $cohort;
                     $amount = $this->split($batchCosts[$source['id']], $this->cohort($source['unit_ids'] ?? null))[$d->work_order_unit_id] ?? '0';
                 } elseif (isset($allocationCosts[$source['kind']][$source['id']])) {
                     $name = ['cutting_allocation' => 'mfg_cutting_allocations', 'cutting_run_allocation' => 'mfg_cutting_run_allocations'][$source['kind']];
@@ -763,7 +765,7 @@ final class PurchaseCostManufacturingRecalculator
                     $put('material_movements', (int) $m->id, ['total_cost' => $net]);
                     $put('material_holdings', (int) $m->target_holding_id, ['total_cost' => $net]);
                 }
-                if ($m->action === 'MFG_REMNANT_RETURN' && $returned) $put('material_movements', (int) $m->id, ['total_cost' => $returned['cost_amount']]);
+                if (in_array($m->action, ['MFG_REMNANT_RETURN', 'MFG_UNCUT_RETURN'], true) && $returned) $put('material_movements', (int) $m->id, ['total_cost' => $returned['cost_amount']]);
             }
         }
     }

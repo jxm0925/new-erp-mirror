@@ -16,8 +16,8 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * 集中开料：不属于任何工单，下料员按「待切清单」挑一种板材、领几张整板／余板切，切完登记每张的余料。
- * 净耗（投入 − 余料）进这种板材的开料池；各工单下料点「已备料」时按 BOM 定额从池里先进先出扣量、分摊成本。
- * 池里扣完定额还剩的是切缝、边角废料和还没认领的件，留在批次上，看出材率。
+ * 净耗（投入 − 余料）保留在所属产品/BOM 的 Run 池；工单仅承接本次分配 Run 的面积与成本。
+ * 按实际产出比例分摊净耗及切缝损耗，最后一份带走本批尾差，未领取的成品份额保留在原批次。
  */
 final class SharedCuttingService
 {
@@ -241,78 +241,96 @@ final class SharedCuttingService
     }
 
     /**
-     * 工单下料「已备料」：本道逐张板材按定额补到做到第 $upTo 台，从开料池先进先出扣，成本按各批每平方米净耗分摊。
-     * 调用方须在事务内并已锁定工单和工序。池里不够就不让备料（说明切了没登记）。
+     * 面积和成本仅承接本次 Run 分配，顺序沿用指定批次优先顺序。
+     * 按本批真实净耗随产出比例带走成本；不以含损耗 BOM 定额强扣面积，也不跨 Run 补料。
      */
-    public function allocate(MfgWorkOrder $wo, MfgWorkOrderOperation $op, float $upTo, int $unitQty, object $actor, ?array $unitIds = null): array
+    public function allocate(MfgWorkOrder $wo, MfgWorkOrderOperation $op, float $upTo, int $unitQty, object $actor, ?array $unitIds = null, array $runAllocations = []): array
     {
         if ($unitQty <= 0) return [];
         abort_unless($unitIds !== null && count(array_unique($unitIds)) === $unitQty, 422, '请明确本次领用开料池产出的设备编号。');
         CancellationProductionService::assertProductionAllowed((int) $wo->id, $unitIds);
-        $materials = MfgWorkOrderMaterial::query()->where('work_order_operation_id', $op->id)->where('cutting_mode', 'sheet')
-            ->where('required_qty', '>', 0)->orderBy('id')->lockForUpdate()->get()->filter(fn ($m) => MaterialIssueService::isCutting($m));
-        if ($materials->isEmpty()) return [];
-        $unsettled = MfgCuttingBatch::query()->where('work_order_operation_id', $op->id)->whereIn('status', ['issued', 'awaiting_confirm'])->lockForUpdate()->first();
-        $lines = collect(data_get($wo->bom_snapshot, 'items', []))->keyBy('id');
-        $directUnits = (int) MfgCuttingBatch::query()->where('work_order_id', $wo->id)->where('work_order_operation_id', $op->id)
-            ->where('batch_scope', 'work_order')->whereIn('status', ['settled', 'awaiting_confirm'])->lockForUpdate()->get(['completed_unit_qty'])->sum('completed_unit_qty');
-        $allocated = MfgCuttingAllocation::query()->whereIn('work_order_material_id', $materials->pluck('id'))
-            ->orderBy('id')->lockForUpdate()->get()->groupBy('work_order_material_id');
-        $covered = (string) max(0, min($upTo, (float) $wo->planned_qty) - $directUnits);
-        $totalCovered = (string) max(0, (float) $wo->planned_qty - $directUnits);
+        $rows = collect($runAllocations)->where('pool_tracked', true);
+        if ($rows->isEmpty()) return [];
+        $materials = MfgWorkOrderMaterial::where('work_order_operation_id', $op->id)->where('cutting_mode', 'sheet')->orderBy('id')->lockForUpdate()->get()->keyBy('id');
         $out = [];
-        foreach ($materials as $m) {
-            $need = bcsub(sprintf('%.4F', $this->materials->neededFor($m, $wo, $upTo)), (string) $m->issued_qty, 4);
-            if (bccomp($need, '0', 4) < 0) $need = '0.0000';
-            $snapshot = $lines->get($m->bom_item_id)['cutting_quantity_snapshot'] ?? [];
-            $target = $this->cumulativeMeasure($m, $snapshot, (string) $wo->planned_qty, $covered);
-            if ($target === null) $this->fail('cutting_snapshot_missing', $m->component_item_name.' 缺少冻结的板件或标准板尺寸，不能按定额计算面积。');
-            $totalTarget = $this->cumulativeMeasure($m, $snapshot, (string) $wo->planned_qty, $totalCovered);
-            $already = ($allocated->get($m->id) ?? collect())->reduce(fn ($sum, $row) => bcadd($sum, (string) $row->measure, 8), '0.00000000');
-            $measure = bcsub($target, $already, 8);
-            if (bccomp($already, $totalTarget, 8) > 0 || (bccomp($measure, '0', 8) <= 0 && bccomp($need, '0', 4) > 0))
-                $this->fail('cutting_measure_conflict', $m->component_item_name.' 已收数量与既有开料面积不一致，请先核对历史开料及分配记录。', 409);
-            if (bccomp($measure, '0', 8) <= 0) continue;
-            if ($unsettled) $this->fail('cutting_not_settled', '批次 '.$unsettled->batch_no.($unsettled->status === 'awaiting_confirm'
-                ? ' 请下料人先核对实际余料并登记结算。' : ' 尚未登记产出和余料，请先登记。'));
-            $batches = MfgCuttingBatch::query()->where('batch_scope', 'shared')->where('item_id', $m->component_item_id)->where('status', 'settled')
-                ->whereColumn('allocated_measure', '<', 'pool_measure')->orderBy('settled_at')->orderBy('id')->lockForUpdate()->get();
-            $available = '0.00000000';
-            foreach ($batches as $b) $available = bcadd($available, bcsub((string) $b->pool_measure, (string) $b->allocated_measure, 8), 8);
-            if (bccomp($available, $measure, 8) < 0) {
-                $waiting = MfgCuttingBatch::query()->where('batch_scope', 'shared')->where('item_id', $m->component_item_id)->where('status', 'awaiting_confirm')->orderBy('id')->pluck('batch_no')->implode('、');
-                $this->fail('cutting_pool_short', $m->component_item_name.' 可分配开料池只有 '.$this->num($available).' m²，本次需要 '.$this->num($measure).' m²。'
-                    .($waiting ? '请下料人补齐批次 '.$waiting.' 的产出和实际余料登记。' : '请先在「集中开料」登记真实产出和余料。'));
+        foreach ($rows->groupBy('run_id') as $runId => $runRows) {
+            $run = \App\Models\Erp\MfgCuttingRun::where('output_item_id', $wo->item_id)->when($wo->bom_id, fn ($q) => $q->where('bom_id', $wo->bom_id))
+                ->where('status', 'finished')->lockForUpdate()->find($runId);
+            if (! $run) $this->fail('cutting_run_invalid', '本次板材成本必须来自本产品已分配的集中开料批次。');
+            foreach ($runRows->groupBy('material_id') as $materialId => $allocations) {
+                $m = $materials->get($materialId);
+                if (! $m) $this->fail('cutting_material_invalid', '开料分配物料不属于本道板材需求。');
+                $batches = MfgCuttingBatch::where('batch_scope', 'shared')->where('cutting_run_id', $runId)
+                    ->where('item_id', $m->component_item_id)->where('status', 'settled')
+                    ->whereColumn('allocated_measure', '<', 'pool_measure')->orderBy('settled_at')->orderBy('id')->lockForUpdate()->get();
+                $available = '0.00000000';
+                foreach ($batches as $batch) {
+                    $available = bcadd($available, bcsub((string) $batch->pool_measure, (string) $batch->allocated_measure, 8), 8);
+                }
+                $snapshot = data_get(collect(data_get($wo->bom_snapshot, 'items', []))->firstWhere('id', $m->bom_item_id), 'cutting_quantity_snapshot', []);
+                $per = CuttingRunService::perSet($snapshot) * (float) ($m->qty_ratio ?: 1);
+                if ($per <= 0) $this->fail('cutting_snapshot_missing', '板材缺少冻结的单套件数，不能核对分配。');
+                $remainingOutput = '0'; $measures = [];
+                foreach ($run->lines as $line) if ((int) $line['component_item_id'] === (int) $m->component_item_id) {
+                    $remainingOutput = bcadd($remainingOutput, CuttingRunService::lineMeasure(array_replace($line,
+                        ['actual_pieces' => max(0, (int) $line['actual_pieces'] - (int) $line['allocated_pieces'])])), 8);
+                }
+                // 其他材料行也可能使用同一种板，分母包括本次尚未扣池的所有同料产出。
+                foreach ($runRows as $row) {
+                    $line = collect($run->lines)->firstWhere('line_key', $row['line_key']);
+                    if (! $line || (int) $line['component_item_id'] !== (int) $m->component_item_id) continue;
+                    if (isset($out[$row['allocation_id']])) continue;
+                    $measure = CuttingRunService::lineMeasure(array_replace($line, ['actual_pieces' => $row['pieces']]));
+                    $remainingOutput = bcadd($remainingOutput, $measure, 8);
+                    $measures[$row['allocation_id']] = $measure;
+                }
+                foreach ($allocations as $row) {
+                    $fact = \App\Models\Erp\MfgCuttingRunAllocation::where('cutting_run_id', $runId)->where('work_order_id', $wo->id)
+                        ->where('work_order_operation_id', $op->id)->where('work_order_material_id', $m->id)->lockForUpdate()->find($row['allocation_id']);
+                    if (! $fact || array_diff($fact->unit_ids ?? [], $unitIds) || (int) $fact->pieces !== (int) $row['pieces'])
+                        $this->fail('cutting_allocation_invalid', '本次成本分配与集中开料产出记录不一致。');
+                    $output = $measures[$row['allocation_id']];
+                    if (bccomp($output, '0', 8) <= 0 || bccomp($available, '0', 8) <= 0)
+                        $this->fail('cutting_pool_short', $m->component_item_name.' 在开料记录 '.$run->run_no.' 内没有足够的已结算板材净耗，请核对本批实际产出与余料。');
+                    $measure = bccomp($output, $remainingOutput, 8) === 0 ? $available
+                        : bcdiv(bcmul($available, $output, 16), $remainingOutput, 8);
+                    $left = $measure; $issued = '0.0000'; $batchNos = [];
+                    // 面积池 qty 沿用历史的定额覆盖量；真实耗用与成本分别在 measure/cost_amount，不能混减两种数量。
+                    $qtyLeft = sprintf('%.4F', $this->materials->neededFor($m, $wo, (int) $fact->pieces / $per));
+                    foreach ($batches as $batch) {
+                        if (bccomp($left, '0', 8) <= 0) break;
+                        $room = bcsub((string) $batch->pool_measure, (string) $batch->allocated_measure, 8);
+                        if (bccomp($room, '0', 8) <= 0) continue;
+                        $take = bccomp($left, $room, 8) < 0 ? $left : $room;
+                        $cost = CuttingDecimal::share(bcsub((string) $batch->net_cost_amount, (string) $batch->allocated_cost_amount, 4), $room, $take);
+                        $qty = CuttingDecimal::share($qtyLeft, $left, $take);
+                        MfgCuttingAllocation::create(['cutting_batch_id' => $batch->id, 'item_id' => $m->component_item_id,
+                            'work_order_id' => $wo->id, 'work_order_operation_id' => $op->id, 'work_order_material_id' => $m->id,
+                            'unit_ids' => $fact->unit_ids, 'unit_qty' => count($fact->unit_ids), 'qty' => $qty,
+                            'measure' => $take, 'measure_unit' => 'm2', 'cost_amount' => $cost,
+                            'allocated_by_legacy_id' => $this->actorId($actor), 'allocated_by_name' => $this->actorName($actor)]);
+                        $batch->update(['allocated_measure' => bcadd((string) $batch->allocated_measure, $take, 8),
+                            'allocated_cost_amount' => bcadd((string) $batch->allocated_cost_amount, $cost, 4)]);
+                        $qtyLeft = bcsub($qtyLeft, $qty, 4);
+                        $issued = bcadd($issued, $qty, 4); $left = bcsub($left, $take, 8); $batchNos[] = $batch->batch_no;
+                    }
+                    if (bccomp($left, '0', 8) !== 0) $this->fail('cutting_pool_short', '本次分配 Run 的板材面积不足，请刷新后核对。');
+                    $m->update(['issued_qty' => bcadd((string) $m->issued_qty, $issued, 4)]);
+                    $available = bcsub($available, $measure, 8); $remainingOutput = bcsub($remainingOutput, $output, 8);
+                    $out[$row['allocation_id']] = ['material_id' => (int) $m->id, 'run_id' => (int) $runId, 'batch_no' => implode('、', $batchNos), 'qty' => $issued, 'measure' => $measure];
+                }
             }
-            $left = $measure; $qtyLeft = $need;
-            foreach ($batches as $b) {
-                if (bccomp($left, '0', 8) <= 0) break;
-                $room = bcsub((string) $b->pool_measure, (string) $b->allocated_measure, 8);
-                $take = bccomp($left, $room, 8) < 0 ? $left : $room;
-                // 一批被扣完时把剩下的成本全部带走，避免四舍五入留尾差。
-                $cost = bccomp($take, $room, 8) === 0 ? bcsub((string) $b->net_cost_amount, (string) $b->allocated_cost_amount, 4)
-                    : CuttingDecimal::share(bcsub((string) $b->net_cost_amount, (string) $b->allocated_cost_amount, 4), $room, $take);
-                $qty = CuttingDecimal::share($qtyLeft, $left, $take);
-                MfgCuttingAllocation::create(['cutting_batch_id' => $b->id, 'item_id' => $m->component_item_id, 'work_order_id' => $wo->id,
-                    'unit_ids' => array_values(array_map('intval', $unitIds)),
-                    'work_order_operation_id' => $op->id, 'work_order_material_id' => $m->id, 'unit_qty' => $unitQty, 'qty' => $qty,
-                    'measure' => $take, 'measure_unit' => 'm2', 'cost_amount' => $cost,
-                    'allocated_by_legacy_id' => $this->actorId($actor), 'allocated_by_name' => $this->actorName($actor)]);
-                $b->update(['allocated_measure' => bcadd((string) $b->allocated_measure, $take, 8), 'allocated_cost_amount' => bcadd((string) $b->allocated_cost_amount, $cost, 4)]);
-                $left = bcsub($left, $take, 8); $qtyLeft = bcsub($qtyLeft, $qty, 4);
-                $out[] = ['material_id' => (int) $m->id, 'batch_no' => $b->batch_no, 'qty' => $qty, 'measure' => $take];
-            }
-            if (bccomp($left, '0', 8) !== 0) $this->fail('cutting_pool_short', '集中开料剩余面积不足，请刷新后重试。');
-            if (bccomp($need, '0', 4) > 0) $m->update(['issued_qty' => bcadd((string) $m->issued_qty, $need, 4)]);
         }
-        return $out;
+        return array_values($out);
     }
 
     /** 各板材开料池剩余（已结算集中开料净耗 − 已分给工单）。 */
-    public function poolAvailable(array $itemIds): array
+    public function poolAvailable(array $itemIds, ?int $outputItemId = null, ?int $bomId = null): array
     {
         if (! $itemIds) return [];
         return MfgCuttingBatch::query()->where('batch_scope', 'shared')->where('status', 'settled')->whereIn('item_id', $itemIds)
+            ->whereIn('cutting_run_id', \App\Models\Erp\MfgCuttingRun::where('status', 'finished')->whereColumn('allocated_pieces', '<', 'total_pieces')
+                ->when($outputItemId, fn ($q) => $q->where('output_item_id', $outputItemId))->when($bomId, fn ($q) => $q->where('bom_id', $bomId))->select('id'))
             ->selectRaw('item_id, COALESCE(SUM(pool_measure - allocated_measure), 0) AS left_measure')->groupBy('item_id')
             ->pluck('left_measure', 'item_id')->map(fn ($v) => bcadd((string) $v, '0', 8))->all();
     }

@@ -121,6 +121,21 @@ final class PerformanceStatsService
         }
         unset($e);
         $settleable = $readiness['entire_order_shipped'] && ! $blocks;
+        $operationRows = [];
+        $seenOperations = [];
+        foreach ($out as &$line) {
+            // 只投影已取回的树，不增加查询；保留 sources/packing 给原有消费方。
+            $line['detail_rows'] = $this->detailRows($line);
+            foreach ($line['detail_rows'] as $row) {
+                if ($row['kind'] !== 'op') continue;
+                $source = $row['share_source'] ?? null;
+                $key = $source ? $source['type'].':'.$source['id'] : 'row:'.count($operationRows);
+                if (isset($seenOperations[$key])) continue;
+                $seenOperations[$key] = true;
+                $operationRows[] = $row;
+            }
+        }
+        unset($line);
         return [
             'order' => ['id' => (int) $order->id, 'sales_order_no' => $order->sales_order_no, 'customer_name' => $order->customer_name,
                 'order_date' => $order->order_date, 'currency' => $order->currency, 'exchange_rate' => $foreign ? $rate : null],
@@ -128,6 +143,8 @@ final class PerformanceStatsService
             'readiness' => ['goods_lines_total' => $readiness['goods_lines_total'], 'fully_shipped_lines' => $readiness['fully_shipped_lines']],
             'rule' => '订单折后含税金额 × 工序提成比例 × 占比；用库存半成品/备货整机的，按库存批次找到当初的工单，用了多少取多少（工时 = 那批总工时 × 用量 ÷ 那批产出）。',
             'lines' => $out, 'employees' => $employeeRows,
+            'operation_rows' => $operationRows,
+            'adjustable_operations' => array_values(array_filter($operationRows, fn ($row) => $row['share_adjustable'] && $row['share_source'])),
             'totals' => ['goods_amount' => $amounts ? $this->calc->round($goodsAmount) : null,
                 'performance_amount' => $amounts ? $this->calc->round($perfTotal) : null, 'labor_minutes' => round($laborTotal, 1),
                 'rework_minutes' => round($reworkTotal, 1)],
@@ -138,6 +155,68 @@ final class PerformanceStatsService
             'share_settlement' => ($settled = $this->shares->order($id)['settlement'])
                 ? ['settled' => true, 'settled_at' => $settled['settled_at'], 'settled_by_name' => $settled['settled_by_name']] : ['settled' => false],
         ];
+    }
+
+    /** 保留原展示顺序、层级和返工说明，PC 不再重复遍历生产来源树。 */
+    private function detailRows(array $line): array
+    {
+        $rows = [];
+        $walk = function (array $node, int $level) use (&$walk, &$rows): void {
+            $sourceLabel = ($node['source_label'] ?? null) ?: '库存';
+            $label = ! $level && ! empty($node['kind_label']) ? $node['kind_label'].' · '.$sourceLabel : $sourceLabel;
+            $header = array_replace($node, ['kind' => 'wo', 'level' => $level, 'source_label' => $label]);
+            unset($header['operations'], $header['children'], $header['notes'], $header['rework_orders']);
+            $rows[] = $header;
+            if (! empty($node['note'])) $rows[] = ['kind' => 'note', 'level' => $level, 'text' => $node['note']];
+            foreach ($node['operations'] ?? [] as $operation) $rows[] = $this->flatOperation($operation, $level);
+            foreach ($node['notes'] ?? [] as $text) $rows[] = ['kind' => 'note', 'level' => $level, 'text' => $text];
+            foreach ($node['rework_orders'] ?? [] as $rework) {
+                $rows[] = ['kind' => 'wo', 'level' => $level + 1, 'work_order_id' => $rework['work_order_id'],
+                    'work_order_no' => $rework['work_order_no'], 'source_label' => '返工工单', 'item_name' => $rework['item_name']];
+                $rows[] = ['kind' => 'note', 'level' => $level + 1, 'rework' => $rework];
+            }
+            foreach ($node['children'] ?? [] as $child) $walk($child, $level + 1);
+        };
+        foreach ($line['sources'] ?? [] as $source) $walk($source, 0);
+        if (! empty($line['packing'])) {
+            $rows[] = ['kind' => 'wo', 'level' => 0, 'source_label' => '发货包装', 'work_order_no' => '', 'batch_no' => '包装作业', 'item_name' => ''];
+            foreach ($line['packing'] as $operation) $rows[] = $this->flatOperation($operation, 0);
+        }
+        return $rows;
+    }
+
+    private function flatOperation(array $operation, int $level): array
+    {
+        return array_replace($operation, ['kind' => 'op', 'level' => $level, 'adjustment_policy' => $this->adjustmentPolicy($operation)]);
+    }
+
+    /** 仅把权威分成结果转为编辑基点，不重新推导规则或改动已结算/人工调整份额。 */
+    private function adjustmentPolicy(array $operation): array
+    {
+        $fixedOwner = ! empty($operation['owner_legacy_id']) && ($operation['owner_share_ratio'] ?? null) !== null;
+        $ownerBps = $fixedOwner ? (int) round($operation['owner_share_ratio'] * 10000) : 0;
+        $rows = [];
+        $lastEditable = null;
+        $systemTotal = 0;
+        foreach ($operation['employees'] ?? [] as $employee) {
+            if (($employee['share_eligible'] ?? true) === false) continue;
+            $owner = ! empty($operation['owner_legacy_id']) && (int) $employee['employee_legacy_id'] === (int) $operation['owner_legacy_id'];
+            $locked = $fixedOwner && $owner;
+            $systemBps = $locked ? $ownerBps : (int) round(($employee['system_share_ratio'] ?? 0) * 10000);
+            if (! $locked) $lastEditable = count($rows);
+            $systemTotal += $systemBps;
+            $rows[] = ['employee_legacy_id' => $employee['employee_legacy_id'], 'employee_name' => $employee['employee_name'],
+                'is_owner' => $owner, 'locked' => $locked, 'system_basis_points' => $systemBps,
+                'basis_points' => $locked ? $ownerBps : (int) round(($employee['share_ratio'] ?? 0) * 10000),
+                'labor_minutes' => $employee['labor_minutes'] ?? 0];
+        }
+        // 沿用 PC 已确认口径：默认份额尾差由最后一名可编辑人员承接，负责人锁定份额不动。
+        if ($lastEditable !== null) $rows[$lastEditable]['system_basis_points'] += 10000 - $systemTotal;
+        if (empty($operation['share_adjustment'])) {
+            foreach ($rows as &$row) $row['basis_points'] = $row['system_basis_points'];
+            unset($row);
+        }
+        return ['has_fixed_owner' => $fixedOwner, 'owner_basis_points' => $ownerBps, 'total_basis_points' => 10000, 'rows' => $rows];
     }
 
     /** 这一行商品由哪些工单产出：已发货的按发货批次号找工单；还没发货的按订单工单预估。 */
@@ -192,6 +271,7 @@ final class PerformanceStatsService
         $sessions = $sessionsOf(false);
         $reworkSessions = $sessionsOf(true);
         $participants = DB::table('erp_mfg_task_participants')->where('work_order_id', $wo->id)->where('lane', 'normal')->where('is_active', true)->get()->groupBy('work_order_operation_id');
+        $contributors = $this->shares->manufacturingContributors($ops->pluck('id')->all());
         $runAllocs = DB::table('erp_mfg_cutting_run_allocations as a')->join('erp_mfg_cutting_runs as r', 'r.id', '=', 'a.cutting_run_id')
             ->where('a.work_order_id', $wo->id)->where('r.status', 'finished')
             ->select(['a.*', 'r.run_no'])->selectRaw('a.pieces AS n, a.labor_minutes AS m')->get()->groupBy('work_order_operation_id');
@@ -226,6 +306,10 @@ final class PerformanceStatsService
                 $people[(int) $s->employee_legacy_id] ??= ['name' => $s->employee_name, 'minutes' => 0.0];
                 $people[(int) $s->employee_legacy_id]['minutes'] += (float) $s->m;
                 if ($unitIds !== null) $people[(int) $s->employee_legacy_id]['attributed_minutes'] = ($people[(int) $s->employee_legacy_id]['attributed_minutes'] ?? 0) + $s->scoped_m;
+            }
+            foreach ($contributors[$op->id] ?? [] as $id => $person) {
+                $people[$id] ??= ['name' => $person['name'], 'minutes' => 0.0];
+                $source['active_ids'][] = $id;
             }
             // 集中开料：这道下料用了开料记录的件，带过来的工时按开料的人各自实际计时占比分到人，提成和本道计时的人一起按工时分。
             foreach ($runAllocs->get($op->id, collect()) as $a) {
@@ -426,9 +510,10 @@ final class PerformanceStatsService
             foreach ($this->calc->laborShares(array_map(fn ($id, $p) => ['employee_legacy_id' => $id, 'actual_labor_minutes' => $p['minutes']], array_keys($people), $people)) as $s)
                 $labor[(int) $s['employee_legacy_id']] = $s['share_ratio'];
         }
-        // 非工时模式优先按当前有效参与人（is_active=true）分提成，避免中途被换下/移除但留有工时的人白分协同提成；若无有效参与人则兜底按有工时的人。
+        // 制造工序的候选含实际出工/报工的历史参与人，与月度台账使用同一份事实。
         $activeIds = $source['active_ids'] ?? [];
-        $eligibleIds = (! ($source['labor'] ?? false) && $activeIds !== []) ? $activeIds : array_keys($people);
+        $eligibleIds = ! ($source['labor'] ?? false) && (($source['type'] ?? null) === ProductionShareResolver::SOURCE_MFG || $activeIds !== [])
+            ? array_values(array_unique($activeIds)) : array_keys($people);
         $resolved = $this->shares->resolve($ctx['order_id'] ?? null, $source['type'] ?? 'none', (int) ($source['id'] ?? 0), $eligibleIds, $source['owner_id'] ?? null, $labor);
         $shares = $resolved['shares'];
         if ($resolved['issue']) $ctx['issues'][] = "{$name}：{$resolved['issue']}";

@@ -1,5 +1,5 @@
 <template>
-  <el-dialog class="crm-dialog" :visible.sync="visible" width="1320px" append-to-body :close-on-click-modal="false" :before-close="close">
+  <el-dialog class="crm-dialog lead-form-dialog" :visible.sync="visible" width="1320px" append-to-body :close-on-click-modal="false" :before-close="close">
     <div slot="title" class="form-dlg-head">
       <b>{{ form.id ? '编辑线索' : '新增线索' }}</b>
       <span v-if="currentUser.name" class="form-head-sub">
@@ -15,7 +15,23 @@
       <el-form :model="form" size="small" label-width="88px" :disabled="loading || saving || !!loadError">
         <div class="lead-columns">
           <section class="crm-box form-col-box">
-            <h3 class="crm-section-title">客户与联系</h3>
+            <h3 class="crm-section-title customer-section-title">
+              <span>客户与联系</span>
+              <span
+                class="duplicate-status"
+                :class="{ 'is-visible': duplicateChecking || !!duplicateHint, 'is-warning': !duplicateChecking && !!duplicateHint }"
+                :title="duplicateChecking ? '' : duplicateHint"
+                :aria-hidden="!duplicateChecking && !duplicateHint"
+                role="status"
+              >
+                <template v-if="duplicateChecking">
+                  <i class="el-icon-loading" aria-hidden="true" />核对已有客户中…
+                </template>
+                <template v-else-if="duplicateHint">
+                  <i class="el-icon-warning-outline" aria-hidden="true" />{{ duplicateCheckFailed ? '暂未完成查重' : `疑似重复(${liveDuplicates.length})` }}
+                </template>
+              </span>
+            </h3>
             <el-form-item label="客户类型" required>
               <el-radio-group v-model="form.customer_kind" :disabled="identityLocked">
                 <el-radio label="individual">个人</el-radio>
@@ -27,7 +43,6 @@
                 <el-input v-model.trim="form.customer_name" :disabled="identityLocked" maxlength="160" placeholder="请输入客户名称" @blur="checkDuplicate" />
                 <el-button v-if="!isFormal && (!$can || $can('sales.customer'))" type="text" icon="el-icon-search" @click="$refs.picker.open()">选择已有客户</el-button>
               </div>
-              <small v-if="duplicateChecking" class="crm-sub">正在核对已有客户…</small><small v-else-if="duplicateHint" class="crm-sub">{{ duplicateHint }}</small>
               <div v-if="form.customer_id" class="linked-cust-bar">
                 <span><i class="el-icon-circle-check" /> 已关联已有客户</span>
                 <el-button v-if="!isFormal" type="text" size="mini" class="crm-danger-link" @click="unlinkCustomer">取消关联</el-button>
@@ -179,7 +194,7 @@
               </div>
               <el-form-item label="接待店铺" required>
                 <el-select popper-class="crm-select-popper" v-model="form.platform_legacy_id" filterable :disabled="channelLocked" placeholder="请选择接待店铺">
-                  <el-option v-for="item in platforms" :key="item.id" :value="item.id" :label="item.name" />
+                  <el-option v-for="item in platformOptions" :key="item.id" :value="item.id" :label="item.name" :disabled="item.disabled" />
                 </el-select>
               </el-form-item>
               <el-form-item label="所属平台">
@@ -387,6 +402,9 @@ export default {
     saving: false,
     uploading: false,
     session: 0, profileExpanded: [], duplicateTimer: null, duplicateSequence: 0, duplicateChecking: false, duplicateHint: '', liveDuplicates: [],
+    duplicateCheckFailed: false,
+    lastDuplicateIdentity: '',
+    pendingDuplicateIdentity: '',
     form: blank(),
     metadata: {},
     metadataLoaded: false,
@@ -404,6 +422,9 @@ export default {
     duplicates: { visible: false, rows: [], message: '', reviewRequired: false, requiresConfirmation: false, reviewMode: false, reason: '', note: '' }
   }),
   computed: {
+    duplicateIdentity() {
+      return JSON.stringify([this.form.customer_kind, this.form.customer_name, this.form.mobile, this.form.wechat, this.form.customer_id])
+    },
     pools() { return poolNames(this.metadata, 'lead', this.form.customer_pool) },
     customerProfileFilledCount() {
       const filled = value => value !== null && value !== undefined && String(value).trim() !== ''
@@ -420,6 +441,15 @@ export default {
     isSales() { return !!this.currentUser.is_sales && (!this.isFormal || !JSON.parse(localStorage.getItem('erp_me') || '{}').is_super_admin) },
     selfEntry() { return this.form.entry_method ? this.form.entry_method === 'self' : this.isSales },
     online() { return this.form.source_channel === '线上平台' || !!this.form.platform_legacy_id || !!String(this.form.platform_buyer_id || '').trim() },
+    platformOptions() {
+      const options = this.platforms.filter(item => item.payment_mode === 'online')
+      const id = this.form.platform_legacy_id
+      if (id && !options.some(item => item.id === id)) {
+        // 历史非线上或停用店铺仅回显，不能重新选择。
+        options.push({ id, name: this.form.platform_name || ('平台 #' + id), disabled: true })
+      }
+      return options
+    },
     platform() { return this.platforms.find(item => item.id === this.form.platform_legacy_id) || {} },
     scopeLabel() { return ({ platform: '按平台识别', shop: '按店铺识别' })[this.platform.buyer_identity_scope] || '未设置识别方式' },
     isFormal() { return !!this.form.id && this.form.status !== 'draft' },
@@ -443,6 +473,8 @@ export default {
     canEditPersonalTags() { return !this.form.id || !!(this.form.abilities && this.form.abilities.edit_custom_tags) }
   },
   watch: {
+    'form.customer_kind'() { this.lastDuplicateIdentity = ''; this.scheduleDuplicate() },
+    'form.customer_id'() { this.lastDuplicateIdentity = ''; this.scheduleDuplicate() },
     'form.customer_name'() { this.scheduleDuplicate() },
     'form.mobile'() { this.scheduleDuplicate() },
     'form.wechat'() { this.scheduleDuplicate() },
@@ -459,33 +491,57 @@ export default {
       clearTimeout(this.duplicateTimer)
       this.duplicateSequence += 1
       this.duplicateChecking = false
+      this.pendingDuplicateIdentity = ''
       if (!this.visible || this.loading ) return
-      this.duplicateTimer = setTimeout(() => this.checkDuplicate(), 350)
+      this.duplicateTimer = setTimeout(() => this.checkDuplicate(), 500)
     },
     async checkDuplicate() {
       clearTimeout(this.duplicateTimer)
       if (!this.visible || this.loading ) return
+      const identity = this.duplicateIdentity
+      // 已成功核对或正在核对的相同身份，失焦时不重复请求。
+      if (identity === this.lastDuplicateIdentity || (this.duplicateChecking && identity === this.pendingDuplicateIdentity)) return
       const session = this.session
       const sequence = ++this.duplicateSequence
-      const identity = JSON.stringify([this.form.customer_name, this.form.mobile, this.form.wechat, this.form.customer_id])
-      if (!this.form.customer_name && !this.form.mobile && !this.form.wechat) { this.duplicateHint = ''; this.liveDuplicates = []; return }
+      this.lastDuplicateIdentity = ''
+      this.duplicateCheckFailed = false
+      if (!this.form.customer_name && !this.form.mobile && !this.form.wechat) {
+        this.duplicateChecking = false
+        this.pendingDuplicateIdentity = ''
+        this.duplicateHint = ''
+        this.liveDuplicates = []
+        return
+      }
+      this.pendingDuplicateIdentity = identity
       this.duplicateChecking = true
       try {
         const { data } = await checkCustomerDuplicates({ customer_kind: this.form.customer_kind, customer_name: this.form.customer_name, phones: [this.form.mobile].filter(Boolean), wechat: this.form.wechat, customer_id: this.form.customer_id || undefined, exclude_lead_id: this.form.id || undefined, exclude_id: this.isFormal ? this.form.customer_id : undefined })
         // 异步查重只回填本次身份和本次弹窗，避免切客户或重开后迟到响应串值。
-        if (session !== this.session || sequence !== this.duplicateSequence || identity !== JSON.stringify([this.form.customer_name, this.form.mobile, this.form.wechat, this.form.customer_id])) return
+        if (session !== this.session || sequence !== this.duplicateSequence || identity !== this.duplicateIdentity) return
         this.liveDuplicates = Array.isArray(data.data) ? data.data : (data.matches || data.duplicates || [])
         this.duplicateHint = this.liveDuplicates.length ? `发现 ${this.liveDuplicates.length} 个疑似已有客户，请核对客户与联系方式` : ''
+        this.lastDuplicateIdentity = identity
       } catch (error) {
-        if (session === this.session && sequence === this.duplicateSequence) this.duplicateHint = crmError(error, '暂未完成查重，保存时将再次核对')
-      } finally { if (session === this.session && sequence === this.duplicateSequence) this.duplicateChecking = false }
+        if (session === this.session && sequence === this.duplicateSequence && identity === this.duplicateIdentity) {
+          this.duplicateCheckFailed = true
+          this.duplicateHint = crmError(error, '暂未完成查重，保存时将再次核对')
+        }
+      } finally {
+        if (session === this.session && sequence === this.duplicateSequence) {
+          this.duplicateChecking = false
+          this.pendingDuplicateIdentity = ''
+        }
+      }
     },
     async open(id) {
       const session = ++this.session
       clearTimeout(this.duplicateTimer)
       this.duplicateSequence += 1
       this.duplicateChecking = false
+      this.lastDuplicateIdentity = ''
+      this.pendingDuplicateIdentity = ''
       this.duplicateHint = ''
+      this.duplicateCheckFailed = false
       this.liveDuplicates = []
       this.profileExpanded = []
       this.form = blank()
@@ -541,6 +597,9 @@ export default {
       this.session += 1
       this.duplicateSequence += 1
       clearTimeout(this.duplicateTimer)
+      this.duplicateChecking = false
+      this.lastDuplicateIdentity = ''
+      this.pendingDuplicateIdentity = ''
       this.visible = false
       this.duplicates.visible = false
       this.resetLeadChoice()
@@ -560,6 +619,7 @@ export default {
     },
     unlinkCustomer() {
       if (this.isFormal) return
+      this.lastDuplicateIdentity = ''
       Object.keys(customerProfileSourceFields).forEach(field => {
         if (!this.profileEdited[field]) this.form[field] = field === 'customer_business_lines' ? [] : ''
       })
@@ -579,6 +639,8 @@ export default {
     },
     selectCustomer(row) {
       if (this.isFormal || this.saving || row.visible === false || row.selectable === false) return
+      this.lastDuplicateIdentity = ''
+      this.scheduleDuplicate()
       if (this.form.customer_id === row.id) return this.loadExistingLeads(1)
       this.resetLeadChoice()
       this.applyCustomerProfile(row)
@@ -664,6 +726,8 @@ export default {
         }
       }
       if (session !== this.session) return
+      this.lastDuplicateIdentity = ''
+      this.scheduleDuplicate()
       this.resetLeadChoice()
       this.applyCustomerProfile(row)
       this.form.customer_id = row.id
@@ -750,6 +814,26 @@ export default {
 }
 </script>
 
+<style>
+/* append-to-body 弹窗外框使用专属非 scoped 选择器，避免依赖组件作用域祖先。 */
+.lead-form-dialog .el-dialog {
+  height: min(86vh, 800px);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+.lead-form-dialog .el-dialog__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.lead-form-dialog .el-dialog__header,
+.lead-form-dialog .el-dialog__footer {
+  flex-shrink: 0;
+}
+</style>
+
 <style scoped>
 .lead-profile-collapse {
   min-width: 0;
@@ -828,6 +912,39 @@ export default {
 }
 .form-col-box {
   background: #ffffff;
+}
+.customer-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 20px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+.duplicate-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 20px;
+  line-height: 20px;
+  font-size: 12px;
+  font-weight: 400;
+  color: #64748b;
+  visibility: hidden;
+}
+.duplicate-status.is-visible {
+  visibility: visible;
+}
+.duplicate-status.is-warning {
+  padding: 0 6px;
+  border-radius: 4px;
+  color: #b45309;
+  background: #fffbeb;
 }
 .name-field {
   flex-wrap: nowrap;

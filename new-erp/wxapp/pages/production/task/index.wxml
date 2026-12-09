@@ -39,7 +39,7 @@
         <view wx:if="{{task.cutting.reportable_units > 0}}" class="tk-cutting-status ok">本次已选 {{selectedCount}} 套（可报工 {{task.cutting.reportable_units}} 套）</view>
         <view wx:elif="{{task.prepMode && task.selectableCount > 0}}" class="tk-cutting-status ok">本次已选 {{selectedCount}} 套（可备料 {{task.selectableCount}} 套）</view>
         <view wx:else class="tk-cutting-desc">{{task.cutting.completed_units >= task.cutting.planned_units ? '本工序下料已全部完成' : '请先进入开料作业领用原材并登记实际切出件数与余料'}}<text wx:if="{{task.cutting.pending_batches}}">（另有 {{task.cutting.pending_batches}} 批待登记产出与余料）</text></view>
-        <view wx:if="{{task.prepMode && !task.cutting.reportable_units && task.selectableCount > 0}}" class="tk-cutting-desc mt-gap">如已在「集中开料」切好，可勾选下方编号后点击底部「已备料」直接交接；尚未切割请进入「随单开料」。<text wx:for="{{task.cutting.pool}}" wx:key="item_id">{{item.item_name}} 已切未备料 {{item.left_measure}} m²；</text></view>
+        <view wx:if="{{task.prepMode && task.selectableCount > 0}}" class="tk-cutting-desc mt-gap">集中开料已切好时，可选择批次和本次编号点击「已备料」；随单产出请先开始计时再报下料完工。<text wx:for="{{task.cutting.pool}}" wx:key="item_id">{{item.item_name}} 本产品已切未备料 {{item.left_measure}} m²；</text></view>
 
         <view class="tk-cutting-actions">
           <view wx:if="{{task.allowed.cutting}}" class="tk-cut-btn primary" bindtap="openCutting">随单开料 ›</view>
@@ -315,17 +315,17 @@
   </block>
 </view>
 
-<view wx:if="{{task && task.allowed.start && !task.prepMode}}" class="mt-footer"><button class="mt-btn" disabled="{{busy || !selectedCount}}" bindtap="start">开始计时（{{selectedCount}} {{task.unitShort}}）</button></view>
-<block wx:if="{{task && (!task.allowed.start || task.prepMode)}}">
+<view wx:if="{{task && task.allowed.start && (!task.prepMode || (task.needsCuttingStart && !runPick))}}" class="mt-footer"><button class="mt-btn" disabled="{{busy || !selectedCount}}" bindtap="start">开始计时（{{selectedCount}} {{task.unitShort}}）</button></view>
+<block wx:if="{{task && (!task.allowed.start || (task.prepMode && (!task.needsCuttingStart || runPick)))}}">
 <!-- 底部固定操作栏（完整保留 4 种作业模式） -->
-<view wx:if="{{task && task.my.role === 'owner' && task.cutting && task.prepMode && !task.cutting.reportable_units}}" class="mt-footer">
+<view wx:if="{{task && task.allowed.prepare && task.cutting && task.prepMode && (!task.cutting.reportable_units || runPick)}}" class="mt-footer">
   <button wx:if="{{task.allowed.start}}" class="mt-btn ghost side" disabled="{{busy || !selectedCount}}" bindtap="start">开始计时</button>
   <button class="mt-btn" disabled="{{busy || !selectedCount}}" bindtap="prepareCut">{{selectedCount ? selectedCount + ' 套已备料，' + (task.completion ? (task.completion.next_operation_name ? '选择去向' : '完工入库') : (task.progress.next_operation_name ? '交接至' + task.progress.next_operation_name : '确认完工')) : '请先选择本次备料编号'}}</button>
 </view>
 <view wx:elif="{{task && task.allowed.report && task.cutting}}" class="mt-footer">
   <button class="mt-btn" disabled="{{busy || !task.cutting.reportable_units || !selectedCount}}" bindtap="passCut">{{task.cutting.reportable_units ? (selectedCount ? '下料完工 ' + selectedCount + ' 套' + (task.completion ? (task.completion.next_operation_name ? '，选择去向' : '，完工入库') : (task.progress.next_operation_name ? '，交接至' + task.progress.next_operation_name : '')) : '请先选择本次完工编号') : '请先登记开料产出'}}</button>
 </view>
-<view wx:if="{{task && task.my.role === 'owner' && !task.cutting && task.prepMode}}" class="mt-footer">
+<view wx:if="{{task && task.allowed.prepare && !task.cutting && task.prepMode}}" class="mt-footer">
   <button wx:if="{{task.allowed.report}}" class="mt-btn danger-ghost side" disabled="{{busy || !selectedCount}}" bindtap="openReject">登记不合格</button>
   <button wx:if="{{task.allowed.start}}" class="mt-btn ghost side" disabled="{{busy || !selectedCount}}" bindtap="start">开始计时</button>
   <button class="mt-btn" disabled="{{busy || !selectedCount}}" bindtap="prepare">{{selectedCount ? selectedCount + ' ' + task.unitShort + '已备料，' + (task.completion && selectedCompletionCount ? (task.completion.next_operation_name ? '选择去向' : '完工入库') : (task.progress.next_operation_name ? '交接至' + task.progress.next_operation_name : '确认完工')) : '请先选择' + task.noun}}</button>
@@ -340,192 +340,7 @@
 <warehouse-locator open="{{completionLocatorOpen}}" location-purpose="{{task.completion.location_purpose}}" bind:confirm="completionLocationChosen" bind:cancel="closeCompletionLocator" />
 <warehouse-locator open="{{repairLocatorOpen}}" location-purpose="finished" bind:confirm="repairLocationChosen" bind:cancel="closeRepairLocator" />
 
-<view wx:if="{{repairReturn && !repairLocatorOpen}}" class="tk-mask" catchtouchmove="stop">
-  <view class="tk-sheet">
-    <view class="tk-sheet-head mt-title">返修合格，返回试水</view>
-    <scroll-view scroll-y class="tk-sheet-body">
-      <view>{{repairReturn.serial_no}} · {{repairReturn.shipment_no}}</view>
-      <view class="mt-muted mt-gap">确认后原设备返回待发区，重新试水，无需重复领料。</view>
-      <button class="mt-btn ghost mt-gap" disabled="{{busy}}" bindtap="openRepairLocator">{{repairReturnLocator.location_name || '选择返修合格的成品库位'}}</button>
-      <textarea class="tk-textarea mt-gap" placeholder="填写返修合格说明" maxlength="500" value="{{repairReturnReason}}" bindinput="repairReturnInput" />
-      <view wx:if="{{repairReturnError}}" class="mt-error">{{repairReturnError}}</view>
-    </scroll-view>
-    <view class="tk-sheet-foot mt-row">
-      <button class="mt-btn ghost side" disabled="{{busy}}" bindtap="closeRepairReturn">取消</button>
-      <button class="mt-btn" loading="{{busy}}" disabled="{{busy}}" bindtap="submitRepairReturn">确认返回试水</button>
-    </view>
-  </view>
-</view>
-
-<!-- 1. 不合格/报废登记弹窗 -->
-<view wx:if="{{panel === 'reject'}}" class="tk-mask" catchtouchmove="stop">
-  <view class="tk-sheet">
-    <view class="mt-row tk-sheet-head"><text class="mt-title">不合格与报废登记</text><text class="mt-muted">{{task.title || task.operation_name}} · {{selectedCount}} {{task.unitShort}}</text></view>
-    <scroll-view scroll-y class="tk-sheet-body">
-      <view class="mt-card-title">{{task.return_options.length ? '选择退回返工工序' : '处置方式'}}</view>
-      <view wx:for="{{task.return_options}}" wx:key="id" class="tk-radio" data-id="{{item.id}}" bindtap="pickReturn">
-        <view class="tk-dot {{reject.mode === 'return' && reject.returnId === item.id ? 'on' : ''}}"></view>
-        <text>{{item.is_current ? '本工序返工重做（' + item.operation_name + '）' : item.operation_name}}</text>
-        <text wx:if="{{!item.is_current}}" class="mt-muted">（{{item.hint}}）</text>
-      </view>
-      <view class="tk-radio" data-id="0" bindtap="pickReturn">
-        <view class="tk-dot {{reject.mode === 'scrap' ? 'on' : ''}}"></view><text>申请报废</text><text class="mt-muted">{{task.scrap_review.needs_review ? '（需 ' + task.scrap_review.reviewers + ' 审核）' : '（直接生效，需上传照片）'}}</text>
-      </view>
-      <view class="mt-card-title mt-gap">不良原因</view>
-      <view class="tk-chips">
-        <text wx:for="{{task.reason_tags}}" wx:key="*this" class="tk-chip {{reject.tags[item] ? 'on' : ''}}" data-tag="{{item}}" bindtap="toggleTag">{{item}}</text>
-      </view>
-      <textarea class="tk-textarea" value="{{reject.reason}}" maxlength="500" placeholder="填写不良情况说明（选填）" bindinput="reasonInput" />
-      <production-media value="{{reject.media}}" label="{{reject.mode === 'scrap' && !task.scrap_review.needs_review ? '现场影像（至少 1 张照片，可附视频）' : '现场图片 / 视频（选填）'}}" bind:change="rejectMediaChanged" bind:busy="mediaBusy" bind:activity="mediaActivity" />
-      <view class="mt-muted mt-gap">{{reject.mode === 'scrap' ? (task.scrap_review.needs_review ? '提交后由 ' + task.scrap_review.reviewers + ' 在「待审核」中审批；审批通过前单件保留在本工序。' : '当前无需审批（或您具备审批权限），提交后直接生效报废。') : '退回目标工序后将生成返工任务并默认指派给原工序接单人；返工独立统计工时，不计入计件提成。'}}</view>
-    </scroll-view>
-    <view class="tk-sheet-foot">
-      <button class="mt-btn ghost side" disabled="{{busy}}" bindtap="closePanel">取消</button>
-      <button class="mt-btn danger" disabled="{{busy || uploading}}" bindtap="submitReject">{{reject.mode === 'scrap' ? (task.scrap_review.needs_review ? '提交报废申请' : '确认报废') : (rejectCurrent ? '确认本道重做' : '确认退回返工')}}</button>
-    </view>
-  </view>
-</view>
-
-<!-- 2. 协同人员配置 / 主管派工弹窗 -->
-<view wx:if="{{panel === 'people' || panel === 'assign'}}" class="tk-mask" catchtouchmove="stop">
-  <view class="tk-sheet tk-people-sheet">
-    <view class="tk-sheet-head-bar">
-      <view>
-        <view class="tk-sheet-title">{{panel === 'assign' ? '选择派工人员' : '配置协同人员'}}</view>
-        <view class="tk-sheet-sub">{{panel === 'assign' ? '指派具备本工序作业权限的主责人员' : '选择本工序协同人员；移出后保留已记录工时'}}</view>
-      </view>
-      <view class="tk-sheet-close" bindtap="closePanel"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
-    </view>
-
-    <!-- 搜索栏 -->
-    <view class="tk-search-bar">
-      <van-icon name="search" size="32rpx" color="#94a3b8" />
-      <input class="tk-search-input" value="{{peopleKeyword}}" bindinput="peopleInput" placeholder="搜索员工姓名 / 账号" confirm-type="search" bindconfirm="searchPeople" />
-      <view wx:if="{{peopleKeyword}}" class="tk-search-clear" bindtap="clearPeopleKeyword">
-        <van-icon name="clear" size="30rpx" color="#cbd5e1" />
-      </view>
-      <view class="tk-search-btn" bindtap="searchPeople">查询</view>
-    </view>
-
-    <scroll-view scroll-y class="tk-sheet-body tk-people-body">
-      <view class="tk-people-body-inner">
-      <block wx:if="{{panel === 'people'}}">
-        <!-- 已选协同人员卡 -->
-        <view class="tk-collab-card">
-          <view class="tk-collab-head">
-            <view style="display:flex;align-items:center;gap:10rpx;">
-              <text class="tk-collab-title">已选协同人员</text>
-              <van-tag color="#fff1f0" text-color="#d81e06" round>{{picked.length}} 人</van-tag>
-            </view>
-            <text wx:if="{{picked.length}}" class="mt-muted" style="font-size:22rpx;">点击右侧可移除</text>
-          </view>
-
-          <view wx:if="{{!picked.length}}" class="mt-muted" style="font-size:24rpx;padding:4rpx 0;">暂未选择协同人员，请点击下方员工卡片勾选添加</view>
-
-          <view wx:for="{{picked}}" wx:key="id" class="tk-share-row">
-            <view class="tk-share-left">
-              <text class="tk-share-name">{{item.name}}</text>
-              <van-tag color="#f1f5f9" text-color="#475569" round>协同人员</van-tag>
-            </view>
-            <view class="tk-share-right">
-              <view class="tk-remove-pill" data-id="{{item.id}}" data-name="{{item.name}}" bindtap="togglePerson">
-                <van-icon name="cross" size="22rpx" color="#d81e06" />
-                <text>移除</text>
-              </view>
-            </view>
-          </view>
-        </view>
-
-        <view class="tk-sec-label">可选作业人员 ({{peopleRows.length}})</view>
-      </block>
-
-      <view wx:if="{{!peopleRows.length}}" style="padding:16rpx 0;">
-        <van-empty image="search" description="未匹配到符合条件的人员" />
-      </view>
-      <view class="tk-people-list">
-        <view
-          wx:for="{{peopleRows}}"
-          wx:key="id"
-          class="tk-person-card {{item.selected ? 'active' : ''}}"
-          data-id="{{item.id}}"
-          data-name="{{item.name}}"
-          bindtap="personTap"
-        >
-          <view wx:if="{{panel === 'people'}}" class="tk-person-check {{item.selected ? 'checked' : ''}}">
-            <van-icon wx:if="{{item.selected}}" name="success" size="26rpx" color="#ffffff" />
-          </view>
-          <view class="tk-person-avatar {{item.selected ? 'active' : ''}}">{{item.avatarText || '工'}}</view>
-          <view class="tk-person-info">
-            <view class="tk-person-name">{{item.name}}</view>
-            <view wx:if="{{item.username || item.department_name}}" class="tk-person-sub">{{item.username ? '账号：' + item.username : ''}}{{item.department_name ? ' · ' + item.department_name : ''}}</view>
-          </view>
-          <van-tag wx:if="{{panel === 'assign'}}" color="#fff1f0" text-color="#d81e06" round size="medium">点击指派 ›</van-tag>
-          <van-tag wx:elif="{{item.selected}}" color="#fff1f0" text-color="#d81e06" round size="medium">已选协同</van-tag>
-          <van-tag wx:else plain color="#94a3b8" round size="medium">+ 添加</van-tag>
-        </view>
-      </view>
-      <view class="tk-people-pager"><button size="mini" disabled="{{peoplePage <= 1}}" data-delta="-1" bindtap="turnPeople">上一页</button><text>{{peoplePage}} / {{peopleLast}}</text><button size="mini" disabled="{{peoplePage >= peopleLast}}" data-delta="1" bindtap="turnPeople">下一页</button></view>
-      </view>
-    </scroll-view>
-
-    <view class="tk-sheet-foot">
-      <view class="tk-foot-btn cancel {{panel === 'assign' ? 'full' : ''}}" bindtap="closePanel">{{panel === 'assign' ? '关闭' : '取消'}}</view>
-      <view wx:if="{{panel === 'people'}}" class="tk-foot-btn confirm {{busy ? 'disabled' : ''}}" bindtap="savePeople">保存协同配置</view>
-    </view>
-  </view>
-</view>
-
-<!-- 3. 生产退料申请弹窗 -->
-<view wx:if="{{panel === 'return'}}" class="tk-mask" catchtouchmove="stop">
-  <view class="tk-sheet">
-    <view class="mt-row tk-sheet-head"><text class="mt-title">生产退料申请</text><text class="mt-muted">{{task.operation_name}} · {{returnForm.planAction ? (returnForm.planNeedsReview ? '需 ' + returnForm.planReviewers + ' 审核' : '提交即生效') : '仓管审核后入库'}}</text></view>
-    <view wx:if="{{returnForm.dispositionId}}" class="mt-muted mt-gap">本次只退 {{returnForm.unitText || '所选编号'}} 的材料</view>
-    <scroll-view scroll-y class="tk-sheet-body">
-      <view class="mt-card-title">退料类型</view>
-      <view wx:for="{{returnForm.types}}" wx:key="value" class="tk-radio" data-type="{{item.value}}" bindtap="pickReturnType">
-        <view class="tk-dot {{returnForm.type === item.value ? 'on' : ''}}"></view><text>{{item.label}}</text>
-      </view>
-      <view wx:if="{{!returnForm.rows.length}}" class="mt-muted mt-gap">当前退料类型下暂无可退物料。</view>
-      <block wx:for="{{returnForm.rows}}" wx:key="material_id" wx:for-item="row">
-        <view class="mt-card-title mt-gap"><text>{{row.component_item_name}}<text wx:if="{{row.specText}}" class="mt-muted">（{{row.specText}}）</text></text><text class="mt-muted">已领 {{row.issued_qty}} {{row.unit_name || ''}}</text></view>
-        <view wx:if="{{row.showSerials}}" class="tk-chips">
-          <text wx:for="{{row.serials}}" wx:key="id" class="tk-chip {{returnForm.picked[item.id] ? 'on' : ''}}" data-id="{{item.id}}" bindtap="toggleReturnSerial">{{item.serial_no}}{{item.unit_serial_no ? ' · ' + item.unit_serial_no : ''}}</text>
-        </view>
-        <view wx:if="{{row.showQty}}" class="mt-kv">
-          <text class="k">{{row.by_number ? '无序列号部分' : ''}}退回数量（上限 {{row.limit}}）</text>
-          <input class="v tk-qty" type="digit" value="{{returnForm.qty[row.material_id]}}" data-id="{{row.material_id}}" bindinput="returnQtyInput" placeholder="0" />
-        </view>
-      </block>
-      <block wx:if="{{returnForm.hasMade}}">
-        <view class="mt-card-title mt-gap"><text>自制半成品处置方案</text><text class="mt-muted">未选择时由仓管判定处置</text></view>
-        <view wx:for="{{returnForm.planActions}}" wx:key="value" class="tk-radio" data-action="{{item.value}}" bindtap="pickPlanAction">
-          <view class="tk-dot {{returnForm.planAction === item.value ? 'on' : ''}}"></view><text>{{item.label}}</text>
-          <text class="mt-muted">{{item.value === 'rework' ? '（下达返工子工单，返工完成后解冻回库存）' : (item.value === 'scrap' ? '（报废核销，缺口可重新下达半成品子工单）' : '（判定合格，直接退回仓库可用库存）')}}</text>
-        </view>
-        <block wx:if="{{returnForm.planAction === 'rework'}}">
-          <block wx:for="{{returnForm.rows}}" wx:key="material_id" wx:for-item="row">
-            <block wx:if="{{row.made && row.rework_operations.length}}">
-              <view class="mt-muted mt-gap">{{row.component_item_name}} 返工起始工序：</view>
-              <view class="tk-chips">
-                <text wx:for="{{row.rework_operations}}" wx:key="sequence" class="tk-chip {{returnForm.planMaterial === row.material_id && returnForm.planStart === item.sequence ? 'on' : ''}}" data-material="{{row.material_id}}" data-seq="{{item.sequence}}" bindtap="pickPlanStart">{{item.operation_name}}</text>
-              </view>
-            </block>
-          </block>
-        </block>
-        <block wx:if="{{returnForm.planAction}}">
-          <view wx:if="{{returnForm.planAction === 'scrap' && !returnForm.planNeedsReview}}" class="mt-muted mt-gap">报废直接生效，至少上传 1 张照片</view>
-          <production-media value="{{returnForm.planMedia}}" label="处置图片 / 视频（选填）" bind:change="planMediaChanged" bind:busy="mediaBusy" bind:activity="mediaActivity" />
-        </block>
-        <view wx:if="{{returnForm.planAction}}" class="mt-muted mt-gap">{{returnForm.planNeedsReview ? '提交后由 ' + returnForm.planReviewers + ' 在小程序「待审核」中审批。' : '当前无需审批（或您具备审批权限），提交后直接生效。'}}</view>
-      </block>
-      <view class="mt-card-title mt-gap">退料原因</view>
-      <textarea class="tk-textarea" value="{{returnForm.reason}}" maxlength="500" placeholder="请填写退料原因（如：余料退回、规格领错、来料不良）" bindinput="returnReasonInput" />
-      <view class="mt-muted mt-gap">{{returnForm.hint}}</view>
-    </scroll-view>
-    <view class="tk-sheet-foot">
-      <button class="mt-btn ghost side" disabled="{{busy}}" bindtap="closePanel">取消</button>
-      <button class="mt-btn" disabled="{{busy || uploading}}" bindtap="submitMaterialReturn">{{returnForm.planAction ? '提交不良处置申请' : '提交退料申请'}}</button>
-    </view>
-  </view>
-</view>
+<include src="./reporting-panels.wxml" />
+<include src="./people-panel.wxml" />
+<include src="./return-panel.wxml" />
 <production-dialog id="prodDialog" bind:activity="mediaActivity" />

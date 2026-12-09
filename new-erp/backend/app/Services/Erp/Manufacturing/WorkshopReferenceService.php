@@ -70,33 +70,45 @@ class WorkshopReferenceService
         return $this->merge($result, $orderId ? $this->forSalesOrder($orderId, $lineId) : []);
     }
 
-    public function forShipmentOperation(ShipmentPackingOperation $operation): array
+    public function forShipmentOperation(ShipmentPackingOperation $operation, ?\App\Services\Erp\ShipmentPackingReadContext $facts = null): array
     {
         $result = ['notes' => [], 'files' => []];
-        $contents = $operation->contents()->current()->with('shipmentLine.orderLine')->get();
+        $contents = $facts ? $facts->operationContents($operation) : $operation->contents()->current()->with('shipmentLine.orderLine')->get();
         $workOrderIds = [];
         foreach ($contents as $content) {
             $line = $content->shipmentLine;
             if ($line?->sales_order_id && $content->sales_order_line_id) {
-                $result = $this->merge($result, $this->forSalesOrder((int) $line->sales_order_id, (int) $content->sales_order_line_id));
+                $key = $line->sales_order_id.':'.$content->sales_order_line_id;
+                $reference = $facts ? ($facts->salesReferences[$key] ??= $this->forSalesOrder((int) $line->sales_order_id, (int) $content->sales_order_line_id))
+                    : $this->forSalesOrder((int) $line->sales_order_id, (int) $content->sales_order_line_id);
+                $result = $this->merge($result, $reference);
             } elseif ($operation->shipment?->sales_order_id) {
-                $result = $this->merge($result, $this->forSalesOrder((int) $operation->shipment->sales_order_id,
-                    $content->sales_order_line_id ? (int) $content->sales_order_line_id : null));
+                $orderId = (int) $operation->shipment->sales_order_id;
+                $lineId = $content->sales_order_line_id ? (int) $content->sales_order_line_id : null;
+                $key = $orderId.':'.$lineId;
+                $reference = $facts ? ($facts->salesReferences[$key] ??= $this->forSalesOrder($orderId, $lineId)) : $this->forSalesOrder($orderId, $lineId);
+                $result = $this->merge($result, $reference);
             }
             $serialIds = $content->serial_snapshot['inventory_serial_ids'] ?? [];
-            foreach (DB::table('erp_mfg_work_order_units')->whereIn('inventory_serial_id', $serialIds ?: [0])->pluck('work_order_id') as $id) $workOrderIds[(int) $id] = true;
+            $unitWorkOrderIds = $facts ? $facts->units->whereIn('inventory_serial_id', $serialIds ?: [0])->pluck('work_order_id')
+                : DB::table('erp_mfg_work_order_units')->whereIn('inventory_serial_id', $serialIds ?: [0])->pluck('work_order_id');
+            foreach ($unitWorkOrderIds as $id) $workOrderIds[(int) $id] = true;
             // 无编号产品仍可从已冻结的发货来源找到生产工单。
             foreach ((array) data_get($content->source_snapshot, 'sources', []) as $source) {
                 $id = (int) ($source['work_order_id'] ?? data_get($source, 'source_evidence.work_order_id', 0));
                 if ($id) $workOrderIds[$id] = true;
             }
             if ($line?->batch_no) {
-                $id = MfgWorkOrder::query()->where('work_order_no', $line->batch_no)->where('item_id', $content->item_id)->value('id');
+                $id = $facts ? $facts->batchWorkOrderIds->get($content->id)
+                    : MfgWorkOrder::query()->where('work_order_no', $line->batch_no)->where('item_id', $content->item_id)->value('id');
                 if ($id) $workOrderIds[(int) $id] = true;
             }
         }
-        foreach (MfgWorkOrder::query()->whereIn('id', array_keys($workOrderIds) ?: [0])->get() as $wo) {
-            $result = $this->merge($result, $this->forWorkOrder($wo));
+        $workOrders = $facts ? $facts->workOrders->only(array_keys($workOrderIds))->sortBy('id')
+            : MfgWorkOrder::query()->whereIn('id', array_keys($workOrderIds) ?: [0])->get();
+        foreach ($workOrders as $wo) {
+            $reference = $facts ? ($facts->workOrderReferences[$wo->id] ??= $this->forWorkOrder($wo)) : $this->forWorkOrder($wo);
+            $result = $this->merge($result, $reference);
         }
         $this->note($result, '发货备注', $operation->shipment?->remark, $operation->shipment?->shipment_no ?: '发货单');
         return $result;

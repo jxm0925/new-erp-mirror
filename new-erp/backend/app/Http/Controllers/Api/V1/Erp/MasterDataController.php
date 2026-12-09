@@ -120,6 +120,10 @@ class MasterDataController extends Controller
             $query->where('is_stock_item', $request->boolean('is_stock_item'));
             if ($request->boolean('is_stock_item')) $query->where('item_type', '<>', 'service');
         }
+        if ($request->route('entity') === 'items' && $request->filled('is_production_item')) {
+            $request->validate(['is_production_item' => 'boolean']);
+            $query->where('is_production_item', $request->boolean('is_production_item'));
+        }
         foreach (['status', 'product_id', 'category_id', 'unit_id', 'warehouse_id', 'item_type', 'unit_type', 'category_type', 'supplier_type', 'approval_status', 'cooperation_status', 'quality_status', 'is_purchase_item', 'is_length_cut_material'] as $field) {
             if (!$request->filled($field)) continue;
             if ($request->route('entity') === 'suppliers' && $field === 'category_id') {
@@ -128,14 +132,16 @@ class MasterDataController extends Controller
                     ->where('item_category_id', $categoryId)->where('status', 'active'));
                 continue;
             }
-            if ($request->route('entity') === 'skus' && $field === 'category_id') {
-                $query->whereHas('product', fn (Builder $product) => $product->where('category_id', $request->input($field)));
-                continue;
-            }
-            if ($request->route('entity') === 'items' && $field === 'category_id') {
+            if (in_array($request->route('entity'), ['products', 'skus', 'items'], true) && $field === 'category_id') {
                 $request->validate(['category_id' => 'integer|min:1']);
                 $categoryId = $request->integer('category_id');
-                $query->whereIn('category_id', [$categoryId, ...app(ItemCategoryApplicationService::class)->descendantIds($categoryId)]);
+                $categoryType = $request->route('entity') === 'items' ? 'item' : 'product';
+                $categoryIds = [$categoryId, ...app(ItemCategoryApplicationService::class)->descendantIds($categoryId, $categoryType)];
+                if ($request->route('entity') === 'skus') {
+                    $query->whereHas('product', fn (Builder $product) => $product->whereIn('category_id', $categoryIds));
+                } else {
+                    $query->whereIn('category_id', $categoryIds);
+                }
                 continue;
             }
             $query->where($field, $request->input($field));

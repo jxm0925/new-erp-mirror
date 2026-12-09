@@ -7,7 +7,6 @@ use App\Models\Erp\ApprovalTask;
 use App\Models\Erp\ApprovalTaskNode;
 use App\Models\Erp\ApprovalBusinessObject;
 use App\Services\Erp\ApprovalBusinessObjectRegistry;
-use App\Services\Erp\SalesOrderEditImpactService;
 use App\Services\Erp\Contracts\ApprovalBusinessActionHandler;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -27,13 +26,8 @@ class UpdateRegisteredFieldsAction implements ApprovalBusinessActionHandler
                 'source_path' => $field->source_path, 'options' => $field->options ?: [],
             ])->values()->all(),
         ]];
-        if ($object->object_code === 'SALES_ORDER_CHANGE' && $object->source_table === 'erp_sales_order_change_candidates') {
-            $targets[] = [
-                'value' => 'sales_order', 'label' => '关联销售订单', 'table' => 'erp_sales_orders', 'primary_key' => 'id',
-                'fields' => collect(SalesOrderEditImpactService::APPROVAL_WRITABLE_FIELDS)->map(fn ($field, $code) => $field + [
-                    'value' => $code, 'source_path' => $code, 'options' => [],
-                ])->values()->all(),
-            ];
+        foreach (app(RegisteredFieldUpdateRegistry::class)->handlers($object) as $handler) {
+            $targets[] = $handler->target($object);
         }
         return array_values(array_filter($targets, fn ($target) => count($target['fields']) > 0));
     }
@@ -50,12 +44,12 @@ class UpdateRegisteredFieldsAction implements ApprovalBusinessActionHandler
         $object = $this->objects->find((string) $task->business_object_code);
         $target = $this->target($object, $config);
         $payload = $this->validatedUpdates((string) $task->business_object_code, $config);
-        $businessId = $target['value'] === 'sales_order'
-            ? DB::table($object->source_table)->where($object->primary_key, $task->business_id)->value('sales_order_id') : $task->business_id;
+        $handler = app(RegisteredFieldUpdateRegistry::class)->handlers($object)[$target['value']] ?? null;
+        $businessId = $handler ? $handler->businessId($object, $task) : $task->business_id;
         $query = DB::table($target['table'])->where($target['primary_key'], $businessId);
         $before = $query->lockForUpdate()->first(array_keys($payload));
         if (!$before) throw ValidationException::withMessages(['completion_action' => '要更新的业务记录已不存在。']);
-        if ($target['value'] === 'sales_order') app(SalesOrderEditImpactService::class)->updateApprovalFields((int) $businessId, $payload, $operator, $task->id);
+        if ($handler) $handler->update($businessId, $payload, $operator, $task);
         else $query->update($payload);
         return ['target' => $target['value'], 'business_id' => $businessId, 'updated_fields' => array_keys($payload), 'before' => (array) $before, 'after' => (array) $query->first(array_keys($payload)), 'operated_by' => $operator];
     }

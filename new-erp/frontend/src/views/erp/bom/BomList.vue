@@ -26,18 +26,8 @@
       </div>
       <div class="head-actions">
         <el-button size="small" icon="el-icon-refresh" class="btn-refresh" :loading="loading" @click="load">刷新</el-button>
-        <el-button v-if="$can('bom.manage.view')" size="small" icon="el-icon-delete" class="btn-default" @click="openDeletedDialog">回收站</el-button>
         <el-button v-if="$can(['bom.expand', 'bom.manage.view'])" size="small" icon="el-icon-share" class="btn-default" @click="$router.push('/bom/expand')">
           BOM 展开算量
-        </el-button>
-        <el-button v-if="$can('bom.manage.edit')" size="small" icon="el-icon-set-up" class="btn-default" :disabled="!selected.length" @click="openBatch">
-          批量设置工时提成
-        </el-button>
-        <el-button v-if="$can('bom.manage.view')" size="small" icon="el-icon-download" class="btn-default" :disabled="!selected.length" :loading="exporting" @click="exportStandards">
-          导出工时提成
-        </el-button>
-        <el-button v-if="$can('bom.manage.edit')" size="small" icon="el-icon-upload2" class="btn-default" @click="openImport">
-          导入工时提成
         </el-button>
         <el-button
           v-if="$can('bom.manage.create')"
@@ -49,6 +39,15 @@
         >
           新增 BOM
         </el-button>
+        <el-dropdown v-if="$can('bom.manage.edit') || $can('bom.manage.view')" trigger="click">
+          <el-button size="small" class="btn-default">更多工具<i class="el-icon-arrow-down el-icon--right" /></el-button>
+          <el-dropdown-menu slot="dropdown" class="bom-list-tools-menu">
+            <el-dropdown-item v-if="$can('bom.manage.edit')" icon="el-icon-set-up" :disabled="!selected.length" @click.native="openBatch">批量设置工时提成</el-dropdown-item>
+            <el-dropdown-item v-if="$can('bom.manage.view')" :icon="exporting ? 'el-icon-loading' : 'el-icon-download'" :disabled="!selected.length || exporting" :aria-busy="exporting" @click.native="!exporting && exportStandards()">导出工时提成</el-dropdown-item>
+            <el-dropdown-item v-if="$can('bom.manage.edit')" icon="el-icon-upload2" @click.native="openImport">导入工时提成</el-dropdown-item>
+            <el-dropdown-item v-if="$can('bom.manage.view')" icon="el-icon-delete" divided @click.native="openDeletedDialog">回收站</el-dropdown-item>
+          </el-dropdown-menu>
+        </el-dropdown>
       </div>
     </header>
 
@@ -62,7 +61,7 @@
     <section class="metric-overview-grid">
       <div
         class="metric-card metric-all"
-        :class="{ active: !query.status && !query.audit_status && !query.is_default }"
+        :class="{ active: !query.status && !query.audit_status && !query.submission_state && !query.is_default }"
         title="点击查看全部 BOM 方案"
         @click="filterAll"
       >
@@ -116,46 +115,54 @@
     <!-- 筛选工具栏与主表格卡片 -->
     <section class="table-container-card">
       <div class="filter-toolbar">
-        <div class="filter-fields">
-          <el-input
-            v-model.trim="query.keyword"
-            size="small"
-            clearable
-            prefix-icon="el-icon-search"
-            placeholder="搜索 BOM 编号、名称、物料、SKU..."
-            class="filter-input-search"
-            @keyup.enter.native="search"
-            @clear="search"
-          />
+        <div class="filter-primary-row">
+          <div class="filter-fields filter-primary-fields">
+            <el-input
+              v-model.trim="query.keyword"
+              size="small"
+              clearable
+              prefix-icon="el-icon-search"
+              placeholder="搜索 BOM 编号、名称、物料、SKU..."
+              class="filter-input-search"
+              @keyup.enter.native="search"
+              @clear="search"
+            />
 
+            <el-select v-model="query.status" size="small" clearable placeholder="启用状态" class="filter-select-xs" @change="clearSubmissionAndSearch">
+              <el-option label="全部状态" value="" />
+              <el-option label="草稿" value="draft" />
+              <el-option label="启用" value="active" />
+              <el-option label="已停用" value="inactive" />
+              <el-option label="已归档" value="archived" />
+            </el-select>
+
+            <el-select v-model="query.audit_status" size="small" clearable placeholder="审核状态" class="filter-select-xs" @change="clearSubmissionAndSearch">
+              <el-option label="全部审核" value="" />
+              <el-option label="待审核" value="pending" />
+              <el-option label="已审核" value="approved" />
+              <el-option label="已驳回" value="rejected" />
+            </el-select>
+
+            <el-select v-model="query.bom_type" size="small" clearable placeholder="BOM类型" class="filter-select-xs" @change="search">
+              <el-option label="全部类型" value="" />
+              <el-option label="标准" value="standard" />
+              <el-option label="定制" value="custom" />
+              <el-option label="试制" value="trial" />
+            </el-select>
+
+          </div>
+          <div class="filter-actions">
+            <el-button size="small" type="success" icon="el-icon-search" class="btn-theme-submit" @click="search">查询</el-button>
+            <el-button size="small" icon="el-icon-refresh" class="btn-default" @click="reset">重置</el-button>
+            <el-button size="small" type="text" class="theme-btn-link" :aria-expanded="showMoreFilters" @click="showMoreFilters = !showMoreFilters">
+              {{ showMoreFilters ? '收起筛选' : '更多筛选' }}<span v-if="!showMoreFilters && advancedFilterCount"> ({{ advancedFilterCount }})</span><i :class="showMoreFilters ? 'el-icon-arrow-up' : 'el-icon-arrow-down'" />
+            </el-button>
+          </div>
+        </div>
+        <div v-show="showMoreFilters" class="filter-fields filter-advanced-fields">
           <paged-record-select v-model="query.product_id" size="small" clearable placeholder="归属商品" class="filter-select-md" @change="search" entity="products" title="选择归属商品" category-type="product" />
-
           <paged-record-select v-model="query.sku_id" size="small" clearable placeholder="关联SKU" class="filter-select-md" @change="search" entity="skus" title="选择关联SKU" category-type="product" />
-
           <paged-record-select v-model="query.output_item_id" size="small" clearable placeholder="产出物料" class="filter-select-md" @change="search" entity="items" title="选择产出物料" :params="{ management_scope: 'factory' }" category-type="item" />
-
-          <el-select v-model="query.status" size="small" clearable placeholder="启用状态" class="filter-select-xs" @change="clearSubmissionAndSearch">
-            <el-option label="全部状态" value="" />
-            <el-option label="草稿" value="draft" />
-            <el-option label="启用" value="active" />
-            <el-option label="已停用" value="inactive" />
-            <el-option label="已归档" value="archived" />
-          </el-select>
-
-          <el-select v-model="query.audit_status" size="small" clearable placeholder="审核状态" class="filter-select-xs" @change="clearSubmissionAndSearch">
-            <el-option label="全部审核" value="" />
-            <el-option label="待审核" value="pending" />
-            <el-option label="已审核" value="approved" />
-            <el-option label="已驳回" value="rejected" />
-          </el-select>
-
-          <el-select v-model="query.bom_type" size="small" clearable placeholder="BOM类型" class="filter-select-xs" @change="search">
-            <el-option label="全部类型" value="" />
-            <el-option label="标准" value="standard" />
-            <el-option label="定制" value="custom" />
-            <el-option label="试制" value="trial" />
-          </el-select>
-
           <el-select v-model="query.is_default" size="small" clearable placeholder="是否默认" class="filter-select-xs" @change="search">
             <el-option label="全部" value="" />
             <el-option label="默认" value="true" />
@@ -175,105 +182,91 @@
           />
         </div>
 
-        <div class="filter-actions">
-          <el-button size="small" type="success" icon="el-icon-search" class="btn-theme-submit" @click="search">查询</el-button>
-          <el-button size="small" icon="el-icon-refresh" class="btn-default" @click="reset">重置</el-button>
-        </div>
+      </div>
+
+      <div v-if="selected.length > 0" class="selection-toolbar">
+        <strong>已勾选 {{ selected.length }} 项</strong>
+        <el-button v-if="$can('bom.manage.edit')" size="small" type="text" icon="el-icon-set-up" class="theme-btn-link" :disabled="!selected.length" @click="openBatch">批量设置工时提成</el-button>
+        <el-button v-if="$can('bom.manage.view')" size="small" type="text" icon="el-icon-download" class="theme-btn-link" :disabled="!selected.length" :loading="exporting" @click="exportStandards">导出工时提成</el-button>
+        <el-button size="small" type="text" class="theme-btn-link" @click="$refs.bomTable.clearSelection()">清空勾选</el-button>
       </div>
 
       <!-- BOM 数据列表表格 -->
-      <el-table :data="rows" border size="small" class="bom-table erp-page-table" v-loading="loading" @selection-change="onSelection">
-        <el-table-column type="selection" width="44" />
-        <el-table-column prop="bom_no" label="BOM编号" min-width="150">
+      <el-table ref="bomTable" :data="rows" border size="small" class="bom-table erp-page-table" v-loading="loading" @selection-change="onSelection">
+        <el-table-column type="selection" width="42" />
+        <el-table-column label="BOM 编号 / 名称" min-width="210">
           <template slot-scope="{ row }">
-            <span class="item-code-chip" :title="row.bom_no">{{ row.bom_no }}</span>
+            <div class="bom-code-row">
+              <span class="item-code-chip cell-ellipsis" :title="row.bom_no">{{ row.bom_no }}</span>
+              <span v-if="row.bom_type && row.bom_type !== 'standard'" class="bom-type-tag">{{ bomTypeText(row.bom_type).replace('BOM', '') }}</span>
+            </div>
+            <el-tooltip :content="row.bom_name || '-'" placement="top" :open-delay="300">
+              <strong class="bom-name-text cell-ellipsis">{{ row.bom_name || '-' }}</strong>
+            </el-tooltip>
           </template>
         </el-table-column>
 
-        <el-table-column prop="bom_name" label="BOM名称" min-width="160" show-overflow-tooltip>
+        <el-table-column label="商品 / SKU" min-width="190">
           <template slot-scope="{ row }">
-            <strong class="bom-name-text">{{ row.bom_name }}</strong>
+            <div class="cell-stack">
+              <span class="cell-ellipsis" :title="row.product && row.product.product_name">{{ (row.product && row.product.product_name) || '-' }}</span>
+              <small class="cell-ellipsis" :title="skuText(row)">{{ skuText(row) }}</small>
+            </div>
           </template>
         </el-table-column>
 
-        <el-table-column label="归属商品" min-width="130" show-overflow-tooltip>
+        <el-table-column label="产出物料" min-width="175">
           <template slot-scope="{ row }">
-            <span>{{ row.product ? row.product.product_name : '-' }}</span>
+            <div class="cell-stack">
+              <code class="code-mono cell-ellipsis" :title="row.output_item && row.output_item.item_code">{{ (row.output_item && row.output_item.item_code) || '-' }}</code>
+              <small class="cell-ellipsis" :title="row.output_item && row.output_item.item_name">{{ (row.output_item && row.output_item.item_name) || '-' }}</small>
+            </div>
           </template>
         </el-table-column>
 
-        <el-table-column label="关联SKU" min-width="160" show-overflow-tooltip>
+        <el-table-column prop="version" label="版本" width="95" align="center">
           <template slot-scope="{ row }">
-            <span v-if="row.sku" class="sku-cell-text">
-              <code class="code-mono">{{ row.sku.sku_code }}</code>
-              <small>{{ row.sku.sku_name }}</small>
-            </span>
-            <span v-else class="text-muted">-</span>
+            <div class="cell-stack cell-stack-center">
+              <span class="version-tag cell-ellipsis" :title="row.version">{{ row.version }}</span>
+              <span v-if="row.is_default" class="default-badge is_default">★ 默认</span>
+            </div>
           </template>
         </el-table-column>
 
-        <el-table-column label="产出物料" min-width="170" show-overflow-tooltip>
+        <el-table-column label="有效期" width="150" align="center">
           <template slot-scope="{ row }">
-            <span v-if="row.output_item" class="item-cell-text">
-              <code class="code-mono">{{ row.output_item.item_code }}</code>
-              <small>{{ row.output_item.item_name }}</small>
-            </span>
-            <span v-else class="text-muted">-</span>
+            <div class="cell-stack validity-text">
+              <span>{{ dateText(row.effective_date) }} 起</span>
+              <span>{{ row.expire_date ? dateText(row.expire_date) + ' 止' : '长期有效' }}</span>
+            </div>
           </template>
         </el-table-column>
 
-        <el-table-column prop="version" label="版本" width="75" align="center">
+        <el-table-column label="状态 / 审核" width="115" align="center">
           <template slot-scope="{ row }">
-            <span class="version-tag">{{ row.version }}</span>
+            <div class="cell-stack cell-stack-center">
+              <span class="status-pill" :class="displayStatusClass(row)">{{ displayStatusText(row) }}</span>
+              <span class="audit-pill" :class="displayAuditClass(row)">{{ displayAuditText(row) }}</span>
+            </div>
           </template>
         </el-table-column>
 
-        <el-table-column label="默认" width="80" align="center">
+        <el-table-column prop="updated_at" label="更新时间" width="115" align="center">
           <template slot-scope="{ row }">
-            <span class="default-badge" :class="{ is_default: row.is_default }">
-              {{ row.is_default ? '★ 默认' : '否' }}
-            </span>
+            <span class="updated-time" :title="row.updated_at">{{ minuteText(row.updated_at) }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column label="有效期" width="180" align="center">
-          <template slot-scope="{ row }">
-            <span class="validity-text">{{ dateText(row.effective_date) }} 至 {{ row.expire_date ? dateText(row.expire_date) : '长期有效' }}</span>
-          </template>
-        </el-table-column>
-
-        <el-table-column label="状态" width="90" align="center">
-          <template slot-scope="{ row }">
-            <span class="status-pill" :class="displayStatusClass(row)">
-              {{ displayStatusText(row) }}
-            </span>
-          </template>
-        </el-table-column>
-
-        <el-table-column label="审核" width="85" align="center">
-          <template slot-scope="{ row }">
-            <span class="audit-pill" :class="displayAuditClass(row)">
-              {{ displayAuditText(row) }}
-            </span>
-          </template>
-        </el-table-column>
-
-        <el-table-column prop="updated_at" label="更新时间" width="135" align="center" show-overflow-tooltip />
-
-        <el-table-column label="操作" width="280" fixed="right" align="center">
+        <el-table-column label="操作" width="190" fixed="right" align="center">
           <template slot-scope="{ row }">
             <div class="row-action-links">
-              <el-button type="text" size="small" class="theme-btn-link" icon="el-icon-view" @click="openDetail(row)">查看</el-button>
-              <el-button v-if="canEditBom(row)" type="text" size="small" class="theme-btn-link" icon="el-icon-edit" @click="$router.push(`/bom/${row.id}/edit`)">编辑</el-button>
-              <el-button v-if="isDraftEditable(row) && canAction('submit')" type="text" size="small" class="theme-btn-link" icon="el-icon-check" @click="action(row, 'submit')">提交</el-button>
-              <el-button v-if="isLegacyPendingAudit(row) && canAction('approve')" type="text" size="small" class="theme-btn-link" icon="el-icon-circle-check" @click="action(row, 'approve')">通过</el-button>
-              <el-button v-if="isLegacyPendingAudit(row) && canAction('reject')" type="text" size="small" class="danger-btn-link" icon="el-icon-circle-close" @click="action(row, 'reject')">驳回</el-button>
-              <el-button v-if="isApprovedInactive(row) && canAction('activate')" type="text" size="small" class="theme-btn-link" icon="el-icon-video-play" @click="action(row, 'activate')">启用</el-button>
-              <el-button v-if="isActiveApproved(row) && canAction('deactivate')" type="text" size="small" class="danger-btn-link" icon="el-icon-video-pause" @click="action(row, 'deactivate')">停用</el-button>
-              <el-button v-if="canSetDefault(row) && canAction('setDefault')" type="text" size="small" class="warning-btn-link" icon="el-icon-star-off" @click="action(row, 'setDefault')">设默认</el-button>
-              <el-button v-if="row.audit_status === 'approved' && $can('bom.manage.create')" type="text" size="small" class="theme-btn-link" icon="el-icon-document-copy" @click="copyVersion(row)">复制新版</el-button>
-              <el-button v-if="$can(['bom.expand', 'bom.manage.view']) && isActiveApproved(row) && isEffective(row)" type="text" size="small" class="theme-btn-link highlight-action" icon="el-icon-share" @click="$router.push({ path: '/bom/expand', query: { bom_id: row.id } })">展开算量</el-button>
-              <el-button v-if="canDeleteBom(row)" type="text" size="small" class="danger-btn-link" icon="el-icon-delete" @click="action(row, 'delete')">移入回收站</el-button>
+              <el-button v-for="item in rowActionGroups[row.id].direct" :key="item.key" type="text" size="small" :class="item.danger ? 'danger-btn-link' : item.key === 'setDefault' ? 'warning-btn-link' : 'theme-btn-link'" @click="handleRowAction(row, item.key)">{{ item.label }}</el-button>
+              <el-dropdown v-if="rowActionGroups[row.id].more.length" trigger="click" @command="handleRowAction(row, $event)">
+                <el-button type="text" size="small" class="theme-btn-link">更多<i class="el-icon-arrow-down el-icon--right" /></el-button>
+                <el-dropdown-menu slot="dropdown" class="bom-list-row-menu">
+                  <el-dropdown-item v-for="item in rowActionGroups[row.id].more" :key="item.key" :command="item.key" :icon="item.icon" :class="{ 'is-danger': item.danger, 'is-warning': item.key === 'setDefault' }" :divided="item.danger">{{ item.label }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </el-dropdown>
             </div>
           </template>
         </el-table-column>
@@ -300,7 +293,7 @@
       title="BOM 回收站"
       width="1100px"
       top="5vh"
-      custom-class="erp-themed-dialog bom-recycle-dialog"
+      custom-class="erp-themed-dialog bom-list-dialog bom-recycle-dialog"
       append-to-body
       :close-on-click-modal="false"
     >
@@ -370,7 +363,7 @@
       :title="`BOM 操作确认 - ${opDialog.text}`"
       width="480px"
       top="15vh"
-      custom-class="erp-themed-dialog"
+      custom-class="erp-themed-dialog bom-list-dialog"
       append-to-body
       :close-on-click-modal="false"
     >
@@ -399,7 +392,7 @@
       title="复制为新版本 BOM"
       width="480px"
       top="15vh"
-      custom-class="erp-themed-dialog"
+      custom-class="erp-themed-dialog bom-list-dialog"
       append-to-body
       :close-on-click-modal="false"
     >
@@ -438,7 +431,7 @@
       :visible.sync="detailDialog.visible"
       width="1040px"
       top="5vh"
-      custom-class="erp-themed-dialog bom-detail-dialog"
+      custom-class="erp-themed-dialog bom-list-dialog bom-detail-dialog"
       append-to-body
       :close-on-click-modal="false"
     >
@@ -636,6 +629,12 @@
                     </template>
                   </el-table-column>
                   <el-table-column prop="component_item_name" label="物料名称" min-width="150" show-overflow-tooltip />
+                  <el-table-column label="用料工序" min-width="130">
+                    <template slot-scope="{ row }">{{ row.operation_binding && row.operation_binding.operation ? row.operation_binding.operation.operation_name : '按路线规则' }}</template>
+                  </el-table-column>
+                  <el-table-column label="子 BOM" min-width="170">
+                    <template slot-scope="{ row }">{{ childBomText(row) }}</template>
+                  </el-table-column>
                   <el-table-column label="规格" min-width="130" show-overflow-tooltip>
                     <template slot-scope="{ row }">
                       {{ (row.component_item && row.component_item.spec) || row.component_item_spec || '—' }}
@@ -680,6 +679,61 @@
                     </template>
                   </el-table-column>
                 </el-table>
+              </div>
+            </el-tab-pane>
+
+            <el-tab-pane label="工艺与工时提成" name="standards">
+              <div class="detail-pane-content">
+                <div class="detail-grid-section">
+                  <h4 class="section-badge-title"><i class="el-icon-guide" /> 关联工艺路线</h4>
+                  <div v-if="detailRouting" class="info-grid-4">
+                    <div class="info-item"><span class="info-k">路线编码</span><span class="info-v code-mono">{{ detailRouting.routing_no }}</span></div>
+                    <div class="info-item"><span class="info-k">路线名称</span><span class="info-v">{{ detailRouting.routing_name }}</span></div>
+                    <div class="info-item"><span class="info-k">版本</span><span class="info-v">V{{ detailRouting.version }}</span></div>
+                    <div class="info-item"><span class="info-k">状态</span><span class="info-v">{{ routingStatusText(detailRouting.status) }}</span></div>
+                  </div>
+                  <el-empty v-else description="未绑定工艺路线，暂无本级工序与工时定额" :image-size="64" />
+                </div>
+                <div v-if="detailRouting" class="detail-grid-section">
+                  <h4 class="section-badge-title">本级工序与工时定额</h4>
+                  <el-table :data="detailStandards.nodes || []" size="small" class="detail-items-table" empty-text="所选路线暂无工序节点">
+                    <el-table-column prop="sequence" label="序号" width="60" align="center" />
+                    <el-table-column prop="operation_name" label="工序名称" min-width="120" />
+                    <el-table-column label="场景" width="70" align="center"><template slot-scope="{ row }">{{ row.execution_context === 'shipment' ? '发货' : '生产' }}</template></el-table-column>
+                    <el-table-column label="准备工时(h)" min-width="110" align="right"><template slot-scope="{ row }">{{ detailHours(row.setup_minutes) }}</template></el-table-column>
+                    <el-table-column label="单件工时(h)" min-width="110" align="right"><template slot-scope="{ row }">{{ detailHours(row.unit_minutes) }}</template></el-table-column>
+                    <el-table-column v-if="detailPerfView" label="提成模式" min-width="100"><template slot-scope="{ row }">{{ performanceModeText(row.performance_mode) }}</template></el-table-column>
+                    <el-table-column v-if="detailPerfView" label="生效比例" min-width="100" align="right"><template slot-scope="{ row }">{{ detailRate(row.resolved) }}</template></el-table-column>
+                    <el-table-column v-if="detailPerfView" label="比例来源" min-width="160"><template slot-scope="{ row }"><span class="performance-source-tag">{{ performanceSourceText(row.resolved) }}</span></template></el-table-column>
+                  </el-table>
+                </div>
+                <template v-if="detailPerfView">
+                  <div v-if="detailPositions.length" class="detail-grid-section">
+                    <h4 class="section-badge-title">半成品工序提成（整机整套）</h4>
+                    <div v-for="pos in detailPositions" :key="pos.position_path" class="detail-position-block" :style="{ marginLeft: (pos.depth * 20) + 'px' }">
+                      <div class="detail-position-head">
+                        <strong>{{ pos.item_name }}</strong><span>× {{ pos.qty_per_root }}</span>
+                        <span v-if="pos.child_bom" class="code-mono">{{ pos.child_bom.bom_no }} / {{ pos.child_bom.version }}</span>
+                        <span v-if="pos.reason" class="text-muted">{{ pos.reason }}</span>
+                      </div>
+                      <el-table :data="pos.nodes || []" size="small" class="detail-items-table" empty-text="此位置暂无可配置工序">
+                        <el-table-column prop="sequence" label="序号" width="60" align="center" />
+                        <el-table-column prop="operation_name" label="工序名称" min-width="120" />
+                        <el-table-column prop="occurrence" label="出现次数" width="85" align="center" />
+                        <el-table-column label="提成模式" min-width="100"><template slot-scope="{ row }">{{ performanceModeText(row.mode) }}</template></el-table-column>
+                        <el-table-column label="生效比例" min-width="100" align="right"><template slot-scope="{ row }">{{ detailRate(row.resolved) }}</template></el-table-column>
+                        <el-table-column label="比例来源" min-width="160"><template slot-scope="{ row }"><span class="performance-source-tag">{{ performanceSourceText(row.resolved) }}</span></template></el-table-column>
+                      </el-table>
+                    </div>
+                  </div>
+                  <div class="detail-performance-summary">
+                    <span>本级提成合计：<strong>{{ detailPerformance.own }}%</strong></span>
+                    <span>半成品整套提成合计：<strong>{{ detailPerformance.children }}%</strong></span>
+                    <span>含半成品整套总提成合计：<strong>{{ detailPerformance.total }}%</strong></span>
+                    <span v-if="detailPerformance.missing" class="text-muted">{{ detailPerformance.missing }} 道工序未配置，合计仅含已确定比例</span>
+                    <span v-if="detailPositions.some(pos => pos.reason)" class="text-muted">部分半成品缺少子 BOM 或路线，整套合计尚不完整</span>
+                  </div>
+                </template>
               </div>
             </el-tab-pane>
 
@@ -740,7 +794,7 @@
       :visible.sync="batchDialog.visible"
       :title="batchDialog.step === 1 ? '批量设置工时提成 · 选择来源' : '批量设置工时提成 · 预览'"
       width="760px"
-      custom-class="erp-themed-dialog"
+      custom-class="erp-themed-dialog bom-list-dialog"
       append-to-body
       :close-on-click-modal="false"
     >
@@ -759,15 +813,11 @@
           </div>
           <div v-if="batchDialog.source_type === 'template'" class="batch-row">
             <span class="batch-label">提成模板</span>
-            <el-select v-model="batchDialog.template_id" size="small" filterable placeholder="选择提成模板" class="batch-select" :loading="batchDialog.tplLoading">
-              <el-option v-for="t in batchDialog.templates" :key="t.id" :value="t.id" :label="t.template_name + (t.is_default ? '（默认）' : '')" />
-            </el-select>
+            <paged-record-select v-model="batchDialog.template_id" size="small" placeholder="选择提成模板" class="batch-select" title="选择提成模板" :request="requestTemplates" :label="templateLabel" :columns="templateColumns" />
           </div>
           <div v-else class="batch-row">
             <span class="batch-label">来源 BOM</span>
-            <el-select v-model="batchDialog.source_bom_id" size="small" filterable remote :remote-method="searchSourceBoms" placeholder="输入编号或名称搜索" class="batch-select" :loading="batchDialog.bomLoading">
-              <el-option v-for="b in batchDialog.sourceBoms" :key="b.id" :value="b.id" :label="`${b.bom_no} ${b.bom_name}`" />
-            </el-select>
+            <paged-record-select v-model="batchDialog.source_bom_id" size="small" placeholder="选择来源 BOM" class="batch-select" title="选择来源 BOM" :request="requestSourceBoms" :label="sourceBomLabel" :columns="sourceBomColumns" />
           </div>
           <div class="batch-row">
             <span class="batch-label">范围</span>
@@ -777,7 +827,7 @@
           </div>
           <div class="batch-row">
             <span class="batch-label">覆盖</span>
-            <el-switch v-model="batchDialog.overwrite" size="small" />
+            <el-switch v-model="batchDialog.overwrite" size="small" active-color="#008b4b" />
             <span class="text-muted small">默认只填空白项；开启后覆盖已有设置</span>
           </div>
         </div>
@@ -818,7 +868,7 @@
       :visible.sync="importDialog.visible"
       title="导入工时提成"
       width="860px"
-      custom-class="erp-themed-dialog"
+      custom-class="erp-themed-dialog bom-list-dialog"
       append-to-body
       :close-on-click-modal="false"
     >
@@ -863,7 +913,7 @@ import TechnicalDrawingSourcePanel from '@/components/technical-drawings/Technic
 import { listEntity } from '@/api/erp/master'
 import { listBoms, getBom, deleteBom, restoreBom, submitBom, approveBom, rejectBom, activateBom, deactivateBom, setDefaultBom, copyBomVersion, exportBomOperationStandards, batchPreviewBomOperationStandards, batchApplyBomOperationStandards, importPreviewBomOperationStandards, importApplyBomOperationStandards } from '@/api/erp/bom'
 import { executeProductionDecision, pendingProductionDecision } from '@/api/erp/production-decisions'
-import { listPerformanceTemplates } from '@/api/erp/production'
+import { listPerformanceTemplates, getPerformanceTemplate } from '@/api/erp/production'
 import { cuttingQuantityBasis, totalLengthMetres } from '@/utils/cutting-quantity.mjs'
 
 export default {
@@ -875,6 +925,7 @@ export default {
     total: 0,
     page: 1,
     perPage: 10,
+    showMoreFilters: false,
     stats: { total: 0, active: 0, pending: 0, draft: 0 },
     products: [],
     skus: [],
@@ -897,10 +948,49 @@ export default {
     detailDialog: { visible: false, loading: false, activeTab: 'basic', data: null, deleted: false },
     selected: [],
     exporting: false,
-    batchDialog: { visible: false, step: 1, loading: false, source_type: 'template', template_id: null, source_bom_id: null, templates: [], sourceBoms: [], tplLoading: false, bomLoading: false, scopeMinutes: true, scopeRates: true, overwrite: false, preview: [], summary: {} },
+    sourceBomColumns: [{ prop: 'bom_no', label: 'BOM编号' }, { prop: 'bom_name', label: 'BOM名称' }, { prop: 'version', label: '版本' }],
+    templateColumns: [{ prop: 'template_name', label: '模板名称' }, { prop: 'is_default', label: '默认模板', format: row => row.is_default ? '是' : '否' }],
+    batchDialog: { visible: false, step: 1, loading: false, source_type: 'template', template_id: null, source_bom_id: null, scopeMinutes: true, scopeRates: true, overwrite: false, preview: [], summary: {} },
     importDialog: { visible: false, step: 1, loading: false, rows: [], preview: [], summary: null, error: '' }
   }),
   computed: {
+    advancedFilterCount() {
+      const { product_id, sku_id, output_item_id, is_default, dateRange } = this.query
+      return [product_id, sku_id, output_item_id, is_default, dateRange && dateRange.length].filter(Boolean).length
+    },
+    rowActionGroups() {
+      return Object.fromEntries(this.rows.map(row => {
+        const actions = this.getRowActions(row)
+        return [row.id, { direct: actions.length > 3 ? actions.slice(0, 2) : actions, more: actions.length > 3 ? actions.slice(2) : [] }]
+      }))
+    },
+    detailStandards() { return (this.detailDialog.data && this.detailDialog.data.operation_standards) || {} },
+    detailRouting() { return this.detailStandards.routing || (this.detailDialog.data && this.detailDialog.data.routing) },
+    detailPerfView() {
+      const permissions = this.detailDialog.data && this.detailDialog.data.performance_permissions
+      return permissions ? Boolean(permissions.view) : this.$can('master.bom.performance.view')
+    },
+    detailPositions() {
+      const out = []
+      const walk = (positions, depth) => (positions || []).forEach(pos => {
+        out.push({ ...pos, depth })
+        walk(pos.children, depth + 1)
+      })
+      const tree = this.detailDialog.data && this.detailDialog.data.position_performance
+      walk(tree && tree.positions, 0)
+      return out
+    },
+    detailPerformance() {
+      if (!this.detailPerfView) return {}
+      const own = this.detailStandards.nodes || []
+      const children = this.detailPositions.flatMap(pos => pos.nodes || [])
+      const configured = node => node.resolved && node.resolved.source !== 'missing' && node.resolved.rate != null
+      const sum = nodes => nodes.filter(configured).reduce((total, node) => total + Math.round(Number(node.resolved.rate) * 1000000), 0)
+      const ownRate = sum(own)
+      // 整套比例按位置分配，同一位置的数量由结算池分摊，不再乘 qty_per_root。
+      const childRate = sum(children)
+      return { own: ownRate / 10000, children: childRate / 10000, total: (ownRate + childRate) / 10000, missing: [...own, ...children].filter(node => !configured(node)).length }
+    },
     activeFilterTag() {
       if (this.query.submission_state === 'draft') return '筛选: 未提交草稿'
       if (this.query.submission_state === 'pending') return '筛选: 待审核'
@@ -926,28 +1016,45 @@ export default {
     }
   },
   methods: {
+    getRowActions(row) {
+      return [
+        { key: 'view', label: '查看', icon: 'el-icon-view', visible: true },
+        { key: 'edit', label: '编辑', icon: 'el-icon-edit', visible: this.canEditBom(row) },
+        { key: 'activate', label: '启用', icon: 'el-icon-video-play', visible: this.isApprovedInactive(row) && this.canAction('activate') },
+        { key: 'approve', label: '通过', icon: 'el-icon-circle-check', visible: this.isLegacyPendingAudit(row) && this.canAction('approve') },
+        { key: 'expand', label: '展开算量', icon: 'el-icon-share', visible: this.$can(['bom.expand', 'bom.manage.view']) && this.isActiveApproved(row) && this.isEffective(row) },
+        { key: 'submit', label: '提交', icon: 'el-icon-check', visible: this.isDraftEditable(row) && this.canAction('submit') },
+        { key: 'setDefault', label: '设默认', icon: 'el-icon-star-off', visible: this.canSetDefault(row) && this.canAction('setDefault') },
+        { key: 'copyVersion', label: '复制新版', icon: 'el-icon-document-copy', visible: row.audit_status === 'approved' && this.$can('bom.manage.create') },
+        { key: 'reject', label: '驳回', icon: 'el-icon-circle-close', danger: true, visible: this.isLegacyPendingAudit(row) && this.canAction('reject') },
+        { key: 'deactivate', label: '停用', icon: 'el-icon-video-pause', danger: true, visible: this.isActiveApproved(row) && this.canAction('deactivate') },
+        { key: 'delete', label: '移入回收站', icon: 'el-icon-delete', danger: true, visible: this.canDeleteBom(row) }
+      ].filter(item => item.visible)
+    },
+    handleRowAction(row, key) {
+      if (!this.getRowActions(row).some(item => item.key === key)) return
+      if (key === 'view') return this.openDetail(row)
+      if (key === 'edit') return this.$router.push(`/bom/${row.id}/edit`)
+      if (key === 'copyVersion') return this.copyVersion(row)
+      if (key === 'expand') return this.$router.push({ path: '/bom/expand', query: { bom_id: row.id } })
+      return this.action(row, key)
+    },
+    minuteText(value) { return value ? String(value).replace('T', ' ').slice(0, 16) : '-' },
+    skuText(row) { return (row.sku && [row.sku.sku_code, row.sku.sku_name].filter(Boolean).join(' ')) || '-' },
     onSelection(rows) { this.selected = rows },
     // ── 批量设置工时提成 ──
     openBatch() {
       if (!this.selected.length) return
-      Object.assign(this.batchDialog, { visible: true, step: 1, source_type: 'template', template_id: null, source_bom_id: null, scopeMinutes: true, scopeRates: true, overwrite: false, preview: [], summary: {}, sourceBoms: [] })
-      this.loadTemplates()
+      Object.assign(this.batchDialog, { visible: true, step: 1, source_type: 'template', template_id: null, source_bom_id: null, scopeMinutes: true, scopeRates: true, overwrite: false, preview: [], summary: {} })
     },
-    async loadTemplates() {
-      if (this.batchDialog.templates.length) return
-      this.batchDialog.tplLoading = true
-      try {
-        const r = await listPerformanceTemplates({ per_page: 100 })
-        this.batchDialog.templates = r.data.data || []
-      } catch (e) { this.$message.error(e.userMessage || '提成模板加载失败') } finally { this.batchDialog.tplLoading = false }
+    async requestTemplates(params) {
+      if (!params.ids) return listPerformanceTemplates({ per_page: 10, ...params })
+      const responses = await Promise.all(params.ids.map(id => getPerformanceTemplate(id)))
+      return { data: { data: responses.map(response => response.data.data), total: responses.length } }
     },
-    async searchSourceBoms(keyword) {
-      this.batchDialog.bomLoading = true
-      try {
-        const { data } = await listBoms({ keyword: keyword || undefined, per_page: 20 })
-        this.batchDialog.sourceBoms = data.data || []
-      } catch (e) { this.$message.error(e.userMessage || 'BOM 搜索失败') } finally { this.batchDialog.bomLoading = false }
-    },
+    templateLabel(row) { return row.template_name + (row.is_default ? '（默认）' : '') },
+    requestSourceBoms(params) { return listBoms({ per_page: 10, ...params }) },
+    sourceBomLabel(row) { return [row.bom_no, row.bom_name, row.version].filter(Boolean).join(' / ') },
     batchPayload() {
       const scope = []
       if (this.batchDialog.source_type === 'bom' && this.batchDialog.scopeMinutes) scope.push('minutes')
@@ -1270,6 +1377,7 @@ export default {
       return 'disabled'
     },
     displayAuditClass(row) {
+      if (this.isDraftEditable(row)) return 'draft'
       if (row.audit_status === 'approved') return 'approved'
       if (row.audit_status === 'rejected') return 'rejected'
       if (row.audit_status === 'pending') return 'pending'
@@ -1317,6 +1425,7 @@ export default {
     },
     displayAuditType(row) {
       if (!row) return 'info'
+      if (this.isDraftEditable(row)) return 'info'
       if (row.audit_status === 'approved') return 'success'
       if (row.audit_status === 'rejected') return 'danger'
       if (row.audit_status === 'pending') return 'warning'
@@ -1346,6 +1455,23 @@ export default {
     outputItemText(bom) {
       if (!bom || !bom.output_item) return '-'
       return [bom.output_item.item_code, bom.output_item.item_name, bom.output_item.spec].filter(Boolean).join(' ')
+    },
+    childBomText(row) {
+      if (row.child_bom) return `${row.child_bom.bom_no} / ${row.child_bom.version}`
+      if (row.child_bom_id) return '指定子 BOM 不可用'
+      const item = row.component_item
+      if (!item || !['semi_finished', 'finished_product'].includes(item.item_type)) return '—'
+      const purchased = item.manufacturing_strategy === 'purchase' || ((!item.manufacturing_strategy || item.manufacturing_strategy === 'unspecified') && item.is_purchase_item && !item.is_production_item)
+      return purchased ? '—' : '默认生效子BOM'
+    },
+    routingStatusText(status) { return ({ draft: '草稿', active: '已生效', retired: '已退役' })[status] || status || '—' },
+    detailHours(minutes) { return minutes == null ? '未设' : Number((Number(minutes) / 60).toFixed(4)) },
+    detailRate(resolved) { return !resolved || resolved.source === 'missing' || resolved.rate == null ? '未配置' : `${Number((Number(resolved.rate) * 100).toFixed(4))}%` },
+    performanceModeText(mode) { return ({ inherit: '沿用模板', override: '指定比例', zero: '明确不计' })[mode] || '未配置' },
+    performanceSourceText(resolved) {
+      if (!resolved) return '未配置'
+      const source = ({ bom: '本 BOM', zero: '明确不计', category: '分类模板', default: '默认模板', missing: '未配置' })[resolved.source] || '未配置'
+      return resolved.template ? `${source} · ${resolved.template.template_name}` : source
     },
     outputUnitText(bom) {
       if (!bom || !bom.output_item || !bom.output_item.unit) return '-'
@@ -1687,10 +1813,22 @@ export default {
   font-size: 22px;
   flex-shrink: 0;
 }
-.metric-all .metric-icon-box { background: #f1f5f9; color: #475569; }
-.metric-active .metric-icon-box { background: #e8f5e9; color: #008b4b; }
-.metric-pending .metric-icon-box { background: #fef3c7; color: #d97706; }
-.metric-default .metric-icon-box { background: #e0f2fe; color: #0284c7; }
+.metric-all .metric-icon-box {
+  background: #f1f5f9;
+  color: #475569;
+}
+.metric-active .metric-icon-box {
+  background: #e8f5e9;
+  color: #008b4b;
+}
+.metric-pending .metric-icon-box {
+  background: #fef3c7;
+  color: #d97706;
+}
+.metric-default .metric-icon-box {
+  background: #f0fdf4;
+  color: #008b4b;
+}
 
 .metric-info {
   display: flex;
@@ -1716,6 +1854,8 @@ export default {
 
 /* 表格与筛选卡片容器 */
 .table-container-card {
+  min-width: 0;
+  box-sizing: border-box;
   background: #ffffff;
   border-radius: 8px;
   padding: 16px 20px;
@@ -1723,15 +1863,27 @@ export default {
   border: 1px solid #e2e8f0;
 }
 .filter-toolbar {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding-bottom: 14px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid #f1f5f9;
+}
+.filter-primary-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
   min-width: 0;
-  padding-bottom: 16px;
-  margin-bottom: 14px;
-  border-bottom: 1px solid #f1f5f9;
+}
+.filter-primary-fields {
+  flex: 1;
+}
+.filter-advanced-fields {
+  padding-top: 12px;
+  border-top: 1px solid #f1f5f9;
 }
 .filter-fields {
   display: flex;
@@ -1747,13 +1899,13 @@ export default {
   box-sizing: border-box;
 }
 .filter-input-search {
-  width: 250px;
+  width: 230px;
 }
 .filter-select-md {
   width: 170px;
 }
 .filter-select-xs {
-  width: 120px;
+  width: 110px;
 }
 .filter-date-picker {
   width: 260px;
@@ -1765,6 +1917,27 @@ export default {
   gap: 8px;
   min-width: 0;
   max-width: 100%;
+  margin-left: auto;
+}
+.filter-actions .el-button--text i {
+  margin-left: 4px;
+}
+.selection-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
+  padding: 4px 12px;
+  margin-bottom: 10px;
+  border: 1px solid #bbf7d0;
+  border-radius: 6px;
+  background: #f0fdf4;
+  color: #008b4b;
+  font-size: 12px;
+}
+.selection-toolbar .el-button + .el-button {
+  margin-left: 0;
 }
 .btn-theme-submit {
   background: #008b4b !important;
@@ -1797,15 +1970,41 @@ export default {
 .bom-name-text {
   color: #0f172a;
   font-weight: 600;
+  margin-top: 4px;
 }
-.sku-cell-text,
-.item-cell-text {
+.bom-code-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.bom-type-tag {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #fffbeb;
+  color: #b45309;
+  font-size: 11px;
+}
+.cell-ellipsis {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+.cell-stack {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
-.sku-cell-text small,
-.item-cell-text small {
+.cell-stack-center {
+  align-items: center;
+}
+.cell-stack small {
   color: #64748b;
   font-size: 12px;
 }
@@ -1836,6 +2035,13 @@ export default {
 .validity-text {
   font-size: 12px;
   color: #475569;
+}
+.updated-time {
+  display: inline-block;
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  word-break: normal;
 }
 .text-muted {
   color: #94a3b8;
@@ -1870,29 +2076,34 @@ export default {
   border: 1px solid #fecaca;
 }
 
-.audit-pill {
+.audit-pill,
+.audit-badge {
   display: inline-block;
   padding: 2px 8px;
   border-radius: 12px;
   font-size: 12px;
   font-weight: 500;
 }
-.audit-pill.approved {
+.audit-pill.approved,
+.audit-badge.approved {
   background: #f0fdf4;
   color: #008b4b;
   border: 1px solid #bbf7d0;
 }
-.audit-pill.pending {
+.audit-pill.pending,
+.audit-badge.pending {
   background: #fffbeb;
   color: #d97706;
   border: 1px solid #fde68a;
 }
-.audit-pill.rejected {
+.audit-pill.rejected,
+.audit-badge.rejected {
   background: #fef2f2;
   color: #ef4444;
   border: 1px solid #fecaca;
 }
-.audit-pill.draft {
+.audit-pill.draft,
+.audit-badge.draft {
   background: #f1f5f9;
   color: #64748b;
   border: 1px solid #e2e8f0;
@@ -1903,8 +2114,19 @@ export default {
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  white-space: nowrap;
+}
+.row-action-links .el-button,
+.row-action-links .el-dropdown {
+  flex-shrink: 0;
+}
+.row-action-links .el-button + .el-button {
+  margin-left: 0;
+}
+.row-action-links .el-button {
+  padding: 5px 0;
 }
 .theme-btn-link {
   color: #008b4b !important;
@@ -1917,9 +2139,6 @@ export default {
 }
 .warning-btn-link {
   color: #d97706 !important;
-}
-.highlight-action {
-  font-weight: 600;
 }
 
 /* 底部分页行 */
@@ -1935,100 +2154,6 @@ export default {
   font-size: 13px;
   color: #64748b;
 }
-.recycle-dialog-title {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-right: 40px;
-  color: #1e293b;
-}
-.recycle-dialog-title i {
-  color: #64748b;
-}
-.recycle-filter-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
-  margin-bottom: 12px;
-}
-.recycle-filter-bar .el-input {
-  flex: 0 1 320px;
-  max-width: 100%;
-  min-width: 0;
-}
-.recycle-filter-bar .el-button + .el-button {
-  margin-left: 0;
-}
-
-/* 居中弹窗样式 (完全对齐 ERP 规范) */
-.dialog-header-banner {
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
-  border-radius: 6px;
-  padding: 12px 16px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 18px;
-}
-.dialog-banner-icon {
-  width: 36px;
-  height: 36px;
-  background: #dcfce7;
-  color: #008b4b;
-  border-radius: 6px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 20px;
-  flex-shrink: 0;
-}
-.dialog-banner-icon.warning {
-  background: #fef3c7;
-  color: #d97706;
-}
-.dialog-banner-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.dialog-banner-title {
-  font-size: 14px;
-  font-weight: 700;
-  color: #0f172a;
-}
-.dialog-banner-desc {
-  font-size: 12px;
-  color: #008b4b;
-}
-.dialog-banner-icon.warning + .dialog-banner-text .dialog-banner-desc {
-  color: #b45309;
-}
-.dialog-target-card {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  padding: 12px 16px;
-  margin-bottom: 14px;
-}
-.target-row {
-  display: flex;
-  align-items: center;
-  padding: 4px 0;
-  font-size: 13px;
-}
-.target-label {
-  color: #64748b;
-  width: 90px;
-}
-.target-val {
-  color: #0f172a;
-  font-weight: 600;
-}
-
 /* 响应式断点 */
 @media (max-width: 1200px) {
   .metric-overview-grid {
@@ -2059,74 +2184,159 @@ export default {
   }
 }
 
-/* BOM 详情弹窗定制 (2026-10-15 用户要求彻底弹窗化) */
-.bom-detail-dialog :deep(.el-dialog__header) {
-  padding: 0;
-  border-bottom: 0;
+</style>
+
+<style>
+.bom-list-dialog .detail-position-block {
+  min-width: 0;
+  margin-bottom: 16px;
 }
-.bom-detail-dialog :deep(.el-dialog__body) {
-  padding: 0;
-  background: #f8fafc;
+.bom-list-dialog .detail-position-head,
+.bom-list-dialog .detail-performance-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  color: #475569;
 }
-.bom-detail-dialog :deep(.el-dialog__footer) {
-  padding: 12px 20px;
-  background: #fff;
+.bom-list-dialog .detail-performance-summary {
   border-top: 1px solid #e2e8f0;
 }
-.bom-detail-dialog :deep(.dialog-header-banner) {
-  background: #ffffff !important;
-  padding: 16px 20px 14px;
-  color: #0f172a;
-  border-radius: 8px 8px 0 0;
-  border-bottom: 1px solid #e2e8f0;
-  margin-bottom: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
+.bom-list-dialog .detail-performance-summary strong {
+  color: #008b4b;
+  font-variant-numeric: tabular-nums;
 }
-.bom-detail-dialog :deep(.dialog-main-title) {
-  color: #0f172a;
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: -0.2px;
+.bom-list-dialog .performance-source-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: #f1f5f9;
+  color: #475569;
+  white-space: normal;
 }
-.bom-detail-dialog :deep(.dialog-subtitle) {
-  color: #64748b;
-  font-size: 12px;
-  margin: 4px 0 0;
+.bom-list-dialog .batch-form .el-checkbox__input.is-checked .el-checkbox__inner,
+.bom-list-dialog .batch-form .el-checkbox__input.is-indeterminate .el-checkbox__inner {
+  background-color: #008b4b;
+  border-color: #008b4b;
 }
-.bom-detail-dialog :deep(.banner-title-left) {
+.bom-list-dialog .batch-form .el-checkbox__inner:hover,
+.bom-list-dialog .batch-form .el-checkbox__input.is-focus .el-checkbox__inner {
+  border-color: #008b4b;
+}
+.bom-list-dialog .batch-form .el-checkbox__input.is-checked + .el-checkbox__label,
+.bom-list-dialog .el-upload__text em {
+  color: #008b4b;
+}
+.bom-list-dialog .batch-form .el-radio-button__inner:hover {
+  color: #008b4b;
+}
+.bom-list-dialog .batch-form .el-radio-button__orig-radio:checked + .el-radio-button__inner {
+  color: #fff;
+  background-color: #008b4b;
+  border-color: #008b4b;
+  box-shadow: -1px 0 0 0 #008b4b;
+}
+
+.bom-list-dialog .recycle-dialog-title {
   display: flex;
   align-items: center;
-  gap: 8px;
   flex-wrap: wrap;
+  gap: 8px;
+  padding-right: 40px;
+  color: #1e293b;
 }
-.bom-detail-dialog :deep(.banner-title-left i) {
-  width: 28px;
-  height: 28px;
+.bom-list-dialog .recycle-dialog-title i {
+  color: #64748b;
+}
+.bom-list-dialog .recycle-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 12px;
+}
+.bom-list-dialog .recycle-filter-bar .el-input {
+  flex: 0 1 320px;
+  max-width: 100%;
+  min-width: 0;
+}
+.bom-list-dialog .recycle-filter-bar .el-button + .el-button {
+  margin-left: 0;
+}
+
+/* 居中弹窗样式 (完全对齐 ERP 规范) */
+.bom-list-dialog .dialog-header-banner {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
   border-radius: 6px;
-  background: #ecfdf5;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.bom-list-dialog .dialog-banner-icon {
+  width: 36px;
+  height: 36px;
+  background: #dcfce7;
   color: #008b4b;
-  display: inline-flex;
+  border-radius: 6px;
+  display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 15px;
-  border: 1px solid #bbf7d0;
+  font-size: 20px;
+  flex-shrink: 0;
 }
-.bom-detail-dialog :deep(.dialog-bom-no) {
-  background: #f1f5f9;
-  color: #1e293b;
-  border: 1px solid #cbd5e1;
-  padding: 1px 7px;
-  border-radius: 4px;
+.bom-list-dialog .dialog-banner-icon.warning {
+  background: #fef3c7;
+  color: #d97706;
+}
+.bom-list-dialog .dialog-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bom-list-dialog .dialog-banner-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.bom-list-dialog .dialog-banner-desc {
   font-size: 12px;
+  color: #008b4b;
+}
+.bom-list-dialog .dialog-banner-icon.warning + .dialog-banner-text .dialog-banner-desc {
+  color: #b45309;
+}
+.bom-list-dialog .dialog-target-card {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+}
+.bom-list-dialog .target-row {
+  display: flex;
+  align-items: center;
+  padding: 4px 0;
+  font-size: 13px;
+}
+.bom-list-dialog .target-label {
+  color: #64748b;
+  width: 90px;
+}
+.bom-list-dialog .target-val {
+  color: #0f172a;
   font-weight: 600;
 }
-.tag-bold {
+
+
+.bom-list-dialog .tag-bold {
   font-weight: 700;
 }
-.detail-actions-bar {
+.bom-list-dialog .detail-actions-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -2136,53 +2346,54 @@ export default {
   border-bottom: 1px solid #e2e8f0;
   flex-wrap: wrap;
 }
-.actions-hint {
+.bom-list-dialog .actions-hint {
   font-size: 12px;
   color: #64748b;
   display: flex;
   align-items: center;
   gap: 5px;
 }
-.actions-right {
+.bom-list-dialog .actions-right {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
 }
-.detail-tabs :deep(.el-tabs__header) {
+.bom-list-dialog .detail-tabs .el-tabs__header {
   margin: 0;
   background: #fff;
   padding: 0 20px;
   border-bottom: 1px solid #e2e8f0;
 }
-.detail-tabs :deep(.el-tabs__item) {
+.bom-list-dialog .detail-tabs .el-tabs__item {
   font-size: 13px;
   height: 40px;
   line-height: 40px;
 }
-.detail-tabs :deep(.el-tabs__item.is-active) {
+.bom-list-dialog .detail-tabs .el-tabs__item.is-active,
+.bom-list-dialog .detail-tabs .el-tabs__item:hover {
   color: #008b4b;
   font-weight: 700;
 }
-.detail-tabs :deep(.el-tabs__active-bar) {
+.bom-list-dialog .detail-tabs .el-tabs__active-bar {
   background-color: #008b4b;
 }
-.detail-pane-content {
+.bom-list-dialog .detail-pane-content {
   padding: 16px 20px;
   max-height: 60vh;
   overflow-y: auto;
 }
-.detail-grid-section {
+.bom-list-dialog .detail-grid-section {
   background: #fff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   padding: 14px 16px;
   margin-bottom: 14px;
 }
-.custom-section {
+.bom-list-dialog .custom-section {
   background: #f0fdf4;
   border-color: #bbf7d0;
 }
-.section-badge-title {
+.bom-list-dialog .section-badge-title {
   margin: 0 0 12px;
   font-size: 14px;
   font-weight: 700;
@@ -2191,36 +2402,36 @@ export default {
   align-items: center;
   gap: 6px;
 }
-.section-badge-title i {
+.bom-list-dialog .section-badge-title i {
   color: #008b4b;
   font-size: 15px;
 }
-.info-grid-4 {
+.bom-list-dialog .info-grid-4 {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 12px 16px;
 }
-.info-item {
+.bom-list-dialog .info-item {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
-.info-k {
+.bom-list-dialog .info-k {
   font-size: 12px;
   color: #64748b;
 }
-.info-v {
+.bom-list-dialog .info-v {
   font-size: 13px;
   color: #1e293b;
   word-break: break-all;
 }
-.info-item.span-2 {
+.bom-list-dialog .info-item.span-2 {
   grid-column: span 2;
 }
-.font-bold {
+.bom-list-dialog .font-bold {
   font-weight: 600;
 }
-.unit-tag {
+.bom-list-dialog .unit-tag {
   color: #008b4b;
   font-weight: 600;
   background: #f0fdf4;
@@ -2230,7 +2441,7 @@ export default {
   display: inline-block;
   width: fit-content;
 }
-.desc-box {
+.bom-list-dialog .desc-box {
   background: #f8fafc;
   border-radius: 6px;
   padding: 10px 14px;
@@ -2238,74 +2449,75 @@ export default {
   color: #334155;
   line-height: 1.6;
 }
-.desc-box p {
+.bom-list-dialog .desc-box p {
   margin: 4px 0;
 }
-.items-head-bar {
+.bom-list-dialog .items-head-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 10px;
 }
-.items-count {
+.bom-list-dialog .items-count {
   font-size: 13px;
   color: #475569;
 }
-.items-count strong {
+.bom-list-dialog .items-count strong {
   color: #008b4b;
   font-size: 15px;
 }
-.detail-items-table {
+.bom-list-dialog .detail-items-table {
   border-radius: 6px;
   overflow: hidden;
 }
-.detail-items-table :deep(th) {
+.bom-list-dialog .detail-items-table th {
   background: #f8fafc !important;
   color: #1e293b;
   font-weight: 700;
 }
-.line-badge {
+.bom-list-dialog .line-badge {
   background: #e2e8f0;
   color: #334155;
   padding: 2px 6px;
   border-radius: 3px;
   font-size: 12px;
 }
-.cut-info-cell {
+.bom-list-dialog .cut-info-cell {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 2px;
 }
-.cut-main {
+.bom-list-dialog .cut-main {
   font-size: 12px;
   color: #1e293b;
 }
-.cut-stock {
+.bom-list-dialog .cut-stock {
   font-size: 11px;
   color: #64748b;
 }
-.qty-highlight {
+.bom-list-dialog .qty-highlight {
   color: #008b4b;
   font-size: 13px;
 }
-.version-log-layout {
+.bom-list-dialog .version-log-layout {
   display: grid;
   grid-template-columns: 280px 1fr;
   gap: 16px;
 }
-.version-section, .log-section {
+.bom-list-dialog .version-section,
+.bom-list-dialog .log-section {
   background: #fff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   padding: 14px 16px;
 }
-.version-list {
+.bom-list-dialog .version-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-.version-card-item {
+.bom-list-dialog .version-card-item {
   border: 1px solid #e2e8f0;
   border-left: 4px solid #94a3b8;
   border-radius: 6px;
@@ -2314,34 +2526,34 @@ export default {
   background: #f8fafc;
   transition: all 0.2s;
 }
-.version-card-item:hover {
+.bom-list-dialog .version-card-item:hover {
   border-color: #008b4b;
   background: #f0fdf4;
 }
-.version-card-item.current {
+.bom-list-dialog .version-card-item.current {
   border-left-color: #008b4b;
   background: #f0fdf4;
 }
-.version-card-item.readonly {
+.bom-list-dialog .version-card-item.readonly {
   cursor: default;
   pointer-events: none;
 }
-.version-head {
+.bom-list-dialog .version-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 4px;
 }
-.version-no {
+.bom-list-dialog .version-no {
   font-size: 12px;
   color: #475569;
 }
-.version-sub {
+.bom-list-dialog .version-sub {
   font-size: 11px;
   color: #64748b;
   margin-top: 2px;
 }
-.dialog-log-list {
+.bom-list-dialog .dialog-log-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -2349,126 +2561,142 @@ export default {
   flex-direction: column;
   gap: 10px;
 }
-.log-item {
+.bom-list-dialog .log-item {
   border-left: 3px solid #008b4b;
   background: #f8fafc;
   border-radius: 0 6px 6px 0;
   padding: 8px 12px;
 }
-.log-top {
+.bom-list-dialog .log-top {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 4px;
 }
-.log-time {
+.bom-list-dialog .log-time {
   font-size: 11px;
   color: #94a3b8;
 }
-.log-msg {
+.bom-list-dialog .log-msg {
   font-size: 12px;
   color: #334155;
   line-height: 1.5;
 }
-.empty-log {
+.bom-list-dialog .empty-log {
   color: #94a3b8;
   font-size: 13px;
   text-align: center;
   padding: 24px 0;
 }
 @media (max-width: 900px) {
-  .info-grid-4 {
+  .bom-list-dialog .info-grid-4 {
     grid-template-columns: repeat(2, 1fr);
   }
-  .version-log-layout {
+  .bom-list-dialog .version-log-layout {
     grid-template-columns: 1fr;
   }
 }
 @media (max-width: 600px) {
-  .info-grid-4 {
+  .bom-list-dialog .info-grid-4 {
     grid-template-columns: 1fr;
   }
-  .detail-actions-bar {
+  .bom-list-dialog .detail-actions-bar {
     flex-direction: column;
     align-items: flex-start;
   }
 }
-.small {
+.bom-list-dialog .small {
   font-size: 12px;
 }
-.batch-form {
+.bom-list-dialog .batch-form {
   display: grid;
   gap: 14px;
 }
-.batch-row {
+.bom-list-dialog .batch-row {
   display: flex;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
 }
-.batch-label {
+.bom-list-dialog .batch-label {
   width: 80px;
   flex: none;
   color: #6b7280;
   font-size: 13px;
 }
-.batch-select {
+.bom-list-dialog .batch-select {
   width: 320px;
   max-width: 100%;
 }
-.batch-preview {
+.bom-list-dialog .batch-preview {
   max-height: 55vh;
   overflow: auto;
 }
-.batch-bom-block {
+.bom-list-dialog .batch-bom-block {
   border: 1px solid #e5e7eb;
   border-radius: 8px;
   padding: 8px 12px;
   margin-bottom: 8px;
 }
-.batch-bom-block.skipped {
+.bom-list-dialog .batch-bom-block.skipped {
   background: #f9fafb;
   color: #9ca3af;
 }
-.batch-bom-head {
+.bom-list-dialog .batch-bom-head {
   display: flex;
   gap: 8px;
   align-items: baseline;
 }
-.batch-changes-table {
+.bom-list-dialog .batch-changes-table {
   width: 100%;
   margin-top: 6px;
   border-collapse: collapse;
   font-size: 12px;
 }
-.batch-changes-table th,
-.batch-changes-table td {
+.bom-list-dialog .batch-changes-table th,
+.bom-list-dialog .batch-changes-table td {
   border: 1px solid #e5e7eb;
   padding: 4px 8px;
   text-align: left;
 }
-.batch-changes-table th {
+.bom-list-dialog .batch-changes-table th {
   background: #f9fafb;
   color: #6b7280;
   font-weight: 500;
 }
-.batch-summary,
-.import-summary {
+.bom-list-dialog .batch-summary,
+.bom-list-dialog .import-summary {
   margin-top: 10px;
   font-size: 13px;
   color: #374151;
 }
-.import-summary {
+.bom-list-dialog .import-summary {
   margin: 0 0 10px;
 }
-.import-error {
+.bom-list-dialog .import-error {
   margin-top: 10px;
   color: #b45309;
   font-size: 13px;
 }
-</style>
 
-<style>
+.bom-list-tools-menu .el-dropdown-menu__item:not(.is-disabled):hover,
+.bom-list-tools-menu .el-dropdown-menu__item:focus,
+.bom-list-row-menu .el-dropdown-menu__item:not(.is-disabled):hover,
+.bom-list-row-menu .el-dropdown-menu__item:focus {
+  background: #f0fdf4;
+  color: #008b4b;
+}
+.bom-list-row-menu .el-dropdown-menu__item.is-danger {
+  color: #ef4444;
+}
+.bom-list-row-menu .el-dropdown-menu__item.is-danger:hover,
+.bom-list-row-menu .el-dropdown-menu__item.is-danger:focus {
+  background: #fef2f2;
+  color: #dc2626;
+}
+.bom-list-row-menu .el-dropdown-menu__item.is-warning {
+  color: #d97706;
+}
 .bom-recycle-dialog {
   display: flex;
   flex-direction: column;
@@ -2569,7 +2797,7 @@ export default {
 
 /* 详情弹窗与确认弹窗高对比度显眼关闭按钮 */
 .bom-detail-dialog .el-dialog__headerbtn,
-.erp-themed-dialog .el-dialog__headerbtn {
+.bom-list-dialog .el-dialog__headerbtn {
   top: 16px !important;
   right: 18px !important;
   width: 32px !important;
@@ -2586,7 +2814,7 @@ export default {
 }
 
 .bom-detail-dialog .el-dialog__headerbtn .el-dialog__close,
-.erp-themed-dialog .el-dialog__headerbtn .el-dialog__close {
+.bom-list-dialog .el-dialog__headerbtn .el-dialog__close {
   color: #334155 !important;
   font-size: 16px !important;
   font-weight: 700 !important;
@@ -2594,13 +2822,13 @@ export default {
 }
 
 .bom-detail-dialog .el-dialog__headerbtn:hover,
-.erp-themed-dialog .el-dialog__headerbtn:hover {
+.bom-list-dialog .el-dialog__headerbtn:hover {
   background: #fee2e2 !important;
   border-color: #fca5a5 !important;
 }
 
 .bom-detail-dialog .el-dialog__headerbtn:hover .el-dialog__close,
-.erp-themed-dialog .el-dialog__headerbtn:hover .el-dialog__close {
+.bom-list-dialog .el-dialog__headerbtn:hover .el-dialog__close {
   color: #dc2626 !important;
 }
 </style>

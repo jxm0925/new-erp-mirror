@@ -12,6 +12,8 @@ use Illuminate\Support\Facades\DB;
  * - 结算快照锁定后，规则改动、后续参与人变化都不能再改这张订单的提成归属；
  * - 人工调整只在参与人集合与调整时一致时生效，人员变化后回到规则并提示重新调整，
  *   不能把旧比例套到新的人身上；
+ * - 中途退出但有实际工时/合格报工的制造人员仍参与：优先按完整工时，其次完整产出分摊，缺少共同量纲时对实际参与人等分；
+ *   既有有效人工份额及结算快照继续优先，未出工的历史挂名排除。
  * - 集中开料并入的工序仍按实际工时分（调用方传 labor 份额，这里只负责套结算快照），
  *   因为开料人员没有负责人/协同人的身份，用户本轮只确定了负责人与协同人的分法。
  * 本类只读，按请求实例缓存，不写库。
@@ -26,6 +28,7 @@ final class ProductionShareResolver
     private ?array $rule = null;
     /** @var array<int, array{settlement: ?array, adjustments: array<string, object>}> */
     private array $orders = [];
+    private array $manufacturingContributors = [];
 
     public function __construct(private readonly ProductionPerformanceCalculator $calc) {}
 
@@ -47,6 +50,36 @@ final class ProductionShareResolver
         return $type.':'.$id;
     }
 
+    /** 只保留正常生产中实际出工或合格报工的人；退出认领不能抹去贡献，零工时挂名不算。 */
+    public function manufacturingContributors(array $operationIds): array
+    {
+        $missing = array_values(array_diff(array_map('intval', $operationIds), array_keys($this->manufacturingContributors)));
+        if ($missing) {
+            foreach ($missing as $id) $this->manufacturingContributors[$id] = [];
+            $active = DB::table('erp_mfg_task_participants')->whereIn('work_order_operation_id', $missing)
+                ->where('lane', 'normal')->where('is_active', true)->get()->groupBy('work_order_operation_id');
+            $labor = DB::table('erp_mfg_labor_sessions')->whereIn('work_order_operation_id', $missing)
+                ->where('lane', 'normal')->where('is_rework', false)->where('status', '!=', 'active')->whereNotNull('ended_at')->where('labor_minutes', '>', 0)
+                ->whereColumn('ended_at', '>', 'started_at')->where('employee_legacy_id', '>', 0)
+                ->groupBy('work_order_operation_id', 'employee_legacy_id')->selectRaw('work_order_operation_id, employee_legacy_id, MAX(employee_name) AS name, SUM(labor_minutes) AS minutes')->get();
+            foreach ($labor as $row) $this->manufacturingContributors[$row->work_order_operation_id][(int) $row->employee_legacy_id] = [
+                'name' => $row->name, 'minutes' => (float) $row->minutes, 'passed_qty' => 0];
+            $reports = DB::table('erp_mfg_unit_reports')->whereIn('work_order_operation_id', $missing)->where('result', 'passed')->where('is_rework', false)
+                ->where(fn ($q) => $q->whereNull('review_status')->orWhere('review_status', 'approved'))->where('reporter_legacy_id', '>', 0)
+                ->groupBy('work_order_operation_id', 'reporter_legacy_id')->selectRaw('work_order_operation_id, reporter_legacy_id, MAX(reporter_name) AS name, COUNT(DISTINCT unit_id) AS qty')->get();
+            foreach ($reports as $row) {
+                $this->manufacturingContributors[$row->work_order_operation_id][(int) $row->reporter_legacy_id] ??= ['name' => $row->name, 'minutes' => 0.0];
+                $this->manufacturingContributors[$row->work_order_operation_id][(int) $row->reporter_legacy_id]['passed_qty'] = (int) $row->qty;
+            }
+            foreach ($missing as $opId) {
+                $ids = $active->get($opId, collect())->pluck('employee_legacy_id')->map(fn ($id) => (int) $id)->all();
+                foreach ($this->manufacturingContributors[$opId] as $id => &$person) $person['is_active'] = in_array($id, $ids, true);
+                unset($person);
+            }
+        }
+        return array_intersect_key($this->manufacturingContributors, array_flip($operationIds));
+    }
+
     /**
      * @param list<int> $ids 参与人（有效协同记录 ∪ 有计时的人）
      * @param array<int, string>|null $laborShares 非 null 表示该工序按工时分（集中开料），不套规则和人工调整
@@ -55,14 +88,27 @@ final class ProductionShareResolver
      */
     public function resolve(?int $orderId, string $type, int $sourceId, array $ids, ?int $ownerId, ?array $laborShares = null): array
     {
+        $historicalShares = null;
+        if ($type === self::SOURCE_MFG && $laborShares === null) {
+            $contributors = $this->manufacturingContributors([$sourceId])[$sourceId] ?? [];
+            $ids = array_merge($ids, array_keys($contributors));
+            if (collect($contributors)->contains(fn ($p) => ! $p['is_active'])) {
+                // 换人后以实际贡献分摊；历史缺少共同量纲时只对有事实的人员等分，不编造工时。
+                $field = collect($contributors)->every(fn ($p) => $p['minutes'] > 0) ? 'minutes'
+                    : (collect($contributors)->every(fn ($p) => $p['passed_qty'] > 0) ? 'passed_qty' : null);
+                $weights = array_map(fn ($id, $p) => ['employee_legacy_id' => $id, 'actual_labor_minutes' => $field ? $p[$field] : 1], array_keys($contributors), $contributors);
+                $historicalShares = array_fill_keys(array_map('intval', $ids), '0.00000000');
+                foreach ($this->calc->laborShares($weights) as $share) $historicalShares[$share['employee_legacy_id']] = $share['share_ratio'];
+            }
+        }
         $ids = array_values(array_unique(array_map('intval', $ids)));
         sort($ids);
         $order = $orderId ? $this->order($orderId) : ['settlement' => null, 'adjustments' => []];
         $settlement = $order['settlement'];
         $ruleRatio = $settlement ? ($settlement['rule_snapshot']['owner_share_ratio'] ?? null) : ($this->rule()['owner_share_ratio'] ?? null);
         $hasOwner = $ownerId && in_array($ownerId, $ids, true);
-        $system = $laborShares ?? $this->calc->ruleShares($ids, $ownerId, $ruleRatio);
-        $ownerShare = $laborShares === null && $hasOwner && count($ids) > 1 && $ruleRatio !== null ? $this->calc->ratio($ruleRatio) : null;
+        $system = $laborShares ?? $historicalShares ?? $this->calc->ruleShares($ids, $ownerId, $ruleRatio);
+        $ownerShare = $laborShares === null && $historicalShares === null && $hasOwner && count($ids) > 1 && $ruleRatio !== null ? $this->calc->ratio($ruleRatio) : null;
         $base = ['system_shares' => $system, 'owner_legacy_id' => $hasOwner ? $ownerId : null, 'owner_share_ratio' => $ownerShare,
             'adjustable' => false, 'adjustment' => null, 'issue' => null];
         $key = self::key($type, $sourceId);
@@ -113,6 +159,7 @@ final class ProductionShareResolver
     public function forget(int $orderId): void
     {
         unset($this->orders[$orderId]);
+        $this->manufacturingContributors = [];
     }
 
     public function forgetRule(): void

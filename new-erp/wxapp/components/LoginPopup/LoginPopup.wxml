@@ -1,4 +1,4 @@
-<!-- 统一账号 / 生产账号登录弹窗 -->
+<!-- 新 ERP 独立登录 / 旧 ERP 统一登录弹窗 -->
 <van-popup
   show="{{ show }}"
   round
@@ -17,10 +17,10 @@
       <view class="login-title-group">
         <view class="login-brand-row">
           <view class="login-brand-dot"></view>
-          <text class="top">{{loginMode === 'production' ? '生产账号登录' : '统一账号登录'}}</text>
+          <text class="top">{{loginMode === 'production' ? '新 ERP 独立登录' : '旧 ERP 统一登录'}}</text>
         </view>
         <text class="login-subtitle">
-          {{loginMode === 'production' ? '使用新 ERP 生产仓储账号独立登录作业' : '一次登录同步开启工单、生产仓储、提案与积分'}}
+          {{loginMode === 'production' ? '直接使用新 ERP 账号，不依赖旧 ERP 服务' : '登录旧工单、旧出入库、提案与积分；同时尝试新 ERP 认证'}}
         </text>
       </view>
       <view class="login-close-btn" bindtap="closeTank">
@@ -36,7 +36,7 @@
         bindtap="onSelectMode"
       >
         <van-icon name="shield-o" size="30rpx" />
-        <text>统一账号登录</text>
+        <text>旧 ERP 统一登录</text>
       </view>
       <view
         class="mode-tab-item {{loginMode === 'production' ? 'active' : ''}}"
@@ -44,7 +44,7 @@
         bindtap="onSelectMode"
       >
         <van-icon name="apps-o" size="30rpx" />
-        <text>生产账号登录</text>
+        <text>新 ERP 独立登录</text>
       </view>
     </view>
 
@@ -53,6 +53,7 @@
       <van-icon name="warning-o" size="32rpx" color="#d81e06" />
       <text class="login-error-text">{{errorMessage}}</text>
     </view>
+    <button wx:if="{{canUseIndependentLogin && loginMode === 'unified'}}" class="login-independent-btn" disabled="{{loading}}" bindtap="useIndependentLogin">切换新 ERP 独立登录</button>
 
     <!-- 账号密码表单区（原生 always-embed 输入框，避免 iOS 同层聚焦与双绑延迟问题） -->
     <view class="login-form">
@@ -70,7 +71,7 @@
           value="{{account}}"
           always-embed="{{true}}"
           cursor-spacing="140"
-          placeholder="{{loginMode === 'production' ? '请输入生产账号' : '请输入用户名 / 手机号'}}"
+          placeholder="{{loginMode === 'production' ? '请输入新 ERP 账号' : '请输入旧 ERP 用户名 / 手机号'}}"
           placeholder-class="login-placeholder"
           disabled="{{loading}}"
           confirm-type="next"
@@ -131,7 +132,7 @@
         disabled="{{loading}}"
         bindtap="submit"
       >
-        {{loading ? '正在登录验证...' : (loginMode === 'production' ? '登录生产账号' : '立即登录')}}
+        {{loading ? '正在登录验证...' : (loginMode === 'production' ? '登录新 ERP' : '登录旧 ERP 并尝试统一认证')}}
       </button>
     </view>
   </view>

@@ -15,6 +15,7 @@ use App\Models\Erp\MfgTaskParticipant;
 use App\Models\Erp\MfgLaborSession;
 use App\Models\Erp\MfgCuttingBatch;
 use App\Models\Erp\MfgMaterialIssue;
+use App\Models\Erp\MfgMaterialDelivery;
 use App\Models\Erp\MfgMaterialReturn;
 use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderFulfillment;
@@ -232,9 +233,9 @@ final class WorkOrderService
             'execution_context' => $op->execution_context ?: 'production'])->values()->all();
         $executionQty = $parent->units()->exists() ? count(CancellationProductionService::productionUnitIds((int) $parent->id)) : (float) $parent->planned_qty;
         $materials = $parent->materials->map(fn ($m) => ['operation_key' => 'o'.$m->work_order_operation_id, 'component_item_id' => (int) $m->component_item_id,
-            'required_qty' => app(MaterialIssueService::class)->neededFor($m, $parent, $executionQty), 'issued_qty' => (float) $m->issued_qty, 'participates_in_kitting' => true])->values()->all();
+            'required_qty' => app(MfgMaterialRequirementService::class)->neededFor($m, $parent, $executionQty), 'issued_qty' => (float) $m->issued_qty, 'participates_in_kitting' => true])->values()->all();
         $kit = collect($this->plans->kitting($materials, $operations))->flatMap(fn ($op) => $op['materials']);
-        $open = MaterialIssueService::openChildQty((int) $parent->id);
+        $open = MfgMaterialRequirementService::openChildQty((int) $parent->id);
         $held = MaterialReturnService::heldDefectiveQty((int) $parent->id);
         $running = in_array($parent->status, ['planned', 'released', 'in_progress', 'paused'], true);
         return $made->groupBy('component_item_id')->map(function ($rows, $itemId) use ($items, $kit, $open, $held, $running, $parent, $executionQty) {
@@ -244,7 +245,7 @@ final class WorkOrderService
             $ms = WorkOrderQueryService::materialSpecInfo($item);
             return ['component_item_id' => (int) $itemId, 'component_item_name' => $item->item_name, 'component_item_code' => $item->item_code,
                 'component_item_spec' => $ms['component_item_spec'], 'material_grade' => $ms['material_grade'], 'specification' => $ms['specification'],
-                'unit_name' => $rows->first()->unit_name ?: $item->unit?->unit_name, 'required_qty' => round($rows->sum(fn ($m) => app(MaterialIssueService::class)->neededFor($m, $parent, $executionQty)), 4),
+                'unit_name' => $rows->first()->unit_name ?: $item->unit?->unit_name, 'required_qty' => round($rows->sum(fn ($m) => app(MfgMaterialRequirementService::class)->neededFor($m, $parent, $executionQty)), 4),
                 'issued_qty' => round($rows->sum(fn ($m) => (float) $m->issued_qty), 4), 'available_qty' => round((float) ($k->first()['available_qty'] ?? 0), 4),
                 'open_qty' => (float) ($open[$itemId] ?? 0), 'held_qty' => (float) ($held[$itemId] ?? 0), 'gap_qty' => $gap,
                 'max_order_qty' => $running && $gap > 0.00001 ? (int) ceil(round($gap, 4)) : 0];
@@ -257,10 +258,10 @@ final class WorkOrderService
             'execution_context' => $op->execution_context ?: 'production'])->values()->all();
         $executionQty = $parent->units()->exists() ? count(CancellationProductionService::productionUnitIds((int) $parent->id)) : (float) $parent->planned_qty;
         $materials = $parent->materials->map(fn ($m) => ['operation_key' => 'o'.$m->work_order_operation_id, 'component_item_id' => (int) $m->component_item_id,
-            'required_qty' => app(MaterialIssueService::class)->neededFor($m, $parent, $executionQty), 'issued_qty' => (float) $m->issued_qty, 'participates_in_kitting' => true])->values()->all();
+            'required_qty' => app(MfgMaterialRequirementService::class)->neededFor($m, $parent, $executionQty), 'issued_qty' => (float) $m->issued_qty, 'participates_in_kitting' => true])->values()->all();
         $short = collect($this->plans->kitting($materials, $operations))->flatMap(fn ($op) => $op['materials'])
             ->where('component_item_id', $componentItemId)->sum('shortage_qty');
-        $open = MaterialIssueService::openChildQty((int) $parent->id)[$componentItemId] ?? 0;
+        $open = MfgMaterialRequirementService::openChildQty((int) $parent->id)[$componentItemId] ?? 0;
         // 退回来还冻结着（等处置、返工中）的不良件不算缺口；报废生效后才出缺口。
         $held = MaterialReturnService::heldDefectiveQty((int) $parent->id)[$componentItemId] ?? 0;
         return round(max(0, (float) $short - (float) $open - (float) $held), 4);
@@ -273,7 +274,7 @@ final class WorkOrderService
             'sequence' => (int) $op->sequence, 'execution_context' => $op->execution_context ?: 'production'])->all();
         $executionQty = $parent->units()->exists() ? count(CancellationProductionService::productionUnitIds((int) $parent->id)) : (float) $parent->planned_qty;
         $materials = $parent->materials->map(fn ($m) => ['id' => (int) $m->id, 'operation_key' => 'o'.$m->work_order_operation_id,
-            'component_item_id' => (int) $m->component_item_id, 'required_qty' => app(MaterialIssueService::class)->neededFor($m, $parent, $executionQty),
+            'component_item_id' => (int) $m->component_item_id, 'required_qty' => app(MfgMaterialRequirementService::class)->neededFor($m, $parent, $executionQty),
             'issued_qty' => (float) $m->issued_qty, 'participates_in_kitting' => true])->all();
         $short = collect($this->plans->kitting($materials, $operations))->flatMap(fn ($op) => $op['materials'])
             ->whereIn('id', $materialIds)->sum('shortage_qty');
@@ -337,8 +338,8 @@ final class WorkOrderService
         $this->log($child, 'created', null, 'released', "总装工单 {$parent->work_order_no} 退回不良 {$item->item_name} {$num}".($serials ? "（{$serials}）" : '')
             ."，从{$plan['start_operation_name']}开始返工，不领料；返工合格解冻回库存，报废就报废出库", $actor, ['parent_work_order_id' => $parent->id, 'return_id' => $return->id]);
         $this->log($parent, 'rework_ordered', $parent->status, $parent->status, "不良退料 {$return->return_no}：{$item->item_name} {$num} 开返工工单 {$child->work_order_no}（从{$plan['start_operation_name']}开始），返工期间不算缺口", $actor, ['child_work_order_id' => $child->id]);
-        app(TaskService::class)->defaultReworkOwners($child, $source, $actor);
-        TaskService::syncWorkStatus([(int) $child->id]);
+        app(MfgTaskStateService::class)->defaultReworkOwners($child, $source, $actor);
+        MfgTaskStateService::syncWorkStatus([(int) $child->id]);
         return [$child->fresh(), $map];
     }
 
@@ -613,6 +614,14 @@ final class WorkOrderService
                 $replan = true;
             }
             if (! $changes) $this->fail('no_change', '没有需要保存的修改。');
+            if ($replan) {
+                $deliveries = MfgMaterialDelivery::query()->where('work_order_id', $wo->id)
+                    ->whereNotIn('status', ['cancelled', 'recalled'])->lockForUpdate()->pluck('delivery_no')->all();
+                if ($deliveries) $this->fail('delivery_exists', '工单已有配料单 '.implode('、', $deliveries).'，请先取消或退回现有配料单，释放锁库并办结退料后再调整 BOM、路线或数量。');
+                $participants = MfgTaskParticipant::query()->where('work_order_id', $wo->id)->where('is_active', true)
+                    ->lockForUpdate()->pluck('employee_name')->unique()->all();
+                if ($participants) $this->fail('task_claimed', '工序已有接单或协同人员（'.implode('、', $participants).'），重建会丢失认领关系，暂不能调整 BOM、路线或数量，请先核实人员安排。');
+            }
             if ($replan && (MfgCuttingBatch::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id'])
                 || \App\Models\Erp\MfgCuttingAllocation::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id'])
                 || \App\Models\Erp\MfgCuttingRunAllocation::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id'])
@@ -633,6 +642,7 @@ final class WorkOrderService
                     MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->where('status', 'pending')->update(['bom_confirmed' => false]);
                 }
                 if ($wo->status !== 'planned' && $wo->block_reason) $this->fail('release_blocked', '换版本后资料不全：'.$wo->block_reason);
+                MfgTaskStateService::syncWorkStatus([(int) $wo->id]);
             }
             $this->log($wo, 'adjusted', $wo->status, $wo->status, '调整工单：'.$this->changeText($changes), $actor, ['changes' => $changes]);
             return $wo->fresh();
@@ -646,7 +656,7 @@ final class WorkOrderService
             if (! in_array($wo->status, ['released', 'in_progress'], true)) $this->fail('status_invalid', '只有已下达或生产中的工单可以暂停。');
             $before = $wo->status;
             foreach (MfgLaborSession::query()->where('work_order_id', $wo->id)->where('status', 'active')->lockForUpdate()->get() as $session) {
-                TaskService::closeSession($session, 'paused');
+                MfgTaskStateService::closeSession($session, 'paused');
             }
             $wo->update(['status' => 'paused', 'pause_reason' => $reason, 'paused_at' => now(), 'business_version' => (int) $wo->business_version + 1, 'updated_by_legacy_id' => $this->actorId($actor)]);
             $this->log($wo, 'paused', $before, 'paused', '暂停工单：'.$reason, $actor);
@@ -938,20 +948,28 @@ final class WorkOrderService
     {
         if (CancellationProductionService::pending((int) $wo->id)) return;
         if (! in_array($wo->status, ['released', 'in_progress', 'paused'], true)) return;
-        if (MfgCuttingBatch::query()->where('work_order_id', $wo->id)->whereIn('status', ['issued', 'awaiting_confirm'])->lockForUpdate()->first(['id'])) return;
         $units = MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->lockForUpdate()->pluck('status')->countBy();
         if ($units->isEmpty() || $units->keys()->diff(['stored', 'scrapped', 'cancelled'])->isNotEmpty()) return;
-        if ($this->completionBlockers($wo, $units->all())) return;
         $before = $wo->status;
         foreach (\App\Models\Erp\MfgMaterialDelivery::query()->where('work_order_id', $wo->id)->where('status', 'prepared')->lockForUpdate()->get() as $delivery) {
-            $delivery->update(['status' => 'cancelled', 'closed_by_name' => '系统', 'closed_at' => now(), 'close_remark' => '工单完工，未发出的配料单自动取消']);
-            $this->log($wo, 'material_delivery_cancelled', $wo->status, $wo->status, "工单完工，配料单 {$delivery->delivery_no} 未发出，自动取消", $actor, ['delivery_id' => $delivery->id]);
+            $delivery->update(['status' => 'cancelled', 'closed_by_name' => '系统', 'closed_at' => now(), 'close_remark' => '全部台号已办结，未发出的配料单自动取消']);
+            $this->log($wo, 'material_delivery_cancelled', $wo->status, $wo->status, "全部台号已办结，配料单 {$delivery->delivery_no} 未发出，自动取消", $actor, ['delivery_id' => $delivery->id]);
         }
         // 全单已无在制设备，报废等路径遗留的计时也必须在完工事务中结束。
-        foreach (MfgLaborSession::query()->where('work_order_id', $wo->id)->where('status', 'active')->lockForUpdate()->get() as $session) {
-            TaskService::closeSession($session, 'completed');
+        $sessions = MfgLaborSession::query()->where('work_order_id', $wo->id)->where('status', 'active')->lockForUpdate()->get();
+        foreach ($sessions as $session) {
+            MfgTaskStateService::closeSession($session, 'completed');
         }
-        $wo->update(['status' => 'completed', 'completed_at' => now(), 'business_version' => (int) $wo->business_version + 1]);
+        if ($sessions->isNotEmpty()) $this->log($wo, 'terminal_sessions_closed', $before, $before, '全部台号已办结，关闭遗留计时', $actor, ['session_ids' => $sessions->pluck('id')->all()]);
+        if ($this->completionBlockers($wo, $units->all())) return;
+        // 报废也是实际生产结果，不能被取消状态从损耗与绩效台账中过滤掉。
+        if ((int) ($units['cancelled'] ?? 0) === $units->sum()) {
+            $wo->update(['status' => 'cancelled', 'cancelled_at' => now(), 'cancel_reason' => '本工单全部编号已分别取消',
+                'pause_reason' => null, 'paused_at' => null, 'business_version' => (int) $wo->business_version + 1]);
+            $this->log($wo, 'cancelled', $before, 'cancelled', '全部台号已取消，配料、计时及物料事项已办结', $actor);
+            return;
+        }
+        $wo->update(['status' => 'completed', 'completed_at' => now(), 'pause_reason' => null, 'paused_at' => null, 'business_version' => (int) $wo->business_version + 1]);
         $this->log($wo, 'completed', $before, 'completed', '每台都已入库或报废，工单完工（入库 '.(int) ($units['stored'] ?? 0).' 台，报废 '.(int) ($units['scrapped'] ?? 0).' 台）', $actor);
     }
 
@@ -964,12 +982,18 @@ final class WorkOrderService
         $units ??= MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->pluck('status')->countBy()->all();
         $out = [];
         if ($pending = (int) ($units['pending_receipt'] ?? 0)) $out[] = ['type' => 'receipt_confirmation', 'text' => '待仓库确认 '.$pending.' 台'];
-        $awaitingBatches = MfgCuttingBatch::query()->where('work_order_id', $wo->id)->where('status', 'awaiting_confirm')->orderBy('id')->pluck('batch_no')->all();
+        $lock = DB::transactionLevel() > 0;
+        $awaitingBatches = MfgCuttingBatch::query()->where('work_order_id', $wo->id)->whereIn('status', ['issued', 'awaiting_confirm'])->orderBy('id')->when($lock, fn ($q) => $q->lockForUpdate())->pluck('batch_no')->all();
         if ($awaitingBatches) $out[] = ['type' => 'cutting_remnant_confirmation', 'text' => '请下料人补齐开料批次 '.implode('、', $awaitingBatches).' 的实际余料登记结算'];
-        $returns = \App\Models\Erp\MfgMaterialReturn::query()->where('work_order_id', $wo->id)->where('status', 'pending')->pluck('return_no')->all();
+        $returns = \App\Models\Erp\MfgMaterialReturn::query()->where('work_order_id', $wo->id)->where('status', 'pending')->when($lock, fn ($q) => $q->lockForUpdate())->pluck('return_no')->all();
         if ($returns) $out[] = ['type' => 'material_return', 'text' => '退料单 '.implode('、', $returns).' 待库管审核'];
-        $deliveries = \App\Models\Erp\MfgMaterialDelivery::query()->where('work_order_id', $wo->id)->whereIn('status', ['dispatched', 'rejected'])->pluck('delivery_no')->all();
+        $deliveries = \App\Models\Erp\MfgMaterialDelivery::query()->where('work_order_id', $wo->id)->whereIn('status', ['dispatched', 'rejected'])->when($lock, fn ($q) => $q->lockForUpdate())->pluck('delivery_no')->all();
         if ($deliveries) $out[] = ['type' => 'material_delivery', 'text' => '配料单 '.implode('、', $deliveries).' 已发出未签收或被拒收，请签收或由库管收回'];
+        if ($unbound = count(app(UnitComponentService::class)->unbound($wo)))
+            $out[] = ['type' => 'unbound_components', 'text' => '还有 '.$unbound.' 个已领序列号部件未绑定或退回'];
+        if ($units && ! array_diff(array_keys($units), ['stored', 'scrapped', 'cancelled'])
+            && MfgLaborSession::query()->where('work_order_id', $wo->id)->where('status', 'active')->exists())
+            $out[] = ['type' => 'labor_session', 'text' => '还有未关闭的计时会话，结案前须停表'];
         if ($this->scrapSettlementPending($wo, $units)) $out[] = ['type' => 'scrap_settlement', 'text' => (int) ($units['scrapped'] ?? 0).' 台报废，报废设备上的料还没处理：可退料“报废设备拆回”，或确认无可回收后结束工单'];
         return $out;
     }
@@ -978,7 +1002,11 @@ final class WorkOrderService
     public function scrapSettlementPending(MfgWorkOrder $wo, array $units): bool
     {
         if ((int) ($units['scrapped'] ?? 0) <= 0) return false;
-        if (! MfgMaterialIssue::query()->where('work_order_id', $wo->id)->exists()) return false;
+        $hasInput = MfgMaterialIssue::query()->where('work_order_id', $wo->id)->exists()
+            || MfgCuttingBatch::query()->where('work_order_id', $wo->id)->where(fn ($q) => $q->where('status', 'settled')->orWhere('net_cost_amount', '>', 0))->exists()
+            || \App\Models\Erp\MfgCuttingAllocation::query()->where('work_order_id', $wo->id)->exists()
+            || \App\Models\Erp\MfgCuttingRunAllocation::query()->where('work_order_id', $wo->id)->exists();
+        if (! $hasInput) return false;
         $settled = MfgWorkOrderLog::query()->where('work_order_id', $wo->id)->where('action', 'scrap_settled')->orderByDesc('id')->first();
         if (! $settled) return true;
         // 确认之后又有拆回申请被驳回或撤回：之前的确认作废，留出更正重提的窗口。
@@ -1076,7 +1104,7 @@ final class WorkOrderService
         $wo->update(['status' => 'released', 'released_at' => now(), 'released_by_legacy_id' => $this->actorId($actor),
             'block_reason' => null, 'business_version' => (int) $wo->business_version + 1]);
         $this->log($wo, 'released', 'planned', 'released', ($releaseText ?? ($automatic ? '自动下达' : '下达工单')).$range, $actor, ['serials' => $serials]);
-        TaskService::syncWorkStatus([(int) $wo->id]);
+        MfgTaskStateService::syncWorkStatus([(int) $wo->id]);
     }
 
     private function newWorkOrder(array $attributes, Item $item, float $qty, object $actor): MfgWorkOrder
@@ -1195,7 +1223,7 @@ final class WorkOrderService
             $first = $this->firstProductionOperationId($wo);
             if ($first) MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->where('status', 'waiting')->whereNull('current_operation_id')->update(['current_operation_id' => $first]);
         }
-        if ($woIds->isNotEmpty()) TaskService::syncWorkStatus($woIds->map(fn ($id) => (int) $id)->all());
+        if ($woIds->isNotEmpty()) MfgTaskStateService::syncWorkStatus($woIds->map(fn ($id) => (int) $id)->all());
     }
 
     private function firstProductionOperationId(MfgWorkOrder $wo): ?int
@@ -1257,16 +1285,12 @@ final class WorkOrderService
 
     private function locked(int $id, int $expectedVersion): MfgWorkOrder
     {
-        $wo = MfgWorkOrder::query()->lockForUpdate()->findOrFail($id);
-        if ((int) $wo->business_version !== $expectedVersion) $this->fail('version_conflict', '工单已被其他人修改，请刷新后再操作。', 409);
-        return $wo;
+        return app(MfgLockContextService::class)->lockWorkOrder($id, $expectedVersion);
     }
 
     public function log(MfgWorkOrder $wo, string $action, ?string $before, ?string $after, string $content, ?object $actor, array $payload = [], ?int $unitId = null): void
     {
-        MfgWorkOrderLog::create(['work_order_id' => $wo->id, 'unit_id' => $unitId, 'action' => $action, 'before_status' => $before, 'after_status' => $after,
-            'content' => mb_substr($content, 0, 1000), 'payload' => $payload ?: null,
-            'operator_legacy_id' => $actor ? $this->actorId($actor) : null, 'operator_name' => $actor ? $this->actorName($actor) : '系统']);
+        app(MfgWorkOrderAuditService::class)->log($wo, $action, $before, $after, $content, $actor, $payload, $unitId);
     }
 
     private function actorId(object $actor): ?int { $id = (int) ($actor->legacy_id ?? $actor->id ?? 0); return $id ?: null; }

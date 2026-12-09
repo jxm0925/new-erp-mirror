@@ -168,7 +168,7 @@
         <text class="k">实际完成套数</text>
         <text wx:if="{{batch.unit_ids.length}}">{{actualUnits}} 套</text>
         <view wx:elif="{{batch.status === 'issued'}}" class="ct-step">
-          <text class="ct-step-btn {{actualUnits <= 1 ? 'off' : ''}}" data-delta="-1" bindtap="changeActualUnits">−</text>
+          <text class="ct-step-btn {{actualUnits <= 0 ? 'off' : ''}}" data-delta="-1" bindtap="changeActualUnits">−</text>
           <input class="ct-step-input" type="number" value="{{actualUnits}}" bindblur="changeActualUnits" />
           <text class="ct-step-btn {{actualUnits >= batch.unit_qty ? 'off' : ''}}" data-delta="1" bindtap="changeActualUnits">+</text>
         </view>
@@ -176,6 +176,11 @@
       </view>
       <block wx:if="{{batch.unit_ids.length}}"><view class="mt-muted">本批原加工编号：{{batchUnitText}}</view><text wx:if="{{batch.status === 'issued'}}" class="tk-link red" data-mode="completed" bindtap="openUnitPicker">选择本次实际做完的编号 ›</text><view wx:for="{{completedUnits}}" wx:key="id" class="mt-muted">{{item.serial_no || ('第' + item.unit_no + '个')}}</view></block>
       <view wx:else class="mt-muted">旧批次未区分设备编号，保留原套数记录。</view>
+      <view wx:if="{{batch.editable && batch.status === 'issued'}}" class="mt-row mt-gap">
+        <button class="mt-btn ghost mt-btn-mini" disabled="{{busy}}" bindtap="zeroOutput">零合格产出</button>
+        <button class="mt-btn ghost mt-btn-mini" disabled="{{busy}}" data-return-all="yes" bindtap="zeroOutput">误领未切，全额退回</button>
+      </view>
+      <view wx:if="{{actualUnits === 0}}" class="mt-muted mt-gap">请逐项核对实际余料。存在切废净耗时必须填写原因；全额退回将恢复原料库存。</view>
       <view wx:if="{{batch.status === 'issued' && actualUnits < batch.unit_qty}}" class="mt-muted">若实际完成套数少于计划套数，请同步核改下方各零件实际切出数量。</view>
       <view class="mt-card-title mt-gap">实际产出明细</view>
       <view wx:for="{{actual}}" wx:key="rowKey" class="ct-row">

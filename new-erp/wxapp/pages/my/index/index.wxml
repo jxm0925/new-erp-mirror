@@ -7,7 +7,7 @@
     </view>
     <view class="user-info-box" bindtap="closeTank">
       <view class="portrait-box">
-        <image class="portrait" src='{{userInfo.avatar ? userInfo.avatar : "/static/images/missing_face.png"}}' mode="aspectFill"></image>
+        <image class="portrait" src='{{erpLoggedIn ? (erpUser.avatar || "/static/images/missing_face.png") : (userInfo.avatar || "/static/images/missing_face.png")}}' mode="aspectFill"></image>
       </view>
       <view class="info-box">
         <view class="name-row">
@@ -17,10 +17,14 @@
             <text>{{erpUser.role_name || erpUser.nickname}}</text>
           </view>
         </view>
-        <view class="sub-row">
-          <text wx:if="{{userInfo.is_login}}" class="points">个人积分：{{score || 0}}</text>
-          <text wx:elif="{{erpLoggedIn}}" class="login-tip">生产账号已登录</text>
-          <text wx:else class="login-tip">登录开启生产报工与全员协同服务</text>
+        <view wx:if="{{userInfo.is_login}}" class="sub-row">
+          <text class="points">旧 ERP：{{userInfo.name || '已登录'}} · 积分 {{score || 0}}</text>
+        </view>
+        <view wx:if="{{erpLoggedIn}}" class="sub-row">
+          <text class="login-tip">新 ERP：{{erpUser.nickname || erpUser.username || '已登录'}}</text>
+        </view>
+        <view wx:if="{{!userInfo.is_login && !erpLoggedIn}}" class="sub-row">
+          <text class="login-tip">登录开启生产报工与全员协同服务</text>
         </view>
       </view>
       <button
@@ -28,7 +32,7 @@
         class="profile-logout"
         loading="{{logoutBusy}}"
         disabled="{{logoutBusy}}"
-        catchtap="logoutAll"
+        catchtap="chooseLogout"
       >退出</button>
     </view>
   </view>

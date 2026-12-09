@@ -588,6 +588,7 @@ final class OrderProgressQueryService
     {
         $materials = MfgWorkOrderMaterial::query()->whereIn('work_order_operation_id', $operationIds)
             ->where('required_qty', '>', 0)->where('participates_in_kitting', true)
+            ->where(fn ($q) => $q->whereNull('supply_mode')->orWhereNotIn('supply_mode', MaterialDeliveryService::NOT_DELIVERED))
             ->where(fn ($q) => $q->whereNull('cutting_mode')->orWhereNotIn('cutting_mode', ['length', 'sheet']))
             ->orderBy('id')->get(['id', 'work_order_operation_id', 'component_item_id', 'component_item_name',
                 'component_item_code', 'unit_name', 'required_qty', 'issued_qty']);

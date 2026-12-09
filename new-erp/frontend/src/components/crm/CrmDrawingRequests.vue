@@ -18,7 +18,7 @@
           <el-table v-loading="group.requests.loading" :data="group.requests.rows" size="small" border>
             <el-table-column label="图纸需求" min-width="180"><template slot-scope="{row}">{{ row.title }}<span class="crm-sub">{{ row.request_no }}</span></template></el-table-column>
             <el-table-column prop="technician_name" label="负责技术" min-width="100" />
-            <el-table-column prop="status_label" label="状态" min-width="100" />
+            <el-table-column label="状态" min-width="120"><template slot-scope="{row}"><el-tag size="mini" class="crm-drawing-status" :type="requestStatusType(row.status)">{{ row.status_label }}</el-tag></template></el-table-column>
             <el-table-column label="修改意见" min-width="230"><template slot-scope="{row}"><div v-for="item in row.pending_modifications || []" :key="item.return_request_revision_id || item.id" class="crm-drawing-return"><b>{{ item.drawing_no }} · V{{ item.version_no }}</b><div>{{ item.return_reason }}</div></div></template></el-table-column>
             <el-table-column label="客户确认版" min-width="160"><template slot-scope="{row}">{{ confirmedLabel(row) }}</template></el-table-column>
             <el-table-column label="操作" width="195" fixed="right"><template slot-scope="{row}"><div class="crm-actions">
@@ -40,7 +40,7 @@
     <el-table v-else key="requests" v-loading="loading" :data="rows" size="small" border>
       <el-table-column prop="title" label="图纸需求" min-width="180" />
       <el-table-column prop="technician_name" label="负责技术" min-width="100" />
-      <el-table-column prop="status_label" label="状态" min-width="100" />
+      <el-table-column label="状态" min-width="120"><template slot-scope="{row}"><el-tag size="mini" class="crm-drawing-status" :type="requestStatusType(row.status)">{{ row.status_label }}</el-tag></template></el-table-column>
       <el-table-column label="客户确认版" min-width="160"><template slot-scope="{row}">{{ confirmedLabel(row) }}</template></el-table-column>
       <el-table-column label="操作" min-width="195"><template slot-scope="{row}"><div class="crm-inline">
         <el-button type="text" size="mini" icon="el-icon-view" @click="open(row.id)">查看</el-button>
@@ -68,31 +68,46 @@
       <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon />
       <div v-loading="detailLoading" v-if="detail.id">
         <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="需求编号">{{ detail.request_no }}</el-descriptions-item>
+          <el-descriptions-item label="当前状态"><el-tag size="small" class="crm-drawing-status" :type="requestStatusType(detail.status)">{{ detail.status_label }}</el-tag></el-descriptions-item>
           <el-descriptions-item label="图纸需求">{{ detail.title }}</el-descriptions-item><el-descriptions-item label="负责技术">{{ detail.technician_name }}</el-descriptions-item>
           <el-descriptions-item label="来源业务">{{ detail.subject_label }}</el-descriptions-item><el-descriptions-item label="客户">{{ detail.customer_name }}</el-descriptions-item>
           <el-descriptions-item label="详细要求" :span="2"><span class="crm-drawing-requirement">{{ detail.requirement }}</span></el-descriptions-item>
-          <el-descriptions-item label="客户参考资料" :span="2"><crm-drawing-references :value="detail.reference_attachments || []" readonly /></el-descriptions-item>
+          <el-descriptions-item label="客户参考资料" :span="2"><crm-drawing-references v-if="detailVisible" :value="detail.reference_attachments || []" readonly /></el-descriptions-item>
         </el-descriptions>
         <div class="crm-inline crm-opportunity-section"><h3 class="crm-section-title">技术交图版本</h3><el-button v-if="(detail.abilities || {}).deliver" size="small" type="success" icon="el-icon-upload2" class="crm-actions" @click="deliver">{{ (detail.pending_modifications || []).length ? '上传独立方案图' : '上传方案图' }}</el-button></div>
         <div class="crm-drawing-versions">
-          <article v-for="row in detail.revisions || []" :key="row.id" class="crm-box crm-drawing-version">
+          <article v-for="row in detail.revisions || []" :key="row.id" class="crm-box crm-drawing-version" :class="'is-' + revisionStatus(row).type">
             <div class="crm-inline crm-drawing-version-head">
-              <div class="crm-inline crm-drawing-version-title"><b>{{ row.drawing_no }}</b><span>V{{ row.version_no }}</span><span class="crm-drawing-version-name">{{ row.drawing_name }}</span></div>
-              <el-tag size="small" class="crm-drawing-version-status" :type="row.confirmed_at ? 'success' : 'info'">{{ row.review_status_label || (row.confirmed_at ? '客户已确认' : '待客户确认') }}</el-tag>
+              <div class="crm-inline crm-drawing-version-title">
+                <b>{{ row.drawing_no }}</b><span>V{{ row.version_no }}</span>
+                <el-tag v-if="row.confirmed_at" size="mini" type="success" class="crm-drawing-status crm-drawing-version-badge">客户确认版</el-tag>
+                <el-tag v-else-if="row.is_latest_in_request" size="mini" type="info" class="crm-drawing-version-badge">当前最新</el-tag>
+                <span class="crm-drawing-version-name">{{ row.drawing_name }}</span>
+              </div>
+              <el-tag size="small" class="crm-drawing-status crm-drawing-version-status" :type="revisionStatus(row).type">{{ revisionStatus(row).label }}</el-tag>
             </div>
             <div class="crm-inline crm-drawing-version-meta">
               <span v-if="row.designer_name">绘制人：{{ row.designer_name }}</span>
-              <span>文件：{{ row.file_count || 1 }} 份</span>
+              <span>文件：{{ revisionFiles(row).length }} 份</span>
               <span v-if="row.source_context && row.source_context.sales_user_name">负责销售：{{ row.source_context.sales_user_name }}</span>
               <span v-if="row.confirmed_at">客户确认：{{ date(row.confirmed_at) }}</span>
+            </div>
+            <div class="crm-drawing-version-files">
+              <div v-for="file in revisionFiles(row)" :key="file.id" class="crm-drawing-file">
+                <el-button type="text" size="small" class="crm-drawing-file-name" :disabled="row.can_download === false || file.can_download === false" @click="openRevisionFile(row, file)">{{ file.original_name || file.name || '图纸文件' }}</el-button>
+                <el-tag v-if="file.file_type_label" size="mini" type="info">{{ file.file_type_label }}</el-tag>
+                <div class="crm-drawing-file-actions">
+                  <el-button v-if="canPreview(file)" type="text" size="mini" :disabled="row.can_download === false || file.can_download === false" @click="openRevisionFile(row, file)">预览</el-button>
+                  <el-button type="text" size="mini" :disabled="row.can_download === false || file.can_download === false" :loading="downloadingFile === fileKey(row, file)" @click="downloadRevisionFile(row, file)">下载</el-button>
+                </div>
+              </div>
             </div>
             <div v-if="row.return_reason" class="crm-drawing-version-return">
               <div class="crm-drawing-return"><span class="crm-muted">修改意见：</span>{{ row.return_reason }}</div>
               <div v-if="row.returned_by_name || row.returned_at" class="crm-inline crm-drawing-version-meta"><span v-if="row.returned_by_name">提出人：{{ row.returned_by_name }}</span><span v-if="row.returned_at">提出时间：{{ date(row.returned_at) }}</span></div>
             </div>
-            <div class="crm-inline crm-drawing-version-actions">
-              <el-button v-if="row.can_download" type="text" size="mini" @click="$refs.files.open(row)">查看文件</el-button>
-              <el-button type="text" size="mini" @click="$refs.drawingDetail.open(row.drawing_id)">图纸详情</el-button>
+            <div v-if="row.can_modify || row.can_request_changes || (row.can_confirm && !row.confirmed_at)" class="crm-inline crm-drawing-version-actions">
               <el-button v-if="row.can_modify" type="text" size="mini" icon="el-icon-edit" @click="modify(row)">按意见修改</el-button>
               <el-button v-if="row.can_request_changes" type="text" size="mini" :loading="requestingChanges === row.id" :disabled="!!confirming" @click="requestChanges(row)">要求修改</el-button>
               <el-button v-if="row.can_confirm && !row.confirmed_at" type="text" size="mini" :loading="confirming === row.id" :disabled="!!requestingChanges" @click="confirm(row)">客户确认此版</el-button>
@@ -103,28 +118,31 @@
       </div>
       <span slot="footer"><el-button v-if="(detail.abilities || {}).delete" type="text" size="small" icon="el-icon-delete" class="crm-danger-link" :loading="deleting === detail.id" :disabled="!!deleting || detailLoading || saving" @click="remove(detail)">删除需求</el-button><el-button size="small" @click="detailVisible = false">关闭</el-button></span>
     </el-dialog>
-    <technical-drawing-register-dialog ref="register" @saved="delivered" /><technical-drawing-detail-dialog ref="drawingDetail" @changed="changed" />
-    <technical-drawing-file-dialog ref="files" :show-source="false" />
+    <technical-drawing-register-dialog ref="register" @saved="delivered" />
+    <sales-order-attachment-preview-dialog :visible.sync="previewVisible" :file="previewFile" :preview-request="previewRequest" :download-request="downloadRequest" />
+
   </section>
 </template>
 
 <script>
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import TechnicalDrawingRegisterDialog from '@/components/technical-drawings/TechnicalDrawingRegisterDialog.vue'
-import TechnicalDrawingDetailDialog from '@/components/technical-drawings/TechnicalDrawingDetailDialog.vue'
+import SalesOrderAttachmentPreviewDialog from '@/components/sales/SalesOrderAttachmentPreviewDialog.vue'
+
 import CrmDrawingReferences from './CrmDrawingReferences.vue'
-import TechnicalDrawingFileDialog from '@/components/technical-drawings/TechnicalDrawingFileDialog.vue'
+
 import { listCrmDrawingRequests, getCrmDrawingRequestMetadata, listCrmDrawingTechnicians, getCrmDrawingRequest, saveCrmDrawingRequest, deleteCrmDrawingRequest, confirmCrmDrawingRequestRevision, returnCrmDrawingRequestRevision } from '@/api/erp/crmDrawingRequests'
 import { crmDate, crmError } from '@/api/erp/crm'
+import { previewTechnicalDrawing, downloadTechnicalDrawing, drawingError } from '@/api/erp/technicalDrawings'
 import { systemFormCommand } from '@/utils/systemManagement'
 import '@/styles/crm.css'
 
 const blank = () => ({ id: null, subject_type: '', subject_id: null, title: '', requirement: '', technician_legacy_id: null, reference_attachment_ids: [] })
 export default {
   name: 'CrmDrawingRequests',
-  components: { PagedRecordSelect, CrmDrawingReferences, TechnicalDrawingRegisterDialog, TechnicalDrawingDetailDialog, TechnicalDrawingFileDialog },
+  components: { PagedRecordSelect, CrmDrawingReferences, TechnicalDrawingRegisterDialog, SalesOrderAttachmentPreviewDialog },
   props: { subject: { type: Object, default: () => ({}) }, mine: Boolean, editable: Boolean, dialogOnly: Boolean },
-  data: () => ({ rows: [], expandedGroups: [], metadata: {}, page: 1, total: 0, loading: false, error: '', keyword: '', status: '', sequence: 0, formVisible: false, formLoading: false, formSession: 0, formError: '', form: blank(), uploading: false, saving: false, deleting: null, command: null, technicianRows: [], referenceRows: [], detailVisible: false, detailLoading: false, detailError: '', detail: {}, detailSequence: 0, confirming: null, requestingChanges: null, employeeColumns: [{ prop: 'name', label: '技术人员' }, { prop: 'department_name', label: '部门' }] }),
+  data: () => ({ rows: [], expandedGroups: [], metadata: {}, page: 1, total: 0, loading: false, error: '', keyword: '', status: '', sequence: 0, formVisible: false, formLoading: false, formSession: 0, formError: '', form: blank(), uploading: false, saving: false, deleting: null, command: null, technicianRows: [], referenceRows: [], detailVisible: false, detailLoading: false, detailError: '', detail: {}, detailSequence: 0, previewVisible: false, previewFile: null, downloadingFile: null, confirming: null, requestingChanges: null, employeeColumns: [{ prop: 'name', label: '技术人员' }, { prop: 'department_name', label: '部门' }] }),
   computed: {
     context() { return JSON.stringify([this.subject.type, this.subject.id, this.mine]) },
     subjectParams() { return this.mine ? { tab: 'mine' } : { subject_type: this.subject.type, subject_id: this.subject.id } },
@@ -133,13 +151,48 @@ export default {
   },
   watch: {
     context: { immediate: true, handler() { this.sequence += 1; this.formSession += 1; this.formVisible = false; this.uploading = false; this.page = 1; this.expandedGroups = []; this.status = this.mine ? 'todo' : ''; if (!this.dialogOnly) this.initialize() } },
-    detailVisible(value) { if (!value) { this.detailSequence += 1; if (this.$refs.files) this.$refs.files.close() } }
+    detailVisible(value) { if (!value) { this.detailSequence += 1; this.previewVisible = false; this.downloadingFile = null; this.$emit('close-entity') } }
   },
   beforeDestroy() { this.sequence += 1; this.formSession += 1; this.detailSequence += 1 },
   methods: {
+    revisionFiles(row) { return row.files && row.files.length ? row.files : row.original_name ? [{ ...row, id: 0, file_type_label: row.file_type_label || '技术图' }] : [] },
+    fileKey(row, file) { return `${row.revision_id || row.id}:${file.id}` },
+    fileParams(row, fileId) { return { file_id: fileId, ...(row.work_order_id ? { work_order_id: row.work_order_id } : row.usage_id ? { usage_id: row.usage_id } : {}) } },
+    canPreview(file) { return ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp'].includes(String(file.mime_type || '').toLowerCase()) },
+    previewRequest(id) { return previewTechnicalDrawing(id, this.fileParams(this.previewFile, this.previewFile.file_id)) },
+    downloadRequest(id) { return downloadTechnicalDrawing(id, this.fileParams(this.previewFile, this.previewFile.file_id)) },
+    openRevisionFile(row, file) {
+      if (row.can_download === false || file.can_download === false) return
+      if (!this.canPreview(file)) return this.downloadRevisionFile(row, file)
+      this.previewFile = { ...file, file_id: file.id, attachment_id: row.revision_id || row.id, file_name: file.original_name || file.name, usage_id: row.usage_id, work_order_id: row.work_order_id, can_preview: true, can_download: true }
+      this.previewVisible = true
+    },
+    async downloadRevisionFile(row, file) {
+      if (this.downloadingFile !== null || row.can_download === false || file.can_download === false) return
+      const sequence = this.detailSequence
+      this.downloadingFile = this.fileKey(row, file)
+      try {
+        const { data } = await downloadTechnicalDrawing(row.revision_id || row.id, this.fileParams(row, file.id))
+        if (sequence !== this.detailSequence || !this.detailVisible) return
+        const url = URL.createObjectURL(data); const link = document.createElement('a')
+        link.href = url; link.download = file.original_name || file.name || row.drawing_name; link.click()
+        setTimeout(() => URL.revokeObjectURL(url), 30000)
+      } catch (error) { if (sequence === this.detailSequence) this.$message.error(drawingError(error, '图纸文件下载失败')) }
+      finally { if (sequence === this.detailSequence) this.downloadingFile = null }
+    },
     technicians: listCrmDrawingTechnicians,
     employeeLabel: row => [row.name, row.department_name].filter(Boolean).join(' / '),
     date: crmDate,
+    requestStatusType(status) { return { pending: 'warning', changes_requested: 'danger', delivered: 'warning', confirmed: 'success' }[status] || 'info' },
+    revisionStatus(row) {
+      if (row.confirmed_at || row.review_status === 'confirmed') return { type: 'success', label: '客户已确认' }
+      if (row.review_status === 'returned') {
+        if (!row.return_resolved_revision_id) return { type: 'danger', label: '待技术修改' }
+        return { type: 'info', label: row.resolved_version_no ? `已退回（已由 V${row.resolved_version_no} 替代）` : '已退回（已有修改版）' }
+      }
+      if (row.review_status === 'pending') return { type: 'warning', label: '待客户确认' }
+      return { type: 'info', label: row.review_status === 'history' ? '历史旧版' : row.review_status_label || '—' }
+    },
     confirmedLabel(row) { const revision = row.confirmed_revision || {}; return revision.drawing_no ? `${revision.drawing_no} · V${revision.version_no}` : '—' },
     deliveryText(row) { const count = (row.pending_modifications || []).length; return count === 1 ? '按意见修改' : count > 1 ? '查看修改版本' : '交图' },
     async initialize() {
@@ -243,6 +296,7 @@ export default {
     },
     async open(id, startDelivery = false) {
       const sequence = ++this.detailSequence
+      this.previewVisible = false; this.previewFile = null; this.downloadingFile = null
       this.detailVisible = true; this.detailLoading = true; this.detailError = ''; this.detail = {}
       try { const { data } = await getCrmDrawingRequest(id); if (sequence !== this.detailSequence) return; this.detail = data.data || data; if (startDelivery && (this.detail.abilities || {}).deliver) this.$nextTick(() => { const pending = this.detail.pending_modifications || []; if (pending.length === 1 && pending[0].can_modify) this.modify(pending[0]); else if (!pending.length) this.deliver() }) }
       catch (error) { if (sequence === this.detailSequence) this.detailError = crmError(error, '图纸需求详情加载失败') }
@@ -336,6 +390,21 @@ export default {
   overflow-wrap: anywhere;
   line-height: 1.6;
 }
+.crm-drawing-status.el-tag--success {
+  color: #008b4b;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+.crm-drawing-status.el-tag--warning {
+  color: #d97706;
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+.crm-drawing-status.el-tag--danger {
+  color: #dc2626;
+  background: #fef2f2;
+  border-color: #fecaca;
+}
 .crm-drawing-versions {
   display: grid;
   gap: 10px;
@@ -344,7 +413,20 @@ export default {
 .crm-drawing-version {
   min-width: 0;
   padding: 12px 14px;
+  border-left: 3px solid #e2e8f0;
   overflow-wrap: anywhere;
+}
+.crm-drawing-version.is-info {
+  background: #f8fafc;
+}
+.crm-drawing-version.is-success {
+  border-left-color: #008b4b;
+}
+.crm-drawing-version.is-warning {
+  border-left-color: #d97706;
+}
+.crm-drawing-version.is-danger {
+  border-left-color: #dc2626;
 }
 .crm-drawing-version-head {
   align-items: flex-start;
@@ -356,6 +438,10 @@ export default {
 }
 .crm-drawing-version-name {
   min-width: 0;
+}
+.crm-drawing-version-badge {
+  flex-shrink: 0;
+  font-weight: 600;
 }
 .crm-drawing-version-status {
   max-width: 100%;
@@ -370,6 +456,42 @@ export default {
 }
 .crm-drawing-version-return {
   margin-top: 8px;
+}
+.crm-drawing-version-files {
+  margin-top: 8px;
+}
+.crm-drawing-file {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 4px 0;
+  box-sizing: border-box;
+}
+.crm-drawing-file + .crm-drawing-file {
+  border-top: 1px solid #e2e8f0;
+}
+.crm-drawing-file-name {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.crm-drawing-file-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+}
+.crm-drawing-file .el-button--text {
+  color: #008b4b;
+}
+.crm-drawing-file .el-button--text.is-disabled {
+  color: #94a3b8;
+}
+.crm-drawing-file-actions .el-button + .el-button {
+  margin-left: 0;
 }
 .crm-drawing-version-actions {
   margin-top: 10px;

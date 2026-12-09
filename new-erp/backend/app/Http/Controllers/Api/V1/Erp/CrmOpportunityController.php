@@ -160,14 +160,16 @@ final class CrmOpportunityController extends Controller
     public function files(Request $request, int $id)
     {
         $actor = $this->user($request, 'view');
-        $this->opportunities->visible($id, $actor);
+        $opportunity = $this->opportunities->visible($id, $actor);
         $data = $request->validate(['keyword' => 'nullable|string|max:160', 'category' => ['nullable', Rule::in(array_keys(CrmOpportunityApplicationService::FILE_CATEGORIES))],
             'status' => ['nullable', Rule::in(array_keys(CrmOpportunityApplicationService::FILE_STATUSES))]] + $this->pageRules() + $this->idsRules());
         $query = CrmOpportunityFile::query()->available()->with('attachment')->where('opportunity_id', $id);
         if (!empty($data['keyword'])) $query->whereHas('attachment', fn ($q) => $q->where('name', 'like', '%'.trim($data['keyword']).'%'));
         if (!empty($data['ids'])) $query->whereIn('id', $data['ids']);
         foreach (['category', 'status'] as $field) if (!empty($data[$field])) $query->where($field, $data[$field]);
-        return response()->json($query->orderByDesc('id')->paginate((int) ($data['per_page'] ?? 10))->through(fn ($file) => $this->opportunities->presentFile($file)));
+        $page = $query->orderByDesc('id')->paginate((int) ($data['per_page'] ?? 10));
+        $refs = $this->opportunities->drawingRequestRefs($opportunity, $page->getCollection()->pluck('attachment_id')->all());
+        return response()->json($page->through(fn ($file) => $this->opportunities->presentFile($file, $refs)));
     }
 
     public function storeFile(Request $request, int $id)

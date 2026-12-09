@@ -182,7 +182,7 @@ final class BomPositionPerformanceService
                         $n += [
                             'mode' => $mode,
                             'rate' => $mode === 'override' ? $row?->performance_rate : null,
-                            'resolved' => $this->resolveOne($mode, $row?->performance_rate, $fallback[(int) $node->operation_id] ?? null),
+                            'resolved' => $this->resolver->resolvePerformanceRate($mode, $row?->performance_rate, $fallback[(int) $node->operation_id] ?? null),
                         ];
                     }
                     $nodes[] = $n;
@@ -201,13 +201,5 @@ final class BomPositionPerformanceService
             ];
         }
         return $out;
-    }
-
-    private function resolveOne(string $mode, mixed $rate, ?array $fallback): array
-    {
-        if ($mode === 'override' && $rate !== null) return ['rate' => bcadd((string) $rate, '0', 6), 'source' => 'bom', 'template' => null];
-        if ($mode === 'zero') return ['rate' => '0.000000', 'source' => 'zero', 'template' => null];
-        if ($fallback) return ['rate' => $fallback['rate'], 'source' => $fallback['source'], 'template' => $fallback['template']];
-        return ['rate' => null, 'source' => 'missing', 'template' => null];
     }
 }

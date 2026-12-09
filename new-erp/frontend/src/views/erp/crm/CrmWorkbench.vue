@@ -482,38 +482,29 @@
       <crm-sales-delegations v-if="salesDelegationsVisible" self-service :current-user="actor" :departments="workbench.delegation_departments || []" />
     </el-dialog>
     <crm-lead-form-dialog ref="form" @saved="refresh" />
-    <crm-lead-detail-dialog ref="lead" @changed="refresh" />
+    <entity-detail-dialog-host entity="lead" ref="lead" @changed="refresh" />
     <crm-lead-action-dialog ref="action" @changed="refresh" />
     <crm-followup-dialog ref="follow" @saved="refresh" />
     <crm-identity-review-dialog ref="review" @saved="refresh" />
     <crm-opportunity-form-dialog ref="opportunityForm" @saved="refresh" />
-    <crm-opportunity-detail-dialog ref="opportunity" @changed="refresh" />
-    <customer-detail-dialog ref="customer" @changed="refresh" />
+    <entity-detail-dialog-host entity="opportunity" ref="opportunity" @changed="refresh" />
+    <entity-detail-dialog-host entity="customer" ref="customer" @changed="refresh" />
   </div>
 </template>
 
 <script>
+import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
-import {
-  getCrmWorkbench,
-  listCrmWorkbenchTasks,
-  listCrmWorkbenchPriorities,
-  getCrmWorkbenchResults,
-  listCrmWorkbenchBusiness,
-  getCrmLeadMetadata,
-  getCrmLead,
-  crmDate,
-  crmError
-} from '@/api/erp/crm'
+import { getCrmWorkbench, listCrmWorkbenchTasks, listCrmWorkbenchPriorities, getCrmWorkbenchResults, listCrmWorkbenchBusiness, getCrmLeadMetadata, getCrmLead, crmDate, crmError } from '@/api/erp/crm'
 import { erpDateTime } from '@/utils/dateTime'
 import CrmLeadFormDialog from '@/components/crm/CrmLeadFormDialog.vue'
 import CrmDailyReports from '@/components/crm/CrmDailyReports.vue'
-import CrmLeadDetailDialog from '@/components/crm/CrmLeadDetailDialog.vue'
+
 import CrmLeadActionDialog from '@/components/crm/CrmLeadActionDialog.vue'
 import CrmFollowupDialog from '@/components/crm/CrmFollowupDialog.vue'
 import CrmIdentityReviewDialog from '@/components/crm/CrmIdentityReviewDialog.vue'
 import CrmOpportunityFormDialog from '@/components/crm/CrmOpportunityFormDialog.vue'
-import CrmOpportunityDetailDialog from '@/components/crm/CrmOpportunityDetailDialog.vue'
+
 import CrmSalesDelegations from '@/components/crm/CrmSalesDelegations.vue'
 import CustomerOrderDelivery from '@/components/sales/CustomerOrderDelivery.vue'
 import '@/styles/crm.css'
@@ -543,19 +534,7 @@ const ACTION_LABELS = {
 
 export default {
   name: 'CrmWorkbench',
-  components: {
-    CrmDailyReports,
-    CrmLeadFormDialog,
-    CrmLeadDetailDialog,
-    CrmLeadActionDialog,
-    CrmFollowupDialog,
-    CrmIdentityReviewDialog,
-    CrmOpportunityFormDialog,
-    CrmOpportunityDetailDialog,
-    CrmSalesDelegations,
-    CustomerOrderDelivery,
-    CustomerDetailDialog: () => import('@/components/sales/CustomerDetailDialog.vue')
-  },
+  components: { EntityDetailDialogHost, CrmDailyReports, CrmLeadFormDialog, CrmLeadActionDialog, CrmFollowupDialog, CrmIdentityReviewDialog, CrmOpportunityFormDialog, CrmSalesDelegations, CustomerOrderDelivery },
   data: () => ({
     workbench: {},
     metadata: {},

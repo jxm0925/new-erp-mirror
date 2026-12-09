@@ -1,5 +1,5 @@
 <template>
-  <el-dialog class="crm-dialog" :visible.sync="visible" width="1140px" append-to-body :close-on-click-modal="false" :before-close="close">
+  <el-dialog class="crm-dialog lead-detail-dialog" :visible.sync="visible" width="1140px" append-to-body :close-on-click-modal="false" :before-close="close" @close="$emit('close-entity')">
     <div slot="title" class="detail-head">
       <div class="detail-head-main">
         <b>线索详情 · {{ lead.customer_name || '加载中' }}</b>
@@ -56,251 +56,247 @@
           </div>
         </section>
 
-        <div class="detail-grid">
-          <section class="crm-box detail-card">
-            <div class="card-head">
-              <h3 class="crm-section-title">客户与联系信息</h3>
-              <el-button
-                v-if="lead.customer && lead.customer.visible !== false"
-                type="text"
-                size="mini"
-                icon="el-icon-office-building"
-                @click="showCustomer"
-              >查看关联客户 ({{ lead.customer.customer_code || '详情' }})</el-button>
-            </div>
-            <div class="kv-grid">
-              <div class="kv-row full">
-                <span>客户名称</span>
-                <span>
-                  <b>{{ lead.customer_name || '—' }}</b>
-                  <el-tag v-if="lead.customer" size="mini" type="success" class="inline-tag">
-                    {{ lead.customer.customer_code || '已关联客户' }}
-                  </el-tag>
-                </span>
-              </div>
-              <div v-if="lead.customer_kind === 'enterprise'" class="kv-row full">
-                <span>统一信用代码</span>
-                <span>{{ lead.credit_code || '—' }}</span>
-              </div>
-              <div class="kv-row">
-                <span>对接联系人</span>
-                <span>{{ lead.contact_name || '—' }}{{ lead.contact_role ? `（${lead.contact_role}）` : '' }}</span>
-              </div>
-              <div class="kv-row">
-                <span>手机号码</span>
-                <span>{{ lead.mobile || '—' }}</span>
-              </div>
-              <div class="kv-row">
-                <span>联系方式2</span>
-                <span>{{ lead.contact_value2 || '—' }}</span>
-              </div>
-              <div class="kv-row">
-                <span>微信号</span>
-                <span>{{ lead.wechat || '—' }}</span>
-              </div>
-              <div class="kv-row full">
-                <span>电子邮箱</span>
-                <span>{{ lead.email || '—' }}</span>
-              </div>
-              <div class="kv-row full">
-                <span>所在地区</span>
-                <span>{{ [lead.province, lead.city, lead.district].filter(Boolean).join(' / ') || '—' }}</span>
-              </div>
-              <div class="kv-row full">
-                <span>详细地址</span>
-                <span>{{ lead.detail_address || lead.full_address || '—' }}</span>
-              </div>
-              <div class="kv-row">
-                <span>客户等级</span>
-                <span>{{ lead.customer_grade || '未填写' }}</span>
-              </div>
-              <div class="kv-row">
-                <span>行业</span>
-                <span>{{ lead.industry || '未填写' }}</span>
-              </div>
-              <div class="kv-row">
-                <span>年采购力</span>
-                <span>{{ lead.purchasing_power || '未填写' }}</span>
-              </div>
-              <div class="kv-row full">
-                <span>业务线</span>
-                <span>
-                  <template v-if="(lead.customer_business_lines || []).length">
-                    <el-tag v-for="item in lead.customer_business_lines" :key="item" size="mini" type="success" class="crm-tag">{{ item }}</el-tag>
-                  </template>
-                  <template v-else>未填写</template>
-                </span>
-              </div>
-              <template v-if="lead.platform_legacy_id || lead.platform_buyer_id">
-                <div class="kv-row">
-                  <span>接待平台/店铺</span>
-                  <span>{{ lead.platform_name || lead.platform_legacy_id || '—' }}</span>
+        <el-tabs v-model="activeRecordTab" class="detail-tabs">
+          <el-tab-pane label="线索内容" name="content">
+            <div class="detail-grid">
+              <section class="crm-box detail-card">
+                <div class="card-head">
+                  <h3 class="crm-section-title">客户与联系信息</h3>
+                  <el-button
+                    v-if="lead.customer && lead.customer.visible !== false"
+                    type="text"
+                    size="mini"
+                    icon="el-icon-office-building"
+                    @click="showCustomer"
+                  >查看关联客户 ({{ lead.customer.customer_code || '详情' }})</el-button>
                 </div>
-                <div class="kv-row">
-                  <span>平台买家ID</span>
-                  <span class="mono-text">{{ lead.platform_buyer_id || '—' }}</span>
-                </div>
-              </template>
-            </div>
-          </section>
-
-          <section class="crm-box detail-card">
-            <div class="card-head">
-              <h3 class="crm-section-title">线索画像与分配流转</h3>
-            </div>
-            <div class="kv-grid">
-              <div class="kv-row">
-                <span>来源渠道</span>
-                <span>{{ lead.source_channel || '—' }}</span>
-              </div>
-              <div class="kv-row">
-                <span>录入方式</span>
-                <span>{{ lead.entry_method === 'self' ? '销售自录' : '运营代录' }}</span>
-              </div>
-              <div class="kv-row">
-                <span>贸易类型</span>
-                <span>{{ lead.trade_type || '—' }}</span>
-              </div>
-              <div class="kv-row">
-                <span>线索类型</span>
-                <span>{{ lead.lead_type || '—' }}</span>
-              </div>
-              <div class="kv-row full">
-                <span>客户标签</span>
-                <span>
-                  <template v-if="(lead.customer_tags || []).length">
-                    <el-tag v-for="item in lead.customer_tags" :key="item" size="mini" class="crm-tag">{{ item }}</el-tag>
-                  </template>
-                  <template v-else>—</template>
-                </span>
-              </div>
-              <div v-if="(lead.abilities && lead.abilities.edit_custom_tags) || (lead.custom_tags || []).length" class="kv-row full">
-                <span>我的标签</span>
-                <span>
-                  <template v-if="(lead.custom_tags || []).length">
-                    <el-tag v-for="item in lead.custom_tags" :key="item" size="mini" type="info" class="crm-tag">{{ item }}</el-tag>
-                  </template>
-                  <template v-else>—</template>
-                </span>
-              </div>
-              <div class="kv-row">
-                <span>录入人 / 时间</span>
-                <span>{{ lead.created_by_name || '—' }} · {{ date(lead.created_at) }}</span>
-              </div>
-              <div class="kv-row">
-                <span>分配人 / 时间</span>
-                <span>{{ lead.assigned_by_name || '—' }}{{ lead.assigned_at ? ' · ' + date(lead.assigned_at) : '' }}</span>
-              </div>
-              <div class="kv-row full">
-                <span>分配说明</span>
-                <span>{{ lead.assignment_reason || '—' }}</span>
-              </div>
-              <div v-if="(lead.assignment_attachments || []).length" class="kv-row full">
-                <span>分配附件</span>
-                <span><crm-attachments :value="lead.assignment_attachments" readonly /></span>
-              </div>
-              <div v-if="lead.recycle_reason" class="kv-row full">
-                <span>公海回收</span>
-                <span>{{ lead.recycle_reason }}（{{ lead.recycled_by_name || '—' }} · {{ date(lead.recycled_at) }}）</span>
-              </div>
-              <div v-if="lead.invalid_reason" class="kv-row full">
-                <span>无效原因</span>
-                <span class="crm-overdue">{{ lead.invalid_reason }}</span>
-              </div>
-            </div>
-          </section>
-        </div>
-
-        <section class="crm-box demand-box">
-          <h3 class="crm-section-title">需求与沟通详情</h3>
-          <div class="kv-grid">
-            <div class="kv-row full">
-              <span>需求描述</span>
-              <span class="pre-text">{{ lead.demand_summary || '—' }}</span>
-            </div>
-            <div class="kv-row full">
-              <span>初次沟通内容</span>
-              <span class="pre-text">{{ lead.content || '—' }}</span>
-            </div>
-            <div class="kv-row full">
-              <span>下次联系计划</span>
-              <span>
-                <b :class="{ 'crm-overdue': isOverdue }">{{ date(lead.next_contact_at) }}</b>
-                <span v-if="lead.next_plan"> · {{ lead.next_plan }}</span>
-              </span>
-            </div>
-            <div class="kv-row full">
-              <span>图片附件</span>
-              <span>
-                <crm-attachments v-if="(lead.attachments || []).length" :value="lead.attachments" readonly />
-                <span v-else class="crm-muted">暂无附件</span>
-              </span>
-            </div>
-          </div>
-        </section>
-
-        <section class="crm-box records-box">
-          <div class="records-header">
-            <el-tabs v-model="activeRecordTab" class="record-tabs">
-              <el-tab-pane :label="`跟进记录 (${followupTotal})`" name="followups" />
-              <el-tab-pane :label="`操作记录 (${logTotal})`" name="logs" />
-            </el-tabs>
-            <el-button v-if="allowed.follow" size="mini" type="success" icon="el-icon-plus" @click="editFollowup()">记录跟进</el-button>
-          </div>
-
-          <div v-show="activeRecordTab === 'followups'">
-            <el-timeline v-if="followups.length" class="lead-timeline">
-              <el-timeline-item
-                v-for="item in followups"
-                :key="item.id"
-                :timestamp="`${date(item.contacted_at)} · ${item.created_by_name || item.operator_name || ''}`"
-                placement="top"
-                color="#008b4b"
-              >
-                <div class="followup-card">
-                  <div class="followup-head">
-                    <span class="method-badge">{{ item.method }}</span>
-                    <b>对接人：{{ item.contact_name || '—' }}</b>
-                    <el-tag size="mini" type="success">{{ item.result }}</el-tag>
-                    <el-button v-if="item.can_edit" type="text" size="mini" icon="el-icon-edit" class="edit-btn" @click="editFollowup(item)">修改跟进</el-button>
+                <div class="kv-grid">
+                  <div class="kv-row full">
+                    <span>客户名称</span>
+                    <span>
+                      <b>{{ lead.customer_name || '—' }}</b>
+                      <el-tag v-if="lead.customer" size="mini" type="success" class="inline-tag">
+                        {{ lead.customer.customer_code || '已关联客户' }}
+                      </el-tag>
+                    </span>
                   </div>
-                  <p class="follow-content">{{ item.content }}</p>
-                  <div class="follow-next">
-                    <span><i class="el-icon-time" /> 下次联系：<b>{{ date(item.next_contact_at) }}</b></span>
-                    <span v-if="item.next_plan" class="sep">|</span>
-                    <span v-if="item.next_plan">下次计划：{{ item.next_plan }}</span>
+                  <div v-if="lead.customer_kind === 'enterprise'" class="kv-row full">
+                    <span>统一信用代码</span>
+                    <span>{{ lead.credit_code || '—' }}</span>
                   </div>
-                  <crm-attachments v-if="(item.attachments || []).length" :value="item.attachments" readonly />
+                  <div class="kv-row">
+                    <span>对接联系人</span>
+                    <span>{{ lead.contact_name || '—' }}{{ lead.contact_role ? `（${lead.contact_role}）` : '' }}</span>
+                  </div>
+                  <div class="kv-row">
+                    <span>手机号码</span>
+                    <span>{{ lead.mobile || '—' }}</span>
+                  </div>
+                  <div class="kv-row">
+                    <span>联系方式2</span>
+                    <span>{{ lead.contact_value2 || '—' }}</span>
+                  </div>
+                  <div class="kv-row">
+                    <span>微信号</span>
+                    <span>{{ lead.wechat || '—' }}</span>
+                  </div>
+                  <div class="kv-row full">
+                    <span>电子邮箱</span>
+                    <span>{{ lead.email || '—' }}</span>
+                  </div>
+                  <div class="kv-row full">
+                    <span>所在地区</span>
+                    <span>{{ [lead.province, lead.city, lead.district].filter(Boolean).join(' / ') || '—' }}</span>
+                  </div>
+                  <div class="kv-row full">
+                    <span>详细地址</span>
+                    <span>{{ lead.detail_address || lead.full_address || '—' }}</span>
+                  </div>
+                  <div class="kv-row">
+                    <span>客户等级</span>
+                    <span>{{ lead.customer_grade || '未填写' }}</span>
+                  </div>
+                  <div class="kv-row">
+                    <span>行业</span>
+                    <span>{{ lead.industry || '未填写' }}</span>
+                  </div>
+                  <div class="kv-row">
+                    <span>年采购力</span>
+                    <span>{{ lead.purchasing_power || '未填写' }}</span>
+                  </div>
+                  <div class="kv-row full">
+                    <span>业务线</span>
+                    <span>
+                      <template v-if="(lead.customer_business_lines || []).length">
+                        <el-tag v-for="item in lead.customer_business_lines" :key="item" size="mini" type="success" class="crm-tag">{{ item }}</el-tag>
+                      </template>
+                      <template v-else>未填写</template>
+                    </span>
+                  </div>
+                  <template v-if="lead.platform_legacy_id || lead.platform_buyer_id">
+                    <div class="kv-row">
+                      <span>接待平台/店铺</span>
+                      <span>{{ lead.platform_name || lead.platform_legacy_id || '—' }}</span>
+                    </div>
+                    <div class="kv-row">
+                      <span>平台买家ID</span>
+                      <span class="mono-text">{{ lead.platform_buyer_id || '—' }}</span>
+                    </div>
+                  </template>
                 </div>
-              </el-timeline-item>
-            </el-timeline>
-            <div v-else class="crm-note empty-note">暂无跟进记录，接收线索后可通过右上角“记录跟进”登记联系情况</div>
-            <div v-if="followupTotal > 0" class="crm-pager">
-              <el-pagination background layout="total, prev, pager, next" :total="followupTotal" :current-page.sync="followupPage" :page-size="10" @current-change="loadFollowups" />
-            </div>
-          </div>
+              </section>
 
-          <div v-show="activeRecordTab === 'logs'">
-            <el-timeline v-if="logs.length" class="lead-timeline">
-              <el-timeline-item
-                v-for="item in logs"
-                :key="item.id"
-                :timestamp="`${date(item.created_at)} · ${item.operator_name || '系统'}`"
-                placement="top"
-                color="#008b4b"
-              >
-                <div class="log-card">
-                  <b>{{ item.summary || item.action }}</b>
-                  <small v-if="item.reason" class="crm-sub">原因/说明：{{ item.reason }}</small>
+              <section class="crm-box detail-card">
+                <div class="card-head">
+                  <h3 class="crm-section-title">线索画像与分配流转</h3>
                 </div>
-              </el-timeline-item>
-            </el-timeline>
-            <div v-else class="crm-note empty-note">暂无操作记录</div>
-            <div v-if="logTotal > 0" class="crm-pager">
-              <el-pagination background layout="total, prev, pager, next" :total="logTotal" :current-page.sync="logPage" :page-size="10" @current-change="loadLogs" />
+                <div class="kv-grid">
+                  <div class="kv-row">
+                    <span>来源渠道</span>
+                    <span>{{ lead.source_channel || '—' }}</span>
+                  </div>
+                  <div class="kv-row">
+                    <span>录入方式</span>
+                    <span>{{ lead.entry_method === 'self' ? '销售自录' : '运营代录' }}</span>
+                  </div>
+                  <div class="kv-row">
+                    <span>贸易类型</span>
+                    <span>{{ lead.trade_type || '—' }}</span>
+                  </div>
+                  <div class="kv-row">
+                    <span>线索类型</span>
+                    <span>{{ lead.lead_type || '—' }}</span>
+                  </div>
+                  <div class="kv-row full">
+                    <span>客户标签</span>
+                    <span>
+                      <template v-if="(lead.customer_tags || []).length">
+                        <el-tag v-for="item in lead.customer_tags" :key="item" size="mini" class="crm-tag">{{ item }}</el-tag>
+                      </template>
+                      <template v-else>—</template>
+                    </span>
+                  </div>
+                  <div v-if="(lead.abilities && lead.abilities.edit_custom_tags) || (lead.custom_tags || []).length" class="kv-row full">
+                    <span>我的标签</span>
+                    <span>
+                      <template v-if="(lead.custom_tags || []).length">
+                        <el-tag v-for="item in lead.custom_tags" :key="item" size="mini" type="info" class="crm-tag">{{ item }}</el-tag>
+                      </template>
+                      <template v-else>—</template>
+                    </span>
+                  </div>
+                  <div class="kv-row">
+                    <span>录入人 / 时间</span>
+                    <span>{{ lead.created_by_name || '—' }} · {{ date(lead.created_at) }}</span>
+                  </div>
+                  <div class="kv-row">
+                    <span>分配人 / 时间</span>
+                    <span>{{ lead.assigned_by_name || '—' }}{{ lead.assigned_at ? ' · ' + date(lead.assigned_at) : '' }}</span>
+                  </div>
+                  <div class="kv-row full">
+                    <span>分配说明</span>
+                    <span>{{ lead.assignment_reason || '—' }}</span>
+                  </div>
+                  <div v-if="(lead.assignment_attachments || []).length" class="kv-row full">
+                    <span>分配附件</span>
+                    <span><crm-attachments :value="lead.assignment_attachments" readonly /></span>
+                  </div>
+                  <div v-if="lead.recycle_reason" class="kv-row full">
+                    <span>公海回收</span>
+                    <span>{{ lead.recycle_reason }}（{{ lead.recycled_by_name || '—' }} · {{ date(lead.recycled_at) }}）</span>
+                  </div>
+                  <div v-if="lead.invalid_reason" class="kv-row full">
+                    <span>无效原因</span>
+                    <span class="crm-overdue">{{ lead.invalid_reason }}</span>
+                  </div>
+                </div>
+              </section>
             </div>
-          </div>
-        </section>
+
+            <section class="crm-box demand-box">
+              <h3 class="crm-section-title">需求与沟通详情</h3>
+              <div class="kv-grid">
+                <div class="kv-row full">
+                  <span>需求描述</span>
+                  <span class="pre-text">{{ lead.demand_summary || '—' }}</span>
+                </div>
+                <div class="kv-row full">
+                  <span>初次沟通内容</span>
+                  <span class="pre-text">{{ lead.content || '—' }}</span>
+                </div>
+                <div class="kv-row full">
+                  <span>下次联系计划</span>
+                  <span>
+                    <b :class="{ 'crm-overdue': isOverdue }">{{ date(lead.next_contact_at) }}</b>
+                    <span v-if="lead.next_plan"> · {{ lead.next_plan }}</span>
+                  </span>
+                </div>
+                <div class="kv-row full">
+                  <span>图片附件</span>
+                  <span>
+                    <crm-attachments v-if="(lead.attachments || []).length" :value="lead.attachments" readonly />
+                    <span v-else class="crm-muted">暂无附件</span>
+                  </span>
+                </div>
+              </div>
+            </section>
+          </el-tab-pane>
+          <el-tab-pane :label="`跟进记录 (${followupTotal})`" name="followups">
+            <section class="crm-box records-box">
+              <el-timeline v-if="followups.length" class="lead-timeline">
+                <el-timeline-item
+                  v-for="item in followups"
+                  :key="item.id"
+                  :timestamp="`${date(item.contacted_at)} · ${item.created_by_name || item.operator_name || ''}`"
+                  placement="top"
+                  color="#008b4b"
+                >
+                  <div class="followup-card">
+                    <div class="followup-head">
+                      <span class="method-badge">{{ item.method }}</span>
+                      <b>对接人：{{ item.contact_name || '—' }}</b>
+                      <el-tag size="mini" type="success">{{ item.result }}</el-tag>
+                      <el-button v-if="item.can_edit" type="text" size="mini" icon="el-icon-edit" class="edit-btn" @click="editFollowup(item)">修改跟进</el-button>
+                    </div>
+                    <p class="follow-content">{{ item.content }}</p>
+                    <div class="follow-next">
+                      <span><i class="el-icon-time" /> 下次联系：<b>{{ date(item.next_contact_at) }}</b></span>
+                      <span v-if="item.next_plan" class="sep">|</span>
+                      <span v-if="item.next_plan">下次计划：{{ item.next_plan }}</span>
+                    </div>
+                    <crm-attachments v-if="(item.attachments || []).length" :value="item.attachments" readonly />
+                  </div>
+                </el-timeline-item>
+              </el-timeline>
+              <div v-else class="crm-note empty-note">暂无跟进记录，接收线索后可通过底部“记录跟进”登记联系情况</div>
+              <div v-if="followupTotal > 0" class="crm-pager">
+                <el-pagination background layout="total, prev, pager, next" :total="followupTotal" :current-page.sync="followupPage" :page-size="10" @current-change="loadFollowups" />
+              </div>
+            </section>
+          </el-tab-pane>
+          <el-tab-pane :label="`操作记录 (${logTotal})`" name="logs">
+            <section class="crm-box records-box">
+              <el-timeline v-if="logs.length" class="lead-timeline">
+                <el-timeline-item
+                  v-for="item in logs"
+                  :key="item.id"
+                  :timestamp="`${date(item.created_at)} · ${item.operator_name || '系统'}`"
+                  placement="top"
+                  color="#008b4b"
+                >
+                  <div class="log-card">
+                    <b>{{ item.summary || item.action }}</b>
+                    <small v-if="item.reason" class="crm-sub">原因/说明：{{ item.reason }}</small>
+                  </div>
+                </el-timeline-item>
+              </el-timeline>
+              <div v-else class="crm-note empty-note">暂无操作记录</div>
+              <div v-if="logTotal > 0" class="crm-pager">
+                <el-pagination background layout="total, prev, pager, next" :total="logTotal" :current-page.sync="logPage" :page-size="10" @current-change="loadLogs" />
+              </div>
+            </section>
+          </el-tab-pane>
+        </el-tabs>
       </template>
     </div>
 
@@ -313,12 +309,11 @@
       <el-button v-if="allowed.claim" size="small" type="success" icon="el-icon-thumb" :loading="quickActionId === lead.id" @click="act('claim')">领取线索</el-button>
       <el-button v-if="allowed.follow" size="small" type="success" icon="el-icon-chat-line-round" @click="editFollowup()">记录跟进</el-button>
       <el-button v-if="allowed.convert" size="small" type="success" icon="el-icon-aim" @click="$refs.opportunityForm.open({lead})">转为商机</el-button>
-      <el-button v-if="lead.opportunity_id" size="small" icon="el-icon-connection" @click="$refs.opportunityDetail.open(lead.opportunity_id)">查看商机</el-button>
-      <el-dropdown v-if="allowed.transfer || allowed.recycle || allowed.pool || allowed.invalidate" @command="act">
+      <el-button v-if="lead.opportunity_id" size="small" icon="el-icon-connection" @click="openEntity('opportunity', lead.opportunity_id, changed)">查看商机</el-button>
+      <el-dropdown v-if="allowed.transfer || allowed.recycle || allowed.invalidate" @command="act">
         <el-button size="small">更多<i class="el-icon-arrow-down el-icon--right" /></el-button>
         <el-dropdown-menu slot="dropdown" class="crm-select-popper">
           <el-dropdown-item v-if="allowed.transfer" command="transfer">转交线索</el-dropdown-item>
-          <el-dropdown-item v-if="allowed.pool" command="pool">调整客户池</el-dropdown-item>
           <el-dropdown-item v-if="allowed.recycle" command="recycle" class="crm-danger-link">{{ allowed.self_release ? '释放到公海' : '回收到公海' }}</el-dropdown-item>
           <el-dropdown-item v-if="allowed.invalidate" command="invalidate" class="crm-danger-link">标记无效</el-dropdown-item>
         </el-dropdown-menu>
@@ -332,8 +327,8 @@
       <crm-lead-form-dialog ref="form" :key="`form-${session}`" @saved="changed" />
       <crm-identity-review-dialog ref="review" :key="`review-${session}`" @saved="changed" />
       <crm-opportunity-form-dialog ref="opportunityForm" :key="`opportunity-form-${session}`" @saved="opportunitySaved" />
-      <crm-opportunity-detail-dialog ref="opportunityDetail" :key="`opportunity-detail-${session}`" @changed="changed" />
-      <customer-detail-dialog ref="customer" :key="`customer-${session}`" />
+
+
     </template>
   </el-dialog>
 </template>
@@ -350,16 +345,7 @@ import '@/styles/crm.css'
 
 export default {
   name: 'CrmLeadDetailDialog',
-  components: { CrmProgressControls,
-    CrmAttachments,
-    CrmLeadActionDialog,
-    CrmLeadFormDialog,
-    CrmFollowupDialog,
-    CrmIdentityReviewDialog,
-    CrmOpportunityFormDialog: () => import('./CrmOpportunityFormDialog.vue'),
-    CrmOpportunityDetailDialog: () => import('./CrmOpportunityDetailDialog.vue'),
-    CustomerDetailDialog: () => import('@/components/sales/CustomerDetailDialog.vue')
-  },
+  components: { CrmProgressControls, CrmAttachments, CrmLeadActionDialog, CrmLeadFormDialog, CrmFollowupDialog, CrmIdentityReviewDialog, CrmOpportunityFormDialog: () => import('./CrmOpportunityFormDialog.vue') },
   data: () => ({
     visible: false, quickActionId: null,
     loading: false,
@@ -367,7 +353,7 @@ export default {
     sequence: 0,
     lead: {},
     error: '',
-    activeRecordTab: 'followups',
+    activeRecordTab: 'content',
     logs: [],
     logPage: 1,
     logTotal: 0,
@@ -396,6 +382,7 @@ export default {
   },
   beforeDestroy() { this.session += 1 },
   methods: {
+    openEntity(type, id, onChanged) { this.$emit('open-entity', { type, args: [id], onChanged }) },
     date: crmDate,
     money(value, currency) {
       return value === null || value === undefined ? '—' : `${currency || 'CNY'} ${Number(value).toLocaleString('zh-CN', { minimumFractionDigits: 2 })}`
@@ -414,7 +401,7 @@ export default {
       this.followups = []
       this.logPage = 1
       this.followupPage = 1
-      this.activeRecordTab = 'followups'
+      this.activeRecordTab = 'content'
       return this.load(id)
     },
     async load(id) {
@@ -427,9 +414,6 @@ export default {
         if (session !== this.session || sequence !== this.sequence) return
         this.lead = data.data || data
         await Promise.all([this.loadLogs(), this.loadFollowups()])
-        if (session === this.session && !this.followups.length && this.logs.length) {
-          this.activeRecordTab = 'logs'
-        }
       } catch (error) {
         if (session === this.session && sequence === this.sequence) this.error = crmError(error, '线索详情加载失败')
       } finally {
@@ -486,7 +470,7 @@ export default {
       }, row)
     },
     showCustomer() {
-      this.$refs.customer.open(this.lead.customer_id)
+      this.openEntity('customer', this.lead.customer_id)
     },
     changed() {
       this.$emit('changed')
@@ -494,11 +478,30 @@ export default {
     },
     opportunitySaved(row) {
       this.changed()
-      if (row && row.id && this.visible && (!row.abilities || row.abilities.view !== false)) this.$refs.opportunityDetail.open(row.id)
+      if (row && row.id && this.visible && (!row.abilities || row.abilities.view !== false)) this.openEntity('opportunity', row.id, this.changed)
     }
   }
 }
 </script>
+
+<style>
+.lead-detail-dialog .el-dialog {
+  height: min(86vh, 800px);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+.lead-detail-dialog .el-dialog__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.lead-detail-dialog .el-dialog__header,
+.lead-detail-dialog .el-dialog__footer {
+  flex-shrink: 0;
+}
+</style>
 
 <style scoped>
 .detail-head {
@@ -539,6 +542,7 @@ export default {
 .detail-container {
   display: flex;
   flex-direction: column;
+  min-height: 100%;
   gap: 14px;
 }
 .review-banner {
@@ -663,19 +667,11 @@ export default {
   white-space: pre-wrap;
 }
 
-.records-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+.demand-box {
+  margin-top: 14px;
 }
-.record-tabs {
-  flex: 1;
+.detail-tabs {
   min-width: 0;
-}
-.record-tabs ::v-deep .el-tabs__header {
-  margin: 0;
 }
 
 .lead-timeline {

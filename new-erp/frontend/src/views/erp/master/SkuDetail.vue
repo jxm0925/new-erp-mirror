@@ -57,7 +57,7 @@
 
           <div class="basic-body">
             <div class="image-wrap">
-              <el-image v-if="imageUrl" :src="imageUrl" fit="cover" :preview-src-list="[imageUrl]" class="product-image">
+              <el-image v-if="imageUrl" :src="ossImageThumbUrl(imageUrl, { width: 320 })" fit="cover" :preview-src-list="[imageUrl]" class="product-image">
                 <div slot="error" class="image-empty"><i class="el-icon-picture-outline" /></div>
               </el-image>
               <div v-else class="product-image image-empty">
@@ -219,7 +219,7 @@
         </div>
 
         <div class="preview-product-banner">
-          <el-image v-if="imageUrl" :src="imageUrl" fit="cover" class="preview-thumb" />
+          <el-image v-if="imageUrl" :src="ossImageThumbUrl(imageUrl, { width: 320 })" :preview-src-list="[imageUrl]" fit="cover" class="preview-thumb" />
           <div v-else class="preview-thumb empty"><i class="el-icon-picture-outline" /></div>
           <div class="preview-product-info">
             <span class="preview-prod-title">{{ sku.product && sku.product.product_name || '—' }}</span>
@@ -298,7 +298,7 @@
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { erpDateTime } from '../../../utils/dateTime'
 import { getEntity } from '../../../api/erp/master'
-import { legacyMediaUrl } from '../../../utils/legacyMedia'
+import { legacyMediaUrl, ossImageThumbUrl } from '../../../utils/legacyMedia'
 
 export default {
   name: 'SkuDetail',
@@ -365,6 +365,7 @@ export default {
     this.refresh()
   },
   methods: {
+    ossImageThumbUrl,
     async refresh () {
       this.loading = true
       try {
@@ -930,11 +931,21 @@ export default {
   color: #64748b;
 }
 
-.text-success { color: #008b4b !important; }
-.text-warning { color: #d97706 !important; }
-.text-danger { color: #dc2626 !important; }
-.text-muted { color: #94a3b8 !important; }
-.font-medium { font-weight: 600 !important; }
+.text-success {
+  color: #008b4b !important;
+}
+.text-warning {
+  color: #d97706 !important;
+}
+.text-danger {
+  color: #dc2626 !important;
+}
+.text-muted {
+  color: #94a3b8 !important;
+}
+.font-medium {
+  font-weight: 600 !important;
+}
 
 /* 响应式断点适配规则 */
 @media (max-width: 1180px) {

@@ -3,6 +3,7 @@
 namespace App\Services\Erp\Manufacturing;
 
 use App\Models\Erp\BomOperationStandard;
+use App\Models\Erp\CrmDrawingRequest;
 use App\Models\Erp\Item;
 use App\Models\Erp\MfgDrawing;
 use App\Models\Erp\MfgWorkOrder;
@@ -31,7 +32,7 @@ final class TechService
         private readonly InventoryAvailabilityService $availability,
     ) {}
 
-    public function paginate(array $filters): array
+    public function paginate(array $filters, ?object $user = null, bool $canManage = false): array
     {
         $query = MfgWorkOrderTech::query()->with('workOrder')
             ->join('erp_mfg_work_orders as wo', 'wo.id', '=', 'erp_mfg_work_order_techs.work_order_id')
@@ -62,7 +63,10 @@ final class TechService
                 'created_at' => $tech->created_at?->toDateTimeString(),
             ];
         });
-        return $page->toArray() + ['summary' => ['pending' => (int) ($counts['pending'] ?? 0), 'released' => (int) ($counts['released'] ?? 0)]];
+        $drawingsTodo = $canManage && $user ? (int) CrmDrawingRequest::query()
+            ->where('technician_legacy_id', $user->legacy_id)->whereIn('status', ['pending', 'changes_requested'])->count() : 0;
+        return $page->toArray() + ['summary' => ['pending' => (int) ($counts['pending'] ?? 0), 'released' => (int) ($counts['released'] ?? 0),
+            'drawings_todo' => $drawingsTodo]];
     }
 
     public function detail(int $workOrderId, bool $canViewPerformance = false, bool $canEditPerformance = false): array

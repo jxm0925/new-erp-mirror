@@ -20,11 +20,10 @@ Page({
     const id = this.legacyOperation;
     this.legacyOperation = 0;
     this.setData({ loading: true, error: '' });
-    return packing.operation(id).then(response => {
-      const op = response.data || response;
-      const station = op.shipment_operation_type === 'water_test' ? 'water_test' : (op.shipment_operation_type === 'loading' ? 'dispatch' : 'pack');
-      wx.redirectTo({ url: '/pages/production/shipment-station/index?station=' + station + '&id=' + (station === 'water_test' ? op.id : op.shipment_id) + '&operation_id=' + op.id });
-    }).catch(error => this.setData({ loading: false, error: view.errorText(error) }));
+    return wx.redirectTo({
+      url: '/pages/production/shipment-station/index?operation_id=' + id,
+      fail: () => this.setData({ loading: false, error: '无法打开作业详情，请重新进入' }),
+    });
   },
   load() {
     const sequence = this.sequence = (this.sequence || 0) + 1;

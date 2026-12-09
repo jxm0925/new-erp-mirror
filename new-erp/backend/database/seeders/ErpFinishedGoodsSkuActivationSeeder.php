@@ -12,6 +12,8 @@ use RuntimeException;
 /** 在销售目录导入后独立运行。一个成品规格对应一个物料，绑定完成后才正式启用 SKU。 */
 class ErpFinishedGoodsSkuActivationSeeder extends Seeder
 {
+    private const BATCH = 'historical-sales-20261201';
+
     private const PURCHASED = [
         '304方腿供水器', '304方腿供水器大', '304卧式供水器', '304卧式供水器大', '304圆座供水器',
         '316母婴供水器', '碳素钢供水器', '碳素钢卧式供水器', '泵罐一体供水器',
@@ -50,6 +52,8 @@ class ErpFinishedGoodsSkuActivationSeeder extends Seeder
         $numbers = app(DocumentNumberService::class);
         $report = ['mode' => $write ? 'apply' : 'read_only', 'categories_create' => 0, 'stock_unit_create' => 0,
             'purchased' => 0, 'assembled' => 0, 'finished_items_create' => 0, 'finished_items_reuse' => 0,
+            'finished_items_sync' => 0, 'sku_naming_pending' => 0, 'naming_rows' => [], 'dependencies' => [], 'conflicts' => [],
+            'finished_allow_customized' => 0, 'finished_allow_special_customized' => 0, 'sku_customization_sync' => 0,
             'policies_create' => 0, 'relations_create' => 0, 'relations_reuse' => 0, 'sku_enable' => 0, 'sku_already_enabled' => 0];
 
         $units = $query(Unit::class)->get()->keyBy('id');
@@ -86,17 +90,23 @@ class ErpFinishedGoodsSkuActivationSeeder extends Seeder
         $parentNames = array_unique(array_filter(array_merge(array_column($source['rows'], 'product_name'), array_column($source['rows'], 'matched_item_name'))));
         $products = $query(Product::class)->whereIn('product_name', $parentNames)->get()->keyBy('id');
         $skus = $query(Sku::class)->whereIntegerInRaw('product_id', $products->modelKeys())->where('is_custom_sku', false)->get();
-        $skuIndex = [];
+        $skuIndex = $seededSkus = [];
         foreach ($skus as $sku) {
             $product = $products->get($sku->product_id);
             if ($product) $skuIndex[$product->product_name][$sku->spec_text][] = $sku;
+            if (preg_match('/\['.self::BATCH.':sku:([a-f0-9]{64})\]/', (string) $sku->remark, $match)) {
+                if (isset($seededSkus[$match[1]])) throw new RuntimeException('历史成交 SKU 来源标记重复，请先核对。');
+                $seededSkus[$match[1]] = $sku;
+            }
         }
         $primary = $query(SkuItemRelation::class)->whereIntegerInRaw('sku_id', $skus->modelKeys())
             ->where('status', 'active')->where('is_primary', true)->get()->groupBy('sku_id');
         $itemCodes = array_values(array_filter(array_column($source['rows'], 'matched_item_code')));
         $items = $query(Item::class)->whereIn('item_code', $itemCodes)->orWhereIn('item_name', $skus->pluck('sku_name'))
+            ->orWhereIntegerInRaw('id', $primary->flatten(1)->pluck('item_id')->all())
             ->orWhereIntegerInRaw('category_id', collect($categories)->filter()->pluck('id')->all())->get();
         $byCode = $items->keyBy('item_code');
+        $byId = $items->keyBy('id');
         $byCategorySpec = $byNameSpec = [];
         foreach ($items as $item) {
             $byCategorySpec[$item->category_id][$item->spec][] = $item;
@@ -124,11 +134,31 @@ class ErpFinishedGoodsSkuActivationSeeder extends Seeder
             $matches = [];
             foreach ($parentNames as $name) {
                 foreach ($skuIndex[$name][$spec] ?? [] as $candidate) {
-                    if (! $item || $candidate->sku_name === $item->item_name) $matches[] = $candidate;
+                    if (! $item || $candidate->sku_name === $item->item_name) $matches[$candidate->id] = $candidate;
+                }
+            }
+            if ($code === null) {
+                foreach ($row['prior_spec_hashes'] ?? [] as $hash) {
+                    $candidate = $seededSkus[$hash] ?? null;
+                    if ($candidate && $products[$candidate->product_id]->product_name === $family) $matches[$candidate->id] = $candidate;
                 }
             }
             if (count($matches) !== 1) throw new RuntimeException('销售 SKU 缺失或有歧义，请先核对历史成交销售 Seeder：'.$family.' '.$spec.' '.$code);
-            $sku = $matches[0];
+            $sku = reset($matches);
+            $skuName = $sku->sku_name;
+            $namingPending = (string) $sku->spec_text !== $spec;
+            if ($namingPending) {
+                $oldHash = hash('sha256', $family."\0".$sku->spec_text);
+                if ($code !== null || ! in_array($oldHash, $row['prior_spec_hashes'] ?? [], true) || ($seededSkus[$oldHash] ?? null) !== $sku) {
+                    throw new RuntimeException('销售 SKU 规格已人工修改，请先核对：'.$sku->sku_code);
+                }
+                // 只读预检展示先清洗销售目录后的计划；写入仍要求先运行历史销售 Seeder。
+                if ($write) throw new RuntimeException('请先运行历史成交销售 Seeder 原位更新规格，再激活成品：'.$sku->sku_code);
+                $report['sku_naming_pending']++;
+                if ($skuName === ErpHistoricalSalesSkuSeeder::skuName(array_replace($row, ['specification' => $sku->spec_text]))) {
+                    $skuName = ErpHistoricalSalesSkuSeeder::skuName($row);
+                }
+            }
             $product = $products[$sku->product_id];
             $salesUnit = $units->get($sku->sales_unit_id);
             if (isset($seen[$sku->id]) || $product->status !== 'enabled' || $sku->line_type !== 'physical'
@@ -146,12 +176,16 @@ class ErpFinishedGoodsSkuActivationSeeder extends Seeder
                 $category = $categories[$family];
                 $candidates = $category ? ($byCategorySpec[$category->id][$spec] ?? []) : [];
                 if (count($candidates) > 1) throw new RuntimeException('同一物料分类和规格有多个成品档案：'.$family.' '.$spec);
-                $item = $candidates[0] ?? null;
-                if (! $item && ! empty($byNameSpec[$sku->sku_name][$spec])) throw new RuntimeException('同名同规格的物料已存在于其他分类：'.$sku->sku_name);
-                if ($relation && (! $item || (int) $relation->item_id !== (int) $item->id)) {
-                    throw new RuntimeException('现有默认物料与成品分类或规格不一致：'.$sku->sku_code);
+                // 已绑定物料是稳定身份；清洗规格后不能只按新文本查找，否则会漏掉原物料。
+                $item = $relation ? $byId->get($relation->item_id) : ($candidates[0] ?? null);
+                if ($relation && (! $item || ! $category || (int) $item->category_id !== (int) $category->id
+                    || ($candidates && (int) $candidates[0]->id !== (int) $item->id))) {
+                    throw new RuntimeException('现有默认物料与成品分类或目标规格冲突：'.$sku->sku_code);
                 }
+                if (! $item && ! empty($byNameSpec[$skuName][$spec])) throw new RuntimeException('同名同规格的物料已存在于其他分类：'.$skuName);
                 $policy = $this->policy($assembled);
+                $itemMarker = '['.self::BATCH.':item:'.$row['source_row'].']';
+                $nameChanges = [];
                 if ($item) {
                     $report['finished_items_reuse']++;
                     if ($item->item_type !== 'finished_product' || $item->status !== 'enabled' || $item->managementScope() !== 'factory' || ! $stockUnit || (int) $item->unit_id !== (int) $stockUnit->id
@@ -160,6 +194,11 @@ class ErpFinishedGoodsSkuActivationSeeder extends Seeder
                         || $item->serialTrackingMode() !== $policy['serial_tracking_mode'] || $item->production_execution_mode !== $policy['production_execution_mode']
                         || ($assembled && ! preg_match(SerialNumberService::PREFIX_PATTERN, (string) $item->serial_number_prefix))) {
                         throw new RuntimeException('已有成品物料的单位或采购、生产、追溯口径有差异：'.$item->item_code);
+                    }
+                    if ($item->spec !== $spec || $item->item_name !== $skuName) {
+                        $nameChanges = $this->seededItemNameChanges($item, $sku, $relation, $row, $skuName, $itemMarker);
+                        $report['finished_items_sync']++;
+                        if ($write) $item->update($nameChanges);
                     }
                     $image = $sku->image ?: $product->image;
                     if ($write && blank($item->image_url) && filled($image)) $item->update(['image_url' => $image]);
@@ -170,7 +209,8 @@ class ErpFinishedGoodsSkuActivationSeeder extends Seeder
                     if ($prefix !== null && isset($usedPrefixes[$prefix])) throw new RuntimeException('成品序列号前缀已占用：'.$prefix);
                     if ($prefix !== null) $usedPrefixes[$prefix] = $sku->sku_code;
                     if ($write) $item = $master->create('items', Item::class, [
-                        'item_code' => $numbers->next('item'), 'item_name' => $sku->sku_name, 'spec' => $spec, 'item_type' => 'finished_product',
+                        'item_code' => $numbers->next('item'), 'item_name' => $skuName, 'spec' => $spec, 'item_type' => 'finished_product',
+                        'remark' => $itemMarker,
                         'management_scope' => 'factory', 'category_id' => $category->id, 'unit_id' => $stockUnit->id, 'status' => 'enabled',
                         'default_warehouse_id' => $warehouse->id, 'image_url' => $sku->image ?: $product->image,
                         'is_stock_item' => true, 'is_purchase_item' => ! $assembled, 'is_production_item' => $assembled,
@@ -179,10 +219,24 @@ class ErpFinishedGoodsSkuActivationSeeder extends Seeder
                         'serial_number_prefix' => $prefix, 'production_execution_mode' => $policy['production_execution_mode'],
                     ], null);
                 }
-                if ($this->ensurePolicy($item, $policy, $write)) $report['policies_create']++;
-                if ($write && ($sku->is_need_production !== $assembled || ($assembled && ! $sku->is_need_bom))) {
-                    $sku->update($assembled ? ['is_need_production' => true, 'is_need_bom' => true] : ['is_need_production' => false]);
+                if ($namingPending || $nameChanges) {
+                    $report['naming_rows'][] = ['source_row' => $row['source_row'], 'sku_id' => $sku->id, 'sku_code' => $sku->sku_code,
+                        'sku_naming_pending' => $namingPending, 'item_id' => $item?->id, 'item_code' => $item?->item_code,
+                        'item_action' => $nameChanges ? 'sync' : ($item ? 'reuse' : 'create'), 'item_name' => $skuName, 'spec' => $spec];
                 }
+                if ($this->ensurePolicy($item, $policy, $write)) $report['policies_create']++;
+                $allowSpecial = in_array($spec, ['定制款', '特殊定制款'], true);
+                $report['finished_allow_customized']++;
+                if ($allowSpecial) $report['finished_allow_special_customized']++;
+                $customization = ['allow_customized' => true, 'allow_special_customized' => $allowSpecial, 'is_customizable' => true];
+                if (! $allowSpecial) {
+                    $customization += ['special_custom_drawing_required' => false, 'special_custom_agreement_required' => false, 'special_custom_description_required' => false];
+                }
+                $sku->fill($customization);
+                if ($sku->isDirty(array_keys($customization))) $report['sku_customization_sync']++;
+                $sku->is_need_production = $assembled;
+                if ($assembled) $sku->is_need_bom = true;
+                if ($write && $sku->isDirty()) $sku->save();
             }
             if ($relation) {
                 if (! $item || (int) $relation->item_id !== (int) $item->id || (int) $relation->unit_id !== (int) $item->unit_id
@@ -201,6 +255,24 @@ class ErpFinishedGoodsSkuActivationSeeder extends Seeder
             }
         }
         return $report;
+    }
+
+    private function seededItemNameChanges(Item $item, Sku $sku, ?SkuItemRelation $relation, array $row, string $skuName, string $marker): array
+    {
+        $hashes = array_merge([hash('sha256', $row['product_name']."\0".$row['specification'])], $row['prior_spec_hashes'] ?? []);
+        $itemHash = hash('sha256', $row['product_name']."\0".$item->spec);
+        $seededSku = preg_match('/\['.self::BATCH.':sku:([a-f0-9]{64})\]/', (string) $sku->remark, $match)
+            && in_array($match[1], $hashes, true);
+        // 旧版物料没有来源标记，须同时核对本批 SKU、首次系统默认关系和未被改写的完整名称/规格。
+        $seededItem = str_contains((string) $item->remark, $marker) || ($relation && $relation->relation_type === 'primary'
+            && $relation->operator_name === '系统' && $relation->change_reason === '首次设置' && $relation->remark === '销售规格对应一个库存单位');
+        if (! $relation || ! $seededSku || ! $seededItem || ! in_array($itemHash, $hashes, true)
+            || $item->item_name !== ErpHistoricalSalesSkuSeeder::skuName(array_replace($row, ['specification' => $item->spec]))
+            || $skuName !== ErpHistoricalSalesSkuSeeder::skuName($row)) {
+            throw new RuntimeException('成品物料名称或规格不是本批原始值，保留人工配置，请核对：'.$item->item_code);
+        }
+        return ['item_name' => $skuName, 'spec' => $row['specification'],
+            'remark' => str_contains((string) $item->remark, $marker) ? $item->remark : ((string) $item->remark === '' ? $marker : $item->remark."\n".$marker)];
     }
 
     private function ensurePolicy(?Item $item, array $policy, bool $write): bool

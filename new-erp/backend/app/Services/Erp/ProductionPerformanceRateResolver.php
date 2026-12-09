@@ -17,6 +17,15 @@ final class ProductionPerformanceRateResolver
 {
     private const MAX_DEPTH = 10;
 
+    /** BOM 自身工序及半成品位置共用同一优先级，zero 明确阻断模板兜底。 */
+    public function resolvePerformanceRate(string $mode, mixed $rate, ?array $fallback): array
+    {
+        if ($mode === 'override' && $rate !== null) return ['rate' => bcadd((string) $rate, '0', 6), 'source' => 'bom', 'template' => null];
+        if ($mode === 'zero') return ['rate' => '0.000000', 'source' => 'zero', 'template' => null];
+        if ($fallback) return ['rate' => $fallback['rate'], 'source' => $fallback['source'], 'template' => $fallback['template']];
+        return ['rate' => null, 'source' => 'missing', 'template' => null];
+    }
+
     /**
      * 按销售对象分类解析：有商品档案取商品分类，没有商品时取物料分类；分类缺失直接走默认模板。
      * @return array<int, array{rate: string, source: string, template: array}> 以 operation_id 为键

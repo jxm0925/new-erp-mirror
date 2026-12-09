@@ -2,7 +2,6 @@
 
 use App\Http\Controllers\Api\V1\Erp\ImportController;
 use App\Http\Controllers\Api\V1\Erp\BomController;
-use App\Http\Controllers\Api\V1\Erp\AftersalesReservedController;
 use App\Http\Controllers\Api\V1\Erp\AuthController;
 use App\Http\Controllers\Api\V1\Erp\ApprovalController;
 use App\Http\Controllers\Api\V1\Erp\ApprovalFormController;
@@ -71,6 +70,7 @@ Route::prefix('v1/erp/approvals')->group(function () {
     Route::get('forms', [ApprovalFormController::class, 'index']);
     Route::get('forms/summary', [ApprovalFormController::class, 'summary']);
     Route::post('forms/validate', [ApprovalFormController::class, 'validateSchema']);
+    Route::post('forms/validate-batch', [ApprovalFormController::class, 'validateForms']);
     Route::post('forms', [ApprovalFormController::class, 'store']);
     Route::get('forms/{id}', [ApprovalFormController::class, 'show'])->whereNumber('id');
     Route::put('forms/{id}', [ApprovalFormController::class, 'update'])->whereNumber('id');
@@ -101,6 +101,7 @@ Route::prefix('v1/erp/approvals')->group(function () {
     Route::get('registry/candidate', [ApprovalController::class, 'registryCandidate']);
     Route::post('registry/business-objects', [ApprovalController::class, 'registerBusinessObject']);
     Route::post('flows/validate', [ApprovalController::class, 'validateFlow']);
+    Route::post('flows/validate-batch', [ApprovalController::class, 'validateFlows']);
     Route::get('flows', [ApprovalController::class, 'flows']);
     Route::post('flows', [ApprovalController::class, 'storeFlow']);
     Route::get('flows/{id}', [ApprovalController::class, 'showFlow'])->whereNumber('id');
@@ -118,6 +119,7 @@ Route::prefix('v1/erp/purchase')->group(function () {
     Route::get('production-shortages', [MfgShortageController::class, 'index']);
     Route::post('production-shortages/requests', [MfgShortageController::class, 'store']);
     Route::post('conversion-preview', [PurchaseController::class, 'conversionPreview']);
+    Route::post('conversion-preview/batch', [PurchaseController::class, 'batchConversionPreview']);
     Route::post('attachments/upload', [PurchaseController::class, 'uploadAttachment']);
     Route::get('attachments/{id}/preview', [PurchaseController::class, 'previewAttachment'])->whereNumber('id');
     Route::get('attachments/{id}/download', [PurchaseController::class, 'downloadAttachment'])->whereNumber('id');
@@ -299,6 +301,7 @@ Route::prefix('v1/erp/inventory')->group(function () {
     Route::post('alerts/{id}/purchase-request', [InventoryAlertController::class, 'createPurchaseRequest'])->whereNumber('id');
     Route::get('alerts/policies/{itemId}', [InventoryAlertController::class, 'policy'])->whereNumber('itemId');
     Route::put('alerts/policies/{itemId}', [InventoryAlertController::class, 'savePolicy'])->whereNumber('itemId');
+    Route::post('alerts/policies/{itemId}/batch-save', [InventoryAlertController::class, 'savePolicyBatch'])->whereNumber('itemId');
     Route::post('alerts/policies/{itemId}/activate', [InventoryAlertController::class, 'activatePolicy'])->whereNumber('itemId');
     Route::post('alerts/policies/{itemId}/disable', [InventoryAlertController::class, 'disablePolicy'])->whereNumber('itemId');
     Route::get('posting/pending-receipts', [InventoryPostingController::class, 'pendingReceipts']);
@@ -569,6 +572,7 @@ Route::prefix('v1/erp/sales')->group(function () {
     Route::get('shipments/sources', [SalesShipmentController::class, 'sources']);
     Route::get('shipments/sources/{fulfillmentId}/serials', [SalesShipmentController::class, 'sourceSerials'])->whereNumber('fulfillmentId');
     Route::get('shipments/{id}', [SalesShipmentController::class, 'show'])->whereNumber('id');
+    Route::get('shipments/{id}/lines/{lineId}/pick-serials', [SalesShipmentController::class, 'pickSerials'])->whereNumber(['id', 'lineId']);
     Route::get('shipments/{id}/packing', [ShipmentPackingController::class, 'show'])->whereNumber('id');
     Route::get('shipments/{id}/packing/routings', [ShipmentPackingController::class, 'routings'])->whereNumber('id');
     Route::post('shipments/{id}/packing', [ShipmentPackingController::class, 'configure'])->whereNumber('id');
@@ -766,6 +770,7 @@ Route::prefix('v1/erp/production')->group(function () {
 $shipmentPackingRoutes = function () {
     Route::get('shipment-packing/commands/result', [ShipmentPackingController::class, 'commandResult']);
     Route::get('shipment-packing/workstations', [ShipmentPackingController::class, 'workstations']);
+    Route::get('shipment-packing/workstations/operation/{id}', [ShipmentPackingController::class, 'workstationOperationDetail'])->whereNumber('id');
     Route::get('shipment-packing/workstations/{station}/{id}', [ShipmentPackingController::class, 'workstationDetail'])->whereIn('station', ['pick', 'water_test', 'pack', 'dispatch'])->whereNumber('id');
     Route::get('shipment-packing/workstation-people', [ShipmentPackingController::class, 'workstationPeople']);
     Route::post('shipment-packing/pick-tasks/{id}/start', [ShipmentPackingController::class, 'startPickTask'])->whereNumber('id');
@@ -874,7 +879,6 @@ Route::prefix('v1/erp/departments')->group(function () {
 });
 
 Route::prefix('v1/erp/aftersales')->group(function () {
-    Route::get('interface-contract', [AftersalesReservedController::class, 'interfaceContract']);
     Route::get('cases', [\App\Http\Controllers\Api\V1\Erp\AftersalesController::class, 'index']);
     Route::post('cases', [\App\Http\Controllers\Api\V1\Erp\AftersalesController::class, 'store']);
     Route::get('cases/{id}', [\App\Http\Controllers\Api\V1\Erp\AftersalesController::class, 'show'])->whereNumber('id');

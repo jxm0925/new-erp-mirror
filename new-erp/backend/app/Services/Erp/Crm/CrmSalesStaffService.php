@@ -40,10 +40,18 @@ final class CrmSalesStaffService
         if ($excludeIds) $users->whereNotIn('u.legacy_id', $excludeIds);
         if ($keyword !== '') $users->where(fn ($q) => $q->where('u.nickname', 'like', "%{$keyword}%")->orWhere('u.username', 'like', "%{$keyword}%"));
         $page = $users->orderBy('u.legacy_id')->paginate($perPage, ['u.legacy_id as id', 'u.nickname', 'u.username']);
-        $page->through(function ($row) {
-            $dept = $this->departmentOf((int) $row->id);
+        $ids = $page->getCollection()->pluck('id')->all();
+        $salesDepartments = DB::table('erp_business_staff')->whereIn('user_legacy_id', $ids)->where('staff_type', 'sales')
+            ->pluck('department_legacy_id', 'user_legacy_id');
+        $accountDepartments = DB::table('erp_department_users')->whereIn('user_legacy_id', $ids)->orderBy('id')
+            ->get(['user_legacy_id', 'department_legacy_id'])->groupBy('user_legacy_id')->map(fn ($rows) => $rows->first()->department_legacy_id);
+        $departmentNames = DB::table('erp_departments')->whereIn('legacy_id', $salesDepartments->values()->merge($accountDepartments->values())->filter()->unique())
+            ->pluck('name', 'legacy_id');
+        $page->through(function ($row) use ($salesDepartments, $accountDepartments, $departmentNames) {
+            $dept = ($salesDepartments[$row->id] ?? null) ?: ($accountDepartments[$row->id] ?? null);
+            $dept = $dept ? (int) $dept : null;
             return ['id' => (int) $row->id, 'name' => $row->nickname ?: $row->username, 'department_legacy_id' => $dept,
-                'department_name' => $dept ? DB::table('erp_departments')->where('legacy_id', $dept)->value('name') : null];
+                'department_name' => $dept ? ($departmentNames[$dept] ?? null) : null];
         });
         return $page;
     }

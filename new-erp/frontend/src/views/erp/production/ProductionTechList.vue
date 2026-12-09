@@ -7,8 +7,8 @@
         <div class="head-title-wrap">
           <div class="title-row">
             <h1 class="page-title">定制工艺管理</h1>
-            <el-tag v-if="mode === 'workorders'" size="small" type="success" effect="plain" class="head-tag">
-              共 {{ total }} 项
+            <el-tag size="small" type="success" effect="plain" class="head-tag">
+              {{ mode === 'drawings' ? `待处理 ${drawingTodoCount} 项` : `共 ${total} 项` }}
             </el-tag>
           </div>
           <div class="sub-row">
@@ -27,7 +27,10 @@
     <div class="main-card">
       <!-- 状态切换选项卡 -->
       <div class="status-tabs">
-        <button v-if="canDraw" type="button" :class="['tab-item', { active: mode === 'drawings' }]" @click="mode = 'drawings'">待我绘制</button>
+        <button v-if="canDraw" type="button" :class="['tab-item', { active: mode === 'drawings' }]" @click="mode = 'drawings'">
+          待我绘制
+          <span class="tab-badge">{{ drawingTodoCount }}</span>
+        </button>
         <button
           v-for="tab in tabs"
           :key="tab.value"
@@ -40,7 +43,7 @@
         </button>
       </div>
 
-      <div v-if="mode === 'drawings'" class="drawing-requests-box"><crm-drawing-requests ref="drawingRequests" mine @changed="loadWorkOrders" /></div>
+      <div v-if="mode === 'drawings'" class="drawing-requests-box"><entity-detail-dialog-host entity="drawing-requests" ref="drawingRequests" mine @changed="loadWorkOrders" /></div>
       <template v-else>
 
       <!-- 筛选工具栏 -->
@@ -188,13 +191,14 @@
 </template>
 
 <script>
+import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import { listProductionTech } from '../../../api/erp/production'
 import { qty, shortDate, errorText } from './mfg-helpers'
-import CrmDrawingRequests from '@/components/crm/CrmDrawingRequests.vue'
+
 
 export default {
   name: 'ProductionTechList',
-  components: { CrmDrawingRequests },
+  components: { EntityDetailDialogHost,  },
   data: () => ({
     mode: 'workorders',
     loading: false,
@@ -210,7 +214,10 @@ export default {
       { value: '', label: '全部工单' }
     ]
   }),
-  computed: { canDraw() { return !this.$can || this.$can('production.tech.manage') } },
+  computed: {
+    canDraw() { return !this.$can || this.$can('production.tech.manage') },
+    drawingTodoCount() { return this.summary ? (this.summary.drawings_todo || 0) : '—' }
+  },
   created() {
     if (this.$route.query.status !== undefined) this.filters.status = String(this.$route.query.status)
     else if (this.canDraw) this.mode = 'drawings'

@@ -7,11 +7,9 @@ use App\Models\Erp\MfgLaborSession;
 use App\Models\Erp\MfgTaskParticipant;
 use App\Models\Erp\MfgUnitReport;
 use App\Models\Erp\MfgWorkOrder;
-use App\Models\Erp\MfgWorkOrderLink;
 use App\Models\Erp\MfgWorkOrderMaterial;
 use App\Models\Erp\MfgWorkOrderOperation;
 use App\Models\Erp\MfgWorkOrderUnit;
-use App\Models\Erp\ProductionOperationWorker;
 use App\Models\Erp\SalesOrder;
 use App\Models\Erp\ShipmentPackingLaborSession;
 use App\Services\Erp\AuthContextService;
@@ -32,10 +30,10 @@ final class TaskService
     use ProductionActor;
 
     public const REASON_TAGS = ['焊缝渗漏', '尺寸不对', '外观划伤', '零件装错', '其他'];
-    public const SELECTABLE = ['waiting', 'in_progress', 'rework'];
+    public const SELECTABLE = MfgTaskStateService::SELECTABLE;
     public const LANES = ['normal', 'rework'];
     public const WORK_STATUS_LABELS = ['pending' => '未到', 'ready' => '可接', 'in_progress' => '进行中', 'done' => '完成'];
-    public const AUTO_STOP_HOURS = 4;
+    public const AUTO_STOP_HOURS = MfgTaskStateService::AUTO_STOP_HOURS;
 
     public function __construct(
         private readonly WorkOrderService $workOrders,
@@ -190,6 +188,7 @@ final class TaskService
         $wo = $op ? MfgWorkOrder::query()->find($op->work_order_id) : null;
         if (! $wo) return [];
         $materials = MfgWorkOrderMaterial::query()->where('work_order_operation_id', $op->id)->where('participates_in_kitting', true)
+            ->where(fn ($q) => $q->whereNull('supply_mode')->orWhereNotIn('supply_mode', MaterialDeliveryService::NOT_DELIVERED))
             ->where('required_qty', '>', 0)->get(['component_item_id', 'component_item_name', 'unit_name', 'required_qty', 'issued_qty']);
         if ($materials->isEmpty()) return [];
         $items = Item::query()->whereIn('id', $materials->pluck('component_item_id')->unique())->where('status', 'enabled')->get()
@@ -275,6 +274,7 @@ final class TaskService
     /** 选中的设备本道合格：交下道；本工单末道按所选去向入库或直交。 */
     public function pass(int $opId, array $unitIds, object $actor, string $lane = 'normal', array $completion = []): array
     {
+        $this->closeOverdueSessions();
         $submissionKey = (string) Str::uuid();
         return DB::transaction(function () use ($opId, $unitIds, $actor, $lane, $completion, $submissionKey) {
             [$wo, $op] = $this->lockTask($opId);
@@ -283,16 +283,23 @@ final class TaskService
             $sessions = MfgLaborSession::query()->where('work_order_operation_id', $op->id)->where('lane', $lane)->lockForUpdate()->get();
             if ($sessions->isEmpty()) $this->fail('no_labor', '这道工序'.($lane === 'rework' ? '返工' : '').'还没有计时记录，请先点“开始”。');
             $units = $this->pickUnits($op, $unitIds, $lane);
+            $entered = $lane === 'rework' ? $this->reworkEntryTimes($wo, $op, $units) : [];
             foreach ($units as $unit) {
-                if (!$sessions->contains(fn ($session) => $session->unit_ids !== null ? in_array((int) $unit->id, $session->unit_ids, true)
-                    : ($unit->started_at && $unit->started_at->lte($session->ended_at ?? now()))))
-                    $this->fail('unit_not_started', $unit->serial_no.' 在本道还没有开始计时记录，请先选择该编号开始作业。');
+                $since = $entered[(int) $unit->id] ?? null;
+                if (! $sessions->contains(function ($session) use ($unit, $since) {
+                    $end = $session->ended_at ?? now();
+                    if ($since && ($session->started_at->lt($since) || ! $end->gt($since)
+                        || ($session->status !== 'active' && (float) $session->labor_minutes <= 0)
+                        || round(max(0, $session->started_at->diffInSeconds($end, false)) / 60, 2) <= 0)) return false;
+                    return $session->unit_ids !== null ? in_array((int) $unit->id, $session->unit_ids, true)
+                        : ($since ? $session->started_at->gte($since) : ($unit->started_at && $unit->started_at->lte($end)));
+                })) $this->fail('unit_not_started', $unit->serial_no.($since ? ' 本轮返工' : ' 在本道').'还没有有效计时记录，请先选择该编号开始作业。');
             }
             if ($lane === 'normal') {
                 $this->materials->assertReceivedForCompletion($wo, $op, $units);
                 // 下料按套数报：本次首次完成的套数加上已完成的，不能超过开料已登记的套数。
                 $firstTime = $units->filter(fn ($u) => ! MfgUnitReport::query()->where('unit_id', $u->id)->where('work_order_operation_id', $op->id)->where('result', 'passed')->exists())->count();
-                $this->materials->assertCutForPass($wo, $op, $firstTime);
+                $this->materials->assertCutForPass($wo, $op, $firstTime, $units->pluck('id')->map(fn ($id) => (int) $id)->all());
             }
             $reportedAt = now();
             $media = app(ProductionMediaService::class)->normalize($completion['media'] ?? [], $actor, 'complete');
@@ -303,9 +310,35 @@ final class TaskService
         }, 5);
     }
 
+    /** 本轮进入本道返工的事实时间：直接打回、上道返工交接、发货返修及报废驳回。 */
+    private function reworkEntryTimes(MfgWorkOrder $wo, MfgWorkOrderOperation $op, Collection $units): array
+    {
+        $ops = $this->productionOps($wo)->values();
+        $position = $ops->search(fn ($row) => (int) $row->id === (int) $op->id);
+        $previousId = $position !== false && $position > 0 ? (int) $ops[$position - 1]->id : null;
+        $entries = [];
+        $record = function (int $unitId, ?CarbonInterface $at) use (&$entries): void {
+            if ($at && (! isset($entries[$unitId]) || $at->gt($entries[$unitId]))) $entries[$unitId] = $at;
+        };
+        foreach (MfgUnitReport::query()->whereIn('unit_id', $units->pluck('id'))->where(function ($q) use ($op, $previousId) {
+            $q->where(fn ($r) => $r->where('result', 'failed')->where('return_operation_id', $op->id))
+                ->orWhere(fn ($r) => $r->where('result', 'scrap')->where('review_status', 'rejected')->where('work_order_operation_id', $op->id));
+            if ($previousId) $q->orWhere(fn ($r) => $r->where('result', 'passed')->where('is_rework', true)->where('work_order_operation_id', $previousId));
+        })->lockForUpdate()->get() as $report) {
+            $record((int) $report->unit_id, $report->result === 'scrap' ? $report->reviewed_at : $report->created_at);
+        }
+        foreach (\App\Models\Erp\ShipmentRework::query()->whereIn('unit_id', $units->pluck('id'))->where('return_operation_id', $op->id)->lockForUpdate()->get() as $repair)
+            $record((int) $repair->unit_id, $repair->created_at);
+        foreach ($units as $unit) {
+            // 新建返工子单从建台开始；缺少历史流转事实时保守使用本台最后状态时间，不借更早一轮工时过站。
+            $entries[(int) $unit->id] ??= ($wo->rework_of_work_order_id && $position === 0 ? $unit->created_at : ($unit->updated_at ?? $unit->created_at)) ?? now();
+        }
+        return $entries;
+    }
+
     /**
      * 已备料：集中下料提前切好的料，下料工序不计时，确认备好几台后直接交下道。
-     * 只用于用按数量管理的板材／管材的工序；本道的料按 BOM 定额从库存扣（还没收的当场收），计入本工单材料成本。
+     * 用于板材／管材工序，集中成品沿实际 Run 带走工时及成本，其他普通物料仍按本道需求收料。
      */
     public function prepare(int $opId, array $unitIds, ?string $remark, object $actor, ?int $cuttingRunId = null, array $completion = []): array
     {
@@ -319,11 +352,8 @@ final class TaskService
                 $this->fail('prepare_invalid', $op->operation_name.'不用板材／管材，不能按“已备料”交下道，请开始计时后报合格。');
             $me = (int) $this->actorId($actor);
             DB::table('erp_legacy_admin_users')->where('legacy_id', $me)->lockForUpdate()->first();
-            if (! $this->participant($op, $me)) {
-                if ($this->owner($op)) $this->fail('not_participant', '这道已有人接单，只有接单人和协同人可以确认备料。');
-                if (! $this->canDo($op, $me)) $this->fail('not_worker', '你不在这道工序“能做的人”里，请找主管派工。');
-                $this->setParticipant($op, $me, $this->actorName($actor), 'owner', $actor);
-            }
+            if (! MfgTaskStateService::canHandleOperation((int) $op->id, $actor, 'normal'))
+                $this->fail('not_participant', '请先认领本道任务；只有本工序接单人、协同人或具有工单编辑权限的管理人员可以确认备料。', 403);
             $this->assertSalesOrderNotCancelled($wo, $order);
             $units = $this->pickUnits($op, $unitIds, 'normal');
             $remark = trim((string) $remark) ?: null;
@@ -334,13 +364,13 @@ final class TaskService
             $firstUnitIds = $units->filter(fn ($u) => !MfgUnitReport::where('unit_id', $u->id)->where('work_order_operation_id', $op->id)->where('result', 'passed')->exists())
                 ->pluck('id')->map(fn ($id) => (int) $id)->all();
             // 集中开料记录：按件数领走这批的实际开料工时（这批总工时 × 领走件数 ÷ 这批总件数）；
-            // 按数量管理的板材／管材同时带走这批切完时已扣的料和成本，记为本道已收，剩下不够的再按定额从仓库收。
-            app(CuttingRunService::class)->allocate($wo, $op, $firstTime, $upTo, $actor, $cuttingRunId, $firstUnitIds);
+            // 按数量管理的板材／管材带走本批实际净耗；集中产出不足直接拦截，不能从仓库补扣原料冒充已切成品。
+            $cuttingAllocations = app(CuttingRunService::class)->allocate($wo, $op, $firstTime, $upTo, $actor, $cuttingRunId, $firstUnitIds);
             $this->materials->receiveUpTo($wo, $op, $upTo, $remark ? '已备料：'.$remark : '已备料', $actor, $firstUnitIds);
             $this->materials->assertReceivedForCompletion($wo, $op, $units);
-            // 逐张板材：集中开料切好的件，按定额从开料池扣量计成本。
-            if ($sheet) app(SharedCuttingService::class)->allocate($wo, $op, $upTo, $firstTime, $actor, $firstUnitIds);
-            $this->materials->assertCutForPass($wo, $op, $firstTime);
+            // 逐张板材：仅从本次实际分配的 Run 扣板材净耗池，保证工时与板材成本来自同批。
+            if ($sheet) app(SharedCuttingService::class)->allocate($wo, $op, $upTo, $firstTime, $actor, $firstUnitIds, $cuttingAllocations);
+            $this->materials->assertCutForPass($wo, $op, $firstTime, $unitIds);
             $this->markStarted($wo, $op, $actor);
             if ($op->status !== 'in_progress') $op->update(['status' => 'in_progress']);
             $reportedAt = now();
@@ -524,26 +554,18 @@ final class TaskService
 
     public static function closeSession(MfgLaborSession $session, string $status, ?CarbonInterface $endedAt = null): void
     {
-        $ended = $endedAt ?? now();
-        if ($ended->gt($deadline = self::sessionDeadline($session))) $ended = $deadline;
-        // 返工单独计时：在「返工」任务里计的就是返工工时（不算提成）。
-        $session->update(['status' => $status, 'ended_at' => $ended, 'is_rework' => ($session->lane ?: 'normal') === 'rework',
-            'labor_minutes' => round(max(0, $session->started_at->diffInSeconds($ended, false)) / 60, 2)]);
+        MfgTaskStateService::closeSession($session, $status, $endedAt);
     }
 
     public static function sessionDeadline(MfgLaborSession $session): CarbonInterface
     {
-        $start = $session->continuation_of_id ? MfgLaborSession::findOrFail($session->continuation_of_id)->started_at : $session->started_at;
-        return $start->copy()->addHours(self::AUTO_STOP_HOURS);
+        return MfgTaskStateService::sessionDeadline($session);
     }
 
     /** 某人能不能做这道工序：工序上没设“能做的人”时，有报工权限的人都能做。 */
     public function canDo(MfgWorkOrderOperation $op, int $employeeId): bool
     {
-        if (! $op->operation_id) return true;
-        $workers = ProductionOperationWorker::query()->where('operation_id', $op->operation_id)
-            ->when(DB::transactionLevel() > 0, fn ($q) => $q->lockForUpdate())->pluck('employee_legacy_id')->map(fn ($v) => (int) $v);
-        return $workers->isEmpty() || $workers->contains($employeeId);
+        return app(MfgTaskStateService::class)->canDo($op, $employeeId);
     }
 
     /** 本道现在能报的设备：停在本道、没在等报废确认；$lane = normal 正常生产的、rework 返工的、null 全部。 */
@@ -644,37 +666,13 @@ final class TaskService
 
     public function lockTask(int $opId): array
     {
-        $woId = MfgWorkOrderOperation::query()->whereKey($opId)->value('work_order_id');
-        if (! $woId) $this->fail('not_found', '生产任务不存在。', 404);
-        $orderId = MfgWorkOrder::query()->whereKey($woId)->value('sales_order_id');
-        // 随单半成品直交会同时改主工单，先锁主单所属订单，沿用销售变更的订单优先锁序。
-        if (! $orderId) {
-            $parentId = MfgWorkOrderLink::query()->where('child_work_order_id', $woId)->value('parent_work_order_id');
-            if ($parentId) $orderId = MfgWorkOrder::query()->whereKey($parentId)->value('sales_order_id');
-        }
-        $order = $orderId ? SalesOrder::query()->whereKey($orderId)->lockForUpdate()->firstOrFail() : null;
-        $wo = MfgWorkOrder::query()->lockForUpdate()->findOrFail($woId);
-        $op = MfgWorkOrderOperation::query()->where('work_order_id', $wo->id)->lockForUpdate()->findOrFail($opId);
-        if ($op->execution_context !== 'production') $this->fail('not_production', '这道不是车间工序，不能在这里报工。');
-        return [$wo, $op, $order];
+        return app(MfgLockContextService::class)->lockTask($opId);
     }
 
     /** 自领料即认领备料，不启动计时；领料失败时与库存事务一起回滚。 */
     public function claimForMaterial(MfgWorkOrder $wo, MfgWorkOrderOperation $op, object $actor): void
     {
-        $me = (int) $this->actorId($actor);
-        DB::table('erp_legacy_admin_users')->where('legacy_id', $me)->lockForUpdate()->first();
-        $auth = app(AuthContextService::class);
-        $codes = $auth->permissionCodes($actor);
-        $manager = $auth->isSuperAdmin($actor) || in_array('production.work_order.edit', $codes, true);
-        $executor = $auth->isSuperAdmin($actor) || in_array('production.task.execute', $codes, true);
-        $owner = $this->owner($op);
-        if (! $owner && $executor && $this->canDo($op, $me)) {
-            $this->setParticipant($op, $me, $this->actorName($actor), 'owner', $actor);
-            $this->workOrders->log($wo, 'task_claimed', null, null, $this->actorName($actor).' 自领料认领'.$op->operation_name, $actor, ['lane' => 'normal']);
-        } elseif (! $manager && ! $this->participant($op, $me)) {
-            $this->fail('not_participant', '只有本工序接单人、协同人或符合工序资格的未接单员工可以自领料。');
-        }
+        app(MfgTaskStateService::class)->claimForMaterial($wo, $op, $actor);
     }
 
     private function assertRunnable(MfgWorkOrder $wo, MfgWorkOrderOperation $op): void
@@ -760,12 +758,12 @@ final class TaskService
 
     private function owner(MfgWorkOrderOperation $op, string $lane = 'normal'): ?MfgTaskParticipant
     {
-        return MfgTaskParticipant::query()->where('work_order_operation_id', $op->id)->where('lane', $lane)->where('role', 'owner')->where('is_active', true)->lockForUpdate()->first();
+        return app(MfgTaskStateService::class)->owner($op, $lane);
     }
 
     private function participant(MfgWorkOrderOperation $op, int $employeeId, string $lane = 'normal'): ?MfgTaskParticipant
     {
-        return MfgTaskParticipant::query()->where('work_order_operation_id', $op->id)->where('lane', $lane)->where('employee_legacy_id', $employeeId)->where('is_active', true)->lockForUpdate()->first();
+        return app(MfgTaskStateService::class)->participant($op, $employeeId, $lane);
     }
 
     private function activeSession(MfgWorkOrderOperation $op, int $employeeId, ?string $lane = null): ?MfgLaborSession
@@ -776,17 +774,12 @@ final class TaskService
 
     private function setParticipant(MfgWorkOrderOperation $op, int $employeeId, string $name, string $role, object $actor, ?float $share = null, string $lane = 'normal'): void
     {
-        $existing = MfgTaskParticipant::query()->where('work_order_operation_id', $op->id)->where('employee_legacy_id', $employeeId)->where('lane', $lane)->lockForUpdate()->first();
-        MfgTaskParticipant::query()->lockForUpdate()->updateOrCreate(['work_order_operation_id' => $op->id, 'employee_legacy_id' => $employeeId, 'lane' => $lane], [
-            'work_order_id' => $op->work_order_id, 'employee_name' => $name, 'role' => $role, 'is_active' => true, 'share_percent' => $share,
-            'assigned_by_legacy_id' => $this->actorId($actor), 'assigned_by_name' => $this->actorName($actor), 'joined_at' => $existing?->joined_at ?: now(),
-        ]);
+        app(MfgTaskStateService::class)->setParticipant($op, $employeeId, $name, $role, $actor, $share, $lane);
     }
 
     private function activeUser(int $id): ?object
     {
-        return DB::table('erp_legacy_admin_users')->where('legacy_id', $id)->whereNull('deleted_at')
-            ->whereIn(DB::raw('LOWER(TRIM(status))'), ['normal', 'active'])->lockForUpdate()->first();
+        return app(MfgTaskStateService::class)->activeUser($id);
     }
 
     private function assertExecutor(object $user): void
@@ -813,14 +806,7 @@ final class TaskService
     /** 返工工单：每道的返工默认交给原半成品工单同一道的接单人（他不在了就留给大家接）。调用方须在事务内。 */
     public function defaultReworkOwners(MfgWorkOrder $reworkWo, MfgWorkOrder $source, object $actor): void
     {
-        $sourceOps = MfgWorkOrderOperation::query()->where('work_order_id', $source->id)->get();
-        foreach (MfgWorkOrderOperation::query()->where('work_order_id', $reworkWo->id)->where('execution_context', 'production')->get() as $op) {
-            $from = $sourceOps->first(fn ($o) => (int) $o->sequence === (int) $op->sequence && $o->operation_name === $op->operation_name)
-                ?? $sourceOps->firstWhere('operation_name', $op->operation_name);
-            $normal = $from ? $this->owner($from, 'normal') : null;
-            if (! $normal || ! $this->activeUser((int) $normal->employee_legacy_id)) continue;
-            $this->setParticipant($op, (int) $normal->employee_legacy_id, $normal->employee_name, 'owner', $actor, null, 'rework');
-        }
+        app(MfgTaskStateService::class)->defaultReworkOwners($reworkWo, $source, $actor);
     }
 
     /** 提示语名词：整机说“设备”，半成品说物料名（如“设备架子”）。 */
@@ -837,16 +823,7 @@ final class TaskService
      */
     public static function syncWorkStatus(?array $woIds = null): void
     {
-        if ($woIds !== null && ! $woIds) return;
-        $here = "SELECT current_operation_id AS oid FROM erp_mfg_work_order_units WHERE status IN ('waiting', 'in_progress', 'rework') AND current_operation_id IS NOT NULL"
-            .($woIds !== null ? ' AND work_order_id IN ('.implode(',', array_map('intval', $woIds)).')' : '').' GROUP BY current_operation_id';
-        $sql = "UPDATE erp_mfg_work_order_operations op JOIN erp_mfg_work_orders wo ON wo.id = op.work_order_id LEFT JOIN ({$here}) u ON u.oid = op.id
-            SET op.work_status = CASE WHEN op.status = 'done' THEN 'done'
-                WHEN u.oid IS NOT NULL THEN IF(op.status = 'in_progress', 'in_progress', 'ready')
-                WHEN op.status = 'in_progress' OR op.completed_qty > 0 THEN 'in_progress' ELSE 'pending' END
-            WHERE op.execution_context = 'production'"
-            .($woIds !== null ? ' AND op.work_order_id IN ('.implode(',', array_map('intval', $woIds)).')' : " AND wo.status IN ('planned', 'released', 'in_progress', 'paused', 'completed')");
-        DB::update($sql);
+        MfgTaskStateService::syncWorkStatus($woIds);
     }
 
     private function userName(object $user): string { return (string) (($user->nickname ?? null) ?: ($user->username ?? null) ?: ('#'.$user->legacy_id)); }

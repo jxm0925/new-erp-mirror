@@ -121,7 +121,15 @@ class PurchaseOrderFinanceSummaryService
     private function prepaymentAppliedAmount(array $sourceIds): string
     {
         if ($sourceIds === []) return '0.0000';
-        return Money::settle((string) FinanceAllocation::query()
+        // 订单先合计未取分金额再取分，应付列表仍按各来源分别取分。
+        return Money::settle($this->prepaymentsBySource($sourceIds)->reduce(fn (string $sum, $amount): string => Money::add($sum, (string) $amount), '0.0000'));
+    }
+
+    /** 按结算来源批量读取已使用预付款，返回未取分金额供不同投影保持各自的聚合顺序。 */
+    public function prepaymentsBySource(array $sourceIds): \Illuminate\Support\Collection
+    {
+        if ($sourceIds === []) return collect();
+        return FinanceAllocation::query()
             ->join('erp_finance_cash_documents as documents', 'documents.id', '=', 'erp_finance_allocations.cash_document_id')
             ->join('erp_purchase_settlement_sources as sources', 'sources.id', '=', 'erp_finance_allocations.source_document_id')
             ->where('erp_finance_allocations.source_business_type', FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE)
@@ -131,7 +139,9 @@ class PurchaseOrderFinanceSummaryService
             ->where('documents.currency', 'CNY')
             ->whereIn('erp_finance_allocations.source_document_id', $sourceIds)
             ->whereColumn('documents.business_date', '<', 'sources.business_date')
-            ->sum('erp_finance_allocations.allocated_amount'));
+            ->groupBy('erp_finance_allocations.source_document_id')
+            ->selectRaw('erp_finance_allocations.source_document_id, SUM(erp_finance_allocations.allocated_amount) AS amount')
+            ->pluck('amount', 'erp_finance_allocations.source_document_id');
     }
 
     private function redInvoiceAmount(array $sourceIds): string

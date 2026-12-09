@@ -10,7 +10,7 @@
               <el-table-column label="版本" width="60"><template slot-scope="{row}">V{{ row.version_no }}</template></el-table-column>
               <el-table-column label="类型" width="60"><template slot-scope="{row}">{{ row.action_label || (row.action === 'new' ? '新画' : '修改') }}</template></el-table-column>
               <el-table-column label="文件" width="65"><template slot-scope="{row}">{{ row.file_count || 1 }} 份</template></el-table-column>
-              <el-table-column prop="source_context" label="来源业务" min-width="250"><template slot-scope="{row}"><technical-drawing-source-info :source="row" @changed="sourceChanged" /></template></el-table-column>
+              <el-table-column prop="source_context" label="来源业务" min-width="250"><template slot-scope="{row}"><slot name="source-info" :source="row" :changed="sourceChanged" /></template></el-table-column>
               <el-table-column prop="designer_name" label="绘制人" min-width="80" />
               <el-table-column label="完成日期" min-width="100"><template slot-scope="{row}">{{ date(row.completed_date) }}</template></el-table-column>
               <el-table-column label="状态" min-width="125"><template slot-scope="{row}">
@@ -26,7 +26,7 @@
         <el-tab-pane label="使用位置" name="usages">
           <div class="drawing-table-box">
             <el-table :data="drawing.usages || []" size="small" :span-method="usageSpan">
-              <el-table-column prop="source_context" label="来源业务" min-width="350"><template slot-scope="{row}"><technical-drawing-source-info :source="row" @changed="sourceChanged" /></template></el-table-column>
+              <el-table-column prop="source_context" label="来源业务" min-width="350"><template slot-scope="{row}"><slot name="source-info" :source="row" :changed="sourceChanged" /></template></el-table-column>
               <el-table-column label="使用版本" min-width="100"><template slot-scope="{row}">V{{ row.version_no }}<el-tag v-if="row.active === false" size="mini" type="info">历史引用</el-tag></template></el-table-column>
             </el-table>
             <div v-if="usageTotal > 10" class="drawing-pager"><el-pagination background small layout="total, prev, pager, next" :current-page.sync="usagePage" :page-size="10" :total="usageTotal" @current-change="load" /></div>
@@ -36,19 +36,19 @@
       <p class="drawing-note">此图累计：新画 {{ totals.new_count || 0 }} 张 · 修改 {{ totals.modify_count || 0 }} 次 · 首次确认 {{ totals.confirmed_count || 0 }} 张。</p>
     </div>
     <div slot="footer"><el-button size="small" @click="visible = false">关闭</el-button></div>
-    <technical-drawing-file-dialog ref="files" :show-source="false" />
+
   </el-dialog>
 </template>
 
 <script>
 import { getTechnicalDrawing, confirmTechnicalDrawing, drawingError } from '@/api/erp/technicalDrawings'
-import TechnicalDrawingFileDialog from './TechnicalDrawingFileDialog.vue'
-import TechnicalDrawingSourceInfo from './TechnicalDrawingSourceInfo.vue'
+
+
 import { erpDateTime } from '@/utils/dateTime'
 import '@/styles/technical-drawings.css'
 export default {
   name: 'TechnicalDrawingDetailDialog',
-  components: { TechnicalDrawingFileDialog, TechnicalDrawingSourceInfo },
+  components: {  },
   data: () => ({ visible: false, loading: false, sequence: 0, drawingId: null, drawing: {}, error: '', tab: 'revisions', revisionPage: 1, usagePage: 1, confirming: null }),
   computed: { totals() { return this.drawing.totals || {} }, revisionTotal() { return Number((this.drawing.revisions_pagination || {}).total || 0) }, usageTotal() { return Number((this.drawing.usages_pagination || {}).total || 0) } },
   beforeDestroy() { this.sequence += 1 },
@@ -57,7 +57,7 @@ export default {
     statusTag(label) { return ({ '已确认': 'success', '客户已确认': 'success', '待技术修改': 'warning' })[label] || 'info' },
     confirmationDate(row) { return row.review_status ? row.review_confirmed_at : row.confirmed_at },
     open(id) { this.drawingId = id; this.drawing = {}; this.revisionPage = 1; this.usagePage = 1; this.tab = 'revisions'; this.visible = true; this.load() },
-    closed() { this.sequence += 1; if (this.$refs.files) this.$refs.files.close() },
+    closed() { this.sequence += 1; this.$emit('close-entity') },
     sourceKey(row) { return JSON.stringify([row.source_type, row.source_id, row.source_no, row.source_name, row.source_context]) },
     sourceSpan({ row, column, rowIndex }, rows) {
       if (column.property !== 'source_context') return
@@ -76,7 +76,7 @@ export default {
       catch (error) { if (sequence === this.sequence) this.error = drawingError(error, '图纸详情加载失败') }
       finally { if (sequence === this.sequence) this.loading = false }
     },
-    openFiles(row) { this.$refs.files.open({ ...row, drawing_no: this.drawing.drawing_no, drawing_name: this.drawing.drawing_name }) },
+    openFiles(row) { this.$emit('open-entity', { type: 'drawing-files', args: [{ ...row, drawing_no: this.drawing.drawing_no, drawing_name: this.drawing.drawing_name }], props: { showSource: false } }) },
     async confirm(row) {
       if (this.confirming || !row.confirm_source) return
       try { await this.$confirm(`确认图纸 ${this.drawing.drawing_no} V${row.version_no}？`, '确认技术图纸', { type: 'warning', confirmButtonText: '确认图纸', cancelButtonText: '取消' }) } catch (_) { return }

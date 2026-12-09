@@ -10,11 +10,11 @@ use Illuminate\Validation\ValidationException;
 
 class UnitConversionDomainService
 {
-    public function activePurchaseConversions(int $itemId, ?\DateTimeInterface $at = null): Builder
+    public function activePurchaseConversions(int|array $itemId, ?\DateTimeInterface $at = null): Builder
     {
         $at ??= now();
         return ItemPurchaseConversion::query()
-            ->where('item_id', $itemId)
+            ->whereIn('item_id', (array) $itemId)
             ->where('status', 'active')
             ->where(fn (Builder $query) => $query->whereNull('effective_from')->orWhere('effective_from', '<=', $at))
             ->where(fn (Builder $query) => $query->whereNull('effective_to')->orWhere('effective_to', '>', $at));

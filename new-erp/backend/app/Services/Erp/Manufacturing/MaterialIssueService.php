@@ -8,7 +8,6 @@ use App\Models\Erp\Item;
 use App\Models\Erp\MfgMaterialIssue;
 use App\Models\Erp\MfgUnitReport;
 use App\Models\Erp\MfgWorkOrder;
-use App\Models\Erp\MfgWorkOrderLink;
 use App\Models\Erp\MfgWorkOrderMaterial;
 use App\Models\Erp\MfgWorkOrderOperation;
 use App\Models\Erp\MfgWorkOrderUnit;
@@ -36,55 +35,99 @@ final class MaterialIssueService
         private readonly DocumentNumberService $numbers,
     ) {}
 
-    /**
-     * 管材不论按数量还是实物管理，都可随单选择原料并登记产出、余料；板材沿用实物开料规则。
-     * 集中开料切好的件仍可通过「已备料」承接，报工统一校验已登记的可供套数。
-     */
+    /** 板材和管材统一走开料，库存按数量或实物管理不改变业务入口。 */
     public static function isCutting(MfgWorkOrderMaterial $m): bool
     {
-        return $m->cutting_mode === 'length'
-            || ($m->cutting_mode === 'sheet' && Item::query()->whereKey($m->component_item_id)->value('material_management_mode') === 'physical');
+        return in_array($m->cutting_mode, ['sheet', 'length'], true);
     }
 
-    /** 使用管材或实物板材的车间工序：在本道随单开料，按已登记的开料套数报完成。 */
     public static function cuttingOperationIds(int $workOrderId): array
     {
-        return self::cutRows($workOrderId, true)->distinct()->pluck('m.work_order_operation_id')->map(fn ($id) => (int) $id)->all();
+        return self::cutRows($workOrderId)->distinct()->pluck('work_order_operation_id')->map(fn ($id) => (int) $id)->all();
     }
 
-    /** 工单里用按数量管理的板材／管材的车间工序（下料）：可以计时报工，也可以「已备料」不计时直接交下道。 */
     public static function prepOperationIds(int $workOrderId): array
     {
-        return self::cutRows($workOrderId, false)->distinct()->pluck('m.work_order_operation_id')->map(fn ($id) => (int) $id)->all();
+        return self::cuttingOperationIds($workOrderId);
     }
 
-    private static function cutRows(int $workOrderId, bool $forCutting)
+    private static function cutRows(int $workOrderId)
     {
-        return DB::table('erp_mfg_work_order_materials as m')->join('erp_items as i', 'i.id', '=', 'm.component_item_id')
-            ->where('m.work_order_id', $workOrderId)->whereIn('m.cutting_mode', ['sheet', 'length'])->where('m.required_qty', '>', 0)
-            ->whereNotNull('m.work_order_operation_id')
-            ->when($forCutting,
-                fn ($q) => $q->where(fn ($w) => $w->where('m.cutting_mode', 'length')->orWhere('i.material_management_mode', 'physical')),
-                fn ($q) => $q->where(fn ($w) => $w->whereNull('i.material_management_mode')->orWhere('i.material_management_mode', '!=', 'physical')));
+        return MfgWorkOrderMaterial::query()->where('work_order_id', $workOrderId)->whereIn('cutting_mode', ['sheet', 'length'])
+            ->where('participates_in_kitting', true)
+            ->where(fn ($q) => $q->whereNull('supply_mode')->orWhereNotIn('supply_mode', MaterialDeliveryService::NOT_DELIVERED))
+            ->where('required_qty', '>', 0)->whereNotNull('work_order_operation_id');
     }
 
-    /** 开料登记够做到第几套（各种板材／管材取最少）；本道不开料时返回 null。 */
+    /**
+     * 覆盖量按合格套数和真实台号核算，不能用实际净耗倒推 BOM 含损耗定额。
+     * 同一份实物板的 Run 件数和面积池分配只计一次；取消、报废及冻结台号不再占有效覆盖量。
+     */
+    public function cuttingCoverage(MfgWorkOrderMaterial $m, MfgWorkOrder $wo): array
+    {
+        $active = CancellationProductionService::productionUnitIds((int) $wo->id);
+        $legacy = OrderChangeLaborService::legacyUnitIds((int) $wo->id);
+        $units = []; $unassigned = 0.0;
+        $add = function (float $count, ?array $cohort) use (&$units, &$unassigned, $active, $legacy): void {
+            if ($count <= 0) return;
+            if ($cohort === null) {
+                $unassigned += $legacy ? $count * count(array_intersect($legacy, $active)) / count($legacy) : 0;
+                return;
+            }
+            $cohort = array_values(array_unique(array_map('intval', $cohort)));
+            if (! $cohort) return;
+            foreach (array_intersect($cohort, $active) as $id) $units[$id] = ($units[$id] ?? 0) + $count / count($cohort);
+        };
+        foreach (\App\Models\Erp\MfgCuttingBatch::where('work_order_id', $wo->id)->where('work_order_operation_id', $m->work_order_operation_id)
+            ->where('batch_scope', 'work_order')->where('status', 'settled')
+            ->when(DB::transactionLevel() > 0, fn ($q) => $q->lockForUpdate())->get() as $batch) {
+            $cohort = data_get($batch->input_lines, '0.completed_unit_ids', data_get($batch->input_lines, '0.unit_ids'));
+            $add((float) $batch->completed_unit_qty, $cohort);
+        }
+        $snapshot = data_get(collect(data_get($wo->bom_snapshot, 'items', []))->firstWhere('id', $m->bom_item_id), 'cutting_quantity_snapshot', []);
+        $per = CuttingRunService::perSet($snapshot) * (float) ($m->qty_ratio ?: 1);
+        $runs = \App\Models\Erp\MfgCuttingRunAllocation::where('work_order_material_id', $m->id)
+            ->when(DB::transactionLevel() > 0, fn ($q) => $q->lockForUpdate())->get();
+        foreach ($runs as $allocation) {
+            if ($per > 0) $add((float) $allocation->pieces / $per, $allocation->unit_ids);
+        }
+        // 仅面积池旧分配没有 Run 件数时才用原定额数量换算，避免新链路重复满足套数。
+        foreach (\App\Models\Erp\MfgCuttingAllocation::query()->where('work_order_material_id', $m->id)
+            ->whereNotIn('cutting_batch_id', \App\Models\Erp\MfgCuttingBatch::whereIn('cutting_run_id', $runs->pluck('cutting_run_id'))->select('id'))
+            ->when(DB::transactionLevel() > 0, fn ($q) => $q->lockForUpdate())->get() as $allocation) {
+            $add((float) $allocation->qty * (float) $wo->planned_qty / max(self::EPS, (float) $m->required_qty), $allocation->unit_ids);
+        }
+        return ['units' => $units, 'unassigned' => $unassigned];
+    }
+
+    /** 历史未记录台号的集中份额仅填补未覆盖数量，不替随单已记录台号重新指定归属。 */
+    public function cuttingCoverageForUnits(array $coverage, array $unitIds): float
+    {
+        $covered = array_sum(array_map(fn ($id) => min(1, $coverage['units'][(int) $id] ?? 0), $unitIds));
+        return min(count($unitIds), $covered + $coverage['unassigned']);
+    }
+
     public function cutUnits(MfgWorkOrder $wo, MfgWorkOrderOperation $op, bool $lock = false): ?int
     {
-        $rows = MfgWorkOrderMaterial::query()->where('work_order_operation_id', $op->id)->whereIn('cutting_mode', ['sheet', 'length'])
-            ->where('required_qty', '>', 0)->orderBy('id')->when($lock, fn ($q) => $q->lockForUpdate())->get();
+        $rows = self::cutRows((int) $wo->id)->where('work_order_operation_id', $op->id)
+            ->orderBy('id')->when($lock, fn ($q) => $q->lockForUpdate())->get();
         if ($rows->isEmpty()) return null;
         return (int) $rows->map(fn ($m) => $this->coveredUnits($m, $wo))->min();
     }
 
-    /** 下料按套数报完成：已完成 + 本次 不能超过开料已登记的套数。 */
-    public function assertCutForPass(MfgWorkOrder $wo, MfgWorkOrderOperation $op, int $firstPass): void
+    /** 总套数与本次台号同时校验：切了 SN-01 不能拿这份随单产出报 SN-03。 */
+    public function assertCutForPass(MfgWorkOrder $wo, MfgWorkOrderOperation $op, int $firstPass, array $unitIds): void
     {
         $cut = $this->cutUnits($wo, $op, true);
         if ($cut === null || $firstPass <= 0) return;
-        $done = MfgUnitReport::where('work_order_operation_id', $op->id)->where('result', 'passed')
-            ->whereIn('unit_id', CancellationProductionService::productionUnitIds((int) $wo->id))->distinct()->count('unit_id');
-        if ($done + $firstPass > $cut) $this->fail('cutting_not_settled', $op->operation_name.'开料只登记了 '.$cut.' 套，已完成 '.$done.' 套，这次最多报 '.max(0, $cut - $done).' 套。请先在「开料」里登记切出的件和余料。');
+        $doneIds = MfgUnitReport::where('work_order_operation_id', $op->id)->where('result', 'passed')
+            ->whereIn('unit_id', CancellationProductionService::productionUnitIds((int) $wo->id))->distinct()->pluck('unit_id')->all();
+        $required = array_values(array_unique(array_merge(array_map('intval', $doneIds), array_map('intval', $unitIds))));
+        if (count($doneIds) + $firstPass > $cut) $this->fail('cutting_not_settled', $op->operation_name.'开料只登记了 '.$cut.' 套，已完成 '.count($doneIds).' 套。请先登记合格产出和实际余料。');
+        foreach (self::cutRows((int) $wo->id)->where('work_order_operation_id', $op->id)->lockForUpdate()->get() as $m) {
+            if ($this->cuttingCoverageForUnits($this->cuttingCoverage($m, $wo), $required) + self::EPS < count($required))
+                $this->fail('cutting_unit_not_completed', $m->component_item_name.' 本次台号不在已结算的随单合格产出或集中开料分配范围内，请核对实际完成编号。');
+        }
     }
 
     public function assertReceivedForStart(MfgWorkOrder $wo, MfgWorkOrderOperation $op, Collection $units): void
@@ -101,6 +144,7 @@ final class MaterialIssueService
     private function assertReceived(MfgWorkOrder $wo, MfgWorkOrderOperation $op, Collection $units, bool $forStart): void
     {
         $materials = MfgWorkOrderMaterial::query()->where('work_order_operation_id', $op->id)->where('participates_in_kitting', true)
+            ->where(fn ($q) => $q->whereNull('supply_mode')->orWhereNotIn('supply_mode', MaterialDeliveryService::NOT_DELIVERED))
             ->where('required_qty', '>', 0)->orderBy('id')->lockForUpdate()->get()->reject(fn ($m) => in_array($m->cutting_mode, ['sheet', 'length'], true))->values();
         if ($materials->isEmpty()) return;
         if ($forStart) {
@@ -137,13 +181,12 @@ final class MaterialIssueService
     public function receive(int $workOrderId, int $operationId, ?int $units, ?string $remark, object $actor, array $selections = [], ?array $unitIds = null): MfgMaterialIssue
     {
         return DB::transaction(function () use ($workOrderId, $operationId, $units, $remark, $actor, $selections, $unitIds) {
-            $tasks = app(TaskService::class);
-            [$wo, $op] = $tasks->lockTask($operationId);
+            [$wo, $op] = app(MfgLockContextService::class)->lockTask($operationId);
             if ((int) $wo->id !== $workOrderId) $this->fail('operation_invalid', '这道不是本工单的车间工序。');
             CancellationProductionService::assertProductionAllowed((int) $wo->id);
             if (! in_array($wo->status, ['released', 'in_progress', 'paused'], true)) $this->fail('status_invalid', '工单不在生产中，不能收料。');
             if ($op->status === 'done') $this->fail('operation_done', '这道工序已经完成，不能继续自领料。');
-            $tasks->claimForMaterial($wo, $op, $actor);
+            app(MfgTaskStateService::class)->claimForMaterial($wo, $op, $actor);
             $materials = $this->receivable($op, true);
             if ($materials->isEmpty()) $this->fail('no_material', $op->operation_name.'没有需要收的料。');
             // 在本道之前就报废的设备不会再到本道，不再为它们收料。
@@ -242,29 +285,12 @@ final class MaterialIssueService
      */
     public static function openChildQty(int $parentId, bool $byBom = false): array
     {
-        return self::openChildQuantities($parentId)[$byBom ? 'by_bom' : 'by_item'];
+        return MfgMaterialRequirementService::openChildQty($parentId, $byBom);
     }
 
     public static function openChildQuantities(int $parentId): array
     {
-        $links = MfgWorkOrderLink::query()->where('parent_work_order_id', $parentId)->get();
-        if ($links->isEmpty()) return ['by_item' => [], 'by_bom' => []];
-        $children = MfgWorkOrder::query()->whereIn('id', $links->pluck('child_work_order_id'))->whereIn('status', ['planned', 'released', 'in_progress', 'paused'])
-            ->where('source_type', 'work_order')
-            ->whereNull('rework_of_work_order_id')->get(['id', 'bom_id', 'planned_qty', 'stored_qty'])->keyBy('id');
-        $scrapped = MfgWorkOrderUnit::query()->whereIn('work_order_id', $children->keys()->all() ?: [0])->where('status', 'scrapped')
-            ->selectRaw('work_order_id, COUNT(*) AS n')->groupBy('work_order_id')->pluck('n', 'work_order_id');
-        $byItem = []; $byBom = [];
-        foreach ($links as $link) {
-            $child = $children->get($link->child_work_order_id);
-            if (! $child) continue;
-            $left = (float) $child->planned_qty - (float) $child->stored_qty - (float) ($scrapped[$child->id] ?? 0);
-            $itemId = (int) $link->component_item_id;
-            $key = $itemId.'|'.((int) $child->bom_id);
-            $byItem[$itemId] = round(($byItem[$itemId] ?? 0) + max(0, $left), 4);
-            $byBom[$key] = round(($byBom[$key] ?? 0) + max(0, $left), 4);
-        }
-        return ['by_item' => $byItem, 'by_bom' => $byBom];
+        return MfgMaterialRequirementService::openChildQuantities($parentId);
     }
 
     /**
@@ -301,6 +327,7 @@ final class MaterialIssueService
     public function receivable(MfgWorkOrderOperation $op, bool $lock = false, bool $forReturn = false): Collection
     {
         $query = MfgWorkOrderMaterial::query()->where('work_order_operation_id', $op->id)->where('participates_in_kitting', true)->orderBy('id');
+        if (! $forReturn) $query->where(fn ($q) => $q->whereNull('supply_mode')->orWhereNotIn('supply_mode', MaterialDeliveryService::NOT_DELIVERED));
         if ($lock) $query->lockForUpdate();
         $rows = $query->get();
         // 加锁时同时锁物料行：收料、配料、重新拣货、发出、退料都在物料锁下读库存和配料占用，与库存过账的物料锁一致。
@@ -321,7 +348,7 @@ final class MaterialIssueService
     public function reachedUnits(MfgWorkOrderOperation $op): float
     {
         $allowed = CancellationProductionService::productionUnitIds((int) $op->work_order_id);
-        $here = MfgWorkOrderUnit::query()->whereIn('id', $allowed)->where('current_operation_id', $op->id)->whereIn('status', TaskService::SELECTABLE)->pluck('id');
+        $here = MfgWorkOrderUnit::query()->whereIn('id', $allowed)->where('current_operation_id', $op->id)->whereIn('status', MfgTaskStateService::SELECTABLE)->pluck('id');
         $passed = $here->isEmpty() ? 0 : MfgUnitReport::query()->where('work_order_operation_id', $op->id)->where('result', 'passed')
             ->whereIn('unit_id', $here)->distinct()->count('unit_id');
         $done = MfgUnitReport::where('work_order_operation_id', $op->id)->where('result', 'passed')->whereIn('unit_id', $allowed)->distinct()->count('unit_id');
@@ -337,6 +364,10 @@ final class MaterialIssueService
 
     public function quantityForUnits(MfgWorkOrderMaterial $m, MfgWorkOrder $wo, array $unitIds): float
     {
+        if (self::isCutting($m)) {
+            // 此接口用于齐套覆盖，实际净耗和成本仍保留在开料分配事实中。
+            return $this->neededFor($m, $wo, $this->cuttingCoverageForUnits($this->cuttingCoverage($m, $wo), $unitIds));
+        }
         $legacy = OrderChangeLaborService::legacyUnitIds((int) $wo->id);
         $total = 0.0; $scopes = [];
         foreach (MfgMaterialIssue::where('work_order_id', $wo->id)->get(['id', 'issue_lines']) as $issue) {
@@ -361,31 +392,24 @@ final class MaterialIssueService
                 if ($cohort) $total += (float) $allocation->$field * count(array_intersect($cohort, $unitIds)) / count($cohort);
             }
         }
-        if (in_array($m->cutting_mode, ['sheet', 'length'], true)) {
-            foreach (\App\Models\Erp\MfgCuttingBatch::where('work_order_id', $wo->id)->where('work_order_operation_id', $m->work_order_operation_id)
-                ->whereIn('status', ['settled', 'awaiting_confirm'])->get() as $batch) {
-                $completed = data_get($batch->input_lines, '0.completed_unit_ids');
-                $cohort = array_map('intval', $completed ?? data_get($batch->input_lines, '0.unit_ids') ?? $legacy);
-                if (!$cohort) continue;
-                $qty = (float) $m->required_qty * (int) $batch->completed_unit_qty / max(1, (float) $wo->planned_qty);
-                $total += $qty * count(array_intersect($cohort, $unitIds)) / count($cohort);
-            }
-        }
         return max(0, round($total, 4));
     }
 
     /** 做到第 N 台时这种料应收多少：按整单用量平均到每台，收到最后一台时按整单用量收齐。 */
     public function neededFor(MfgWorkOrderMaterial $m, MfgWorkOrder $wo, float $units): float
     {
-        $planned = (float) $wo->planned_qty;
-        if ($planned <= 0 || $units >= $planned - self::EPS) return (float) $m->required_qty;
-        return round((float) $m->required_qty * $units / $planned, 4);
+        return app(MfgMaterialRequirementService::class)->neededFor($m, $wo, $units);
     }
 
     /** 已收（含 $extra，如仓库正在配的量）够做到第几台。 */
     public function coveredUnits(MfgWorkOrderMaterial $m, MfgWorkOrder $wo, float $extra = 0): float
     {
         $planned = (float) $wo->planned_qty;
+        if (self::isCutting($m)) {
+            $coverage = $this->cuttingCoverage($m, $wo);
+            $covered = array_sum(array_map(fn ($count) => min(1, $count), $coverage['units'])) + $coverage['unassigned'];
+            return min($planned, floor($covered + $extra * $planned / max(self::EPS, (float) $m->required_qty) + self::EPS));
+        }
         $have = (float) $m->issued_qty - DispositionMaterialService::unavailableQuantity((int) $wo->id, (int) $m->id) + $extra;
         if ($have + self::EPS >= (float) $m->required_qty) return $planned;
         return floor($have / ((float) $m->required_qty / $planned) + self::EPS);

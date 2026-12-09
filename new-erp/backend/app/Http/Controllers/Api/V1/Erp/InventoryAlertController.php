@@ -110,6 +110,15 @@ class InventoryAlertController extends Controller
         return response()->json(['data' => $service->savePolicy($itemId, $data, (int) $user->legacy_id, true), 'message' => '库存预警规则已启用。']);
     }
 
+    public function savePolicyBatch(Request $request, int $itemId, InventoryAlertApplicationService $service)
+    {
+        $user = $this->authorize($request, 'inventory.alert.configure');
+        return response()->json([
+            'data' => $service->savePolicyBatch($itemId, $request->only(['company', 'overrides', 'activate']), (int) $user->legacy_id),
+            'message' => '库存预警规则已保存。',
+        ]);
+    }
+
     public function disablePolicy(Request $request, int $itemId, InventoryAlertApplicationService $service)
     {
         $user = $this->authorize($request, 'inventory.alert.configure');

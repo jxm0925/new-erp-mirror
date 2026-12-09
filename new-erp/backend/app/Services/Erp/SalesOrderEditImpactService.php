@@ -15,8 +15,14 @@ use App\Models\Erp\SalesOrderChange;
 use App\Models\Erp\SalesOrderChangeCandidate;
 use App\Models\Erp\SalesOrderChangeCandidateApproval;
 use App\Models\Erp\SalesOrderFulfillment;
-use App\Models\Erp\SalesOrderLog;
-use App\Models\Erp\SalesOrderVersion;
+use App\Services\Erp\SalesOrderChange\OrderChangeExecutionPlan;
+use App\Services\Erp\SalesOrderChange\OrderChangeCrmHandler;
+use App\Services\Erp\SalesOrderChange\OrderChangeProductionHandler;
+use App\Services\Erp\SalesOrderChange\OrderChangeShipmentHandler;
+use App\Services\Erp\SalesOrderChange\OrderChangeSalesHandler;
+use App\Services\Erp\SalesOrderChange\OrderChangeFinanceHandler;
+use App\Services\Erp\SalesOrderChange\OrderChangeInventoryHandler;
+use App\Services\Erp\SalesOrderChange\OrderChangeAuditHandler;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -201,6 +207,8 @@ class SalesOrderEditImpactService
             $reason = trim((string) ($payload['change_reason'] ?? ''));
             if ($reason === '') throw ValidationException::withMessages(['change_reason' => '提交审核必须填写变更原因。']);
             $submittedAt = now();
+            $submitterLegacyId = (int) ($actor->legacy_id ?? $actor->id ?? 0);
+            if ($submitterLegacyId > 0) $candidatePayload['submitted_by_legacy_id'] = $submitterLegacyId;
             $candidateDiffs = $this->auditDiffs($impact['diffs'], $order, $impact, $operator, false, $submittedAt);
             $candidate = SalesOrderChangeCandidate::create([
                 'candidate_no' => $this->numbers->next('sales_order_candidate', 'SOC'),
@@ -221,7 +229,7 @@ class SalesOrderEditImpactService
             foreach ($impact['required_approval_types'] as $type) {
                 SalesOrderChangeCandidateApproval::create(['candidate_id' => $candidate->id, 'approval_type' => $type]);
             }
-            app(\App\Services\Erp\ApprovalIntegrations\SalesOrderChangeApprovalIntegration::class)->submit($candidate);
+            app(\App\Services\Erp\ApprovalIntegrations\SalesOrderChangeApprovalIntegration::class)->submit($candidate, $actor);
             $this->log($order, 'candidate_submitted', 'confirmed', 'confirmed', $operator, [
                 'candidate_no' => $candidate->candidate_no, 'candidate_version' => $candidate->candidate_version,
                 'impact' => $impact['approval_summary'],
@@ -447,8 +455,32 @@ class SalesOrderEditImpactService
         $impact = $this->analyse($order, $candidate);
         // 审核期间可能新增了收款核销或附件被删，生效前按最新事实再校验一次。
         if (array_key_exists('customer_id', $candidate['header'])) $this->assertCustomerChangeAllowed($order, $candidate['header']['customer_id']);
-        $this->validateCustomerIdentity($order, $candidate['header'], true, $actor);
+        app(OrderChangeCrmHandler::class)->validateCustomerIdentity($order, $candidate['header'], true, $actor);
         $this->assertSpecialCustomRequirements($order, $candidate);
+        $plan = $this->executionPlan($order, $candidate, $impact, $candidateModel, $actor);
+        $production = app(OrderChangeProductionHandler::class);
+        $shipment = app(OrderChangeShipmentHandler::class);
+        $sales = new OrderChangeSalesHandler($this->lines);
+        $audit = new OrderChangeAuditHandler($this->numbers);
+
+        // 调用方已持有订单事务；各域同步执行，锁与写入顺序不能跨阶段重排。
+        $production->reduceQuantities($order, $plan, $actor);
+        $shipment->cancelResetLines($order, $plan, $operator, $actor);
+        $sales->updateHeader($order, $plan);
+        if (app(OrderChangeCrmHandler::class)->syncCustomerSnapshot($order, $plan)) $shipment->syncReceiver($order, $operator);
+        $sales->syncCarrier($order, $plan);
+        $sales->saveLines($order, $plan, $operator, $actor);
+        (new OrderChangeFinanceHandler($this->amounts))->refresh($order, $plan);
+        (new OrderChangeInventoryHandler($this->reservations))->releaseResetLines($order, $plan);
+        $sales->updateExecutionState($order, $plan);
+        $change = $audit->createChange($order, $plan, $operator, $candidateModel, $changeReason);
+        $production->cancelSelectedWork($order, $plan, $change, $actor);
+        $this->orderStates->handle(SalesOrderStateCoordinator::ORDER_TERMS_CHANGED, $order->fresh());
+        $audit->complete($order, $plan, $change, $operator, $candidateModel);
+    }
+
+    private function executionPlan(SalesOrder $order, array $candidate, array $impact, ?SalesOrderChangeCandidate $candidateModel, ?object $actor): OrderChangeExecutionPlan
+    {
         if (($candidate['header']['is_share'] ?? $order->is_share)
             && array_intersect(['is_share', 'share_user', 'sales_user_legacy_id'], array_keys($candidate['header']))) {
             // 审核人仅负责生效；共享的发起人来自服务端保存的候选快照，旧候选不套用审核人身份。
@@ -468,141 +500,17 @@ class SalesOrderEditImpactService
         $selection = app(\App\Services\Erp\Manufacturing\OrderChangeUnitSelectionService::class)->analyse($order, $candidate, (array) ($impact['diffs'] ?? []), $resetLineIds);
         if (!$selection['can_submit']) throw ValidationException::withMessages(['production_unit_selections' => implode('；', $selection['production_selection_errors']) ?: '请重新确认本次变更的设备编号。']);
         $appliedAt = now()->startOfSecond();
-        foreach ($this->quantityReductions((array) ($impact['diffs'] ?? []), $resetLineIds) as $diff) {
-            $line = $order->lines->firstWhere('id', (int) $diff['line_id']);
-            if ($line && $line->line_type === 'physical') app(\App\Services\Erp\Manufacturing\WorkOrderService::class)->reduceSelectedSalesQuantity(
-                $order, $line, (float) $diff['after'], $selection['selections'], $actor, $selection['quantity_adjustments']);
-        }
         $hasLineOperationalImpact = collect($impact['diffs'] ?? [])->contains(fn ($diff) => ($diff['scope'] ?? null) === 'line'
             && collect($diff['impact_types'] ?? [])->intersect(['FULFILLMENT', 'PRODUCTION'])->isNotEmpty());
-        if ($resetLineIds) app(SalesShipmentApplicationService::class)->cancelForOrderChange($order, $operator, $actor, $resetLineIds);
-        // Approval can happen after internal costs change. Restore current
-        // locked facts instead of replaying cost values from an old candidate.
-        $order->update(app(SalesCostVisibilityService::class)->preserveStoredCosts($candidate['header'], $order->attributesToArray()));
-        $changedHeaders = collect($impact['diffs'] ?? [])->where('scope', 'header')->pluck('semantic_key')->all();
-        if (array_intersect($changedHeaders, ['customer_id', 'customer_name', 'customer_contact_id', 'customer_address_id', 'contact_name', 'contact_phone', 'full_address', 'address', 'customer_kind', 'platform_buyer_id'])) {
-            $addressText = array_key_exists('full_address', $candidate['header']) ? $order->full_address
-                : (array_key_exists('address', $candidate['header']) ? $order->address : $order->full_address);
-            $address = array_replace((array) $order->shipping_address_snapshot, [
-                'address_id' => $order->customer_address_id, 'receiver_name' => $order->contact_name,
-                'receiver_phone' => $order->contact_phone, 'detail_address' => $addressText, 'full_address' => $addressText,
-            ]);
-            if (array_intersect($changedHeaders, ['full_address', 'address', 'customer_address_id'])) {
-                // 手工地址不能沿用旧快照中的省市区，避免发货仍读取旧地区。
-                $address = array_replace($address, ['province' => null, 'city' => null, 'district' => null]);
-            }
-            $order->update([
-                'address' => $addressText, 'full_address' => $addressText,
-                'customer_name_snapshot' => $order->customer_name,
-                'contact_name_snapshot' => $order->contact_name, 'contact_phone_snapshot' => $order->contact_phone, 'customer_phone' => $order->contact_phone,
-                'shipping_address_snapshot' => $address,
-                'customer_snapshot' => $this->customerSnapshot($order, $address, in_array('customer_id', $changedHeaders, true)),
-            ]);
-            app(SalesShipmentApplicationService::class)->syncReceiverForOrderChange($order, $operator);
-        }
-        if (array_intersect($changedHeaders, ['carrier_id', 'default_carrier_id'])) {
-            $order->update(['default_carrier_name_snapshot' => DB::table('erp_sales_order_deliveries')
-                ->where('legacy_id', $order->default_carrier_id ?: $order->carrier_id)->value('name')]);
-        }
-        if ($hasLineOperationalImpact) $this->lines->sync($order, $candidate['lines'], $candidate['deleted_line_ids'], $candidate['draft_token'] ?? null, $operator,
-            $order->lines->pluck('id')->map(fn ($id) => (int) $id)->diff($resetLineIds)->values()->all(), $candidate['protected_line_splits'] ?? [],
-            $actor, $candidate['confirmed_drawing_selections'] ?? null);
-        else $this->saveCommercialLinesLocked($order, $candidate['lines']);
-        app(SalesOrderConfirmedDrawingService::class)->sync($order, $candidate['lines'], $actor, $candidate['confirmed_drawing_selections'] ?? null);
-        $this->saveLineInfoFields($order, $candidate['lines'], (array) ($impact['diffs'] ?? []));
-        $this->amounts->refresh($order);
-        if (in_array('funding_policy_id', $changedHeaders, true)) {
-            // 换付款条件后按变更后的应收重新冻结，资金门禁以新条件计算。
-            $fresh = $order->fresh();
-            $receivable = (string) ($fresh->final_receivable_amount ?: $fresh->total_amount);
-            $snapshot = array_replace((array) $fresh->funding_policy_snapshot, ['receivable_amount' => $receivable, 'frozen_at' => now()->toISOString()]);
-            $order->update(['funding_policy_snapshot' => $snapshot, 'payment_terms_snapshot' => $snapshot]);
-        }
-        if ($resetLineIds) {
-            $this->reservations->releaseForSalesOrder($order, '订单商品变更，释放该行旧库存预留。', $resetLineIds);
-            SalesOrderFulfillment::where('sales_order_id', $order->id)->whereIn('sales_order_line_id', $resetLineIds)
-                ->whereIn('demand_status', ['pending', 'confirmed'])->update(['demand_status' => 'superseded', 'reservation_status' => 'superseded', 'production_requirement_status' => 'superseded']);
-        }
-        if ($hasLineOperationalImpact) {
-            $requiresConfirmation = collect($candidate['lines'])->contains(fn ($line) => empty($line['id']) || in_array((int) $line['id'], $resetLineIds, true))
+        $requiresConfirmation = collect($candidate['lines'])->contains(fn ($line) => empty($line['id']) || in_array((int) $line['id'], $resetLineIds, true))
                 || collect($impact['diffs'] ?? [])->contains(fn ($diff) => ($diff['semantic_key'] ?? null) === 'order_qty' && (float) $diff['after'] > (float) $diff['before']);
-            $order->update(['change_status' => 'applied',
-                'production_confirm_status' => $requiresConfirmation ? 'pending' : $order->production_confirm_status,
-                'inventory_lock_status' => app(SalesOrderInventoryLockService::class)->lockStatus($order->fresh(['lines', 'fulfillments']))]);
-        }
-        $order->update(['business_version' => (int) $order->business_version + 1,
-            'shipment_status' => SalesOrderFulfillmentPolicy::shipmentStatus($order->fresh('lines')->lines->map(fn ($line) => $line->getAttributes())->all())]);
-        $after = $order->fresh(['lines', 'fulfillments'])->toArray();
-        $versionNo = $candidateModel?->candidate_version ?: $this->nextCandidateVersion($order, $this->version($order));
-        $structuredDiffs = $candidateModel
-            ? (array) $candidateModel->structured_diffs
-            : $this->auditDiffs((array) ($impact['diffs'] ?? []), $order, [
-                'base_version' => $this->version($order), 'candidate_version' => $versionNo,
-            ], $operator, true, $appliedAt);
-        $impactSummary = Arr::except($impact, ['diffs']);
-        $change = SalesOrderChange::create([
-            'change_no' => $this->numbers->next('sales_order_change', 'SOC'),
-            'sales_order_id' => $order->id,
-            'candidate_id' => $candidateModel?->id,
-            'version_no' => $versionNo,
-            'reason' => $candidateModel?->change_reason ?: ($changeReason ?: '普通订单编辑'),
-            'before_snapshot' => $before,
-            'after_snapshot' => $after,
-            'structured_diffs' => $structuredDiffs,
-            'impact_summary' => $impactSummary,
-            'approval_requirements' => (array) ($impact['required_approval_types'] ?? []),
-            'approval_reasons' => (array) ($impact['approval_reasons'] ?? []),
-            'immediate_effect' => $candidateModel === null,
-            'operator' => $operator,
-            'applied_at' => $appliedAt,
-        ]);
-        if ($resetLineIds || $selection['unit_ids']) app(\App\Services\Erp\Manufacturing\WorkOrderService::class)->cancelForSalesOrder(
-            $order, '订单商品变更，处理本次指定编号', $actor,
-            array_values(array_unique([...$resetLineIds, ...array_column($selection['selections'], 'line_id')])),
-            (int) $change->id, $appliedAt, $selection['selections'], $selection['unnumbered_work_order_ids']);
-        $this->orderStates->handle(SalesOrderStateCoordinator::ORDER_TERMS_CHANGED, $order->fresh());
-        $after = $order->fresh(['lines', 'fulfillments'])->toArray();
-        $change->update(['after_snapshot' => $after]);
-        SalesOrderVersion::create([
-            'sales_order_id' => $order->id,
-            'candidate_id' => $candidateModel?->id,
-            'version_no' => $versionNo,
-            'change_type' => $candidateModel ? 'candidate_approved' : 'confirmed_order_edit',
-            'before_snapshot' => $before,
-            'after_snapshot' => $after,
-            'structured_diffs' => $structuredDiffs,
-            'impact_summary' => $impactSummary,
-            'approval_reasons' => (array) ($impact['approval_reasons'] ?? []),
-            'immediate_effect' => $candidateModel === null,
-            'operator' => $operator,
-            'remark' => $candidateModel ? '候选版本 '.$candidateModel->candidate_no.' 已生效' : '无须审核的正式订单编辑',
-        ]);
-        $this->log($order, 'confirmed_order_change_applied', 'confirmed', 'confirmed', $operator, [
-            'change_no' => $change->change_no,
-            'candidate_no' => $candidateModel?->candidate_no,
-            'structured_diff_count' => count($structuredDiffs),
-            'operational_effects' => $hasOperationalImpact,
-        ], '正式订单变更已生效。');
-        \App\Events\AssemblyDisplayChanged::afterCommit('order-change:'.$change->id, 'order.changed',
-            \App\Models\Erp\MfgWorkOrder::query()->where('sales_order_id', $order->id)->pluck('id')->all(), (int) $order->id, (int) $change->id);
-    }
-
-    private function saveCommercialLinesLocked(SalesOrder $order, array $rows): void
-    {
-        $existing = $order->lines->keyBy('id');
-        $commercial = app(SalesOrderChangeApplicationService::class);
-        foreach ($rows as $row) {
-            $line = $existing->get((int) ($row['id'] ?? 0));
-            if (! $line) throw ValidationException::withMessages(['lines' => '订单行身份已变化，请按实际库存与生产影响重新提交。']);
-            if (isset($row['commercial_role']) && $row['commercial_role'] !== $line->commercial_role) {
-                throw ValidationException::withMessages(['lines' => '正式订单行的商业角色不能随普通金额编辑变更。']);
-            }
-            // Only approved commercial facts are written. The original Item, unit,
-            // supply strategy and technical snapshots survive later master changes.
-            $changes = $commercial->normalizeLine($line, Arr::only($row, ['order_qty', 'unit_price', 'discount_rate', 'tax_rate', 'price_tax_mode']));
-            if (array_key_exists('remark', $row)) $changes['remark'] = $row['remark'];
-            $line->update($changes);
-        }
+        return new OrderChangeExecutionPlan(
+            $candidate, $impact, $before, $resetLineIds, $selection,
+            $this->quantityReductions((array) ($impact['diffs'] ?? []), $resetLineIds),
+            $hasOperationalImpact, $hasLineOperationalImpact,
+            collect($impact['diffs'] ?? [])->where('scope', 'header')->pluck('semantic_key')->all(),
+            $requiresConfirmation, $appliedAt,
+        );
     }
 
     private function resetLineIds(array $diffs): array
@@ -826,17 +734,7 @@ class SalesOrderEditImpactService
             } else {
                 $policy = SalesFundingPolicy::query()->where('status', 'enabled')->find((int) $header['funding_policy_id']);
                 if (!$policy) throw ValidationException::withMessages(['funding_policy_id' => '所选付款条件已停用，请重新选择。']);
-                $snapshot = [
-                    'id' => $policy->id,
-                    'policy_code' => $policy->policy_code,
-                    'policy_name' => $policy->policy_name,
-                    'policy_type' => $policy->policy_type,
-                    'production_threshold_type' => $policy->production_threshold_type,
-                    'production_threshold_value' => (string) $policy->production_threshold_value,
-                    'shipment_requires_full_payment' => (bool) $policy->shipment_requires_full_payment,
-                    'receivable_amount' => (string) ($order->final_receivable_amount ?: $order->total_amount),
-                    'frozen_at' => now()->toISOString(),
-                ];
+                $snapshot = SalesOrderSnapshotService::buildFundingTermsSnapshot($policy, (string) ($order->final_receivable_amount ?: $order->total_amount));
                 $header['funding_policy_id'] = $policy->id;
                 $header['funding_policy_snapshot'] = $snapshot;
                 $header['payment_terms_snapshot'] = $snapshot;
@@ -897,24 +795,7 @@ class SalesOrderEditImpactService
 
     private function validateCustomerIdentity(SalesOrder $order, array $header, bool $bind = false, ?object $actor = null): void
     {
-        $changed = false;
-        foreach (['customer_id', 'platform', 'platform_buyer_id'] as $field) {
-            if (array_key_exists($field, $header) && trim((string) $header[$field]) !== trim((string) $order->getAttribute($field))) $changed = true;
-        }
-        if (!$changed) return;
-        $customerId = (int) ($header['customer_id'] ?? $order->customer_id);
-        $platform = (int) ($header['platform'] ?? $order->platform);
-        $buyerId = trim((string) (array_key_exists('platform_buyer_id', $header) ? $header['platform_buyer_id'] : $order->platform_buyer_id));
-        $identities = app(\App\Services\Erp\Crm\CrmPlatformIdentityService::class);
-        $resolved = $identities->assertCustomer($customerId, $platform ?: null, $buyerId, $bind);
-        // 预览只检查，审批生效时重新加锁检查并登记；回滚订单时身份一并回滚。
-        if ($bind && $resolved['key']) {
-            $customer = SalesCustomer::query()->lockForUpdate()->findOrFail($customerId);
-            abort_if(in_array($customer->status, ['disabled', 'blacklisted'], true), 422, '该客户已停用或在黑名单，不能登记订单平台身份。');
-            if ($actor && app(\App\Services\Erp\Crm\CrmCustomerAccessService::class)->abilities($customer, $actor)['bind_identity']) {
-                $identities->bind($customer, $platform, $buyerId, 'order', $actor, '订单变更生效时登记');
-            }
-        }
+        app(OrderChangeCrmHandler::class)->validateCustomerIdentity($order, $header, $bind, $actor);
     }
 
     /** 特殊定制行（新增、换SKU或新开特殊定制）必须带技术协议和定制说明，与正式确认口径一致。 */
@@ -957,45 +838,6 @@ class SalesOrderEditImpactService
     }
 
     /** 报价有效期、行备注只是信息字段，任何保存路径都要落库，不能因其他行重排备货而丢失。 */
-    private function saveLineInfoFields(SalesOrder $order, array $rows, array $diffs): void
-    {
-        $changed = collect($diffs)->filter(fn ($diff) => ($diff['scope'] ?? null) === 'line' && !empty($diff['line_id'])
-            && in_array($diff['semantic_key'] ?? null, ['valid_days', 'remark'], true))->groupBy('line_id');
-        if ($changed->isEmpty()) return;
-        $rowsById = collect($rows)->keyBy(fn ($row) => (int) ($row['id'] ?? 0));
-        foreach ($changed as $lineId => $lineDiffs) {
-            $line = \App\Models\Erp\SalesOrderLine::query()->where('sales_order_id', $order->id)->find((int) $lineId);
-            $row = $rowsById->get((int) $lineId);
-            if (!$line || !$row) continue;
-            $updates = [];
-            if ($lineDiffs->contains('semantic_key', 'remark')) $updates['remark'] = $row['remark'] ?? null;
-            if ($lineDiffs->contains('semantic_key', 'valid_days')) {
-                $config = (array) $line->configuration_snapshot;
-                $value = trim((string) data_get($row, 'configuration_snapshot.valid_days', ''));
-                $config['valid_days'] = $value === '' ? null : $value;
-                $updates['configuration_snapshot'] = $config;
-            }
-            if ($updates) $line->update($updates);
-        }
-    }
-
-    /** 订单客户快照：保留页面专用键（客户备注等），换客户时按客户主档刷新编码和来源。 */
-    private function customerSnapshot(SalesOrder $order, array $address, bool $customerChanged): array
-    {
-        $snapshot = (array) $order->customer_snapshot;
-        if ($customerChanged && ($customer = SalesCustomer::query()->find($order->customer_id))) {
-            $snapshot = array_replace($snapshot, [
-                'customer_code' => $customer->customer_code,
-                'source_platform' => $customer->source_platform,
-            ]);
-        }
-        return array_replace($snapshot, [
-            'id' => $order->customer_id, 'name' => $order->customer_name,
-            'customer_kind' => $order->customer_kind, 'platform_buyer_id' => $order->platform_buyer_id,
-            'contact' => ['id' => $order->customer_contact_id, 'name' => $order->contact_name, 'phone' => $order->contact_phone],
-            'address' => $address,
-        ]);
-    }
 
     private function snapshotValue(string $key, mixed $value): string
     {
@@ -1290,22 +1132,15 @@ class SalesOrderEditImpactService
 
     private function auditDiffs(array $diffs, SalesOrder $order, array $impact, string $operator, bool $immediate, Carbon $at): array
     {
-        return array_map(fn (array $diff): array => $diff + [
-            'sales_order_id' => $order->id,
-            'base_version' => (int) ($impact['base_version'] ?? $this->version($order)),
-            'target_version' => (int) ($impact['candidate_version'] ?? 0),
-            'edited_by' => $operator,
-            'edited_at' => $at->toDateTimeString(),
-            'immediate_effect' => $immediate,
-        ], $diffs);
+        return (new OrderChangeAuditHandler($this->numbers))->auditDiffs($diffs, $order, $impact, $operator, $immediate, $at);
     }
-    private function version(SalesOrder $order): int { return (int) SalesOrderVersion::where('sales_order_id', $order->id)->max('version_no'); }
+    private function version(SalesOrder $order): int
+    {
+        return (new OrderChangeAuditHandler($this->numbers))->version($order);
+    }
     private function nextCandidateVersion(SalesOrder $order, int $baseVersion): int
     {
-        $lastCandidate = (int) SalesOrderChangeCandidate::query()
-            ->where('sales_order_id', $order->id)
-            ->max('candidate_version');
-        return max($baseVersion, $lastCandidate) + 1;
+        return (new OrderChangeAuditHandler($this->numbers))->nextCandidateVersion($order, $baseVersion);
     }
     private function lockedOrder(int $id): SalesOrder { return SalesOrder::query()->with(['lines', 'shipments', 'salesReturns'])->lockForUpdate()->findOrFail($id); }
     private function assertChangeable(SalesOrder $order): void {
@@ -1313,5 +1148,8 @@ class SalesOrderEditImpactService
         if ($order->order_status !== 'confirmed' || $order->confirm_status !== 'confirmed') throw ValidationException::withMessages(['order_status' => '只有已正式确认的订单可编辑；草稿订单请直接保存。']);
         if ($order->short_closed_at) throw ValidationException::withMessages(['order_status' => '短交关闭的订单不能重新修改未发需求。']);
     }
-    private function log(SalesOrder $order, string $action, string $before, string $after, string $operator, array $payload, string $content): void { SalesOrderLog::create(['sales_order_id'=>$order->id,'action'=>$action,'before_status'=>$before,'after_status'=>$after,'payload'=>$payload,'operator'=>$operator,'content'=>$content]); }
+    private function log(SalesOrder $order, string $action, string $before, string $after, string $operator, array $payload, string $content): void
+    {
+        (new OrderChangeAuditHandler($this->numbers))->log($order, $action, $before, $after, $operator, $payload, $content);
+    }
 }

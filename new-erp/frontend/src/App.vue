@@ -14,7 +14,7 @@
 
         <router-link class="console-link" :class="{ active: $route.path.startsWith('/console') }" to="/console">
           <i class="el-icon-s-home" />
-          <span>运营控制台</span>
+          <span>{{ homeTitle }}</span>
         </router-link>
 
         <section
@@ -186,30 +186,19 @@ export default {
     isRouterAlive: true
   }),
   computed: {
+    homeTitle() { return this.$router.resolve('/console').route.meta.title },
     routeViewKey() {
-      if (['/finance/payables', '/sales/leads'].includes(this.$route.path)) return this.$route.path
-      if (this.$route.path === '/master/sku-item-relations') {
-        const query = { ...this.$route.query }
-        delete query.integrity
-        delete query.set_sku_id
-        delete query.history_sku_id
-        return this.$router.resolve({ path: this.$route.path, query, hash: this.$route.hash }).route.fullPath
-      }
-      if (/^\/sales\/orders\/[^/]+\/detail$/.test(this.$route.path)) {
-        const query = { ...this.$route.query }
-        delete query.confirm_production
-        // 一次性生产确认标记清除时保留详情实例，否则刚打开的弹窗会随 fullPath 变化被销毁。
-        return this.$router.resolve({ path: this.$route.path, query, hash: this.$route.hash }).route.fullPath
-      }
-      return this.$route.fullPath
+      const { path, query, hash, fullPath, meta } = this.$route
+      if (meta.viewKey === 'path') return path
+      if (meta.viewKey === 'bom-form') return 'bom-form'
+      const ignored = meta.viewKeyIgnoredQuery || []
+      if (!ignored.length) return fullPath
+      const viewQuery = { ...query }
+      ignored.forEach(key => { delete viewQuery[key] })
+      return this.$router.resolve({ path, query: viewQuery, hash }).route.fullPath
     },
-    isPublicDisplay() {
-      return this.$route.path === '/display/assembly' && this.$route.meta.public === true
-    },
+    isPublicDisplay() { return this.$route.meta.public === true && this.$route.meta.fullscreen === true },
     totalNotificationCount() { return this.inventoryAlertCount + this.approvalNotificationCount },
-    isFinanceDesign() {
-      return this.$route.path.startsWith('/finance/')
-    },
     menuSections() {
       return buildMenuSections(this.menus, this.$router, { profile: this.profile, permissions: this.permissions })
     },
@@ -221,25 +210,13 @@ export default {
     },
     currentModule() {
       const section = this.menuSections.find(item => this.$route.path.startsWith(item.match))
-      if (section) return section.title
-      if (this.$route.path.startsWith('/production')) return '生产管理'
-      if (this.$route.path.startsWith('/console')) return 'ERP'
-      if (this.$route.path.startsWith('/purchase')) return '采购管理'
-      if (this.$route.path.startsWith('/inventory')) return '库存管理'
-      if (this.$route.path.startsWith('/bom')) return 'BOM管理'
-      if (this.$route.path.startsWith('/sales')) return '销售管理'
-      if (this.$route.path.startsWith('/approvals')) return '审核中心'
-      if (this.$route.path.startsWith('/finance')) return '财务管理'
-      if (this.$route.path.startsWith('/system')) return '系统管理'
-      return '主数据中心'
+      return section ? section.title : this.$route.meta.module
     },
-    currentTitle() {
-      return this.titleForPath(this.$route.path)
-    },
+    currentTitle() { return this.titleForRoute(this.$route) },
     breadcrumbList() {
       const path = this.$route.path
       if (path === '/console') {
-        return [{ title: '运营控制台', path: '/console', icon: 'el-icon-s-home', active: true }]
+        return [{ title: this.homeTitle, path: '/console', icon: 'el-icon-s-home', active: true }]
       }
       const list = [{ title: '首页', path: '/console', icon: 'el-icon-s-home' }]
       const moduleName = this.currentModule
@@ -250,7 +227,7 @@ export default {
       if (title) {
         const parts = title.split(' / ')
         if (parts.length > 1) {
-          const parentRoute = this.findParentRoute(path)
+          const parentRoute = this.$route.meta.parentPath || null
           list.push({ title: parts[0], path: parentRoute !== path ? parentRoute : null })
           list.push({ title: parts[1], active: true })
         } else {
@@ -282,14 +259,14 @@ export default {
     '$route': {
       immediate: true,
       handler(to, from) {
-        if (to.path === '/display/assembly' && to.meta.public === true) {
-          document.title = '总装通知屏 - 简谈ERP'
+        if (to.meta.public === true && to.meta.fullscreen === true) {
+          document.title = `${this.titleForRoute(to)} - 简谈ERP`
           this.stopShellRealtime()
           return
         }
         this.closeFinishedFormTag(to, from)
         // 浏览器标签页标题跟随当前页面，便于多开标签时区分。
-        document.title = to && to.path === '/login' ? '登录 - 简谈ERP' : `${this.titleForPath(to && to.path)} - 简谈ERP`
+        document.title = `${this.titleForRoute(to)} - 简谈ERP`
         this.currentUser = JSON.parse(localStorage.getItem('erp_user') || '{}')
         this.permissions = JSON.parse(localStorage.getItem('erp_permissions') || '[]')
         this.menus = JSON.parse(localStorage.getItem('erp_menus') || '[]')
@@ -395,13 +372,6 @@ export default {
         // Route guard keeps the current page responsive if the session has expired.
       }
     },
-    docTitle(base, id, suffix) {
-      if (!id) return base
-      if (id === 'create') return `${base} / 新增`
-      if (suffix === 'edit') return `${base} / 编辑`
-      if (suffix === 'detail') return `${base} / 详情`
-      return base
-    },
     isItemActive(item) {
       if (!item || !item.path) return false
       const path = this.$route.path
@@ -443,14 +413,14 @@ export default {
           if (Array.isArray(parsed) && parsed.length) {
             this.visitedViews = parsed.filter(v => v && v.path && v.title && typeof v.title === 'string' && v.title.trim().length > 0 && v.title !== '页面' && v.title !== '业务页面')
             if (!this.visitedViews.some(v => v.path === '/console')) {
-              this.visitedViews.unshift({ title: '运营控制台', path: '/console', fullPath: '/console', affix: true })
+              this.visitedViews.unshift({ title: this.homeTitle, path: '/console', fullPath: '/console', affix: true })
             }
             return
           }
         }
       } catch (e) {}
       this.visitedViews = [
-        { title: '运营控制台', path: '/console', fullPath: '/console', affix: true }
+        { title: this.homeTitle, path: '/console', fullPath: '/console', affix: true }
       ]
     },
     moveToCurrentTag() {
@@ -481,8 +451,6 @@ export default {
         this.$router.push(tag.fullPath).catch(() => {})
       }
     },
-    // 新增/编辑表单保存后会跳回所属列表（或刚建好的单据），此时表单标签已完成使命，自动关闭，
-    // 避免每办一张单据就多留一个“新增/编辑”标签。用户主动切换到无关页面时不关闭，保留未保存内容。
     closeFinishedFormTag(to, from) {
       if (!to || !from || !from.path) return
       // 通过菜单、标签或面包屑主动切换页面时，表单可能还有未保存内容，不自动关闭。
@@ -529,191 +497,11 @@ export default {
         this.isRouterAlive = true
       })
     },
-    computePageTitle(route) {
-      if (!route || !route.path) return '运营控制台'
-      const path = route.path
-      if (path === '/console' || path === '/') return '运营控制台'
-      const title = this.titleForPath(path)
-      return title || '业务管理'
-    },
+    computePageTitle(route) { return this.titleForRoute(route) },
     getMenuNameForPath(path) {
       const items = this.menuSections.flatMap(section => section.items.flatMap(item => item.children || [item]))
       const item = items.find(entry => entry.path === path && entry.direct) || items.find(entry => entry.path === path)
       return item ? item.name : null
-    },
-    titleForPath(path) {
-      if (!path) return '运营控制台'
-      if (path === '/' || path.startsWith('/console')) return '运营控制台'
-
-      // Exact menu item name
-      const menuName = this.getMenuNameForPath(path)
-      if (menuName) return menuName
-
-      // 生产管理
-      if (path === '/production/operations') return '工序管理'
-      if (path === '/production/routings') return '工艺路线'
-      if (path.startsWith('/production/routings/new')) return '工艺路线 / 新增'
-      if (path.startsWith('/production/routings/') && path.endsWith('/edit')) return '工艺路线 / 编辑'
-      if (path.startsWith('/production/routings/')) return '工艺路线 / 详情'
-      if (path === '/production/work-orders/new') return '工单管理 / 新建备货工单'
-      if (path.startsWith('/production/work-orders/')) return '工单管理 / 工单详情'
-      if (path.startsWith('/production/tech/')) return '定制工艺管理 / 详情'
-      if (path === '/production/tech') return '定制工艺管理'
-
-      // 销售管理
-      if (path === '/sales/orders/create') return '销售订单 / 新增订单'
-      if (path.startsWith('/sales/orders/') && path.endsWith('/change')) return '销售订单 / 订单变更'
-      if (path.startsWith('/sales/orders/') && path.endsWith('/edit')) return '销售订单 / 编辑订单'
-      if (path.startsWith('/sales/orders/') && path.endsWith('/detail')) return '销售订单 / 订单详情'
-      if (path === '/sales/orders') return '销售订单'
-      if (path === '/sales/customers') return '客户管理'
-      if (path === '/sales/returns/create') return '销售退货 / 新建'
-      if (path.startsWith('/sales/returns/') && path.endsWith('/detail')) return '销售退货 / 详情'
-      if (path === '/sales/returns') return '销售退货'
-      if (path.startsWith('/sales/aftersales/') && path.endsWith('/detail')) return '售后单 / 详情'
-      if (path === '/sales/aftersales') return '售后单'
-      if (path.startsWith('/sales/orders/') && path.endsWith('/production-confirmation')) return '订单生产确认'
-      if (path === '/sales/production-confirmation') return '订单生产确认'
-
-      // 采购管理
-      if (path === '/purchase/requests') return '采购需求'
-      if (path === '/purchase/plans') return '采购计划'
-      if (path === '/purchase/orders') return '采购订单'
-      if (path === '/purchase/receipts') return '采购到货'
-      if (path === '/purchase/returns') return '采购退货'
-      if (path === '/purchase/production-shortages') return '生产缺料'
-      if (path === '/purchase/returns/create') return '采购退货 / 新建'
-      if (path.startsWith('/purchase/returns/') && path.endsWith('/detail')) return '采购退货 / 详情'
-      if (path === '/purchase/defects') return '不合格品处理'
-      if (path === '/purchase/exchanges') return '采购换货'
-      const purchaseTitles = { requests: '采购需求', plans: '采购计划', orders: '采购订单', receipts: '采购到货', defects: '不合格品处理', exchanges: '采购换货单' }
-      const purchaseMatch = path.match(/^\/purchase\/(requests|plans|orders|receipts|defects|exchanges)(?:\/([^/]+))?(?:\/(edit|detail))?/)
-      if (purchaseMatch) return this.docTitle(purchaseTitles[purchaseMatch[1]], purchaseMatch[2], purchaseMatch[3])
-
-      // 库存管理
-      if (path === '/inventory/posting') return '库存过账工作台'
-      if (path === '/inventory/balances') return '库存余额'
-      if (path === '/inventory/transactions') return '库存流水'
-      if (path === '/inventory/adjustments') return '手工调整'
-      if (path === '/inventory/alerts') return '库存预警'
-      if (path === '/inventory/material-returns') return '生产退料审核'
-      if (path === '/inventory/material-deliveries') return '生产配料'
-      if (path === '/inventory/stocktakes') return '库存盘点'
-      if (path === '/inventory/transfers') return '库存调拨'
-      if (path === '/inventory/inbound-confirmations') return '入库确认'
-      if (path.startsWith('/inventory/alerts/')) return '库存预警 / 详情'
-
-      // BOM管理
-      if (path === '/bom/boms') return 'BOM管理'
-      if (path === '/bom/create') return 'BOM管理 / 新增'
-      if (path === '/bom/expand') return 'BOM展开'
-      if (path.startsWith('/bom/') && path.endsWith('/edit')) return 'BOM管理 / 编辑'
-      if (path.startsWith('/bom/') && path.endsWith('/detail')) return 'BOM管理 / 详情'
-
-      // 主数据中心
-      if (path === '/master/products') return '商品管理'
-      if (path === '/master/products/new') return '商品管理 / 新增商品'
-      if (path.startsWith('/master/products/') && path.endsWith('/edit')) return '商品管理 / 编辑商品'
-      if (path.startsWith('/master/products/')) return '商品管理 / 商品详情'
-      if (path === '/master/skus') return 'SKU管理'
-      if (path.startsWith('/master/skus/new')) return 'SKU管理 / 新增'
-      if (path.startsWith('/master/skus/') && path.endsWith('/edit')) return 'SKU管理 / 编辑'
-      if (path.startsWith('/master/skus/')) return 'SKU管理 / 详情'
-      if (path === '/master/items') return '物料管理'
-      if (path.startsWith('/master/items/new')) return '物料管理 / 新增'
-      if (path.startsWith('/master/items/') && path.endsWith('/edit')) return '物料管理 / 编辑'
-      if (path.startsWith('/master/items/')) return '物料管理 / 详情'
-      if (path === '/master/categories') return '物料分类'
-      if (path.startsWith('/master/sku-item-relations')) return 'SKU-物料默认关系'
-      if (path === '/master/base-archives' || path === '/master/units') return '基础档案'
-      if (path === '/master/suppliers') return '供应商管理'
-      if (path === '/master/warehouse-locations' || ['/master/warehouses', '/master/locations'].includes(path)) return '仓库与库位'
-      if (path === '/master/imports') return '数据导入'
-
-      // 审核中心
-      if (path === '/approvals/tasks') return '审核工作台'
-      if (path.startsWith('/approvals/tasks/')) return '审核任务详情'
-      if (path === '/approvals/flows') return '流程配置'
-      if (path.startsWith('/approvals/flows/create')) return '流程配置 / 新增流程'
-      if (path.startsWith('/approvals/flows/')) return '流程配置 / 编辑流程'
-      if (path === '/approvals/forms') return '表单管理'
-      if (path.startsWith('/approvals/forms/create')) return '表单管理 / 新建表单'
-      if (path.startsWith('/approvals/forms/')) return '表单管理 / 编辑表单'
-
-      // 财务管理
-      if (path === '/finance/receipts') return '收款管理'
-      if (path === '/finance/receipts/create') return '收款管理 / 新增收款单'
-      if (/^\/finance\/receipts\/\d+$/.test(path)) return '收款管理 / 收款单详情'
-      if (path === '/finance/payments') return '付款管理'
-      if (path === '/finance/payments/create') return '付款管理 / 新增付款单'
-      if (/^\/finance\/payments\/\d+$/.test(path)) return '付款管理 / 付款单详情'
-      if (path === '/finance/payables') return '应付管理'
-      if (path === '/finance/supplier-ledgers') return '应付管理'
-      if (['/finance/purchase-payment-statistics', '/finance/supplier-statistics', '/finance/sales-order-statistics'].includes(path)) return '财务统计'
-      if (path === '/finance/invoices') return '发票管理'
-      if (path === '/finance/invoices/create') return '发票管理 / 登记进项发票'
-      if (path.startsWith('/finance/invoices/') && path.endsWith('/edit')) return '发票管理 / 登记进项发票'
-      if (path.startsWith('/finance/invoices/') && path.endsWith('/match')) return '发票管理 / 发票匹配'
-      if (path.startsWith('/finance/invoices/')) return '发票管理 / 发票详情'
-      if (path.startsWith('/finance/allocations')) return '收付款核销'
-      if (path === '/finance/accounts') return '资金账户'
-      if (path === '/finance/exchange-rates') return '汇率历史'
-      if (path === '/finance/transfers/create') return '资金转账 / 换汇'
-      if (path.startsWith('/finance/transfers/')) return '资金转账 / 换汇详情'
-      if (path.startsWith('/finance/transfers')) return '资金转账 / 换汇'
-      if (path === '/finance/account-valuations') return '资金账户估值'
-
-      // 系统管理
-      if (path === '/system/document-number-rules') return '编号规则'
-      if (path === '/system/admins') return '管理员管理'
-      if (path === '/system/roles') return '角色权限'
-      if (path === '/system/menus') return '菜单管理'
-      if (path === '/system/departments') return '部门管理'
-      if (path === '/system/business-staff') return '业务员档案'
-
-      return '业务管理'
-    },
-    findParentRoute(path) {
-      if (path.startsWith('/sales/orders')) return '/sales/orders'
-      if (path.startsWith('/sales/customers')) return '/sales/customers'
-      if (path.startsWith('/sales/returns')) return '/sales/returns'
-      if (path.startsWith('/sales/aftersales')) return '/sales/aftersales'
-      if (path.startsWith('/purchase/requests')) return '/purchase/requests'
-      if (path.startsWith('/purchase/plans')) return '/purchase/plans'
-      if (path.startsWith('/purchase/orders')) return '/purchase/orders'
-      if (path.startsWith('/purchase/receipts')) return '/purchase/receipts'
-      if (path.startsWith('/purchase/returns')) return '/purchase/returns'
-      if (path.startsWith('/inventory/alerts')) return '/inventory/alerts'
-      if (path.startsWith('/production/operations')) return '/production/operations'
-      if (path.startsWith('/production/routings')) return '/production/routings'
-      if (path.startsWith('/production/work-orders')) return '/production/work-orders'
-      if (path.startsWith('/bom/boms') || path.startsWith('/bom/create') || path.startsWith('/bom/')) return '/bom/boms'
-      if (path.startsWith('/finance/receipts')) return '/finance/receipts'
-      if (path.startsWith('/finance/payments')) return '/finance/payments'
-      if (path.startsWith('/finance/invoices')) return '/finance/invoices'
-      if (path.startsWith('/finance/payables') || path.startsWith('/finance/supplier-ledgers')) return '/finance/payables'
-      if (['/finance/statistics', '/finance/purchase-payment-statistics', '/finance/supplier-statistics', '/finance/sales-order-statistics'].includes(path)) return '/finance/statistics'
-      if (path.startsWith('/finance/transfers')) return '/finance/transfers'
-      if (path.startsWith('/master/products')) return '/master/products'
-      if (path.startsWith('/master/skus')) return '/master/skus'
-      if (path.startsWith('/master/items')) return '/master/items'
-      if (path.startsWith('/master/sku-item-relations')) return '/master/sku-item-relations'
-      if (path.startsWith('/approvals/tasks')) return '/approvals/tasks'
-      if (path.startsWith('/approvals/flows')) return '/approvals/flows'
-      if (path.startsWith('/approvals/forms')) return '/approvals/forms'
-      if (path.startsWith('/system/admins')) return '/system/admins'
-      if (path.startsWith('/system/roles')) return '/system/roles'
-      if (path.startsWith('/system/menus')) return '/system/menus'
-      if (path.startsWith('/system/departments')) return '/system/departments'
-      return null
-    },
-    toggleMenu(key) {
-      if (this.sidebarCollapsed) this.sidebarCollapsed = false
-      if (this.openedMenus.includes(key)) {
-        this.openedMenus = []
-      } else {
-        this.openedMenus = [key]
-      }
     },
     openMenuSection(section) {
       if (this.sidebarCollapsed) this.sidebarCollapsed = false
@@ -749,9 +537,14 @@ export default {
         localStorage.removeItem('erp_menus')
         // 页面标签属于当前账号，换账号登录后不能残留上一个人打开过的单据页面。
         try { sessionStorage.removeItem('erp_visited_views') } catch (e) {}
-        this.visitedViews = [{ title: '运营控制台', path: '/console', fullPath: '/console', affix: true }]
+        this.visitedViews = [{ title: this.homeTitle, path: '/console', fullPath: '/console', affix: true }]
         this.$router.replace('/login')
       }
+    },
+    titleForRoute(route) {
+      if (!route) return this.$router.resolve('/console').route.meta.title
+      const meta = route.meta || this.$router.resolve(route.path).route.meta
+      return (meta.menuTitle !== false && this.getMenuNameForPath(route.path)) || meta.title || '业务管理'
     }
   }
 }

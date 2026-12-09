@@ -327,6 +327,34 @@ import { customerProfileOptions } from '@/utils/customerProfileOptions'
 import CustomerRegionSelect from './CustomerRegionSelect.vue'
 import CrmIdentityReviewDialog from '@/components/crm/CrmIdentityReviewDialog.vue'
 
+// 同一登录会话共享短期选项与在途请求；失败不缓存，账号切换不复用。
+let businessLineCache = null
+function cachedBusinessLines(forceRefresh = false) {
+  const token = localStorage.getItem('erp_token') || ''
+  if (businessLineCache?.token === token) {
+    if (businessLineCache.pending) return businessLineCache.pending
+    if (!forceRefresh && businessLineCache.expiresAt > Date.now()) return Promise.resolve(businessLineCache.names)
+  }
+  const entry = { token, names: [], expiresAt: 0, pending: null }
+  businessLineCache = entry
+  entry.pending = (async () => {
+    const names = []
+    let page = 1
+    let lastPage = 1
+    do {
+      const { data } = await listBusinessLines({ status: 'enabled', page, per_page: 10 })
+      if ((localStorage.getItem('erp_token') || '') !== token) throw new Error('登录会话已变化')
+      names.push(...(data.data || []).map(row => row.name))
+      lastPage = Number(data.last_page) || 1
+      page += 1
+    } while (page <= lastPage)
+    entry.names = [...new Set(names.filter(Boolean))]
+    entry.expiresAt = Date.now() + 60000
+    return entry.names
+  })().finally(() => { entry.pending = null })
+  return entry.pending
+}
+
 const blankContact = () => ({
   localId: `contact-${Date.now()}-${Math.random().toString(16).slice(2)}`,
   contact_name: '',
@@ -430,19 +458,11 @@ export default {
     }
   },
   methods: {
-    async loadBusinessLines(session) {
-      const names = []
-      let page = 1
-      let lastPage = 1
+    async loadBusinessLines(session, forceRefresh = false) {
       try {
-        do {
-          const { data } = await listBusinessLines({ status: 'enabled', page, per_page: 100 })
-          if (session !== this.openSession || !this.innerVisible) return
-          names.push(...(data.data || []).map(row => row.name))
-          lastPage = Number(data.last_page) || 1
-          page += 1
-        } while (page <= lastPage)
-        this.businessLines = names
+        const names = await cachedBusinessLines(forceRefresh)
+        if (session !== this.openSession || !this.innerVisible) return
+        this.businessLines = [...names]
       } catch (error) {
         if (session === this.openSession && this.innerVisible) this.$message.error('业务线选项加载失败，请重新打开客户窗口')
       }

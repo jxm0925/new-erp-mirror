@@ -52,7 +52,8 @@ class MfgCuttingRunController extends Controller
             return response()->json(['message' => $result['status'] === 'awaiting_confirm' ? '实际件数已记录并停止计时，请下料人补齐各来源实际余料登记。'
                 : '已结束，切好的件和实际工时可以按工单领用。', 'data' => $result]);
         }
-        if ($action === 'cancel') return response()->json(['message' => '已作废。', 'data' => $runs->cancel($id, $user)]);
+        if ($action === 'cancel') return response()->json(['message' => '已作废。', 'data' => $runs->cancel($id, $user,
+            $request->validate(['expected_version' => 'sometimes|integer|min:1', 'remark' => 'nullable|string|max:500']))]);
         return response()->json(['message' => $action === 'start' ? '开始计时。' : '已暂停计时。', 'data' => $runs->timing($id, $action, $user)]);
     }
 

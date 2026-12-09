@@ -16,13 +16,14 @@
   </view>
 
   <!-- 九宫格导航区 -->
-  <view class="home-grid">
+  <block wx:for="{{entryGroups}}" wx:key="key" wx:for-item="group">
+  <van-divider wx:if="{{group.title && group.entries.length}}">{{group.title}}</van-divider>
+  <view wx:if="{{group.entries.length}}" class="home-grid">
     <view
-      wx:for="{{list}}"
+      wx:for="{{group.entries}}"
       wx:key="key"
       class="home-grid-item {{item.highlight ? 'highlight' : ''}}"
       hover-class="home-grid-item-hover"
-      data-index="{{index}}"
       data-key="{{item.key}}"
       bindtap="jumpUrl"
     >
@@ -34,6 +35,7 @@
       <text wx:if="{{item.sub}}" class="grid-sub">{{item.sub}}</text>
     </view>
   </view>
+  </block>
 </view>
 
 <LoginPopup class="LoginPopup"></LoginPopup>

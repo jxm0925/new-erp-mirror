@@ -10,7 +10,11 @@ use Illuminate\Http\Request;
 class ProductionMasterDataController extends Controller
 {
     public function operations(Request $request, ProductionMasterDataService $service) { return $this->respond($request, $service->operations($this->filters($request), ...$this->context($request))); }
-    public function operation(Request $request, int $id, ProductionMasterDataService $service) { return $this->respond($request, ['data' => $service->operation($id, ...$this->context($request))]); }
+    public function operation(Request $request, int $id, ProductionMasterDataService $service)
+    {
+        [$permissions, $superAdmin] = $this->context($request);
+        return $this->respond($request, ['data' => $service->operation($id, $permissions, $superAdmin, $this->filters($request))]);
+    }
     public function storeOperation(Request $request, ProductionMasterDataService $service) { return $this->respond($request, ['message' => '工序已新增。', 'data' => $service->createOperation($this->operationData($request, false), $this->user($request), ...$this->context($request))], 201); }
     public function updateOperation(Request $request, int $id, ProductionMasterDataService $service) { return $this->respond($request, ['message' => '工序已保存。', 'data' => $service->updateOperation($id, $this->operationData($request, true), $this->user($request), ...$this->context($request))]); }
     public function enableOperation(Request $request, int $id, ProductionMasterDataService $service) { return $this->respond($request, ['message' => '工序已启用。', 'data' => $service->setOperationEnabled($id, true, $this->stateData($request), $this->user($request), ...$this->context($request))]); }
@@ -68,7 +72,7 @@ class ProductionMasterDataController extends Controller
 
     private function context(Request $request): array { $auth = app(AuthContextService::class); $user = $this->user($request); return [$auth->permissionCodes($user), $auth->isSuperAdmin($user)]; }
     private function user(Request $request): object { $user = app(AuthContextService::class)->currentUser($request); abort_unless($user, 401, '请先登录 ERP。'); return $user; }
-    private function filters(Request $request): array { return $request->validate(['keyword' => 'nullable|string|max:160', 'status' => 'nullable|string|max:20', 'is_public' => 'nullable|boolean', 'reference_status' => 'nullable|in:referenced,unreferenced', 'output_item_id' => 'nullable|integer|min:1', 'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1']); }
+    private function filters(Request $request): array { return $request->validate(['keyword' => 'nullable|string|max:160', 'status' => 'nullable|string|max:20', 'is_public' => 'nullable|boolean', 'is_default' => 'nullable|boolean', 'item_id' => 'nullable|integer|min:1', 'category_id' => 'nullable|integer|min:1', 'reference_status' => 'nullable|in:referenced,unreferenced', 'output_item_id' => 'nullable|integer|min:1', 'for_bom' => 'nullable|boolean', 'ids' => 'sometimes|array|min:1|max:1000', 'ids.*' => 'required|integer|min:1|distinct', 'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1']); }
     private function stateData(Request $request): array { return $request->validate(['client_command_id' => 'required|string|max:120', 'expected_version' => 'required|integer|min:1']); }
     private function operationData(Request $request, bool $editing): array { return $request->validate([
         'client_command_id' => 'required|string|max:120', 'creation_session_id' => $editing ? 'prohibited' : 'required|uuid', 'reservation_token' => $editing ? 'prohibited' : 'required|uuid',

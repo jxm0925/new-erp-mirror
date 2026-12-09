@@ -35,7 +35,6 @@ export const listFinancePayables = params => api.get('/v1/erp/finance/payables',
 export const previewPurchaseActualAmount = (id, data = {}) => api.post(`/v1/erp/finance/payables/${id}/actual-amount/preview`, data)
 export const confirmPurchaseActualAmount = (id, data) => api.post(`/v1/erp/finance/payables/${id}/actual-amount`, data)
 export const listPurchaseActualAmountHistory = (id, params) => api.get(`/v1/erp/finance/payables/${id}/actual-amount/history`, { params })
-export const listFinanceSupplierLedgers = params => api.get('/v1/erp/finance/supplier-ledgers', { params })
 export const listFinanceInvoices = params => api.get('/v1/erp/finance/invoices', { params })
 export const getFinanceInvoice = id => api.get(`/v1/erp/finance/invoices/${id}`)
 export const getFinanceInvoiceDetail = (id, params) => api.get(`/v1/erp/finance/invoices/${id}/detail`, { params })
@@ -51,7 +50,6 @@ export const confirmFinanceInvoice = id => api.post(`/v1/erp/finance/invoices/${
 export const reverseFinanceInvoiceMatch = (id, reason) => api.post(`/v1/erp/finance/invoices/allocations/${id}/reverse`, { reason })
 export const uploadFinanceInvoiceAttachment = (id, form) => api.post(`/v1/erp/finance/invoices/${id}/attachments`, form, { headers: { 'Content-Type': 'multipart/form-data' } })
 export const deleteFinanceInvoiceAttachment = id => api.delete(`/v1/erp/finance/invoices/attachments/${id}`)
-export const getCounterpartyBalance = (partyType, partyId) => api.get(`/v1/erp/finance/counterparties/${partyType}/${partyId}/balance`)
 
 export const uploadFinanceAttachment = (id, form) => api.post(`/v1/erp/finance/cash-documents/${id}/attachments`, form, { headers: { 'Content-Type': 'multipart/form-data' } })
 export const previewFinanceAttachment = id => api.get(`/v1/erp/finance/attachments/${id}/preview`, { responseType: 'blob' })

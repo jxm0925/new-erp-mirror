@@ -24,11 +24,6 @@ final class CrmCustomerPoolService
         return $value;
     }
 
-    public function normalizePoolName(?string $value): ?string
-    {
-        return $this->normalize($value);
-    }
-
     public function assertSelectable(?string $value, ?string $scope = null, ?string $current = null): ?string
     {
         $name = $this->normalize($value);

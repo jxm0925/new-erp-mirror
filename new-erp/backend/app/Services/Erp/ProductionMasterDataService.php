@@ -59,7 +59,7 @@ class ProductionMasterDataService
             ->through(fn ($operation) => $this->presentOperationDeletion($operation));
     }
 
-    public function operation(int $id, array $permissions, bool $superAdmin): ProductionOperation
+    public function operation(int $id, array $permissions, bool $superAdmin, array $filters = []): ProductionOperation
     {
         $this->authorize($permissions, $superAdmin, 'production.operation.view');
         $operation = ProductionOperation::findOrFail($id);
@@ -68,14 +68,16 @@ class ProductionMasterDataService
             ->where('status', 'active')
             ->whereHas('operations', fn ($query) => $query->where('operation_id', $id))
             ->orderBy('routing_no')->orderByDesc('version')
-            ->get(['id', 'routing_no', 'routing_name', 'version', 'is_default']);
+            ->paginate(min(100, max(1, (int) ($filters['per_page'] ?? 10))), ['id', 'routing_no', 'routing_name', 'version', 'is_default'], 'page', (int) ($filters['page'] ?? 1));
 
-        $operation->setAttribute('active_routing_count', $activeRoutings->count());
-        $operation->setAttribute('active_routings', $activeRoutings);
+        $referenceCount = $activeRoutings->total();
+        $operation->setAttribute('active_routing_count', $referenceCount);
+        $operation->setAttribute('active_routings', $activeRoutings->getCollection());
         $canToggle = $superAdmin || in_array('production.operation.toggle', $permissions, true);
-        $operation->setAttribute('status_editable', $canToggle && $activeRoutings->isEmpty());
-        $operation->setAttribute('status_lock_reason', ! $activeRoutings->isEmpty()
-            ? "已被 {$activeRoutings->count()} 条生效路线引用，状态不可修改"
+        // 状态保护依据全部引用数，不受详情当前页（含空页）影响。
+        $operation->setAttribute('status_editable', $canToggle && $referenceCount === 0);
+        $operation->setAttribute('status_lock_reason', $referenceCount > 0
+            ? "已被 {$referenceCount} 条生效路线引用，状态不可修改"
             : ($canToggle ? null : '无工序启停权限，状态不可修改'));
         foreach ($this->operationDeletionReferences($id) as $key => $reference) {
             $operation->setAttribute('delete_reference_'.$key, $reference->exists());
@@ -226,10 +228,15 @@ class ProductionMasterDataService
     {
         $this->authorize($permissions, $superAdmin, 'production.routing.view');
         return ProductionRouting::with(['product', 'sku', 'applicabilities.item:id,item_code,item_name', 'applicabilities.category:id,category_name'])->withCount('operations')
+            ->when($filters['ids'] ?? null, fn ($q, $v) => $q->whereIn('id', $v))
+            ->when($filters['for_bom'] ?? false, fn ($q) => $q->whereIn('status', ['draft', 'active']))
             ->when($filters['keyword'] ?? null, fn ($q, $v) => $q->where(fn ($x) => $x->where('routing_no', 'like', "%{$v}%")->orWhere('routing_name', 'like', "%{$v}%")))
             ->when($filters['status'] ?? null, fn ($q, $v) => $q->where('status', $v))
             ->when($filters['output_item_id'] ?? null, fn ($q, $v) => $q->applicableToItem((int) $v))
-            ->orderByDesc('is_default')->orderByDesc('id')->paginate((int) ($filters['per_page'] ?? 10));
+            ->when(isset($filters['is_default']), fn ($q) => $q->where('is_default', (bool) $filters['is_default']))
+            ->when($filters['item_id'] ?? null, fn ($q, $v) => $q->applicableToItem((int) $v))
+            ->when($filters['category_id'] ?? null, fn ($q, $v) => $q->whereHas('applicabilities', fn ($scope) => $scope->where('item_category_id', (int) $v)))
+            ->orderByDesc('is_default')->orderByDesc('id')->paginate(isset($filters['ids']) ? count($filters['ids']) : (int) ($filters['per_page'] ?? 10));
     }
 
     public function routing(int $id, array $permissions, bool $superAdmin): ProductionRouting
@@ -310,7 +317,7 @@ class ProductionMasterDataService
     private function activateSavedRouting(ProductionRouting $routing, object $user): void
     {
         if ($routing->status !== 'draft') throw ValidationException::withMessages(['status' => '只有草稿工艺路线可以生效。']);
-        // 保存时可能重建工序节点，必须清除旧关系并按与独立启用相同的完整规则重新检查。
+        // 保存时可能增删或调整工序节点，必须清除旧关系并按与独立启用相同的完整规则重新检查。
         $routing->unsetRelation('operations')->load('operations.operation');
         if ($routing->operations->isEmpty()) throw ValidationException::withMessages(['operations' => '工艺路线至少需要一道工序。']);
         $operationIds = $routing->operations->pluck('operation_id')->unique();
@@ -543,6 +550,52 @@ class ProductionMasterDataService
             ->where(fn ($q) => $q->whereNull('product_id')->when($productId, fn ($x) => $x->orWhere('product_id', $productId)))
             ->orderBy('id')->when($lock, fn ($q) => $q->lockForUpdate())->get();
         if ($candidates->isEmpty()) return $candidates;
+        return $this->rankDefaultRoutings($candidates, $itemId, $categories);
+    }
+
+    /** 发货查询按当前候选明细批量匹配，默认路线的排序仍与单物料入口共用。 */
+    public function defaultRoutingMatchesForShipmentLines(\Illuminate\Support\Collection $lines): array
+    {
+        $lines = new \Illuminate\Database\Eloquent\Collection($lines->all());
+        if ($lines->isEmpty()) return [];
+        $lines->loadMissing(['item', 'orderLine']);
+        $parents = [];
+        $pending = $lines->pluck('item.category_id')->filter()->unique()->all();
+        for ($depth = 0; $pending !== [] && $depth < 20; $depth++) {
+            $rows = DB::table('erp_item_categories')->whereIn('id', $pending)->pluck('parent_id', 'id');
+            foreach ($pending as $id) $parents[(int) $id] = (int) ($rows[$id] ?? 0);
+            $pending = array_values(array_diff($rows->filter()->unique()->all(), array_keys($parents)));
+        }
+        $chains = [];
+        foreach ($lines as $line) {
+            $chain = []; $id = (int) $line->item?->category_id;
+            while ($id > 0 && ! in_array($id, $chain, true) && count($chain) < 20) {
+                $chain[] = $id; $id = $parents[$id] ?? 0;
+            }
+            $chains[$line->id] = $chain;
+        }
+        $routes = ProductionRouting::query()->where('status', 'active')
+            ->whereHas('applicabilities', fn ($q) => $q->whereIn('item_id', $lines->pluck('item_id'))
+                ->orWhereIn('item_category_id', collect($chains)->flatten()->unique()->all() ?: [0]))
+            ->with(['product', 'sku', 'applicabilities', 'operations.operation', 'operations.materialSupplyRules', 'operations.stage', 'operations.packagingScheme'])
+            ->orderBy('id')->get();
+        $matches = [];
+        foreach ($lines as $line) {
+            $itemId = (int) $line->item_id; $categories = $chains[$line->id];
+            $allowShipmentOnly = $line->item && app(ShipmentDirectSourcePolicy::class)->allowsShipmentOnlyRouting($line->item);
+            $candidates = $routes->filter(fn ($route) => ($route->sku_id === null || ($line->orderLine?->sku_id && (int) $route->sku_id === (int) $line->orderLine->sku_id))
+                && ($route->product_id === null || ($line->orderLine?->product_id && (int) $route->product_id === (int) $line->orderLine->product_id))
+                && ($allowShipmentOnly || $route->operations->contains(fn ($op) => $op->execution_context === null || $op->execution_context === 'production'))
+                && $route->applicabilities->contains(fn ($a) => (int) $a->item_id === $itemId
+                    || ($a->item_category_id !== null && in_array((int) $a->item_category_id, $categories ?: [0], true))));
+            $matches[$line->id] = $this->rankDefaultRoutings($candidates, $itemId, $categories);
+        }
+        return $matches;
+    }
+
+    private function rankDefaultRoutings(\Illuminate\Support\Collection $candidates, int $itemId, array $categories): \Illuminate\Support\Collection
+    {
+        if ($candidates->isEmpty()) return $candidates;
         $rank = function ($row) use ($itemId, $categories): int {
             $base = $row->sku_id ? 10000 : 0;
             if ($row->applicabilities->contains(fn ($a) => (int) $a->item_id === $itemId)) return $base + 1000;
@@ -576,10 +629,10 @@ class ProductionMasterDataService
      * 路线不带产出物料：产出取实际生产/发货的物料（$forItemId）。入库工序（只能是最后一道车间工序）
      * 产出的也是这个物料，中间半成品由多层 BOM 的独立工单负责。
      */
-    public function snapshot(ProductionRouting $routing, ?int $forItemId = null): array
+    public function snapshot(ProductionRouting $routing, ?int $forItemId = null, ?Item $loadedItem = null): array
     {
         $snapshot = $this->routingSnapshot($routing);
-        $item = $forItemId ? Item::query()->find($forItemId, ['id', 'item_code', 'item_name']) : null;
+        $item = $loadedItem ?? ($forItemId ? Item::query()->find($forItemId, ['id', 'item_code', 'item_name']) : null);
         $snapshot = array_merge($snapshot, ['output_item_id' => $item ? (int) $item->id : null,
             'output_item_code' => $item?->item_code, 'output_item_name' => $item?->item_name]);
         $snapshot['operations'] = array_map(function (array $op) use ($item): array {
@@ -641,10 +694,15 @@ class ProductionMasterDataService
 
     private function syncOperations(ProductionRouting $routing, array $rows, object $user): void
     {
-        $previous = $routing->operations()->get()->keyBy('id');
+        $previous = $routing->operations()->lockForUpdate()->get()->keyBy('id');
+        $retainedIds = [];
         foreach ($rows as &$row) {
-            $old = isset($row['id']) ? $previous->get((int) $row['id']) : $previous->first(fn ($node) => (int) $node->sequence === (int) $row['sequence'] && (int) $node->operation_id === (int) $row['operation_id']);
-            if (isset($row['id']) && ! $old) throw ValidationException::withMessages(['operations' => '工序明细标识不属于当前草稿路线。']);
+            if (isset($row['id'])) {
+                $id = (int) $row['id'];
+                if (! $previous->has($id)) throw ValidationException::withMessages(['operations' => '工序明细标识不属于当前草稿路线。']);
+                if (isset($retainedIds[$id])) throw ValidationException::withMessages(['operations' => '同一工序明细不能重复提交。']);
+                $retainedIds[$id] = true;
+            }
             // 工时与提成在 BOM 里按节点维护，路线保存不再接受这些字段。
             unset($row['performance_rate'], $row['standard_minutes'], $row['setup_standard_minutes'], $row['unit_standard_minutes']);
             $row['execution_context'] = $row['execution_context'] ?? 'production';
@@ -691,49 +749,63 @@ class ProductionMasterDataService
         if (Item::whereIn('id', $componentIds)->where('status', 'enabled')->count() !== $componentIds->count()) {
             throw ValidationException::withMessages(['operations' => '工序用料包含不存在或已停用的物料。']);
         }
-        // 规则同时引用来源和目标工序；先清除本草稿规则，避免目标外键阻止再次保存。
-        // 已生效路线只能复制新版本，历史执行快照不会进入此重建路径。
-        $operationIds = $routing->operations()->pluck('id');
-        DB::table('erp_routing_operation_material_supply_rules')->whereIn('routing_operation_id', $operationIds)->delete();
-        // 草稿路线重建节点后旧节点 ID 失效：引用这些节点的 BOM 工时提成设置一并清除，需在 BOM 里重新核对。
-        DB::table('erp_bom_operation_standards')->whereIn('routing_operation_id', $operationIds)->delete();
-        $routing->operations()->delete();
-        $createdBySequence = collect();
+        $removedIds = $previous->keys()->diff(array_keys($retainedIds));
+        if ($removedIds->isNotEmpty()) {
+            // 仅清理真正删除节点的关联；保留节点的 BOM 工时与提成仍引用原 ID。
+            DB::table('erp_routing_operation_material_supply_rules')->whereIn('routing_operation_id', $previous->keys())
+                ->where(fn ($query) => $query->whereIn('routing_operation_id', $removedIds)->orWhereIn('target_routing_operation_id', $removedIds))->delete();
+            DB::table('erp_bom_operation_standards')->whereIn('routing_operation_id', $removedIds)->delete();
+            $routing->operations()->whereIn('id', $removedIds)->delete();
+        }
+        // (routing_id, sequence) 唯一，且 sequence 是 unsigned int；先移到新旧顺序号之外，允许互换顺序。
+        $temporarySequence = max((int) $previous->max('sequence'), (int) $sequences->max());
+        if ($temporarySequence + count($retainedIds) > 4294967295) throw ValidationException::withMessages(['operations' => '工序顺序号超出可调整范围，请联系管理员。']);
+        foreach (array_keys($retainedIds) as $id) {
+            $previous->get($id)->update(['sequence' => ++$temporarySequence]);
+        }
+        $savedBySequence = collect();
         foreach (collect($rows)->sortBy('sequence')->values() as $row) {
-            $created = $routing->operations()->create(collect($row)->only([
+            $existing = isset($row['id']) ? $previous->get((int) $row['id']) : null;
+            $attributes = collect($row)->only([
                 'operation_id', 'sequence', 'parameters', 'is_key_operation', 'remark',
                 'output_mode', 'quality_mode', 'work_mode', 'allow_continue_without_warehouse',
                 'production_stage_id', 'execution_context', 'shipment_operation_type', 'packaging_scheme_id', 'packaging_materials',
             ])->all() + [
                 'output_mode' => $row['output_mode'] ?? 'flow_only',
-                'quality_mode' => $row['quality_mode'] ?? 'none',
-                'work_mode' => $row['work_mode'] ?? 'manual',
+                'quality_mode' => $row['quality_mode'] ?? $existing?->quality_mode ?? 'none',
+                'work_mode' => $row['work_mode'] ?? $existing?->work_mode ?? 'manual',
                 'allow_continue_without_warehouse' => (bool) ($row['allow_continue_without_warehouse'] ?? true),
-            ]);
-            $createdBySequence->put((int) $row['sequence'], $created);
+            ];
+            if ($existing) $existing->update($attributes);
+            $savedBySequence->put((int) $row['sequence'], $existing ?? $routing->operations()->create($attributes));
         }
         foreach ($rows as $row) {
-            $source = $createdBySequence->get((int) $row['sequence']);
+            $source = $savedBySequence->get((int) $row['sequence']);
+            $savedRuleIds = [];
             foreach (($row['material_supply_rules'] ?? []) as $rule) {
-                $target = $createdBySequence->get((int) $rule['target_sequence']);
+                $target = $savedBySequence->get((int) $rule['target_sequence']);
                 if (! $target) throw ValidationException::withMessages(['operations' => '物料供应规则的目标工序顺序不属于当前路线。']);
                 $requiresDelivery = ($rule['supply_mode'] ?? null) === 'dedicated_delivery';
                 if (array_key_exists('requires_delivery', $rule) && (bool) $rule['requires_delivery'] !== $requiresDelivery) {
                     throw ValidationException::withMessages(['operations' => '是否配送必须与物料供应方式保持一致。']);
                 }
-                $source->materialSupplyRules()->create([
+                $savedRule = $source->materialSupplyRules()->updateOrCreate([
                     'component_item_id' => $rule['component_item_id'],
                     'target_routing_operation_id' => $target->id,
+                ], [
                     'required_qty_ratio' => $rule['required_qty_ratio'] ?? 1,
                     'supply_mode' => $rule['supply_mode'],
                     'requires_delivery' => $requiresDelivery,
                     'participates_in_kitting' => (bool) ($rule['participates_in_kitting'] ?? true),
                     'allow_partial_delivery' => (bool) ($rule['allow_partial_delivery'] ?? false),
                     'delivery_location_type' => $rule['delivery_location_type'] ?? 'operation_station',
-                    'business_version' => 1,
                 ]);
+                if (in_array($savedRule->id, $savedRuleIds, true)) throw ValidationException::withMessages(['operations' => '同一来源工序的物料及目标工序不能重复。']);
+                $savedRuleIds[] = $savedRule->id;
             }
+            $source->materialSupplyRules()->whereNotIn('id', $savedRuleIds)->delete();
         }
+        $routing->unsetRelation('operations');
     }
 
     private function validateRoutingExecution(ProductionRouting $routing): void
@@ -759,8 +831,13 @@ class ProductionMasterDataService
         // BOM 决定总需求量；路线只分配需求到工序。跨工序占比必须合计为一，避免重复备料。
         $rules = $routing->operations->flatMap(fn ($operation) => $operation->materialSupplyRules);
         foreach ($rules->groupBy('component_item_id') as $componentRules) {
+            $ratio = (float) $componentRules->sum('required_qty_ratio');
+            if (abs($ratio - 1) > 0.000001) {
+                $name = $componentRules->first()->componentItem?->item_name ?: ('#'.$componentRules->first()->component_item_id);
+                $percent = rtrim(rtrim(number_format($ratio * 100, 4, '.', ''), '0'), '.');
+                throw ValidationException::withMessages(['operations' => "物料 {$name} 的工序用量占比合计为 {$percent}%，必须等于 100%。"]);
+            }
             if ($componentRules->contains(fn ($rule) => $rule->componentItem?->status !== 'enabled')
-                || abs((float) $componentRules->sum('required_qty_ratio') - 1) > 0.000001
                 || $componentRules->pluck('target_routing_operation_id')->duplicates()->isNotEmpty()) {
                 throw ValidationException::withMessages(['operations' => '同一物料的工序用量占比必须合计为100%，目标工序不能重复，且物料必须启用。']);
             }

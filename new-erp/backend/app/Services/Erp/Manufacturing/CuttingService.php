@@ -257,16 +257,19 @@ final class CuttingService
                     : ($actualUnits === (int) $batch->unit_qty ? $unitIds : null));
                 if ($completedIds === null) $this->fail('completed_unit_selection_required', '本批只完成部分套数，请明确选择已经完成的设备编号。');
                 $completedIds = array_map('intval', $completedIds);
-                if (!$completedIds || count(array_unique($completedIds)) !== count($completedIds) || array_diff($completedIds, array_map('intval', $unitIds)))
+                if (count(array_unique($completedIds)) !== count($completedIds) || array_diff($completedIds, array_map('intval', $unitIds)))
                     $this->fail('completed_unit_invalid', '实际完成编号必须从本批原领入名单中选择，且不能重复。');
                 sort($completedIds);
                 $actualUnits = count($completedIds);
                 $frozenIds = array_map('intval', data_get($batch->input_lines, '0.completed_unit_ids', []));
                 sort($frozenIds);
                 if ($registered && $completedIds !== $frozenIds) $this->fail('outputs_frozen', '本批已登记的实际完成编号不能改动。', 409);
-            } elseif (isset($data['completed_unit_ids'])) $this->fail('legacy_batch_scope', '本批原记录没有设备编号，继续按原共同套数结算，不能补猜历史归属。');
-            if ($actualUnits < 1 || $actualUnits > (int) $batch->unit_qty) $this->fail('qty_invalid', '实际合格套数必须大于零，且不能超过本批计划套数。');
-            $rows = $data['assignments'] ?? ($registered ? $batch->actual_outputs : ($actualUnits === (int) $batch->unit_qty ? $batch->planned_outputs : null));
+            } elseif (isset($data['completed_unit_ids'])) {
+                if ($data['completed_unit_ids'] !== []) $this->fail('legacy_batch_scope', '本批原记录没有设备编号，继续按原共同套数结算，不能补猜历史归属。');
+                $completedIds = []; $actualUnits = 0;
+            }
+            if ($actualUnits < 0 || $actualUnits > (int) $batch->unit_qty) $this->fail('qty_invalid', '实际合格套数不能小于零或超过本批计划套数。');
+            $rows = $data['assignments'] ?? ($registered ? $batch->actual_outputs : ($actualUnits === 0 ? [] : ($actualUnits === (int) $batch->unit_qty ? $batch->planned_outputs : null)));
             if ($rows === null) $this->fail('output_required', '实际套数改变后，请登记实际板件或管件分配。');
             [$outputs] = $this->outputs($this->requirements($wo, (int) $batch->work_order_operation_id), $batch->input_lines, $rows, $actualUnits, true);
             if ($registered) {
@@ -276,14 +279,11 @@ final class CuttingService
                 if ($actualUnits !== (int) $batch->completed_unit_qty || $before !== $outputs)
                     $this->fail('outputs_frozen', '批次 '.$batch->batch_no.' 的实际产出已经登记，重提只能更正余料，不能改动已供车间加工的件数或分配。', 409);
             } else {
-                $doneUnits = (int) MfgCuttingBatch::query()->where('work_order_id', $wo->id)->where('work_order_operation_id', $batch->work_order_operation_id)
-                    ->whereIn('status', ['settled', 'awaiting_confirm'])->lockForUpdate()->get()->sum('completed_unit_qty') + $actualUnits;
                 foreach ($wo->materials->where('work_order_operation_id', $batch->work_order_operation_id) as $material) {
                     if (! in_array($material->cutting_mode, ['sheet', 'length'], true)) continue;
                     // 实际产出只满足一次数量；旧批次重核余料不能重复增加 issued_qty。
                     $increase = bcdiv(bcmul((string) $material->required_qty, (string) $actualUnits, 12), (string) $wo->planned_qty, 4);
-                    $newQty = $doneUnits >= (int) $wo->planned_qty ? (string) $material->required_qty : bcadd((string) $material->issued_qty, $increase, 4);
-                    if (bccomp($newQty, (string) $material->required_qty, 4) > 0) $this->fail('qty_invalid', '开料已满足量超过工单冻结需求。');
+                    $newQty = bcadd((string) $material->issued_qty, $increase, 4);
                     $material->update(['issued_qty' => $newQty]);
                 }
             }
@@ -505,7 +505,7 @@ final class CuttingService
                 foreach ($rectangles[$input['source_key']] ?? [] as $part) if (bccomp(bcdiv((string) $part['length_mm'], '1000', 8), $input['input_measure'], 8) > 0) $this->fail('piece_too_long', '单段管件不能超过实际来源长度；总米数用量不受单根容纳限制。');
             }
             $summaries[$input['source_key']] = ['source_key' => $input['source_key'], 'input_measure' => $input['input_measure'],
-                'output_measure' => $measure, 'suggested_remnant' => bcsub($input['input_measure'], $measure, 8), 'measure_unit' => $input['measure_unit']];
+                'output_measure' => $measure, 'suggested_remnant' => CuttingRemnantReceiptService::suggestedMeasure(bcsub($input['input_measure'], $measure, 8), $input), 'measure_unit' => $input['measure_unit']];
         }
         return [$outputs, $summaries];
     }
@@ -640,6 +640,13 @@ final class CuttingService
         $held = MaterialDeliveryService::holds()['balances'][(int) $balance->id] ?? 0;
         $available = bcsub($available, sprintf('%.4F', $held), 8);
         if (bccomp($available, '0', 8) < 0) $available = '0.00000000';
+        // 数量余料允许部分领用，展示的是当前可用长度/面积，历史整块尺寸只留在原入库事实中。
+        if (! $balance->cutting_physical_id && $balance->cutting_material_form === 'REMNANT' && in_array($kind, ['m', 'm2'], true)) {
+            if ($mode === 'sheet') {
+                $dimensions = array_intersect_key($dimensions, array_flip(['thickness_mm', 'nominal_thickness_mm'])) + ['area_m2' => $available];
+                $shape = 'AREA_ONLY';
+            } else $dimensions = ['length_mm' => bcmul($available, '1000', 2)];
+        }
         $inventoryQty = $balance->cutting_physical_id
             ? $this->physicals->inventoryQuantity($item, ['shape' => $shape, 'dimensions' => $dimensions])
             : ($whole && in_array($kind, ['m2', 'm'], true) ? $measure : '1.00000000');
@@ -746,33 +753,35 @@ final class CuttingService
             ->orderBy('unit_no')->when($lock, fn ($q) => $q->lockForUpdate())->get(['id']);
         $batches = MfgCuttingBatch::query()->where('work_order_id', $wo->id)->where('work_order_operation_id', $operationId)
             ->where('status', '!=', 'cancelled')->when($lock, fn ($q) => $q->lockForUpdate())->get();
-        $arranged = (int) $batches->sum(fn ($batch) => in_array($batch->status, ['settled', 'awaiting_confirm'], true) ? $batch->completed_unit_qty : $batch->unit_qty);
-        $materials = $wo->materials->where('work_order_operation_id', $operationId)->filter(fn ($material) => in_array($material->cutting_mode, ['sheet', 'length'], true) && (float) $material->required_qty > 0);
-        $covered = $materials->isEmpty() ? 0 : $materials->map(fn ($material) => (int) bcdiv(bcmul((string) $material->issued_qty, (string) $wo->planned_qty, 12), (string) $material->required_qty, 0))->min();
-        $assigned = [];
+        $active = CancellationProductionService::productionUnitIds((int) $wo->id);
+        $materials = $wo->materials->where('work_order_operation_id', $operationId)->filter(fn ($material) => MaterialIssueService::isCutting($material) && (float) $material->required_qty > 0);
+        $issues = app(MaterialIssueService::class);
+        $coverages = $materials->mapWithKeys(fn ($m) => [$m->id => $issues->cuttingCoverage($m, $wo)]);
+        $covered = $materials->isEmpty() ? 0 : $materials->map(fn ($m) => $issues->coveredUnits($m, $wo))->min();
+        $assigned = []; $arranged = 0.0;
         foreach ($batches as $batch) {
-            $cohort = data_get($batch->input_lines, '0.unit_ids');
-            if ($cohort === null) continue;
-            $done = in_array($batch->status, ['settled', 'awaiting_confirm'], true)
-                ? data_get($batch->input_lines, '0.completed_unit_ids', (int) $batch->completed_unit_qty === (int) $batch->unit_qty ? $cohort : []) : $cohort;
-            $assigned = array_merge($assigned, array_map('intval', $done));
-        }
-        $allocated = [];
-        foreach (['erp_mfg_cutting_run_allocations' => 'material_qty', 'erp_mfg_cutting_allocations' => 'qty'] as $table => $field) {
-            foreach (DB::table($table)->whereIn('work_order_material_id', $materials->pluck('id'))->get() as $allocation) {
-                $cohort = OrderChangeLaborService::recordedUnitIds($allocation);
-                if (!$cohort) continue;
-                foreach ($cohort as $id) $allocated[$id][$allocation->work_order_material_id]
-                    = ($allocated[$id][$allocation->work_order_material_id] ?? 0) + (float) $allocation->$field / count($cohort);
+            $registered = in_array($batch->status, ['settled', 'awaiting_confirm'], true);
+            $cohort = $registered ? data_get($batch->input_lines, '0.completed_unit_ids', data_get($batch->input_lines, '0.unit_ids'))
+                : data_get($batch->input_lines, '0.unit_ids');
+            $count = (int) ($registered ? $batch->completed_unit_qty : $batch->unit_qty);
+            if ($cohort === null) {
+                $legacy = OrderChangeLaborService::legacyUnitIds((int) $wo->id);
+                $arranged += $legacy ? $count * count(array_intersect($legacy, $active)) / count($legacy) : 0;
+                continue;
             }
+            $cohort = array_map('intval', $cohort);
+            if (! $cohort || $count <= 0) continue;
+            $valid = array_intersect($cohort, $active);
+            $arranged += $count * count($valid) / count($cohort);
+            $assigned = array_merge($assigned, $valid);
         }
-        foreach ($allocated as $id => $quantities) {
-            if ($materials->isNotEmpty() && $materials->every(fn ($material) => ($quantities[$material->id] ?? 0) + 0.00001
-                >= (float) $material->required_qty / max(1, (float) $wo->planned_qty))) $assigned[] = (int) $id;
+        foreach ($units as $unit) {
+            if ($materials->isNotEmpty() && $materials->every(fn ($m) => ($coverages[$m->id]['units'][$unit->id] ?? 0) + 0.00001 >= 1))
+                $assigned[] = (int) $unit->id;
         }
         $ids = $units->pluck('id')->map(fn ($id) => (int) $id)->diff($assigned)->values()->all();
-        // 旧批次只有共同套数，仍只抵总量，不按编号顺序猜测历史产出归属。
-        $qty = max(0, min(count($ids), (int) $wo->planned_qty - max($arranged, $covered)));
+        // 无台号历史只抵有效总份额；新记录按实际台号排除，不用实耗与 BOM 损耗定额比较。
+        $qty = max(0, min(count($ids), (int) floor(count($active) - max($arranged, $covered) + 0.00001)));
         return ['ids' => $qty > 0 ? $ids : [], 'qty' => $qty];
     }
 

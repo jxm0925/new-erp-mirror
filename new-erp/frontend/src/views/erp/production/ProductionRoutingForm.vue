@@ -1,5 +1,5 @@
 <template>
-  <section class="production-page routing-editor" v-loading="loading">
+  <section class="production-page routing-editor" :class="{ 'routing-editor--embedded': embedded }" v-loading="loading">
     <!-- 顶部统一标头 (.page-head) -->
     <header class="page-head">
       <div class="head-left">
@@ -13,6 +13,7 @@
             <el-tag size="small" :type="form.status==='active'?'success':form.status==='retired'?'info':'warning'" effect="plain" class="head-tag">
               {{ statusText(form.status) }}
             </el-tag>
+            <el-tag v-if="form.is_default" size="small" type="success" effect="plain">默认路线</el-tag>
           </div>
           <div class="sub-row">
             维护工艺路线的工序流转、用料定额、检验规范及流转规则
@@ -20,9 +21,10 @@
         </div>
       </div>
       <div class="head-actions">
-        <el-button size="small" icon="el-icon-back" class="btn-back" @click="$router.push('/production/routings')">
+        <el-button v-if="!embedded" size="small" icon="el-icon-back" class="btn-back" @click="$router.push('/production/routings')">
           返回列表
         </el-button>
+        <el-button v-else size="small" class="btn-back" :disabled="loading" @click="$emit('cancel')">{{ viewOnly ? '关闭' : '取消' }}</el-button>
         <el-button v-if="!viewOnly" size="small" type="success" plain class="btn-theme-plain" icon="el-icon-document" @click="save(false)">
           保存草稿
         </el-button>
@@ -38,16 +40,38 @@
         <div class="card-head">
           <div class="card-title">工艺路线基础信息</div>
         </div>
+        <p v-if="embedded && initialItemsApplied && !viewOnly" class="initial-items-hint">已默认带入当前 BOM 产出物料，可按需增减或改选适用类目/SKU</p>
         <div class="form-grid">
-          <el-form-item label="路线编码"><el-input v-model="form.routing_no" disabled class="erp-system-number" /></el-form-item>
           <el-form-item label="路线名称" prop="routing_name"><el-input v-model="form.routing_name" :disabled="viewOnly" placeholder="请输入路线名称" /></el-form-item>
-          <el-form-item label="版本（系统递增）"><el-input :value="`V${form.version}`" disabled /></el-form-item>
-          <el-form-item label="关联产品（可选）"><el-input :value="form.product && form.product.product_name" readonly :disabled="viewOnly" suffix-icon="el-icon-search" placeholder="点击选择关联产品" @click.native="!viewOnly && $refs.productPicker.openProduct()" /></el-form-item>
-          <el-form-item label="关联 SKU（可选）"><el-input :value="form.sku && (form.sku.sku_name || form.sku.sku_code)" readonly :disabled="viewOnly" suffix-icon="el-icon-search" placeholder="点击选择关联 SKU" @click.native="!viewOnly && (form.product_id ? $refs.productPicker.openSku(form.product_id) : $refs.productPicker.openGlobalSku())" /></el-form-item>
-          <el-form-item label="状态"><el-input :value="statusText(form.status)" disabled /></el-form-item>
-          <el-form-item label="是否默认"><el-input :value="form.is_default ? '是' : '否'" disabled /></el-form-item>
-          <el-form-item label="适用物料" :required="!form.sku_id"><el-input :value="form.sku_id ? 'SKU 当前默认物料（自动）' : form.applicable_items.map(item => item.item_name).join('、')" readonly :disabled="viewOnly || !!form.sku_id" suffix-icon="el-icon-search" placeholder="可多选；与适用类目至少填一项" @click.native="!form.sku_id && openItems('shared')" /></el-form-item>
-          <el-form-item label="适用类目" :required="!form.sku_id"><el-cascader v-model="form.applicable_category_ids" :options="categoryTree" :props="{ multiple: true, checkStrictly: true, emitPath: false, value: 'id', label: 'category_name', children: 'children' }" :disabled="viewOnly || !!form.sku_id" clearable filterable collapse-tags :placeholder="form.sku_id ? '限定 SKU 时不适用' : '类目（含下级）下的物料都用本路线'" /></el-form-item>
+          <el-form-item label="适用方式" class="scope-mode">
+            <el-radio-group :value="applicabilityMode" :disabled="viewOnly" @input="changeApplicabilityMode">
+              <el-radio label="general">通用适用</el-radio>
+              <el-radio label="sku">限定特定 SKU</el-radio>
+            </el-radio-group>
+            <p v-if="!viewOnly" class="field-help">切换适用方式会清空另一方式的已选对象。</p>
+          </el-form-item>
+          <template v-if="applicabilityMode==='general'">
+            <el-form-item label="适用物料">
+              <div class="selector-field">
+                <el-input :value="form.applicable_items.map(item => item.item_name).join('、')" readonly :disabled="viewOnly" suffix-icon="el-icon-search" placeholder="多选物料；与适用类目至少选一项" @click.native="openItems('shared')" />
+                <el-button v-if="!viewOnly && form.applicable_items.length" type="text" @click="form.applicable_items=[]">清空</el-button>
+              </div>
+            </el-form-item>
+            <el-form-item label="适用类目">
+              <el-cascader v-model="form.applicable_category_ids" :options="categoryTree" :props="{ multiple: true, checkStrictly: true, emitPath: false, value: 'id', label: 'category_name', children: 'children' }" :disabled="viewOnly" clearable filterable collapse-tags placeholder="多选类目，含下级物料" />
+            </el-form-item>
+          </template>
+          <el-form-item v-else label="适用 SKU" required class="sku-scope">
+            <div class="selector-field">
+              <el-input :value="form.sku && (form.sku.sku_name || form.sku.sku_code)" readonly :disabled="viewOnly" suffix-icon="el-icon-search" placeholder="选择具体 SKU" @click.native="!viewOnly && $refs.productPicker.openGlobalSku()" />
+              <el-button v-if="!viewOnly && form.sku_id" type="text" @click="clearSku">清空</el-button>
+            </div>
+            <div v-if="form.sku_id" class="scope-summary">
+              <span>关联产品：{{ form.product && form.product.product_name || '—' }}</span>
+              <span>默认物料：{{ skuDefaultItemName || '未配置当前默认物料' }}</span>
+            </div>
+          </el-form-item>
+          <el-form-item label="备注" class="metadata-remark"><el-input v-model="form.remark" :disabled="viewOnly" type="textarea" :rows="1" :autosize="{ minRows: 1, maxRows: 3 }" /></el-form-item>
         </div>
       </section>
 
@@ -72,22 +96,22 @@
             <template v-if="!viewOnly">
               <el-button size="small" type="success" plain class="btn-theme-plain" icon="el-icon-collection-tag" @click="openCatalog('stages')">维护生产阶段</el-button>
               <el-button size="small" type="success" plain class="btn-theme-plain" icon="el-icon-box" @click="openCatalog('packaging-schemes')">维护包装方案</el-button>
-              <el-button size="small" type="success" icon="el-icon-plus" class="btn-theme-create" @click="addOperation">
-                {{ form.operations.length ? '添加下一道工序' : '添加第一道工序' }}
-              </el-button>
             </template>
           </div>
         </div>
-        <el-table ref="operations" :data="form.operations" border row-key="key" :expand-row-keys="expanded" :row-class-name="tableRowClassName" @expand-change="onExpand" @row-click="onOperationRowClick">
-          <template slot="empty">
-            <div class="empty-routing-op">
-              <i class="el-icon-guide" style="font-size: 32px; color: #94a3b8; margin-bottom: 8px;" />
-              <p style="margin: 0 0 10px; color: #64748b; font-size: 13px;">暂无工序，请点击上方按钮添加第一道工序</p>
-              <el-button v-if="!viewOnly" size="small" type="success" icon="el-icon-plus" class="btn-theme-create" @click="addOperation">
-                添加第一道工序
-              </el-button>
-            </div>
-          </template>
+        <div v-if="materialRatioSummary.length" class="material-ratio-summary" role="status" aria-live="polite">
+          <strong>跨工序物料占比</strong>
+          <span v-for="item in materialRatioSummary" :key="item.id" :class="item.valid ? 'ratio-valid' : 'ratio-invalid'">
+            {{ item.name }}：{{ item.percent }}%<template v-if="!item.valid">，必须等于 100%</template><i v-else class="el-icon-check" />
+          </span>
+        </div>
+        <section v-for="group in operationGroups" :key="group.context" class="operation-group">
+          <header class="operation-group-head">
+            <h3>{{ group.title }} <small>{{ group.rows.length }} 道</small></h3>
+            <el-button v-if="!viewOnly" size="small" type="success" plain icon="el-icon-plus" @click="addOperation(group.context)">{{ group.context==='production'?'添加生产工序':'添加发货作业' }}</el-button>
+          </header>
+          <el-table :data="group.rows" border row-key="key" :expand-row-keys="expanded" :row-class-name="tableRowClassName" @expand-change="onExpand" @row-click="onOperationRowClick">
+            <template slot="empty"><div class="empty-routing-op">{{ group.context==='production'?'暂无生产制造工序':'未配置发货作业，可按需添加' }}</div></template>
           <el-table-column type="expand" width="1" class-name="native-expand">
             <template slot-scope="s">
               <div class="operation-settings" :key="s.row.key">
@@ -108,14 +132,6 @@
                       <i class="el-icon-info" /> {{ viewOnly ? '查看该道工序的参数及用料规则' : '配置该道工序的参数及用料规则' }}
                     </span>
                   </div>
-                  <div class="op-panel-btns">
-                    <el-button v-if="viewOnly" size="mini" type="success" plain icon="el-icon-arrow-up" @click.stop="toggleOperation(s.row)">
-                      收起详情
-                    </el-button>
-                    <el-button v-else size="mini" type="success" plain icon="el-icon-check" @click="confirmSettings(s.row)">
-                      完成配置并收起
-                    </el-button>
-                  </div>
                 </div>
 
                 <section class="settings-group">
@@ -124,15 +140,8 @@
                     <span>所属阶段</span>
                     <div class="selector-field">
                       <el-input :value="catalogName('stages',s.row.production_stage_id)" readonly :disabled="viewOnly" suffix-icon="el-icon-search" placeholder="选择阶段（可选）" @click.native="openCatalog('stages',s.row)" />
-                      <el-button v-if="!viewOnly && s.row.production_stage_id" type="text" @click="s.row.production_stage_id=null">清除</el-button>
+                      <el-button v-if="!viewOnly && s.row.production_stage_id" type="text" style="color: #008b4b" @click="s.row.production_stage_id=null">清除</el-button>
                     </div>
-                  </label>
-                  <label>
-                    <span>执行场景</span>
-                    <el-select :value="s.row.execution_context" :disabled="viewOnly" @change="changeExecutionContext(s.row,$event)">
-                      <el-option label="生产工序" value="production" />
-                      <el-option label="发货作业" value="shipment" />
-                    </el-select>
                   </label>
                   <label v-if="s.row.execution_context==='shipment'">
                     <span>发货作业类型</span>
@@ -142,20 +151,13 @@
                       <el-option label="装车 / 提货" value="loading" />
                     </el-select>
                   </label>
-                  <label>
-                    <span>作业方式</span>
-                    <el-select v-model="s.row.work_mode" :disabled="viewOnly">
-                      <el-option label="人工作业" value="manual" />
-                      <el-option label="自动作业" value="automatic" />
-                    </el-select>
-                  </label>
                   <label v-if="s.row.execution_context==='production'">
                     <span>完成去向</span>
                     <el-select v-model="s.row.output_mode" :disabled="viewOnly" @change="setOutputMode(s.row)">
                       <el-option v-for="(label,value) in outputModes" :key="value" :label="value==='flow_only'?label:`${label}（产出本物料）`" :value="value" :disabled="value!=='flow_only'&&!isLastProduction(s.row)" />
                     </el-select>
                   </label>
-                  <label>
+                  <label v-if="s.row.execution_context==='shipment'">
                     <span>检验要求</span>
                     <el-select v-model="s.row.quality_mode" :disabled="viewOnly">
                       <el-option label="无" value="none" />
@@ -226,7 +228,7 @@
                         <span>包装方案</span>
                         <div class="selector-field">
                           <el-input :value="catalogName('packaging-schemes',s.row.packaging_scheme_id)" readonly :disabled="viewOnly" suffix-icon="el-icon-search" placeholder="请选择包装方案" @click.native="openCatalog('packaging-schemes',s.row)" />
-                          <el-button v-if="!viewOnly && s.row.packaging_scheme_id" type="text" @click="s.row.packaging_scheme_id=null">清除</el-button>
+                          <el-button v-if="!viewOnly && s.row.packaging_scheme_id" type="text" style="color: #008b4b" @click="s.row.packaging_scheme_id=null">清除</el-button>
                         </div>
                       </label>
                       <p class="setting-note">发货作业排在生产工序之后；包装用料填写每件产出的基础单位数量。</p>
@@ -234,7 +236,7 @@
                         <el-table-column label="包装物料" min-width="140"><template slot-scope="r">{{ itemName(r.row.component_item_id) }}</template></el-table-column>
                         <el-table-column label="每件用量" min-width="120"><template slot-scope="r"><el-input v-model="r.row.base_qty_per_output_unit" :disabled="viewOnly" size="mini" placeholder="请填写数量" /></template></el-table-column>
                         <el-table-column label="基础单位" min-width="80"><template slot-scope="r">{{ itemUnit(r.row.component_item_id) }}</template></el-table-column>
-                        <el-table-column v-if="!viewOnly" label="操作" width="56"><template slot-scope="r"><el-button type="text" @click="removePackagingMaterial(s.row,r.row)">删除</el-button></template></el-table-column>
+                        <el-table-column v-if="!viewOnly" label="操作" width="56"><template slot-scope="r"><el-button type="text" style="color: #ef4444" @click="removePackagingMaterial(s.row,r.row)">删除</el-button></template></el-table-column>
                       </el-table>
                     </template>
                     <p v-else class="setting-note">本工序无需包装方案或包装用料。</p>
@@ -242,16 +244,15 @@
                   <el-table v-else :data="filteredIncomingRules(s.row)" border size="mini" :max-height="isMaterialTableTall(s.row) ? 460 : 240" class="compact-material-table">
                     <el-table-column label="物料名称" min-width="110"><template slot-scope="r">{{ itemName(r.row.component_item_id) }}</template></el-table-column>
                     <el-table-column label="BOM 用量占比" min-width="130"><template slot-scope="r"><el-input-number v-model="r.row.percent" :disabled="viewOnly" :controls="false" :min="0.0001" :max="100" :precision="4" size="mini" /><span>%</span></template></el-table-column>
-                    <el-table-column label="供应方式" min-width="130"><template slot-scope="r"><el-select v-model="r.row.supply_mode" :disabled="viewOnly" size="mini"><el-option v-for="(label,value) in supplyModes" :key="value" :label="label" :value="value" /></el-select></template></el-table-column>
-                    <el-table-column v-if="!viewOnly" label="操作" width="56"><template slot-scope="r"><el-button type="text" @click="removeMaterial(r.row)">删除</el-button></template></el-table-column>
+                    <el-table-column label="供应方式" min-width="130"><template slot-scope="r"><el-select v-model="r.row.supply_mode" :disabled="viewOnly" size="mini" @change="changeSupplyMode(r.row)"><el-option v-for="(label,value) in supplyModes" :key="value" :label="label" :value="value" /></el-select></template></el-table-column>
+                    <el-table-column label="参与齐套" min-width="120">
+                      <template slot-scope="r">
+                        <el-switch :value="!exemptFromKitting(r.row) && r.row.participates_in_kitting" :disabled="viewOnly || exemptFromKitting(r.row)" active-color="#008b4b" aria-label="参与齐套" @change="$set(r.row, 'participates_in_kitting', $event)" />
+                        <div v-if="exemptFromKitting(r.row)" class="setting-note">免逐单齐套</div>
+                      </template>
+                    </el-table-column>
+                    <el-table-column v-if="!viewOnly" label="操作" width="56"><template slot-scope="r"><el-button type="text" style="color: #ef4444" @click="removeMaterial(r.row)">删除</el-button></template></el-table-column>
                   </el-table>
-                  <div v-if="!viewOnly" class="setting-actions">
-                    <el-button v-if="s.row.execution_context!=='shipment'||s.row.shipment_operation_type==='packing'" type="success" plain size="small" @click="openItems(s.row.execution_context==='shipment'?'packaging':'materials',s.row)">
-                      {{ s.row.execution_context==='shipment'?'添加包装用料':'添加用料' }}
-                    </el-button>
-                    <el-button type="success" size="small" @click="confirmSettings(s.row)">完成本工序设置</el-button>
-                    <el-button type="success" plain size="small" icon="el-icon-plus" @click="finishAndAddNext(s.row)">完成并添加下一工序</el-button>
-                  </div>
                 </section>
               </div>
             </template>
@@ -267,6 +268,7 @@
               <div class="operation-select-field">
                 <el-input :value="operationName(s.row)" :disabled="viewOnly" readonly suffix-icon="el-icon-search" placeholder="点击选择工序" size="small" @click.native="openOperationPicker(s.row)" @keydown.enter.native.prevent="openOperationPicker(s.row)" />
                 <el-tag v-if="operationIsPublic(s.row)" size="mini" type="success" class="selected-operation-tag">公共工序</el-tag>
+                <div v-if="operationIssue(s.row)" class="operation-issue"><i class="el-icon-warning-outline" /> {{ operationIssue(s.row) }}</div>
               </div>
             </template>
           </el-table-column>
@@ -286,7 +288,7 @@
               {{ s.row.execution_context==='shipment'?shipmentTypeText(s.row.shipment_operation_type):outputModes[s.row.output_mode] }}
             </template>
           </el-table-column>
-          <el-table-column label="操作" :width="viewOnly ? 115 : 185" align="center">
+          <el-table-column label="操作" :width="viewOnly ? 115 : 280" align="center">
             <template slot-scope="s">
               <div v-if="viewOnly" class="row-actions">
                 <el-button type="text" @click.stop="toggleOperation(s.row)">
@@ -295,17 +297,17 @@
                 </el-button>
               </div>
               <div v-else class="row-actions">
-                <el-button type="text" @click.stop="toggleOperation(s.row)">
+                <el-button type="text" icon="el-icon-edit" @click.stop="toggleOperation(s.row)">
                   {{ expanded.includes(s.row.key) ? '收起配置' : '编辑配置' }}
                 </el-button>
-                <el-button type="text" :disabled="!canMove(s.$index,-1)" @click.stop="move(s.$index,-1)">上移</el-button>
-                <el-button type="text" :disabled="!canMove(s.$index,1)" @click.stop="move(s.$index,1)">下移</el-button>
-                <el-button type="text" class="btn-del" @click.stop="remove(s.$index)">删除</el-button>
+                <el-button type="text" icon="el-icon-top" :disabled="!canMove(form.operations.indexOf(s.row),-1)" @click.stop="move(form.operations.indexOf(s.row),-1)">上移</el-button>
+                <el-button type="text" icon="el-icon-bottom" :disabled="!canMove(form.operations.indexOf(s.row),1)" @click.stop="move(form.operations.indexOf(s.row),1)">下移</el-button>
+                <el-button type="text" icon="el-icon-delete" class="btn-del" @click.stop="remove(form.operations.indexOf(s.row))">删除</el-button>
               </div>
             </template>
           </el-table-column>
-        </el-table>
-        <el-form-item label="备注" class="remark"><el-input v-model="form.remark" :disabled="viewOnly" type="textarea" :rows="3" /></el-form-item>
+          </el-table>
+        </section>
       </section>
     </el-form>
     <purchase-item-picker ref="itemPicker" @select="selectItem" @select-multiple="selectMaterials" />
@@ -333,13 +335,45 @@ const asBoolean = value => value === true || value === 1 || value === '1'
 export default {
   mixins: [cachedPageRoute],
   name:'ProductionRoutingForm', components:{PurchaseItemPicker,ProductSkuPicker,ProductionProcessCatalogPanel,SystemRecordPicker},
+  props: {
+    embedded: { type: Boolean, default: false },
+    routingId: { type: [Number, String], default: null },
+    readonly: { type: Boolean, default: false },
+    initialApplicableItems: { type: Array, default: () => [] }
+  },
   data:()=>({loading:false,sessionId:'',reservationToken:'',reservation:null,savedId:null,operations:[],operationPickerOpen:false,operationPickerTarget:null,operationPickerValue:[],items:{},catalogs:{stages:{},'packaging-schemes':{}},expanded:[],pickerTarget:null,catalogTarget:null,
-    materialKeywordByOp:{},materialTallByOp:{},
+    materialKeywordByOp:{},materialTallByOp:{},applicabilityMode:'general',initialItemsApplied:false,
     outputModes:{flow_only:'直接交接',warehouse_optional:'可选入库',warehouse_required:'合格后入库'},
     supplyModes:{dedicated_delivery:'专单配送',workstation_stock:'工位库存',no_per_order_delivery:'无需逐单配送'},
     form:{routing_no:'正在生成…',routing_name:'',product_id:null,sku_id:null,product:null,sku:null,version:1,status:'draft',is_default:false,remark:'',business_version:1,operations:[],applicable_items:[],applicable_category_ids:[]},categoryTree:[],
     rules:{routing_name:[{required:true,message:'请输入路线名称',trigger:'blur'}]}}),
-  computed:{id(){return this.savedId || this.pageRoute.params.id},viewOnly(){return (Boolean(this.pageRoute.params.id)&&!this.pageRoute.path.endsWith('/edit')) || this.form.status!=='draft'},title(){return this.id?(this.viewOnly?'查看工艺路线':'编辑工艺路线'):'新增工艺路线'},allOperationsExpanded(){return this.form.operations.length>0&&this.form.operations.every(row=>this.expanded.includes(row.key))}},
+  computed: {
+    id() { return this.savedId || (this.embedded ? this.routingId : this.pageRoute.params.id) },
+    viewOnly() { return (this.embedded ? Boolean(this.readonly) : (Boolean(this.pageRoute.params.id) && !this.pageRoute.path.endsWith('/edit'))) || this.form.status !== 'draft' },
+    title() { return this.id ? (this.viewOnly ? '查看工艺路线' : '编辑工艺路线') : '新增工艺路线' },
+    allOperationsExpanded() { return this.form.operations.length > 0 && this.form.operations.every(row => this.expanded.includes(row.key)) },
+    operationGroups() {
+      return [
+        { context: 'production', title: '① 生产制造工序', rows: this.form.operations.filter(row => row.execution_context === 'production') },
+        { context: 'shipment', title: '② 发货作业工序（可选）', rows: this.form.operations.filter(row => row.execution_context === 'shipment') }
+      ]
+    },
+    skuDefaultItemName() {
+      return this.form.sku?.default_item_name || this.form.applicable_items.map(item => item.item_name).join('、')
+    },
+    materialRatioSummary() {
+      const totals = new Map()
+      this.form.operations.forEach(row => row.material_supply_rules.forEach(rule => {
+        const id = Number(rule.component_item_id)
+        if (!id) return
+        const current = totals.get(id) || { id, name: this.itemName(id), units: 0 }
+        // 百分比以万分位累计，避免多个小数相加产生展示误差。
+        current.units += Math.round((Number(rule.percent) || 0) * 10000)
+        totals.set(id, current)
+      }))
+      return Array.from(totals.values()).map(item => ({ ...item, percent: item.units / 10000, valid: item.units === 1000000 }))
+    }
+  },
   async created(){this.loadCategories();if(this.id)await this.load();else await this.reserve()},
   methods:{
     statusText(v){return({draft:'草稿',active:'已生效',retired:'已退役',disabled:'已退役'})[v]||v},
@@ -372,7 +406,22 @@ export default {
     },
     openOperationPicker(row){if(this.viewOnly||!this.form.operations.includes(row))return;this.operationPickerTarget=row;const current=this.operations.find(operation=>Number(operation.id)===Number(row.operation_id));this.operationPickerValue=current?[current]:[];this.operationPickerOpen=true},
     selectOperation(rows){const row=this.operationPickerTarget;if(this.viewOnly||!this.form.operations.includes(row)||rows.length!==1)return;const operation=rows[0];const index=this.operations.findIndex(current=>Number(current.id)===Number(operation.id));if(index<0)this.operations.push(operation);else this.$set(this.operations,index,operation);row.operation_id=operation.id},
-    async reserve(){this.loading=true;try{this.reservation=await reserveForCreatePage('routing',this.pageRoute.path);this.sessionId=this.reservation.creation_session_id;this.form.routing_no=this.reservation.document_no;this.reservationToken=this.reservation.reservation_token;this.doAddOperation({silent:true})}catch(e){this.$message.error(e.userMessage||'编号生成失败')}finally{this.loading=false}},
+    async reserve(){
+      this.loading=true
+      try{
+        this.reservation=await reserveForCreatePage('routing',this.embedded?'/bom/routing-dialog':this.pageRoute.path)
+        this.sessionId=this.reservation.creation_session_id
+        this.form.routing_no=this.reservation.document_no
+        this.reservationToken=this.reservation.reservation_token
+        this.doAddOperation({silent:true})
+        if(this.embedded&&this.initialApplicableItems.length){
+          this.form.applicable_items=this.initialApplicableItems.map(item=>({...item}))
+          this.form.applicable_items.forEach(item=>this.rememberItem(item))
+          this.applicabilityMode='general'
+          this.initialItemsApplied=true
+        }
+      }catch(e){this.$message.error(e.userMessage||'编号生成失败')}finally{this.loading=false}
+    },
     async load(){this.loading=true;try{const r=await getProductionRouting(this.id);this.applyData(r.data.data)}catch(e){this.$message.error(e.userMessage||'路线加载失败')}finally{this.loading=false}},
     async loadCategories(){try{const r=await getItemCategoryTree({management_scope:'factory'});this.categoryTree=r.data.data||[]}catch(e){this.categoryTree=[]}},
     applyData(data){
@@ -390,6 +439,8 @@ export default {
         return {...ordinary,key:byId.get(Number(x.id)),production_stage_id:x.production_stage_id||null,execution_context:x.execution_context||'production',shipment_operation_type:x.shipment_operation_type||'packing',packaging_scheme_id:x.packaging_scheme_id||null,packaging_materials:(x.packaging_materials||[]).map(material=>{this.rememberItem(material.component_item);return {...material}}),parameters_text:x.parameters&&x.parameters.text||'',material_supply_rules:(x.material_supply_rules||[]).map(rule=>{this.rememberItem(rule.component_item);return {...rule,target_key:byId.get(Number(rule.target_routing_operation_id)),percent:Number(percentFromRate(rule.required_qty_ratio))}})}
       })
       this.form={...this.form,...data,operations:rows};this.expanded=rows.length?[rows[0].key]:[]
+      this.applicabilityMode=data.sku_id?'sku':'general'
+      if(!data.sku_id){this.form.product_id=null;this.form.product=null}
     },
     tableRowClassName({ row }){
       const classes=[]
@@ -444,19 +495,18 @@ export default {
         this.expanded=this.form.operations.map(row=>row.key)
       }
     },
-    onOperationRowClick(row){
-      if(this.viewOnly&&row&&this.form.operations.includes(row)){
+    onOperationRowClick(row, column, event){
+      if(event?.target?.closest('button, .el-input, .el-select, .el-input-number, .el-switch, .el-radio, .el-checkbox, .el-table__expanded-cell'))return
+      if(row&&this.form.operations.includes(row)){
         this.toggleOperation(row)
       }
     },
     doAddOperation(options = {}){
-      const lastOp=this.form.operations[this.form.operations.length-1];
-      const hasShipment=this.form.operations.some(r=>r.execution_context==='shipment');
-      const defaultContext=(lastOp&&lastOp.execution_context==='shipment')||hasShipment?'shipment':'production';
+      const defaultContext=options.context||'production';
       const usedShipmentTypes=this.form.operations.filter(r=>r.execution_context==='shipment').map(r=>r.shipment_operation_type);
       const defaultShipmentType=!usedShipmentTypes.includes('water_test')?'water_test':(!usedShipmentTypes.includes('packing')?'packing':'loading');
       const nextSeq=(this.form.operations.length+1)*10;
-      const row={key:uuid(),operation_id:null,production_stage_id:null,execution_context:defaultContext,shipment_operation_type:defaultShipmentType,packaging_scheme_id:null,packaging_materials:[],sequence:nextSeq,is_key_operation:false,parameters:null,parameters_text:'',remark:'',output_mode:'flow_only',quality_mode:'none',work_mode:'manual',allow_continue_without_warehouse:true,material_supply_rules:[]};
+      const row={id:null,key:uuid(),operation_id:null,production_stage_id:null,execution_context:defaultContext,shipment_operation_type:defaultShipmentType,packaging_scheme_id:null,packaging_materials:[],sequence:nextSeq,is_key_operation:false,parameters:null,parameters_text:'',remark:'',output_mode:'flow_only',quality_mode:'none',work_mode:'manual',allow_continue_without_warehouse:true,material_supply_rules:[]};
       this.form.operations.push(row);
       this.orderContexts();
       this.expanded=[row.key];
@@ -465,49 +515,14 @@ export default {
         this.$message.success(`已添加第 ${opIndex} 道工序，请选择工序名称并配置参数`)
       }
     },
-    addOperation(){
-      if(this.viewOnly)return;
-      if(this.expanded.length>0){
-        const openRow=this.form.operations.find(r=>this.expanded.includes(r.key));
-        if(openRow){
-          const opIndex=Math.floor(openRow.sequence/10);
-          const opName=this.operationName(openRow);
-          if(!openRow.operation_id){
-            this.$message.warning(`当前第 ${opIndex} 道工序尚未选择工序名称，请先选择工序后再添加下一道工序`);
-            return;
-          }
-          const displayName=opName||`第 ${opIndex} 道工序`;
-          this.$confirm(
-            `当前第 ${opIndex} 道工序【${displayName}】正在编辑中，尚未完成配置。是否完成当前工序设置并添加下一道工序？`,
-            '工序切换确认',
-            {
-              confirmButtonText:'完成当前并添加下一工序',
-              cancelButtonText:'留在当前继续编辑',
-              type:'warning',
-              distinguishCancelAndClose:true
-            }
-          ).then(()=>{
-            if(!this.validateOperation(openRow))return;
-            this.confirmSettings(openRow,{silent:true});
-            this.doAddOperation();
-          }).catch(()=>{
-            // 用户选择留在当前或关闭弹窗，停留在当前工序，绝不擅自切走填写框
-          });
-          return;
-        }
-      }
-      this.doAddOperation();
-    },
-    finishAndAddNext(row){
-      if(!this.validateOperation(row))return;
-      this.expanded=this.expanded.filter(key=>key!==row.key);
-      const opIndex=Math.floor(row.sequence/10);
-      const name=this.operationName(row)||`第 ${opIndex} 道工序`;
-      this.$message.success(`【${name}】配置已完成`);
-      this.doAddOperation();
+    addOperation(context = 'production'){
+      if(this.viewOnly)return
+      this.doAddOperation({context})
     },
     changeShipmentType(row,type){if(this.viewOnly||row.shipment_operation_type===type)return;if(type!=='packing'&&(row.packaging_scheme_id||row.packaging_materials.length)){this.$message.warning('请先移除包装方案和包装用料，再更改发货作业类型');return}row.shipment_operation_type=type},
     incomingRules(row){return this.form.operations.flatMap(x=>x.material_supply_rules).filter(r=>r.target_key===row.key)},
+    exemptFromKitting(rule){return ['workstation_stock','no_per_order_delivery'].includes(rule.supply_mode)},
+    changeSupplyMode(rule){if(this.exemptFromKitting(rule))this.$set(rule,'participates_in_kitting',false)},
     removeMaterial(rule){this.form.operations.forEach(row=>{row.material_supply_rules=row.material_supply_rules.filter(r=>r!==rule)})},
     removePackagingMaterial(row,material){row.packaging_materials=row.packaging_materials.filter(current=>current!==material)},
     remove(index){
@@ -526,83 +541,67 @@ export default {
     canMove(index,delta){const next=index+delta;return next>=0&&next<this.form.operations.length&&this.form.operations[index].execution_context===this.form.operations[next].execution_context},
     move(index,delta){if(!this.canMove(index,delta))return;const row=this.form.operations.splice(index,1)[0];this.form.operations.splice(index+delta,0,row);this.renumber();this.normalizeProductionOutputModes()},
     orderContexts(){this.form.operations=[...this.form.operations.filter(row=>row.execution_context!=='shipment'),...this.form.operations.filter(row=>row.execution_context==='shipment')];this.renumber();this.normalizeProductionOutputModes()},
-    changeExecutionContext(row,context){if(this.viewOnly||row.execution_context===context)return;if(context==='shipment'&&(row.material_supply_rules.length||this.incomingRules(row).length)){this.$message.warning('请先清除本工序相关的生产用料，再改为发货作业');return}if(context==='production'&&(row.packaging_scheme_id||row.packaging_materials.length)){this.$message.warning('请先清除包装方案和包装用料，再改为生产工序');return}const prevOutputMode=row.output_mode;row.execution_context=context;if(context==='shipment'){row.output_mode='flow_only';row.allow_continue_without_warehouse=true;const prodOps=this.form.operations.filter(op=>op.execution_context==='production');if(prevOutputMode&&prevOutputMode!=='flow_only'&&prodOps.length){const lastProd=prodOps[prodOps.length-1];if(lastProd.output_mode==='flow_only'){lastProd.output_mode=prevOutputMode;lastProd.allow_continue_without_warehouse=prevOutputMode!=='warehouse_required'}}}this.orderContexts()},
     renumber(){this.form.operations.forEach((r,i)=>{r.sequence=(i+1)*10})},
     normalizeProductionOutputModes(){const prodOps=this.form.operations.filter(op=>op.execution_context==='production');if(prodOps.length<=1)return;const lastProd=prodOps[prodOps.length-1];let carried=null;prodOps.slice(0,-1).forEach(op=>{if(op.output_mode&&op.output_mode!=='flow_only'){carried=op.output_mode;op.output_mode='flow_only';op.allow_continue_without_warehouse=true}});if(carried&&lastProd.output_mode==='flow_only'){lastProd.output_mode=carried;lastProd.allow_continue_without_warehouse=carried!=='warehouse_required'}},
-    onExpand(row,expanded){this.expanded=expanded.map(x=>x.key)},
+    onExpand(row, rows){
+      const opened=rows.some(current=>current.key===row.key)
+      if(this.viewOnly)this.expanded=opened?[...new Set([...this.expanded,row.key])]:this.expanded.filter(key=>key!==row.key)
+      else this.expanded=opened?[row.key]:[]
+    },
     toggleOperation(row){
-      if(this.viewOnly){
-        if(this.expanded.includes(row.key)){
-          this.expanded=this.expanded.filter(key=>key!==row.key);
-        }else{
-          this.expanded=[...this.expanded,row.key];
-        }
-        return;
-      }
-      if(this.expanded.includes(row.key)){
-        this.confirmSettings(row);
-      }else{
-        if(this.expanded.length>0){
-          const current=this.form.operations.find(r=>this.expanded.includes(r.key));
-          if(current&&current.key!==row.key){
-            const currentIdx=Math.floor(current.sequence/10);
-            const currentName=this.operationName(current);
-            if(!current.operation_id){
-              this.$message.warning(`当前第 ${currentIdx} 道工序尚未选择工序名称，请先完善当前工序`);
-              return;
-            }
-            const displayName=currentName||`第 ${currentIdx} 道工序`;
-            this.$confirm(
-              `当前第 ${currentIdx} 道工序【${displayName}】正在编辑中。是否完成并收起，切换到第 ${Math.floor(row.sequence/10)} 道工序？`,
-              '切换编辑工序',
-              {
-                confirmButtonText:'保存并切换',
-                cancelButtonText:'留在当前工序',
-                type:'info',
-                distinguishCancelAndClose:true
-              }
-            ).then(()=>{
-              if(!this.validateOperation(current))return;
-              this.confirmSettings(current,{silent:true});
-              this.expanded=[row.key];
-            }).catch(()=>{});
-            return;
-          }
-        }
-        this.expanded=[row.key];
-      }
+      if(this.expanded.includes(row.key))this.expanded=this.expanded.filter(key=>key!==row.key)
+      else this.expanded=this.viewOnly?[...this.expanded,row.key]:[row.key]
     },
     setOutputMode(row){
       row.allow_continue_without_warehouse=row.output_mode!=='warehouse_required';
     },
     // 入库只能放在最后一道车间工序，入库的就是工单本身的物料；中间工序只做流转，半成品请用多级 BOM 单独开工单。
     isLastProduction(row){const production=this.form.operations.filter(op=>op.execution_context==='production');return production.length>0&&production.reduce((a,b)=>Number(b.sequence)>Number(a.sequence)?b:a)===row},
-    confirmSettings(row, options = {}){
-      if(this.validateOperation(row)){
-        this.expanded=this.expanded.filter(key=>key!==row.key);
-        const opIndex=Math.floor(row.sequence/10);
-        const name=this.operationName(row)||`第 ${opIndex} 道工序`;
-        if(!options.silent){
-          this.$message.success(`【${name}】配置已完成并收起`);
-        }
-        return true;
-      }
-      return false;
-    },
     openItems(mode,row=null){if(this.viewOnly)return;this.pickerTarget={mode,row};const multiple=['materials','packaging','shared'].includes(mode);const materials=mode==='packaging'?row.packaging_materials:(mode==='materials'?this.incomingRules(row):(mode==='shared'?this.form.applicable_items.map(item=>({component_item_id:item.id,item})):[]));const selected=materials.map(material=>material.item||this.items[material.component_item_id]||{id:material.component_item_id,item_name:this.itemName(material.component_item_id)});this.$refs.itemPicker.open({currentId:null,multiple,selected,params:{management_scope:'factory',is_purchase_item:undefined},title:mode==='packaging'?'选择包装用料':mode==='materials'?'选择工序用料':mode==='shared'?'选择适用物料':'选择物料'})},
     selectItem(item){if(!this.pickerTarget||this.viewOnly)return;this.rememberItem(item)},
     selectMaterials(items){if(this.pickerTarget&&this.pickerTarget.mode==='shared'){items.forEach(item=>this.rememberItem(item));this.form.applicable_items=items.map(item=>({id:item.id,item_code:item.item_code,item_name:item.item_name,item_type:item.item_type,management_scope:item.management_scope}));return}if(!this.pickerTarget||!this.form.operations.includes(this.pickerTarget.row))return;const {row,mode}=this.pickerTarget;items.forEach(item=>{this.rememberItem(item);if(mode==='packaging'){if(!row.packaging_materials.some(material=>Number(material.component_item_id)===Number(item.id)))row.packaging_materials.push({component_item_id:item.id,base_qty_per_output_unit:''})}else if(!this.incomingRules(row).some(r=>Number(r.component_item_id)===Number(item.id)))row.material_supply_rules.push({component_item_id:item.id,target_key:row.key,percent:100,supply_mode:'dedicated_delivery',participates_in_kitting:true,allow_partial_delivery:false,delivery_location_type:'operation_station'})})},
-    selectProduct({mode,row}){if(mode==='product'){this.form.product_id=row.id;this.form.product=row;this.form.sku_id=null;this.form.sku=null}else{this.form.sku_id=row.id;this.form.sku=row;this.form.product_id=row.product_id;this.form.product=row.product||{product_name:row.product_name||''}}},
-    validateOperation(row){
-      const opIndex=Math.floor(row.sequence/10);
-      if(!row.operation_id){this.$message.warning(`请为第 ${opIndex} 道工序选择工序名称`);return false}
-      if(row.execution_context!=='shipment'&&row.output_mode!=='flow_only'&&!this.isLastProduction(row)){this.$message.warning(`第 ${opIndex} 道工序不是最后一道车间工序，只能直接交接；入库只能设在最后一道车间工序`);return false}
+    changeApplicabilityMode(mode){
+      if(this.viewOnly||this.applicabilityMode===mode)return
+      this.clearSku()
+      this.form.applicable_items=[]
+      this.form.applicable_category_ids=[]
+      this.applicabilityMode=mode
+      this.$message.info(mode==='sku'?'已清空通用适用范围，请选择具体 SKU':'已清空限定 SKU，请选择适用物料或类目')
+    },
+    clearSku(){
+      this.form.sku_id=null
+      this.form.sku=null
+      this.form.product_id=null
+      this.form.product=null
+      this.form.applicable_items=[]
+    },
+    selectProduct({mode,row}){
+      if(this.viewOnly||this.applicabilityMode!=='sku'||mode==='product')return
+      this.form.sku_id=row.id
+      this.form.sku=row
+      this.form.product_id=row.product_id
+      this.form.product=row.product||{product_name:row.product_name||''}
+      this.form.applicable_items=[]
+      this.form.applicable_category_ids=[]
+    },
+    operationIssue(row){
+      if(!row.operation_id)return '请选择工序名称'
+      if(row.execution_context!=='shipment'&&row.output_mode!=='flow_only'&&!this.isLastProduction(row))return '入库只能设在最后一道生产工序'
       if(row.execution_context==='shipment'){
-        if(row.shipment_operation_type==='packing'&&!row.packaging_scheme_id){this.$message.warning(`第 ${opIndex} 道打包工序必须选择包装方案`);return false}
-        if(row.shipment_operation_type!=='packing'&&(row.packaging_scheme_id||row.packaging_materials.length)){this.$message.warning(`第 ${opIndex} 道试水或装车工序不能配置包装方案或包装用料`);return false}
-        if(row.material_supply_rules.length||this.incomingRules(row).length){this.$message.warning('发货作业不能使用生产 BOM 用料规则');return false}
-        if(row.packaging_materials.some(material=>!/^\d{1,10}(?:\.\d{1,8})?$/.test(String(material.base_qty_per_output_unit))||Number(material.base_qty_per_output_unit)<=0)){this.$message.warning('包装用料每件的基础单位数量必须大于 0，最多 10 位整数、8 位小数');return false}
-      }else if(row.material_supply_rules.some(rule=>!validPercent(rule.percent)||emptyPercent(rule.percent)||Number(rule.percent)<=0||!this.form.operations.some(target=>target.key===rule.target_key&&target.execution_context==='production'))){this.$message.warning('生产用料须分配到生产工序，用量占比须大于 0 且不超过 100%');return false}
+        if(row.shipment_operation_type==='packing'&&!row.packaging_scheme_id)return '打包工序须选择包装方案'
+        if(row.shipment_operation_type!=='packing'&&(row.packaging_scheme_id||row.packaging_materials.length))return '试水或装车工序不能配置包装方案或包装用料'
+        if(row.material_supply_rules.length||this.incomingRules(row).length)return '发货作业不能使用生产 BOM 用料规则'
+        if(row.packaging_materials.some(material=>!/^\d{1,10}(?:\.\d{1,8})?$/.test(String(material.base_qty_per_output_unit))||Number(material.base_qty_per_output_unit)<=0))return '包装用量须大于 0，最多 10 位整数、8 位小数'
+      }else if(row.material_supply_rules.some(rule=>!validPercent(rule.percent)||emptyPercent(rule.percent)||Number(rule.percent)<=0||!this.form.operations.some(target=>target.key===rule.target_key&&target.execution_context==='production')))return '用料须分配到生产工序，占比须大于 0 且不超过 100%'
+      return ''
+    },
+    validateOperation(row){
+      const issue=this.operationIssue(row)
+      if(issue){
+        this.expanded=[row.key]
+        this.$message.warning('第 '+Math.floor(row.sequence/10)+' 道工序：'+issue)
+        return false
+      }
       return true
     },
     payload(){
@@ -611,8 +610,8 @@ export default {
         operations:this.form.operations.map(row=>{
           const operation={operation_id:row.operation_id,production_stage_id:row.production_stage_id||null,execution_context:row.execution_context,sequence:row.sequence,is_key_operation:row.is_key_operation,
             parameters:{...(row.parameters||{}),text:row.parameters_text},remark:row.remark||null,
-            output_mode:row.output_mode,quality_mode:row.quality_mode,work_mode:row.work_mode,allow_continue_without_warehouse:row.allow_continue_without_warehouse}
-          // 保留明细标识，后端可按原节点保留当前账号不可见的绩效配置。
+            output_mode:row.output_mode,quality_mode:row.quality_mode||'none',work_mode:row.work_mode||'manual',allow_continue_without_warehouse:row.allow_continue_without_warehouse}
+          // 已有节点原地更新，保留 BOM 工时与提成；新行不传 ID。
           if(Number(row.id)>0)operation.id=Number(row.id)
           if(row.execution_context==='shipment'){
             operation.shipment_operation_type=row.shipment_operation_type
@@ -620,7 +619,7 @@ export default {
             operation.packaging_materials=row.packaging_materials.map(material=>({component_item_id:material.component_item_id,base_qty_per_output_unit:String(material.base_qty_per_output_unit)}))
           }else{
             operation.material_supply_rules=row.material_supply_rules.map(rule=>({component_item_id:rule.component_item_id,target_sequence:(this.form.operations.find(target=>target.key===rule.target_key)||{}).sequence,required_qty_ratio:Number(rule.percent)/100,
-              supply_mode:rule.supply_mode,requires_delivery:rule.supply_mode==='dedicated_delivery',participates_in_kitting:rule.participates_in_kitting,allow_partial_delivery:rule.allow_partial_delivery,delivery_location_type:rule.delivery_location_type}))
+              supply_mode:rule.supply_mode,requires_delivery:rule.supply_mode==='dedicated_delivery',participates_in_kitting:!this.exemptFromKitting(rule)&&rule.participates_in_kitting,allow_partial_delivery:rule.allow_partial_delivery,delivery_location_type:rule.delivery_location_type}))
           }
           return operation
         })}
@@ -628,9 +627,15 @@ export default {
     async save(activate){
       if(this.loading||this.viewOnly)return
       if(!await this.$refs.form.validate().catch(()=>false))return
+      if(this.applicabilityMode==='sku'&&!this.form.sku_id)return this.$message.warning('请选择具体 SKU，或切换为通用适用')
       if(!this.form.sku_id&&!this.form.applicable_items.length&&!(this.form.applicable_category_ids||[]).length)return this.$message.warning('请至少选择一个适用物料或适用类目')
       if(!this.form.operations.length)return this.$message.warning('请至少添加一道工序')
       if(!this.form.operations.every(this.validateOperation))return
+      if(activate){
+        const invalid=this.materialRatioSummary.filter(item=>!item.valid)
+        if(invalid.length)return this.$message.warning(invalid.map(item=>'物料 '+item.name+' 的工序用量占比合计为 '+item.percent+'%，必须等于 100%').join('；'))
+      }
+      this.orderContexts()
       const common={...this.payload(),activate_after_save:Boolean(activate)}
       this.loading=true
       try{
@@ -645,6 +650,11 @@ export default {
         const r=await executeProductionDecision(decisionKey,savePayload,payload=>id?updateProductionRouting(id,payload):createProductionRouting(payload))
         if(!id)clearCreatePageReservation(this.reservation)
         this.savedId=r.data.data.id;this.form.business_version=r.data.data.business_version;this.form.status=r.data.data.status
+        if(this.embedded){
+          clearCreatePageReservation(this.reservation)
+          this.$emit('saved',r.data.data)
+          return
+        }
         const active=this.form.status==='active'
         this.$message.success(active?'工艺路线已启用':'工艺路线草稿已保存');const path=`/production/routings/${this.id}${active?'':'/edit'}`;if(this.pageRoute.path!==path)await this.$router.replace(path);await this.load()
       }catch(e){this.showSaveError(e)}finally{this.loading=false}
@@ -660,6 +670,24 @@ export default {
   background: #f8fafc;
   min-height: calc(100vh - 52px);
   box-sizing: border-box;
+}
+.routing-editor--embedded {
+  min-height: 0;
+  padding: 0 16px 16px;
+}
+.routing-editor--embedded .page-head {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.initial-items-hint {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #f0fdf4;
+  color: #00763f;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 /* 顶部页面标头 (.page-head) */
@@ -749,6 +777,101 @@ export default {
   border-color: #00763f !important;
 }
 
+.routing-editor *,
+.operation-group {
+  box-sizing: border-box;
+}
+.scope-mode .el-radio-group {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.scope-mode .el-radio {
+  margin: 0;
+  line-height: 32px;
+}
+.sku-scope {
+  grid-column: span 2;
+}
+.metadata-remark {
+  grid-column: 1 / -1;
+}
+.scope-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  color: #64748b;
+  font-size: 12px;
+}
+.field-help {
+  margin: 4px 0 0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.metadata .el-cascader {
+  width: 100%;
+}
+.metadata .el-button--text {
+  color: #008b4b;
+  white-space: nowrap;
+}
+.metadata ::v-deep .el-radio__input.is-checked .el-radio__inner {
+  border-color: #008b4b;
+  background: #008b4b;
+}
+.metadata ::v-deep .el-radio__input.is-checked + .el-radio__label {
+  color: #008b4b;
+}
+.operation-group {
+  min-width: 0;
+  margin-top: 16px;
+}
+.operation-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 0;
+}
+.operation-group-head h3 {
+  margin: 0;
+  font-size: 15px;
+  color: #1e293b;
+}
+.operation-group-head small {
+  margin-left: 8px;
+  font-size: 12px;
+  color: #64748b;
+  font-weight: 400;
+}
+.material-ratio-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding: 12px 16px;
+  background: #f8fafc;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.ratio-valid {
+  color: #008b4b;
+}
+.ratio-invalid,
+.operation-issue {
+  color: #ef4444;
+}
+.operation-issue {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.metadata .el-form-item,
+.head-left,
+.head-title-wrap,
+.form-grid > * {
+  min-width: 0;
+}
 /* 卡片容器 */
 .routing-editor .form-card {
   background: #ffffff;
@@ -937,18 +1060,18 @@ export default {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px 24px;
 }
-.row-actions,
-.setting-actions {
+.row-actions {
   display: flex;
   align-items: center;
   flex-shrink: 0;
-}
-.row-actions {
   justify-content: center;
-  gap: 8px;
+  gap: 12px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
 }
 .row-actions .el-button {
   padding: 0;
+  margin: 0;
   font-size: 12px;
   color: #008b4b;
 }
@@ -972,7 +1095,7 @@ export default {
 
 .operation-settings {
   display: grid;
-  grid-template-columns: 1fr 0.85fr 1.4fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr) minmax(0, 1.4fr);
   align-items: start;
   margin: -12px -16px;
   background: #ffffff;
@@ -1020,11 +1143,6 @@ export default {
   color: #008b4b;
   margin-left: 4px;
 }
-.op-panel-btns {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
 .settings-group {
   padding: 16px;
   border-right: 1px solid #e2e8f0;
@@ -1052,15 +1170,6 @@ export default {
 .settings-group .el-select {
   width: 100%;
   min-width: 0;
-}
-.setting-actions {
-  margin-top: 12px;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.remark {
-  margin-top: 18px;
-  margin-bottom: 0;
 }
 .routing-editor ::v-deep .el-table th {
   background: #f8fafc;
@@ -1113,6 +1222,9 @@ export default {
   }
 }
 @media (max-width: 767px) {
+  .sku-scope {
+    grid-column: auto;
+  }
   .routing-editor .form-grid,
   .operation-settings {
     grid-template-columns: minmax(0, 1fr);
@@ -1134,10 +1246,6 @@ export default {
   }
   .settings-group > label {
     grid-template-columns: 72px minmax(0, 1fr);
-  }
-  .setting-actions {
-    gap: 8px;
-    flex-wrap: wrap;
   }
   .material-filter-input {
     width: 100%;

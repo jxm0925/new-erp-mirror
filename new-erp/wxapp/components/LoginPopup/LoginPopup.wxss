@@ -117,6 +117,13 @@
   word-break: break-all;
 }
 
+.login-independent-btn {
+  margin-bottom: 20rpx;
+  color: #008b4b;
+  background: #f0fdf4;
+  font-size: 26rpx;
+}
+
 /* 表单输入框 */
 .login-form {
   display: flex;

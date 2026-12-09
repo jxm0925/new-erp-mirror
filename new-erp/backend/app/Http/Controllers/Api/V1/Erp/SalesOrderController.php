@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Api\V1\Erp;
 
 use App\Http\Controllers\Controller;
-use App\Models\Erp\Item;
 use App\Models\Erp\Product;
 use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderChange;
@@ -19,11 +18,9 @@ use App\Models\Erp\SalesChannel;
 use App\Models\Erp\SalesFundingPolicy;
 use App\Models\Erp\PaymentMethod;
 use App\Models\Erp\Sku;
-use App\Models\Erp\SkuItemRelation;
 use App\Services\Erp\AuthContextService;
-use App\Services\Erp\BomMatcher;
-use App\Services\Erp\InventoryReservationService;
 use App\Services\Erp\InventoryAvailabilityService;
+use App\Services\Erp\ItemCategoryApplicationService;
 use App\Services\Erp\SalesOrderDraftService;
 use App\Services\Erp\SalesOrderAttachmentService;
 use App\Services\Erp\SalesOrderFundingGateService;
@@ -113,48 +110,10 @@ class SalesOrderController extends Controller
         $amount = $this->validatedAgreedDeposit($request);
         $reason = trim((string) $request->input('reason', ''));
 
-        DB::transaction(function () use ($request, $id, $amount, $reason) {
-            $order = SalesOrder::query()->lockForUpdate()->findOrFail($id);
-            $this->abortUnlessOrderVisible($request, $order);
-            abort_unless(in_array($order->order_status, ['draft', 'confirmed'], true), 422, '只有草稿或已确认的订单可以修改约定定金');
-            abort_if($order->order_status === 'confirmed' && app(SalesOrderEditImpactService::class)->productionReleased($order), 422, '生产确认后修改约定定金须在订单编辑页提交审核。');
-            $snapshot = (array) $order->funding_policy_snapshot;
-            abort_unless(SalesOrderFundingGateService::supportsAgreedDeposit($snapshot['policy_type'] ?? null), 422, '当前付款条件不支持填写约定定金');
-
-            $gate = app(SalesOrderFundingGateService::class);
-            $before = $gate->status($order);
-            if ($amount === null) unset($snapshot['agreed_deposit_amount']);
-            else $snapshot['agreed_deposit_amount'] = $amount;
-            $updates = ['funding_policy_snapshot' => $snapshot];
-            // 确认后付款规则快照与资金策略快照保持一致；草稿只记录付款条件名称。
-            $terms = (array) $order->payment_terms_snapshot;
-            if (array_key_exists('policy_type', $terms)) {
-                if ($amount === null) unset($terms['agreed_deposit_amount']);
-                else $terms['agreed_deposit_amount'] = $amount;
-                $updates['payment_terms_snapshot'] = $terms;
-            }
-            $order->update($updates);
-            $after = app(SalesOrderStateCoordinator::class)->handle(SalesOrderStateCoordinator::ORDER_TERMS_CHANGED, $order);
-
-            // 日志正文不写金额，金额只放在按字段名脱敏的 payload 中，避免无金额权限的人从日志看到。
-            $content = ($amount === null ? '约定定金恢复为付款条件默认值' : '修改约定定金')
-                .($reason !== '' ? '；原因：'.$reason : '');
-            SalesOrderLog::create([
-                'sales_order_id' => $order->id,
-                'order_no_snapshot' => $order->sales_order_no,
-                'action' => 'agreed_deposit_update',
-                'before_status' => $order->order_status,
-                'after_status' => $order->order_status,
-                'payload' => [
-                    'before_required_amount' => $before['production_required_amount'],
-                    'after_required_amount' => $after['production_required_amount'],
-                    'agreed_deposit_amount' => $amount,
-                    'reason' => $reason ?: null,
-                ],
-                'operator' => $this->operatorName($request),
-                'content' => $content,
-            ]);
-        });
+        app(\App\Services\Erp\SalesOrderDepositApplicationService::class)->update(
+            $id, $amount, $reason, fn () => $this->operatorName($request),
+            fn (SalesOrder $order) => $this->abortUnlessOrderVisible($request, $order),
+        );
 
         $auth = app(AuthContextService::class);
         $user = $auth->currentUser($request);
@@ -222,7 +181,9 @@ class SalesOrderController extends Controller
         $this->assertTradePlatform($payload, $order, true);
         if (array_key_exists('agreed_deposit_amount', $request->all())) $payload['agreed_deposit_amount'] = $this->validatedAgreedDeposit($request);
         $payload['change_reason'] = $request->validate(['change_reason' => 'nullable|string|max:500'])['change_reason'] ?? null;
-        $result = $service->submit($id, $payload, $this->operatorName($request), app(AuthContextService::class)->currentUser($request));
+        $actor = app(AuthContextService::class)->currentUser($request);
+        abort_unless($actor, 401, '未登录或登录已过期');
+        $result = $service->submit($id, $payload, $this->operatorName($request), $actor);
         return response()->json(['message' => $result['mode'] === 'candidate' ? '订单修改已提交审核，正式订单暂未变更。' : '订单修改已立即生效并完整留痕。', 'data' => $result]);
     }
 
@@ -268,45 +229,54 @@ class SalesOrderController extends Controller
     /** Paged direct SKU search for sales-order add/edit; never fetches all SKU to the browser. */
     public function searchOrderSkus(Request $request, InventoryAvailabilityService $availabilityService, UnitConversionDomainService $conversions)
     {
-        $this->abortUnlessPermission($request, 'sales_order.view');
+        app(\App\Services\Erp\MasterDataAccessService::class)->authorizeRead($request, 'skus');
         $filters = $request->validate([
             'keyword' => 'nullable|string|max:160',
             'product_id' => 'nullable|integer|min:1|exists:erp_products,id',
+            'category_id' => 'nullable|integer|min:1',
             'page' => 'nullable|integer|min:1',
             'per_page' => 'nullable|integer|min:1|max:50',
         ]);
         $keyword = trim((string) ($filters['keyword'] ?? ''));
         $perPage = min(max((int) $request->input('per_page', 10), 1), 50);
-        $query = Sku::query()->with(['product', 'salesUnit', 'itemRelations.item.unit.standardUnit'])
-            ->where('status', 'enabled')->where('is_sale_item', true)
-            ->whereNotNull('sales_unit_id')
-            ->whereHas('product', fn (Builder $q) => $q->where('status', 'enabled'));
-        if (! empty($filters['product_id'])) $query->where('product_id', (int) $filters['product_id']);
+        $query = Sku::query()->join('erp_products as p', 'p.id', '=', 'erp_skus.product_id')
+            ->select('erp_skus.*')
+            ->with([
+                'product' => fn ($q) => $q->select('id', 'product_code', 'product_name', 'category_id', 'product_type', 'image', 'status')->with('category:id,category_name'),
+                'salesUnit:id,unit_code,unit_name,symbol',
+                // 销售行的默认物料、采购履约和库存预览只使用有效主关联，保留关联与物料的完整字段。
+                'itemRelations' => fn ($q) => $q->where('status', 'active')->where('is_primary', true)->with('item.unit.standardUnit'),
+            ])
+            ->where('erp_skus.status', 'enabled')->where('erp_skus.is_sale_item', true)
+            ->whereNotNull('erp_skus.sales_unit_id')->where('p.status', 'enabled');
+        if (! empty($filters['product_id'])) $query->where('erp_skus.product_id', (int) $filters['product_id']);
+        if (! empty($filters['category_id'])) {
+            $categoryId = (int) $filters['category_id'];
+            $query->whereIn('p.category_id', [$categoryId, ...app(ItemCategoryApplicationService::class)->descendantIds($categoryId, 'product')]);
+        }
         foreach (preg_split('/\\s+/u', $keyword, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $token) {
             $query->where(function (Builder $q) use ($token) {
                 $like = '%'.$token.'%';
                 $compact = '%'.preg_replace('/[\\s\\-_\/]+/u', '', mb_strtolower($token)).'%';
-                $q->where('sku_code', 'like', $like)
-                    ->orWhere('sku_name', 'like', $like)
-                    ->orWhere('spec_text', 'like', $like)
-                    ->orWhere('search_aliases', 'like', $like)
-                    ->orWhere('search_keywords', 'like', $like)
-                    ->orWhere('remark', 'like', $like)
-                    ->orWhereRaw("REPLACE(REPLACE(REPLACE(REPLACE(LOWER(CONCAT_WS('', sku_code, sku_name, spec_text, search_aliases, search_keywords, remark)), ' ', ''), '-', ''), '_', ''), '/', '') LIKE ?", [$compact])
-                    ->orWhereRaw("EXISTS (SELECT 1 FROM erp_products p WHERE p.id = erp_skus.product_id AND REPLACE(REPLACE(REPLACE(REPLACE(LOWER(CONCAT_WS('', p.product_code, p.product_name, p.model, p.search_aliases, p.search_keywords, erp_skus.sku_code, erp_skus.sku_name, erp_skus.spec_text, erp_skus.search_aliases, erp_skus.search_keywords)), ' ', ''), '-', ''), '_', ''), '/', '') LIKE ?)", [$compact])
-                    ->orWhereHas('product', function (Builder $product) use ($like, $compact): void {
-                        $product->where('product_code', 'like', $like)
-                            ->orWhere('product_name', 'like', $like)
-                            ->orWhere('model', 'like', $like)
-                            ->orWhere('search_aliases', 'like', $like)
-                            ->orWhere('search_keywords', 'like', $like)
-                            ->orWhere('description', 'like', $like)
-                            ->orWhere('remark', 'like', $like)
-                            ->orWhereRaw("REPLACE(REPLACE(REPLACE(REPLACE(LOWER(CONCAT_WS('', product_code, product_name, model, search_aliases, search_keywords, description, remark)), ' ', ''), '-', ''), '_', ''), '/', '') LIKE ?", [$compact]);
-                    });
+                $q->where('erp_skus.sku_code', 'like', $like)
+                    ->orWhere('erp_skus.sku_name', 'like', $like)
+                    ->orWhere('erp_skus.spec_text', 'like', $like)
+                    ->orWhere('erp_skus.search_aliases', 'like', $like)
+                    ->orWhere('erp_skus.search_keywords', 'like', $like)
+                    ->orWhere('erp_skus.remark', 'like', $like)
+                    ->orWhereRaw("REPLACE(REPLACE(REPLACE(REPLACE(LOWER(CONCAT_WS('', erp_skus.sku_code, erp_skus.sku_name, erp_skus.spec_text, erp_skus.search_aliases, erp_skus.search_keywords, erp_skus.remark)), ' ', ''), '-', ''), '_', ''), '/', '') LIKE ?", [$compact])
+                    ->orWhereRaw("REPLACE(REPLACE(REPLACE(REPLACE(LOWER(CONCAT_WS('', p.product_code, p.product_name, p.model, p.search_aliases, p.search_keywords, erp_skus.sku_code, erp_skus.sku_name, erp_skus.spec_text, erp_skus.search_aliases, erp_skus.search_keywords)), ' ', ''), '-', ''), '_', ''), '/', '') LIKE ?", [$compact])
+                    ->orWhere('p.product_code', 'like', $like)
+                    ->orWhere('p.product_name', 'like', $like)
+                    ->orWhere('p.model', 'like', $like)
+                    ->orWhere('p.search_aliases', 'like', $like)
+                    ->orWhere('p.search_keywords', 'like', $like)
+                    ->orWhere('p.description', 'like', $like)
+                    ->orWhere('p.remark', 'like', $like)
+                    ->orWhereRaw("REPLACE(REPLACE(REPLACE(REPLACE(LOWER(CONCAT_WS('', p.product_code, p.product_name, p.model, p.search_aliases, p.search_keywords, p.description, p.remark)), ' ', ''), '-', ''), '_', ''), '/', '') LIKE ?", [$compact]);
             });
         }
-        $page = $query->orderBy('sku_code')->paginate($perPage);
+        $page = $query->orderBy('erp_skus.sku_code')->paginate($perPage);
         $itemIds = $page->getCollection()->flatMap(fn (Sku $sku) => $sku->itemRelations->pluck('item_id'))->filter()->unique();
         $availability = $availabilityService->availableBaseQuantities($itemIds->all());
         $page->getCollection()->transform(function (Sku $sku) use ($availability, $conversions) {
@@ -968,41 +938,11 @@ class SalesOrderController extends Controller
         $payload = $request->validate(['reason' => 'required|string|max:500', 'funds_method' => 'nullable|in:refund,partial',
             'retained_amount' => 'nullable|numeric|min:0|decimal:0,4', 'expected_version' => 'nullable|integer|min:1']);
 
-        return DB::transaction(function () use ($request, $id, $payload) {
-            $order = SalesOrder::with(['lines', 'fulfillments'])->lockForUpdate()->findOrFail($id);
-            $this->abortUnlessOrderVisible($request, $order);
-            abort_if($order->order_status === 'cancelled', 422, '订单已经取消，不能重复取消');
-            abort_if(isset($payload['expected_version']) && (int) $payload['expected_version'] !== (int) $order->business_version, 409, '订单已变化，请刷新后取消。');
-            abort_if(SalesOrderFulfillmentPolicy::hasShipmentFacts($order), 422, '已有发货事实，请先处理发货逆向流程。');
-            app(\App\Services\Erp\SalesShipmentApplicationService::class)->cancelEmptyDraftsForOrder($order, $this->operatorName($request), '随销售订单取消：'.$payload['reason']);
-            abort_if($order->shipments()->where('shipment_status', '<>', 'cancelled')->exists(), 422, '已有实物或发货作业，请先处理发货逆向流程。');
-            $actor = app(AuthContextService::class)->currentUser($request);
-            abort_unless($actor, 401, '请先登录 ERP');
-
-            $beforeStatus = $order->order_status;
-            app(\App\Services\Erp\SalesCancellationService::class)->request($order, $payload, $this->operatorName($request));
-            $order->update([
-                'order_status' => 'cancelled',
-                'fulfillment_status' => 'cancelled',
-                'cancel_reason' => $payload['reason'],
-                'cancelled_at' => now(),
-                'cancelled_by' => $this->operatorName($request),
-                'business_version' => (int) $order->business_version + 1,
-                'inventory_lock_status' => 'released',
-            ]);
-            foreach ($order->lines as $line) $line->update(['cancelled_qty' => max(0, (float) $line->order_qty - (float) $line->shipped_qty)]);
-            app(InventoryReservationService::class)->releaseForSalesOrder($order, '订单取消：'.$payload['reason']);
-            SalesOrderFulfillment::where('sales_order_id', $order->id)->whereIn('demand_status', ['pending', 'confirmed'])
-                ->update(['demand_status' => 'cancelled', 'production_requirement_status' => 'cancelled']);
-            SalesOrderFulfillment::where('sales_order_id', $order->id)->where('reservation_status', 'awaiting_purchase')->update(['reservation_status' => 'cancelled']);
-            // 未开工的工单跟着取消；已开工的留给生产主管处理（工单动态里会记一笔）。
-            $workOrders = app(\App\Services\Erp\Manufacturing\WorkOrderService::class)->cancelForSalesOrder($order, '订单取消：'.$payload['reason'], $actor);
-            $this->log($order->id, null, 'cancel', $beforeStatus, 'cancelled', '取消销售订单：'.$payload['reason']
-                .($workOrders['cancelled'] ? '；已取消工单 '.implode('、', $workOrders['cancelled']) : '')
-                .($workOrders['kept'] ? '；工单 '.implode('、', $workOrders['kept']).' 已暂停，待生产主管处置' : ''));
-
-            return response()->json(['message' => '订单已取消', 'data' => $order->fresh(['lines', 'fulfillments'])]);
-        });
+        $order = app(\App\Services\Erp\SalesOrderCancellationApplicationService::class)->cancel(
+            $id, $payload, fn () => $this->operatorName($request), fn () => app(AuthContextService::class)->currentUser($request),
+            fn (SalesOrder $order) => $this->abortUnlessOrderVisible($request, $order),
+        );
+        return response()->json(['message' => '订单已取消', 'data' => $order]);
     }
 
     /** 短交关闭预览：只读，无金额权限时隐藏金额字段。 */
@@ -1599,79 +1539,6 @@ class SalesOrderController extends Controller
         if ($sku->supports_need_pump && $sku->need_pump_required && is_null($line->need_pump)) {
             abort(422, "订单行 {$line->line_no} 的 SKU 要求选择原水泵控制");
         }
-    }
-
-    private function hasLineTechnicalAttachment(SalesOrderLine $line): bool
-    {
-        $sku = $line->sku ?: Sku::find($line->sku_id);
-        if (!$sku) return false;
-        $requirements = [
-            'design_drawing' => (bool) $sku->special_custom_drawing_required,
-            'technical_agreement' => (bool) $sku->special_custom_agreement_required,
-        ];
-        if (!$sku->allow_special_customized || !array_filter($requirements)) {
-            return !$sku->special_custom_description_required || !blank(data_get($line->configuration_snapshot, 'special_custom_description'));
-        }
-
-        foreach ($requirements as $attachmentType => $required) {
-            if ($required && !SalesOrderAttachment::where('sales_order_line_id', $line->id)->where('status', 'active')->where('attachment_type', $attachmentType)->exists()) return false;
-        }
-        if ($sku->special_custom_description_required && blank(data_get($line->configuration_snapshot, 'special_custom_description'))) return false;
-        return true;
-
-    }
-
-    private function lineAttachmentSnapshot(SalesOrderLine $line): array
-    {
-        return SalesOrderAttachment::where('sales_order_line_id', $line->id)
-            ->where('status', 'active')
-            ->get(['id as attachment_id', 'attachment_type', 'original_name', 'stored_name', 'storage_disk', 'storage_path', 'url', 'mime_type', 'file_size', 'file_hash', 'uploaded_by', 'uploaded_at'])
-            ->toArray();
-    }
-
-    private function resolveProductionRequirementStatus(SalesOrderLine $line, array $bom): string
-    {
-        if ($line->item_match_status !== 'matched') return 'blocked';
-        if ($bom['status'] !== 'matched') return 'blocked';
-        return 'blocked';
-    }
-
-    private function productionContract(SalesOrder $order): array
-    {
-        return $order->lines
-            ->filter(fn (SalesOrderLine $line) => (float) $line->production_required_qty > 0)
-            ->map(fn (SalesOrderLine $line) => [
-                'order_id' => $order->id,
-                'sales_order_no' => $order->sales_order_no,
-                'sales_order_line_id' => $line->id,
-                'production_qty' => $line->production_required_qty,
-                'product_id' => $line->product_id,
-                'sku_id' => $line->sku_id,
-                'item_id' => $line->item_id,
-                'configuration_snapshot' => $line->configuration_snapshot,
-                'bom_snapshot' => $line->bom_snapshot,
-                'routing_snapshot' => $line->routing_snapshot,
-                'drawing_snapshot' => $line->drawing_snapshot,
-                'technical_attachment_snapshot' => $line->technical_attachment_snapshot,
-                'inspection_snapshot' => $line->inspection_snapshot,
-                'required_delivery_date' => $order->required_delivery_date,
-                'is_urgent' => $order->is_urgent,
-                'is_delay' => $order->is_delay,
-                'delay_date' => $order->delay_date,
-            ])
-            ->values()
-            ->all();
-    }
-
-    private function primaryItemForSku(?int $skuId): ?Item
-    {
-        if (!$skuId) return null;
-        $relation = SkuItemRelation::where('sku_id', $skuId)
-            ->where('is_primary', true)
-            ->where('status', 'active')
-            ->whereNotNull('item_id')
-            ->first();
-        return $relation ? Item::find($relation->item_id) : null;
     }
 
     private function normalizeLineType(?string $lineType, ?string $legacyGoodsType, ?Sku $sku, ?Product $product = null): string

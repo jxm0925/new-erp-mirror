@@ -12,11 +12,25 @@ class SalesOrderChangeApprovalIntegration
 {
     public function __construct(private readonly ApprovalTriggerEngine $triggers) {}
 
-    public function submit(SalesOrderChangeCandidate $candidate): ApprovalTask
+    public function submit(SalesOrderChangeCandidate $candidate, ?object $actor = null): ApprovalTask
     {
         $candidate->loadMissing('order');
-        $submitter = DB::table('erp_legacy_admin_users')->where('nickname', $candidate->submitted_by)
-            ->orWhere('username', $candidate->submitted_by)->first();
+        $snapshotLegacyId = data_get($candidate->candidate_order_snapshot, 'submitted_by_legacy_id');
+        $legacyId = (int) ($actor->legacy_id ?? $snapshotLegacyId ?? $actor->id ?? 0);
+        $submitter = null;
+        // 有稳定身份时绝不退回姓名匹配，避免账号删除后误关联同名员工。
+        if ($actor !== null || $snapshotLegacyId !== null) {
+            if ($legacyId > 0) $submitter = DB::table('erp_legacy_admin_users')->where('legacy_id', $legacyId)->first();
+        } else {
+            $accounts = DB::table('erp_legacy_admin_users')->where('username', $candidate->submitted_by)->limit(2)->get();
+            if ($accounts->isEmpty()) {
+                $accounts = DB::table('erp_legacy_admin_users')->where('nickname', $candidate->submitted_by)->limit(2)->get();
+            }
+            if ($accounts->count() > 1) {
+                throw ValidationException::withMessages(['initiator' => '存在同名账号，无法按姓名识别提交人。']);
+            }
+            $submitter = $accounts->first();
+        }
         if (!$submitter) throw ValidationException::withMessages(['initiator' => '订单变更提交人未关联有效系统账号。']);
         $result = $this->triggers->dispatch('SALES_ORDER_CHANGE', $candidate->id, 'submit_change', $submitter, [
             'integration_source' => 'sales_order_change',

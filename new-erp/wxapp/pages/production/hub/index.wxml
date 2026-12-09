@@ -57,7 +57,14 @@
       <text class="section-sub">{{access.workOrder ? '工单 ' : ''}}{{access.warehouse ? '仓库 ' : ''}}{{access.shipment ? '发货 ' : ''}}{{access.stats ? '统计' : ''}}</text>
     </view>
 
-    <view wx:if="{{access.workOrder || access.warehouse || access.shipment || access.stats}}" class="module-grid">
+    <view wx:if="{{access.workOrder || access.cutting || access.warehouse || access.shipment || access.stats}}" class="module-grid">
+      <view wx:if="{{access.cutting}}" class="module-card" data-module="cutting" bindtap="openModule">
+        <view class="module-top">
+          <view class="module-icon-wrap" style="background:#f0fdf4"><van-icon name="edit" size="42rpx" color="#008b4b" /></view>
+          <text class="module-badge" style="color:#008b4b;background:#f0fdf4">提前开料</text>
+        </view>
+        <view class="module-main"><text class="module-name">集中开料</text><text class="module-desc">选 BOM · 领用原料 · 计时与结算</text></view>
+      </view>
       <!-- 1. 工单 -->
       <view wx:if="{{access.workOrder}}" class="module-card module-card-red" data-module="workOrder" bindtap="openModule">
         <view class="module-top">

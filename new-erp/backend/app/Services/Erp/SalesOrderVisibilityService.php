@@ -90,7 +90,7 @@ final class SalesOrderVisibilityService
         if (!$owner) return;
         $delegates = $actor && app(CrmSalesDelegationService::class)->delegatesFor($actor, $owner, true);
         if (!$delegates && $actor && !empty($payload['opportunity_id'])) {
-            $opportunities = app(\App\Services\Erp\Crm\CrmOpportunityApplicationService::class);
+            $opportunities = app(\App\Services\Erp\Crm\OpportunityOrderEligibilityService::class);
             $opportunity = $opportunities->visible((int) $payload['opportunity_id'], $actor, true);
             $delegates = (int) $opportunity->owner_legacy_id === $owner && $opportunities->hasOrderDelegation($opportunity, $actor, true);
         }

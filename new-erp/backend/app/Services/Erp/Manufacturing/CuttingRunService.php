@@ -156,12 +156,12 @@ final class CuttingRunService
                 $total += $pieces;
             }
             unset($line);
-            if ($total <= 0) $this->fail('pieces_required', '请填实际切了多少件。');
             $this->assertSourcesSelected($run, $lines);
             $this->assertOutputConservation($run, $lines);
+            $this->assertZeroOutputClose($run, $lines, (string) ($data['remark'] ?? $run->remark), $total === 0);
             foreach (MfgCuttingRunSession::query()->where('cutting_run_id', $run->id)->where('status', 'active')->lockForUpdate()->get() as $session) $this->close($session, 'closed');
             $minutes = round((float) MfgCuttingRunSession::query()->where('cutting_run_id', $run->id)->sum('labor_minutes'), 2);
-            if ($minutes <= 0) $this->fail('labor_required', '这批开料没有计时记录，请先点开始计时。');
+            if ($total > 0 && $minutes <= 0) $this->fail('labor_required', '这批开料没有计时记录，请先点开始计时。');
             // 所有未结束批次都从下料人选定来源结算，已结束历史不再扣库。
             $run->update(['status' => 'awaiting_confirm', 'lines' => $lines, 'total_pieces' => $total, 'labor_minutes' => $minutes,
                 'material_cost_amount' => '0.0000',
@@ -179,6 +179,7 @@ final class CuttingRunService
         DB::transaction(function () use ($id, $actor) {
             $run = MfgCuttingRun::query()->lockForUpdate()->findOrFail($id);
             if ($run->status !== 'awaiting_confirm') return;
+            $this->assertZeroOutputClose($run, $run->lines, (string) $run->remark, (int) $run->total_pieces === 0);
             foreach (MfgCuttingBatch::query()->where('cutting_run_id', $run->id)->where('status', 'awaiting_confirm')->orderBy('id')->lockForUpdate()->get() as $batch)
                 app(CuttingRemnantReceiptService::class)->settleRecordedBatch($batch, $actor);
             if (MfgCuttingBatch::query()->where('cutting_run_id', $run->id)->whereIn('status', ['issued', 'awaiting_confirm'])->lockForUpdate()->first(['id'])) return;
@@ -198,14 +199,14 @@ final class CuttingRunService
             $measures = [];
             foreach ($lines as $line) if (! empty($line['source_tracked']) && (empty($line['physical']) || $line['mode'] !== 'sheet'))
                 $measures[$line['component_item_id']] = bcadd($measures[$line['component_item_id']] ?? '0', self::lineMeasure($line), 8);
-            foreach ($costs as $itemId => $cost) if (bccomp($cost, '0', 4) > 0 && bccomp($measures[$itemId] ?? '0', '0', 8) <= 0)
-                $this->fail('cutting_output_missing', '已耗用的原料尚未登记实际产出，请核对本批件数与余料。');
             $totalCost = '0.0000';
             foreach ($lines as &$line) {
                 if (empty($line['source_tracked']) || (! empty($line['physical']) && $line['mode'] === 'sheet')) { $totalCost = bcadd($totalCost, (string) ($line['material_cost'] ?? '0'), 4); continue; }
                 $itemId = $line['component_item_id']; $measure = self::lineMeasure($line);
-                $cost = bccomp($measure, '0', 8) > 0 ? CuttingDecimal::share($costs[$itemId] ?? '0', $measures[$itemId], $measure) : '0.0000';
-                $qty = bccomp($measure, '0', 8) > 0 ? CuttingDecimal::share($quantities[$itemId] ?? '0', $measures[$itemId], $measure) : '0.0000';
+                $noOutput = bccomp($measures[$itemId] ?? '0', '0', 8) === 0;
+                // 零产出损耗保留在本批无可领件的行上，不摊给其他产品或伪造一件产出。
+                $cost = $noOutput ? ($costs[$itemId] ?? '0.0000') : (bccomp($measure, '0', 8) > 0 ? CuttingDecimal::share($costs[$itemId] ?? '0', $measures[$itemId], $measure) : '0.0000');
+                $qty = $noOutput ? ($quantities[$itemId] ?? '0.0000') : (bccomp($measure, '0', 8) > 0 ? CuttingDecimal::share($quantities[$itemId] ?? '0', $measures[$itemId], $measure) : '0.0000');
                 $line['material_qty'] = $qty;
                 $line['material_cost'] = $cost; $line['allocated_material_qty'] = '0.0000'; $line['allocated_material_cost'] = '0.0000';
                 $costs[$itemId] = bcsub($costs[$itemId] ?? '0', $cost, 4); $measures[$itemId] = bcsub($measures[$itemId] ?? '0', $measure, 8);
@@ -231,14 +232,34 @@ final class CuttingRunService
             $measure = self::lineMeasure($line);
             $outputs[$line['component_item_id']] = bcadd($outputs[$line['component_item_id']] ?? '0', $measure, 8);
         }
-        foreach ($outputs as $itemId => $measure) if (bccomp(bcadd($measure, $remnants[$itemId] ?? '0', 8), $inputs[$itemId] ?? '0', 8) > 0) {
+        foreach (array_unique(array_merge(array_keys($outputs), array_keys($remnants))) as $itemId) if (bccomp(bcadd($outputs[$itemId] ?? '0', $remnants[$itemId] ?? '0', 8), $inputs[$itemId] ?? '0', 8) > 0) {
             $nos = $batches->where('item_id', $itemId)->pluck('batch_no')->implode('、');
             $this->fail('cutting_output_exceeds_input', '开料记录 '.$run->run_no.' 的实际产出加已登记余料超过真实投入，请核对批次 '.($nos ?: '尚未领料').' 的产出件数、余料或先补领实际原料。');
         }
     }
 
+    /** 零件数不是未登记：全部来源逐项登记后，全退可关闭，有净耗则必须留原因。 */
+    private function assertZeroOutputClose(MfgCuttingRun $run, array $lines, string $reason, bool $requireAll): void
+    {
+        $batches = MfgCuttingBatch::where('cutting_run_id', $run->id)->orderBy('id')->lockForUpdate()->get();
+        if ($requireAll && $batches->isEmpty() && trim($reason) === '')
+            $this->fail('cutting_loss_reason_required', '零产出结束请填写原因；选错批次尚未领料可直接作废。');
+        foreach ($batches as $batch) {
+            $hasOutput = collect($lines)->contains(fn ($line) => (int) $line['component_item_id'] === (int) $batch->item_id && (int) $line['actual_pieces'] > 0);
+            if (! $requireAll && $hasOutput) continue;
+            if (! in_array($batch->status, ['awaiting_confirm', 'settled'], true) || ! $batch->settlement_key
+                || count($batch->remnants ?? []) !== count($batch->input_lines)
+                || ! collect($batch->remnants)->every(fn ($line) => ! empty($line['self_recorded'])))
+                $this->fail('cutting_remnants_required', '零产出结束或作废前，请先逐项登记批次 '.$batch->batch_no.' 的实际余料；误领未切请登记全额原料退回。');
+            $consumed = collect($batch->remnants)->contains(fn ($line) => bccomp((string) $line['consumed_measure'], '0', 8) > 0);
+            if (! $hasOutput && $consumed && trim($reason) === '' && trim((string) $batch->remark) === '')
+                $this->fail('cutting_loss_reason_required', '批次 '.$batch->batch_no.' 零合格产出但存在净耗，请填写切废或损耗原因。');
+        }
+    }
+
     public static function lineMeasure(array $line): string
     {
+        if ((int) ($line['actual_pieces'] ?? 0) === 0) return '0.00000000';
         if (($line['mode'] ?? null) === 'length') {
             $length = $line['total_length_mm'] ?? $line['length_mm'] ?? null;
             if ((float) $length <= 0) throw new \App\Exceptions\Erp\WorkOrderDomainException('cutting_dimensions_missing', '管件缺少冻结下料长度，不能核对实际用料。');
@@ -248,26 +269,32 @@ final class CuttingRunService
         return bcdiv(bcmul(bcmul((string) $line['length_mm'], (string) $line['width_mm'], 12), (string) $line['actual_pieces'], 12), '1000000', 8);
     }
 
-    /** 开错了作废：还没结束、没有领板的才能作废，计时不再算。 */
-    public function cancel(int $id, object $actor): array
+    /** 误领或整批切废统一先结算真实退料和损耗，再作废并停止计时。 */
+    public function cancel(int $id, object $actor, array $data = []): array
     {
-        return DB::transaction(function () use ($id, $actor) {
+        return DB::transaction(function () use ($id, $actor, $data) {
             $run = MfgCuttingRun::query()->lockForUpdate()->findOrFail($id);
+            if ($run->status === 'cancelled') return $this->detail($run, $actor);
             if ($run->status !== 'running') $this->fail('status_invalid', '只有还没结束的开料记录能作废。');
-            if (MfgCuttingBatch::query()->where('cutting_run_id', $run->id)->exists()) $this->fail('has_sheet_batch', '这批已经领了板，不能作废，请登记余料后结束。');
+            if (isset($data['expected_version']) && (int) $data['expected_version'] !== (int) $run->business_version)
+                $this->fail('version_conflict', '这批开料有变化，请刷新后再作废。', 409);
+            if (MfgCuttingBatch::query()->where('cutting_run_id', $run->id)->exists()) {
+                $this->finish($id, ['expected_version' => (int) $run->business_version, 'remark' => $data['remark'] ?? $run->remark,
+                    'lines' => array_map(fn ($line) => ['line_key' => $line['line_key'], 'actual_pieces' => 0], $run->lines)], $actor);
+                $run->refresh();
+                if ($run->status !== 'finished') $this->fail('cutting_remnants_required', '请先补齐全部来源的实际余料登记，再作废。');
+            }
             foreach (MfgCuttingRunSession::query()->where('cutting_run_id', $run->id)->where('status', 'active')->lockForUpdate()->get() as $s) $this->close($s, 'closed');
-            $run->update(['status' => 'cancelled', 'business_version' => (int) $run->business_version + 1,
+            $run->update(['status' => 'cancelled', 'labor_minutes' => MfgCuttingRunSession::where('cutting_run_id', $run->id)->sum('labor_minutes'),
+                'remark' => $data['remark'] ?? $run->remark, 'business_version' => (int) $run->business_version + 1,
                 'finished_by_legacy_id' => $this->actorId($actor), 'finished_by_name' => $this->actorName($actor), 'finished_at' => now()]);
             return $this->detail($run->fresh(), $actor);
         }, 5);
     }
 
     /**
-     * 工单下料「已备料」：从同一产品已结束的开料记录里按件数领（指定的那批优先，其余先结束的先领），每领一件带走 这批总工时 ÷ 这批总件数。
-     * - 按数量管理的板材／管材：只为本道还没收的料领件（$upTo = 本道做到第几台），同时按件数带走这批切完时扣的料和成本，记为本工单已收；
-     *   开料记录不够的部分由调用方随后按定额从仓库收。
-     * - 逐张管理的板材：按这次第一次过本道的 $units 套领件（只带工时），板材成本由开料池按定额扣。
-     * 开料记录还在开（没结束）又不够领时不让备料，避免工时和料漏掉。调用方须在事务内并已锁定工单和工序。返回领到的明细。
+     * 本次台号缺多少套就从本产品、本 BOM 的已结束 Run 领多少件，指定批次优先。
+     * 原料实耗与覆盖套数分别记账，任何短缺均回滚，不能退回全局面积池或普通收料补洞。
      */
     public function allocate(MfgWorkOrder $wo, MfgWorkOrderOperation $op, int $units, float $upTo, object $actor, ?int $preferRunId = null, ?array $unitIds = null): array
     {
@@ -278,93 +305,86 @@ final class CuttingRunService
             ->where('required_qty', '>', 0)->orderBy('id')->lockForUpdate()->get();
         if ($materials->isEmpty()) return [];
         $issues = app(MaterialIssueService::class);
-        $physical = Item::query()->whereIn('id', $materials->pluck('component_item_id')->unique()->all())->where('material_management_mode', 'physical')->where('cutting_mode', 'sheet')
-            ->pluck('id')->map(fn ($id) => (int) $id)->all();
-        $prepared = MaterialDeliveryService::preparedQty((int) $op->id);
+        $physical = Item::query()->whereIn('id', $materials->pluck('component_item_id')->unique())->where('material_management_mode', 'physical')
+            ->where('cutting_mode', 'sheet')->pluck('id')->map(fn ($id) => (int) $id)->all();
         $snap = collect(data_get($wo->bom_snapshot, 'items', []))->keyBy('id');
-        $planned = (float) $wo->planned_qty;
-        $directUnits = (int) MfgCuttingBatch::query()->where('work_order_id', $wo->id)->where('work_order_operation_id', $op->id)
-            ->where('batch_scope', 'work_order')->whereIn('status', ['settled', 'awaiting_confirm'])->lockForUpdate()->sum('completed_unit_qty');
-        $poolUnits = max(0, $upTo - $directUnits) - max(0, $upTo - $units - $directUnits);
+        $doneIds = \App\Models\Erp\MfgUnitReport::where('work_order_operation_id', $op->id)->where('result', 'passed')
+            ->whereIn('unit_id', CancellationProductionService::productionUnitIds((int) $wo->id))->distinct()->pluck('unit_id')->all();
         $needs = [];
         foreach ($materials as $m) {
-            $snapshot = $snap->get($m->bom_item_id)['cutting_quantity_snapshot'] ?? null;
-            if (! is_array($snapshot)) continue;
+            $snapshot = $snap->get($m->bom_item_id)['cutting_quantity_snapshot'] ?? [];
             $per = self::perSet($snapshot) * (float) ($m->qty_ratio ?: 1);
-            if ($per <= 0) continue;
-            $qty = null;
-            if (in_array((int) $m->component_item_id, $physical, true)) $pieces = (int) round($per * $poolUnits);
-            else {
-                // 已经从仓库收过的料不再领件，免得同一份料算两次。
-                $qty = round($issues->neededFor($m, $wo, count($unitIds)) - $issues->quantityForUnits($m, $wo, $unitIds)
-                    - (float) (MaterialDeliveryService::preparedQty((int) $op->id, $unitIds)[$m->id] ?? 0), 4);
-                if ($qty <= 0.00001 || $planned <= 0) continue;
-                $pieces = (int) round($per * $qty * $planned / (float) $m->required_qty);
+            if ($per <= 0) $this->fail('cutting_snapshot_missing', $m->component_item_name.' 缺少冻结下料件数，不能分配集中开料。');
+            $coverage = $issues->cuttingCoverage($m, $wo);
+            $anonymous = max(0, $coverage['unassigned'] - array_sum(array_map(fn ($id) => max(0, 1 - ($coverage['units'][$id] ?? 0)), $doneIds)));
+            foreach ($unitIds as $unitId) {
+                $gap = max(0, 1 - ($coverage['units'][$unitId] ?? 0));
+                $old = min($gap, $anonymous); $anonymous -= $old; $gap -= $old;
+                if ($gap <= 0.00001) continue;
+                $pieces = (int) round($per * $gap);
+                if ($pieces <= 0 || abs($pieces - $per * $gap) > 0.00001)
+                    $this->fail('cutting_piece_conflict', $m->component_item_name.' 既有分配不能折成完整件数，请先核对。', 409);
+                $needs[] = ['m' => $m, 'key' => self::lineKey((int) $m->component_item_id, $snapshot),
+                    'name' => $m->component_item_name.' '.self::sizeText($snapshot), 'unit_id' => (int) $unitId,
+                    'pool_tracked' => in_array((int) $m->component_item_id, $physical, true), 'left' => $pieces];
             }
-            if ($pieces <= 0) continue;
-            $needs[] = ['m' => $m, 'key' => self::lineKey((int) $m->component_item_id, $snapshot), 'name' => $m->component_item_name.' '.self::sizeText($snapshot),
-                'pieces' => $pieces, 'left' => $pieces, 'qty' => $qty, 'covered' => 0];
         }
         if (! $needs) return [];
-        $runs = MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->where('status', 'finished')->whereColumn('allocated_pieces', '<', 'total_pieces')
+        $runs = MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->when($wo->bom_id, fn ($q) => $q->where('bom_id', $wo->bom_id))
+            ->where('status', 'finished')->whereColumn('allocated_pieces', '<', 'total_pieces')
             ->orderByRaw('id = ? DESC', [(int) $preferRunId])->orderBy('finished_at')->orderBy('id')->lockForUpdate()->get();
-        if ($preferRunId && ! $runs->contains('id', $preferRunId)) $this->fail('cutting_run_invalid', '所选开料记录不是这个产品的、还没结束或已经领完，请刷新后重选。');
-        $out = [];
+        if ($runs->isEmpty()) $this->fail('cutting_run_unavailable', '该产品暂无可用的集中开料成品，请先完成本产品的集中开料批次');
+        if ($preferRunId && ! $runs->contains('id', $preferRunId)) $this->fail('cutting_run_invalid', '所选开料记录不是这个产品及 BOM 的、还没结束或已经领完，请刷新后重选。');
+        $out = []; $issued = [];
         foreach ($runs as $run) {
-            $lines = $run->lines;
-            $taken = 0; $rows = [];
+            $lines = $run->lines; $taken = 0; $rows = [];
             foreach ($lines as &$line) {
                 foreach ($needs as &$n) {
                     if ($n['left'] <= 0 || $n['key'] !== $line['line_key']) continue;
-                    $left = (int) $line['actual_pieces'] - (int) $line['allocated_pieces'];
+                    $left = max(0, (int) $line['actual_pieces'] - (int) $line['allocated_pieces']);
                     $take = min($left, $n['left']);
                     if ($take <= 0) continue;
                     $qty = '0.0000'; $cost = '0.0000';
-                    // 这批切完时扣过料（按数量管理的料）：按件数带走料和成本，领完最后一件时带走全部尾差。
-                    if ($n['qty'] !== null && isset($line['material_qty'])) {
+                    if (! $n['pool_tracked']) {
+                        if (! isset($line['material_qty'])) $this->fail('cutting_material_missing', '开料记录 '.$run->run_no.' 缺少实际净耗结算，请先核对本批来源。');
                         $qty = CuttingDecimal::share(bcsub((string) $line['material_qty'], (string) ($line['allocated_material_qty'] ?? '0'), 4), (string) $left, (string) $take);
                         $cost = CuttingDecimal::share(bcsub((string) ($line['material_cost'] ?? '0'), (string) ($line['allocated_material_cost'] ?? '0'), 4), (string) $left, (string) $take);
                         $line['allocated_material_qty'] = bcadd((string) ($line['allocated_material_qty'] ?? '0'), $qty, 4);
                         $line['allocated_material_cost'] = bcadd((string) ($line['allocated_material_cost'] ?? '0'), $cost, 4);
-                        $n['covered'] += $take;
+                        $issued[$n['m']->id] = bcadd($issued[$n['m']->id] ?? '0', $qty, 4);
                     }
                     $line['allocated_pieces'] = (int) $line['allocated_pieces'] + $take;
-                    $n['left'] -= $take;
-                    $taken += $take;
+                    $n['left'] -= $take; $taken += $take;
                     $rows[] = ['run_id' => (int) $run->id, 'run_no' => $run->run_no, 'line_key' => $line['line_key'], 'material_id' => (int) $n['m']->id,
-                        'name' => $line['name'], 'pieces' => $take, 'material_qty' => $qty, 'cost_amount' => $cost];
+                        'unit_ids' => [$n['unit_id']], 'pool_tracked' => $n['pool_tracked'], 'name' => $line['name'],
+                        'pieces' => $take, 'material_qty' => $qty, 'cost_amount' => $cost];
                 }
                 unset($n);
             }
             unset($line);
             if ($taken <= 0) continue;
             $after = (int) $run->allocated_pieces + $taken;
-            // 一批领完时把剩下的工时全部带走，避免四舍五入留尾差。
             $runMinutes = $after >= (int) $run->total_pieces ? bcsub((string) $run->labor_minutes, (string) $run->allocated_minutes, 4)
                 : bcdiv(bcmul((string) $run->labor_minutes, (string) $taken, 8), (string) $run->total_pieces, 4);
+            $minutesLeft = $runMinutes; $piecesLeft = $taken;
             foreach ($rows as &$row) {
-                $minutes = bcdiv(bcmul($runMinutes, (string) $row['pieces'], 8), (string) $taken, 4);
-                MfgCuttingRunAllocation::create(['cutting_run_id' => $run->id, 'work_order_id' => $wo->id, 'work_order_operation_id' => $op->id,
-                    'unit_ids' => array_values(array_map('intval', $unitIds)),
-                    'work_order_material_id' => $row['material_id'], 'line_key' => $row['line_key'], 'unit_qty' => $units, 'pieces' => $row['pieces'],
-                    'labor_minutes' => $minutes, 'material_qty' => $row['material_qty'], 'cost_amount' => $row['cost_amount'],
+                $minutes = CuttingDecimal::share($minutesLeft, (string) $piecesLeft, (string) $row['pieces']);
+                $minutesLeft = bcsub($minutesLeft, $minutes, 4); $piecesLeft -= $row['pieces'];
+                $allocation = MfgCuttingRunAllocation::create(['cutting_run_id' => $run->id, 'work_order_id' => $wo->id, 'work_order_operation_id' => $op->id,
+                    'unit_ids' => $row['unit_ids'], 'work_order_material_id' => $row['material_id'], 'line_key' => $row['line_key'],
+                    'unit_qty' => count($row['unit_ids']), 'pieces' => $row['pieces'], 'labor_minutes' => $minutes,
+                    'material_qty' => $row['material_qty'], 'cost_amount' => $row['cost_amount'],
                     'allocated_by_legacy_id' => $this->actorId($actor), 'allocated_by_name' => $this->actorName($actor)]);
+                $row['allocation_id'] = (int) $allocation->id;
                 $row['labor_minutes'] = (float) $minutes;
             }
             unset($row);
             $run->update(['lines' => $lines, 'allocated_pieces' => $after, 'allocated_minutes' => bcadd((string) $run->allocated_minutes, $runMinutes, 4)]);
             $out = array_merge($out, $rows);
         }
-        foreach ($needs as $n) {
-            if ($n['covered'] <= 0) continue;
-            $inc = $n['covered'] >= $n['pieces'] ? $n['qty'] : round($n['qty'] * $n['covered'] / $n['pieces'], 4);
-            $n['m']->update(['issued_qty' => round((float) $n['m']->issued_qty + $inc, 4)]);
-        }
         $short = array_filter($needs, fn ($n) => $n['left'] > 0);
-        if ($short && ($waiting = MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->whereIn('status', ['running', 'awaiting_confirm'])
-            ->orderByRaw("status = 'awaiting_confirm' DESC")->orderBy('id')->first()))
-            $this->fail('cutting_run_open', implode('、', array_map(fn ($n) => $n['name'].' 还差 '.$n['left'].' 件', $short)).'。'
-                .($waiting->status === 'awaiting_confirm' ? $this->waitingReason($waiting) : '开料记录 '.$waiting->run_no.' 还在加工，请开料人先「切完结束」登记实际件数。'));
+        if ($short) $this->fail('cutting_run_short', implode('、', array_map(fn ($n) => $n['name'].' 还差 '.$n['left'].' 件', $short)).'。请先完成本产品的集中开料批次。');
+        foreach ($materials as $m) if (isset($issued[$m->id])) $m->update(['issued_qty' => bcadd((string) $m->issued_qty, $issued[$m->id], 4)]);
         return $out;
     }
 
@@ -373,7 +393,8 @@ final class CuttingRunService
     {
         $lines = $this->woLines($wo, $op);
         if (! $lines) return ['runs' => [], 'running' => 0];
-        $runs = MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->where('status', 'finished')->whereColumn('allocated_pieces', '<', 'total_pieces')
+        $runs = MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->when($wo->bom_id, fn ($q) => $q->where('bom_id', $wo->bom_id))
+            ->where('status', 'finished')->whereColumn('allocated_pieces', '<', 'total_pieces')
             ->orderBy('finished_at')->orderBy('id')->limit(20)->get();
         $rows = [];
         foreach ($runs as $run) {
@@ -388,8 +409,8 @@ final class CuttingRunService
                 'left_pieces' => (int) $run->total_pieces - (int) $run->allocated_pieces, 'left_sets' => (int) ($sets ?? 0),
                 'minutes_per_set' => (int) $run->total_pieces > 0 ? round((float) $run->labor_minutes * $perSet / (int) $run->total_pieces, 1) : null];
         }
-        $waitingRuns = MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->where('status', 'awaiting_confirm')->orderBy('id')->get();
-        return ['runs' => $rows, 'running' => MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->whereIn('status', ['running', 'awaiting_confirm'])->count(),
+        $waitingRuns = MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->when($wo->bom_id, fn ($q) => $q->where('bom_id', $wo->bom_id))->where('status', 'awaiting_confirm')->orderBy('id')->get();
+        return ['runs' => $rows, 'running' => MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->when($wo->bom_id, fn ($q) => $q->where('bom_id', $wo->bom_id))->whereIn('status', ['running', 'awaiting_confirm'])->count(),
             'awaiting_confirmation' => $waitingRuns->count(), 'waiting_reasons' => $waitingRuns->map(fn ($run) => $this->waitingReason($run))->values()->all()];
     }
 
@@ -595,12 +616,17 @@ final class CuttingRunService
         $row['my'] = ['timing' => (bool) ($people[$me]['timing'] ?? false), 'joined' => isset($people[$me])];
         $row['allocations'] = MfgCuttingRunAllocation::query()->from('erp_mfg_cutting_run_allocations as a')->join('erp_mfg_work_orders as w', 'w.id', '=', 'a.work_order_id')
             ->leftJoin('erp_mfg_work_order_operations as o', 'o.id', '=', 'a.work_order_operation_id')->where('a.cutting_run_id', $run->id)
-            ->groupBy('a.work_order_id', 'w.work_order_no', 'w.sales_order_no', 'w.item_name', 'o.operation_name', 'a.allocated_by_name', DB::raw('DATE(a.created_at)'))
-            ->orderByRaw('MIN(a.id)')
-            ->selectRaw('a.work_order_id, w.work_order_no, w.sales_order_no, w.item_name, o.operation_name, a.allocated_by_name, DATE(a.created_at) AS date, MAX(a.unit_qty) AS unit_qty, SUM(a.pieces) AS pieces, SUM(a.labor_minutes) AS labor_minutes')
-            ->get()->map(fn ($a) => ['work_order_id' => (int) $a->work_order_id, 'work_order_no' => $a->work_order_no, 'sales_order_no' => $a->sales_order_no,
-                'item_name' => $a->item_name, 'operation_name' => $a->operation_name, 'allocated_by_name' => $a->allocated_by_name, 'date' => $a->date,
-                'unit_qty' => (int) $a->unit_qty, 'pieces' => (int) $a->pieces, 'labor_minutes' => round((float) $a->labor_minutes, 1)])->values()->all();
+            ->orderBy('a.id')->select(['a.work_order_id', 'a.work_order_operation_id', 'w.work_order_no', 'w.sales_order_no', 'w.item_name',
+                'o.operation_name', 'a.allocated_by_name', 'a.unit_ids', 'a.unit_qty', 'a.pieces', 'a.labor_minutes'])->selectRaw('DATE(a.created_at) AS date')
+            ->get()->groupBy(fn ($a) => json_encode([$a->work_order_id, $a->work_order_operation_id, $a->allocated_by_name, $a->date]))
+            ->map(function ($allocations) {
+                $a = $allocations->first();
+                $numbered = $allocations->flatMap(fn ($allocation) => $allocation->unit_ids ?? [])->unique()->count();
+                return ['work_order_id' => (int) $a->work_order_id, 'work_order_no' => $a->work_order_no, 'sales_order_no' => $a->sales_order_no,
+                    'item_name' => $a->item_name, 'operation_name' => $a->operation_name, 'allocated_by_name' => $a->allocated_by_name, 'date' => $a->date,
+                    'unit_qty' => max($numbered, (int) $allocations->whereNull('unit_ids')->max('unit_qty')),
+                    'pieces' => (int) $allocations->sum('pieces'), 'labor_minutes' => round((float) $allocations->sum('labor_minutes'), 1)];
+            })->values()->all();
         $row['sheet_batches'] = MfgCuttingBatch::query()->where('cutting_run_id', $run->id)->orderBy('id')->get(['id', 'batch_no', 'item_id', 'cutting_run_id', 'status', 'business_version'])
             ->map(fn ($b) => ['id' => (int) $b->id, 'batch_no' => $b->batch_no, 'item_id' => (int) $b->item_id, 'status' => $b->status,
                 'business_version' => (int) $b->business_version, 'waiting_reason' => app(CuttingRemnantReceiptService::class)->waitingReason($b),

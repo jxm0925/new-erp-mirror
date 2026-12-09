@@ -20,11 +20,38 @@ function sso(ticket) {
   });
 }
 
+function saveSessionValues(values) {
+  const previous = Object.keys(values).map(key => [key, wx.getStorageSync(key)]);
+  try {
+    Object.keys(values).forEach(key => wx.setStorageSync(key, values[key]));
+  } catch (error) {
+    // 只回滚本次登录所属系统的键，不清另一系统或幂等命令记录。
+    previous.forEach(([key, value]) => {
+      if (value === '') wx.removeStorageSync(key);
+      else wx.setStorageSync(key, value);
+    });
+    throw error;
+  }
+}
+
 function persistSession(result) {
-  wx.setStorageSync(erpRequest.ERP_TOKEN_KEY, result.token);
-  wx.setStorageSync('erp_user', result.user || {});
-  wx.setStorageSync('erp_permissions', result.permissions || []);
+  if (!result || !result.token || !result.user || !result.user.legacy_id) {
+    throw new Error('新 ERP 未返回有效登录信息，请重试');
+  }
+  saveSessionValues({
+    [erpRequest.ERP_TOKEN_KEY]: result.token,
+    erp_user: result.user,
+    erp_permissions: result.permissions || [],
+  });
   return result;
+}
+
+function persistLegacySession(result) {
+  const data = result && result.data;
+  if (!data || !data.token || !data.staff_info || !data.staff_info.user_id) {
+    throw new Error('旧 ERP 未返回有效登录信息，请重试');
+  }
+  saveSessionValues({ token: data.token, userInfo: Object.assign({}, data.staff_info, { is_login: 1 }) });
 }
 
 function me(options) {
@@ -39,19 +66,19 @@ function clearSession() {
 
 function logout() {
   const token = wx.getStorageSync(erpRequest.ERP_TOKEN_KEY);
-  const request = token
+  // 先清本地新 ERP 会话；延迟的注销响应不能抹掉随后登录的新账号。
+  clearSession();
+  return token
     ? erpRequest.request({ path: 'auth/logout', method: 'POST', authToken: token, loading: false })
+      .catch(() => null)
     : Promise.resolve();
-  return request
-    .catch(() => null)
-    .then(clearSession);
 }
 
 function logoutAll() {
-  return logout().then(() => {
-    wx.removeStorageSync('token');
-    wx.removeStorageSync('userInfo');
-  });
+  // 旧 ERP 仅清理本机凭证，不依赖旧服务可用，也不清待恢复的业务命令。
+  wx.removeStorageSync('token');
+  wx.removeStorageSync('userInfo');
+  return logout();
 }
 
-module.exports = { login, sso, persistSession, clearSession, me, logout, logoutAll };
+module.exports = { login, sso, persistSession, persistLegacySession, clearSession, me, logout, logoutAll };

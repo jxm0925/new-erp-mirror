@@ -2,9 +2,11 @@
 var util = require('../../../utils/util.js');
 var api = require('../../../config/api.js');
 const legacyWorkTimer = require('../../../utils/legacy-work-timer.js');
+const legacyWorkActions = require('../../../utils/legacy-work-actions.js');
 import Notify from '@vant/weapp/notify/notify';
 import Dialog from '@vant/weapp/dialog/dialog';
 Page({
+  ...legacyWorkActions(Notify),
   ...legacyWorkTimer({
     infoUrl: api.ProductsInfo,
     pauseUrl: api.ProductsPausedWorkTime,
@@ -33,14 +35,12 @@ Page({
 
   previewFiles(e) {
     const file_info = e.currentTarget.dataset;
-    console.log(file_info)
     if(file_info.type=='image'){
       wx.previewImage({
         current:file_info.url,
         urls:[file_info.url]
       });
     }else{
-      console.log(file_info.url)
       wx.downloadFile({
         url: file_info.url,
         header: {
@@ -51,7 +51,6 @@ Page({
             wx.openDocument({
               filePath: res.tempFilePath,
               success: function (res) {
-                console.log(' ')
               }
             })
           }
@@ -144,7 +143,6 @@ Page({
     that.setData(data);
   },
   confirmCheckWorks(e){
-    console.log(e)
     var that = this;
     that.setData({
       show_check_staff:false,
@@ -298,63 +296,4 @@ Page({
   //     }
   //   });
   // },
-  printOrder(e){
-    console.log(e);
-    var id = e.target.dataset.id;
-    var type = e.target.dataset.type;
-    if(!id){
-      Notify({ type: 'warning', message:'id信息为空' });
-      return;
-    }
-    util.request(api.WorkOrderPrint,{id:id,type:type}).then(function(res){
-      if(res.code){
-        Notify({ type: 'success', message: '重新打印成功' });
-        that.onLoad({id:id});
-      }else{
-        Notify({ type: 'warning', message: res.msg });
-      }
-    })
-  },
-  subInStock(e){
-    var that = this;
-    var instock = JSON.stringify(that.data.instock_arr);
-    util.request(api.WorkInStock,{id:that.data.id,instock_arr:instock}).then(function(res){
-      console.log(res);
-      if(res.code){
-        Notify({ type: 'success', message: '入库成功' });
-        
-        that.setData({show_goods:false});
-        that.onLoad({id:that.data.id});
-      }else{
-        Notify({ type: 'warning', message: res.msg });
-      }
-    })
-  },
-  cartStepChange(e){
-    const index = e.currentTarget.dataset.idx;
-    let carts = this.data.info.products;
-    carts[index].nums = e.detail;
-    this.setData({
-      instock_arr:carts
-    });
-  },
-  deleteCart(e){
-    let carts = this.data.instock_arr;
-    carts.splice(e.currentTarget.dataset.idx,1);
-    this.setData({
-      instock_arr:carts
-    })
-  },
-  copyNo(e){
-    wx.setClipboardData({
-      data: e.currentTarget.dataset.no,
-      success (res) {
-        wx.getClipboardData({
-          success (res) {
-            console.log(res.data) // data
-          }
-        })
-      }
-    })
-  }
 })

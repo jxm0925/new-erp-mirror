@@ -9,43 +9,55 @@
     </div>
     <div v-for="file in rows" :key="file.id" class="crm-reference-row">
       <div class="crm-reference-heading">
-        <el-button type="text" size="small" class="crm-reference-name" @click="download(file)">{{ file.name || file.original_name || '附件' }}</el-button>
+        <el-button type="text" size="small" class="crm-reference-name" @click="openFile(file)">{{ file.name || file.original_name || '附件' }}</el-button>
+        <el-button v-if="canPreview(file)" type="text" size="mini" @click="openFile(file)">预览</el-button>
+        <el-button type="text" size="mini" @click="download(file)">下载</el-button>
         <el-button v-if="!readonly" type="text" size="mini" icon="el-icon-close" :disabled="disabled" aria-label="移除参考资料" @click="setRows(rows.filter(item => String(item.id) !== String(file.id)))">移除</el-button>
       </div>
       <div class="crm-inline crm-reference-meta">
         <span v-if="editing">{{ submittedIds.some(id => String(id) === String(file.id)) ? '已随本需求提交' : '本次新增' }}</span>
         <span v-if="file.source_label">来源：{{ file.source_label }}</span>
         <span v-if="file.version_label">版本：{{ file.version_label }}</span>
-        <span v-if="file.status_label">状态：{{ file.status_label }}</span>
+        <el-tag v-if="file.status === 'inactive'" size="mini" type="danger">业务附件已删除（历史保留）</el-tag>
+        <span v-else-if="file.status_label">状态：{{ file.status_label }}</span>
       </div>
     </div>
     <span v-if="readonly && !rows.length" class="crm-muted">无</span>
     <system-record-picker v-if="!readonly" :visible.sync="pickerVisible" :request="references" :params="subject" :config="{ title: '选择客户参考资料', placeholder: '搜索文件名称' }" :columns="columns" :label="fileLabel" :value="rows.filter(file => !file.pending_save)" multiple @confirm="selectExisting" />
+    <sales-order-attachment-preview-dialog :visible.sync="previewVisible" :file="previewFile" :preview-request="previewRequest" :download-request="previewRequest" />
   </div>
 </template>
 
 <script>
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
+import SalesOrderAttachmentPreviewDialog from '@/components/sales/SalesOrderAttachmentPreviewDialog.vue'
 import { listCrmDrawingReferences, downloadCrmDrawingReference } from '@/api/erp/crmDrawingRequests'
 import { uploadCrmAttachment, crmError } from '@/api/erp/crm'
 
 export default {
   name: 'CrmDrawingReferences',
-  components: { SystemRecordPicker },
+  components: { SystemRecordPicker, SalesOrderAttachmentPreviewDialog },
   props: { value: { type: Array, default: () => [] }, subject: { type: Object, default: () => ({}) }, submittedIds: { type: Array, default: () => [] }, readonly: Boolean, disabled: Boolean },
-  data: () => ({ rows: [], pickerVisible: false, pendingUploads: 0, session: 0, columns: [{ prop: 'name', label: '文件名称', width: 220 }, { prop: 'source_label', label: '来源', width: 180 }, { prop: 'version_label', label: '版本', width: 100 }, { prop: 'status_label', label: '状态', width: 120 }] }),
+  data: () => ({ rows: [], pickerVisible: false, previewVisible: false, previewFile: null, pendingUploads: 0, session: 0, columns: [{ prop: 'name', label: '文件名称', width: 220 }, { prop: 'source_label', label: '来源', width: 180 }, { prop: 'version_label', label: '版本', width: 100 }, { prop: 'status_label', label: '状态', width: 120 }] }),
   computed: {
     context() { return JSON.stringify(this.subject) },
     editing() { return !this.readonly && !!this.subject.request_id }
   },
   watch: {
     value: { immediate: true, handler(value) { this.rows = value.slice() } },
-    context() { this.session += 1; this.pickerVisible = false; this.pendingUploads = 0; this.$emit('busy', false) }
+    context() { this.session += 1; this.pickerVisible = false; this.previewVisible = false; this.pendingUploads = 0; this.$emit('busy', false) }
   },
   beforeDestroy() { this.session += 1 },
   methods: {
     references: listCrmDrawingReferences,
     fileLabel: file => file.name || file.original_name || '附件',
+    canPreview(file) { return ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp'].includes(String(file.mime_type || '').toLowerCase()) },
+    previewRequest() { return downloadCrmDrawingReference(this.previewFile) },
+    openFile(file) {
+      if (!this.canPreview(file)) return this.download(file)
+      this.previewFile = { ...file, attachment_id: file.id, file_name: this.fileLabel(file), can_preview: true, can_download: true }
+      this.previewVisible = true
+    },
     setRows(rows) { this.rows = Array.from(new Map(rows.map(file => [String(file.id), file])).values()); this.$emit('input', this.rows) },
     selectExisting(rows) { this.setRows([...rows, ...this.rows.filter(file => file.pending_save)]) },
     async upload(request) {
@@ -111,6 +123,7 @@ export default {
   flex-shrink: 0;
   margin: 0;
   padding: 2px 0;
+  color: #008b4b;
 }
 .crm-reference-meta {
   color: #64748b;

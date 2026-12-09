@@ -410,18 +410,19 @@
       </span>
     </el-dialog>
     <bom-item-picker :picker="itemPicker" :categories="itemCategories" :can-edit="editable && !saving" :current-single-picked-item-id="itemPickerRow && itemPickerRow.component_item_id" @load="loadItemPicker" @select="selectBomItem" />
-    <technical-drawing-register-dialog ref="drawingRegister" @saved="load" /><technical-drawing-detail-dialog ref="drawingDetail" @changed="load" /><technical-drawing-file-dialog ref="drawingFile" />
+    <technical-drawing-register-dialog ref="drawingRegister" @saved="load" /><entity-detail-dialog-host entity="drawing" ref="drawingDetail" @changed="load" /><entity-detail-dialog-host entity="drawing-files" ref="drawingFile" />
   </div>
 </template>
 
 <script>
+import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import unitOptionsMixin from './unit-options-mixin'
 import BomItemPicker from '@/components/bom/BomItemPicker.vue'
 import { getItemCategoryTree } from '@/api/erp/master'
 import TechnicalDrawingSourcePanel from '@/components/technical-drawings/TechnicalDrawingSourcePanel.vue'
 import TechnicalDrawingRegisterDialog from '@/components/technical-drawings/TechnicalDrawingRegisterDialog.vue'
-import TechnicalDrawingDetailDialog from '@/components/technical-drawings/TechnicalDrawingDetailDialog.vue'
-import TechnicalDrawingFileDialog from '@/components/technical-drawings/TechnicalDrawingFileDialog.vue'
+
+
 import TechnicalDrawingThumbnail from '@/components/technical-drawings/TechnicalDrawingThumbnail.vue'
 import { getProductionTech, saveProductionTechBom, uploadProductionDrawing, deleteProductionDrawing, releaseProductionTech, searchProductionOptions } from '../../../api/erp/production'
 import { qty, shortDate, bomLabel, errorText, isCancel } from './mfg-helpers'
@@ -431,7 +432,7 @@ let uid = 0
 
 export default {
   name: 'ProductionTechDetail',
-  components: { BomItemPicker, TechnicalDrawingSourcePanel, TechnicalDrawingRegisterDialog, TechnicalDrawingDetailDialog, TechnicalDrawingFileDialog, TechnicalDrawingThumbnail },
+  components: { EntityDetailDialogHost, BomItemPicker, TechnicalDrawingSourcePanel, TechnicalDrawingRegisterDialog, TechnicalDrawingThumbnail },
   mixins: [unitOptionsMixin],
   data: () => ({
     CHANGE,
@@ -703,11 +704,14 @@ export default {
       this.itemPickerRow = row
       Object.assign(this.itemPicker, { visible: true, rows: [], total: 0, page: 1, perPage: 10 })
       this.loadItemPicker()
-      if (!this.itemCategories.length && this.$can('item_category.view')) {
+      if (!this.itemCategories.length) {
         try {
           const { data } = await getItemCategoryTree({ management_scope: 'factory' })
           this.itemCategories = data.data || []
-        } catch (e) { this.$message.error(errorText(e, '物料分类加载失败')) }
+        } catch (e) {
+          this.itemCategories = []
+          if (e.response?.status !== 403) this.$message.error(errorText(e, '物料分类加载失败'))
+        }
       }
     },
     async loadItemPicker() {
@@ -1164,10 +1168,26 @@ export default {
   border-radius: 4px;
   font-weight: 500;
 }
-.diff-changed { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
-.diff-added { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
-.diff-removed { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
-.diff-same { background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; }
+.diff-changed {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fde68a;
+}
+.diff-added {
+  background: #f0fdf4;
+  color: #15803d;
+  border: 1px solid #bbf7d0;
+}
+.diff-removed {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+.diff-same {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #e2e8f0;
+}
 
 .table-shell {
   overflow-x: auto;
@@ -1191,9 +1211,15 @@ export default {
   border-bottom: 1px solid #f1f5f9;
   vertical-align: top;
 }
-.row-changed { background: #fffdf5; }
-.row-added { background: #f8fdfa; }
-.row-removed { background: #fff8f7; }
+.row-changed {
+  background: #fffdf5;
+}
+.row-added {
+  background: #f8fdfa;
+}
+.row-removed {
+  background: #fff8f7;
+}
 .row-removed td:not(:first-child) {
   text-decoration: line-through;
   color: #ef4444;
@@ -1206,10 +1232,22 @@ export default {
   font-weight: 600;
   text-align: center;
 }
-.tag-changed { background: #fef3c7; color: #92400e; }
-.tag-added { background: #dcfce7; color: #166534; }
-.tag-removed { background: #fee2e2; color: #991b1b; }
-.tag-same { background: #f1f5f9; color: #64748b; }
+.tag-changed {
+  background: #fef3c7;
+  color: #92400e;
+}
+.tag-added {
+  background: #dcfce7;
+  color: #166534;
+}
+.tag-removed {
+  background: #fee2e2;
+  color: #991b1b;
+}
+.tag-same {
+  background: #f1f5f9;
+  color: #64748b;
+}
 .row-same-toggle td {
   background: #fafbfc;
   padding: 10px;
@@ -1249,9 +1287,18 @@ export default {
   font-size: 13px;
   color: #334155;
 }
-.check-ok { color: #008b4b; font-size: 16px; }
-.check-fail { color: #ef4444; font-size: 16px; }
-.check-warn { color: #f59e0b; font-size: 16px; }
+.check-ok {
+  color: #008b4b;
+  font-size: 16px;
+}
+.check-fail {
+  color: #ef4444;
+  font-size: 16px;
+}
+.check-warn {
+  color: #f59e0b;
+  font-size: 16px;
+}
 .release-remark {
   margin-bottom: 12px;
 }
@@ -1291,8 +1338,13 @@ export default {
   grid-template-columns: 55px 55px 1fr;
   gap: 6px;
 }
-.log-date { color: #94a3b8; }
-.log-operator { color: #334155; font-weight: 500; }
+.log-date {
+  color: #94a3b8;
+}
+.log-operator {
+  color: #334155;
+  font-weight: 500;
+}
 .empty-tip {
   color: #94a3b8;
   font-size: 12px;
@@ -1343,13 +1395,24 @@ export default {
 }
 
 @media (max-width: 1100px) {
-  .layout-grid { grid-template-columns: 1fr; }
-  .drawing-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .layout-grid {
+    grid-template-columns: 1fr;
+  }
+  .drawing-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 @media (max-width: 767px) {
-  .drawing-grid { grid-template-columns: 1fr; }
-  .page-head { padding: 12px 14px; }
-  .title-row { flex-direction: column; align-items: flex-start; }
+  .drawing-grid {
+    grid-template-columns: 1fr;
+  }
+  .page-head {
+    padding: 12px 14px;
+  }
+  .title-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 .std-table .row-custom td {
   background: #f0fdf4;

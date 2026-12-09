@@ -10,9 +10,12 @@ use App\Models\Erp\SalesShipment;
 /** Keeps the order's displayed actual cost derived from immutable shipment/return facts. */
 class SalesOrderActualCostService
 {
-    public function refresh(int $salesOrderId, array $movementCosts = []): void
+    /** 传模型时调用方已持有根订单锁；独立入口按 ID 取得同样的当前读。 */
+    public function refresh(SalesOrder|int $salesOrderId, array $movementCosts = []): void
     {
-        if (SalesOrder::find($salesOrderId)?->isLegacyHistory()) return;
+        $order = $salesOrderId instanceof SalesOrder ? $salesOrderId : SalesOrder::query()->lockForUpdate()->find($salesOrderId);
+        if (! $order || $order->isLegacyHistory()) return;
+        $salesOrderId = (int) $order->id;
         // 根订单锁由协调器持有；锁读明细避免沿用业务入口更早的 RR 快照。
         $outboundCost = SalesShipment::query()
             ->where('sales_order_id', $salesOrderId)
@@ -38,8 +41,8 @@ class SalesOrderActualCostService
             ->orderBy('erp_inventory_transaction_items.id')->lockForUpdate()->get(['erp_inventory_transaction_items.id', 'erp_inventory_transaction_items.cost_amount'])
             ->reduce(fn (string $sum, InventoryTransactionItem $row): string => Money::add($sum, (string) ($movementCosts[$row->id] ?? $row->cost_amount)), '0.0000');
 
-        SalesOrder::query()->whereKey($salesOrderId)->update([
-            'actual_sales_cost_amount' => Money::settle(Money::maxZero(Money::sub($outboundCost, $reversedReturnCost))),
-        ]);
+        $amount = Money::settle(Money::maxZero(Money::sub($outboundCost, $reversedReturnCost)));
+        SalesOrder::query()->whereKey($salesOrderId)->update(['actual_sales_cost_amount' => $amount]);
+        $order->setAttribute('actual_sales_cost_amount', $amount)->syncOriginalAttribute('actual_sales_cost_amount');
     }
 }

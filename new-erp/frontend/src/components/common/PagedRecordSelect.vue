@@ -97,7 +97,6 @@ export default {
       if (serial !== this.openSerial || this.disabled) return
       this.categories = []
       this.visible = true
-      if (this.categoryType === 'item' && !this.$can('item_category.view')) return
       // 分类仅辅助筛选，独立加载以免慢请求阻塞右侧分页搜索。
       if (this.categoryRequest || this.categoryType) {
         try {

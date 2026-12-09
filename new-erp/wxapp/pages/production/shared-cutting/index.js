@@ -2,7 +2,7 @@
 const production = require('../../../services/production');
 const view = require('../../../utils/warehouse-page');
 
-const num = (value, digits = 3) => {
+const num = (value, digits = 4) => {
   const p = Math.pow(10, digits);
   return String(Math.round(Number(value || 0) * p) / p);
 };
@@ -11,7 +11,7 @@ const measureUnit = value => value === 'm2' ? 'm²' : value === 'm' ? '米' : va
 const sourceUnit = row => row.unit_kind === 'sheet' ? '张' : row.unit_kind === 'root' ? '根' : measureUnit(row.unit_kind || row.measure_unit);
 function sizeText(row) {
   const d = row.dimensions || {};
-  if (row.mode === 'length' || row.measure_unit === 'm') return row.unit_kind === 'root' ? `每根 ${num(row.measure_qty)} 米` : '按实际长度计';
+  if (row.mode === 'length' || row.measure_unit === 'm') return row.unit_kind === 'root' ? `每根 ${num(row.measure_qty, 5)} 米` : (d.length_mm ? `剩余 ${num(Number(d.length_mm) / 1000, 5)} 米` : '按实际长度计');
   if (String(row.shape).toUpperCase() === 'AREA_ONLY') return `异形余板 ${num(d.area_m2 || row.measure_qty || row.input_measure)} m²${d.thickness_mm ? ` · 厚 ${Number(d.thickness_mm)} mm` : ''}`;
   return [d.length_mm, d.width_mm, d.thickness_mm].filter(v => v !== null && v !== undefined).map(Number).join(' × ') + ' mm';
 }
@@ -186,6 +186,11 @@ Page({
   },
   remnantInput(event) {
     this.setData({ [`remnants[${Number(event.currentTarget.dataset.index)}].measure_qty`]: event.detail.value, confirmed: false });
+  },
+  returnAll() {
+    if (this.data.busy || !this.data.batch || !this.data.batch.editable) return;
+    this.setData({ remnants: this.data.remnants.map(row => Object.assign({}, row, { measure_qty: String(this.data.batch.inputs.find(input => input.source_key === row.source_key).input_measure) })),
+      remark: '误领未切，原料全额退回', confirmed: false });
   },
   remarkInput(event) { this.setData({ remark: event.detail.value }); },
   toggleConfirmed() { this.setData({ confirmed: !this.data.confirmed }); },

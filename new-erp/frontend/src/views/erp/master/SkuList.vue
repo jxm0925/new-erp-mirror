@@ -124,10 +124,11 @@
               <el-image
                 v-if="imageUrl(row)"
                 class="sku-thumb"
-                :src="imageUrl(row)"
+                :src="ossImageThumbUrl(imageUrl(row), { width: 160 })"
                 fit="cover"
                 :preview-src-list="[imageUrl(row)]"
               >
+                <span slot="placeholder" class="image-fallback"><i class="el-icon-loading" aria-label="图片加载中" /></span>
                 <div slot="error" class="image-fallback"><i class="el-icon-picture-outline" /></div>
               </el-image>
               <div v-else class="image-fallback"><i class="el-icon-picture-outline" /></div>
@@ -145,11 +146,11 @@
           </el-table-column>
 
           <!-- SKU 名称与规格 -->
-          <el-table-column label="SKU 名称 / 规格" min-width="190" show-overflow-tooltip>
+          <el-table-column label="SKU 名称 / 规格" min-width="250" show-overflow-tooltip>
             <template slot-scope="{ row }">
               <div class="sku-name-cell">
                 <span class="sku-name-text" :title="row.sku_name">{{ row.sku_name }}</span>
-                <span v-if="row.spec_model || row.spec_text" class="sku-spec-sub">
+                <span v-if="hasSupplementarySpec(row)" class="sku-spec-sub">
                   {{ row.spec_model || row.spec_text }}
                 </span>
               </div>
@@ -275,7 +276,7 @@
 
 <script>
 import { deleteEntity, disableEntity, enableEntity, listEntity } from '../../../api/erp/master'
-import { legacyMediaUrl } from '../../../utils/legacyMedia'
+import { legacyMediaUrl, ossImageThumbUrl } from '../../../utils/legacyMedia'
 import { materialListPath } from '../../../utils/materialManagementScope.mjs'
 
 export default {
@@ -311,6 +312,11 @@ export default {
     this.fetch()
   },
   methods: {
+    ossImageThumbUrl,
+    hasSupplementarySpec(row) {
+      const spec = (row.spec_model || row.spec_text || '').trim()
+      return spec !== '' && !(row.sku_name || '').trim().includes(spec)
+    },
     async fetch() {
       this.loading = true
       try {

@@ -1,25 +1,25 @@
 <template>
-  <el-dialog class="crm-dialog" :visible.sync="visible" width="1200px" append-to-body :close-on-click-modal="false" :before-close="close">
+  <el-dialog class="crm-dialog opportunity-detail-dialog" :visible.sync="visible" width="1200px" append-to-body :close-on-click-modal="false" :before-close="close" @close="$emit('close-entity')">
     <div slot="title" class="crm-inline"><b>{{ opportunity.name || '商机详情' }}</b><span class="crm-muted">客户 {{ opportunity.customer_name }} · 负责人 {{ opportunity.owner_name || '—' }} / {{ opportunity.department_name || '—' }}</span></div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
-    <div v-loading="loading" v-if="opportunity.id">
+    <div v-loading="loading" v-if="opportunity.id" class="opportunity-detail-body">
       <div class="crm-opportunity-stages"><div v-for="(label,key) in stages" :key="key" class="crm-opportunity-stage" :class="stageClass(key)" role="button" :tabindex="allowed.stage ? 0 : -1" @click="changeToStage(key)" @keydown.enter="changeToStage(key)">{{ label }}</div><div class="crm-opportunity-stage" :class="{current: opportunity.status === 'won'}">{{ opportunity.status === 'lost' ? '已丢单' : '已成交' }}</div></div>
       <div class="crm-opportunity-metrics">
         <div><span>预计金额</span><b>{{ money(opportunity.expected_amount,opportunity.currency) }}</b></div>
         <div><span>预计成交日期</span><b>{{ shortDate(opportunity.expected_close_date) }}</b></div>
-        <div><span>来源线索</span><el-button v-if="opportunity.source_lead_id && canViewLead" type="text" @click="$refs.lead.open(opportunity.source_lead_id)">{{ opportunity.source_lead_no || opportunity.source_lead_id }}</el-button><b v-else>{{ opportunity.source_lead_no || '—' }}</b></div>
+        <div><span>来源线索</span><el-button v-if="opportunity.source_lead_id && canViewLead" type="text" @click="openEntity('lead', opportunity.source_lead_id)">{{ opportunity.source_lead_no || opportunity.source_lead_id }}</el-button><b v-else>{{ opportunity.source_lead_no || '—' }}</b></div>
         <div><span>本阶段停留</span><b>{{ opportunity.stage_age_days === undefined ? '—' : opportunity.stage_age_days + ' 天' }}</b></div>
       </div>
       <div class="crm-opportunity-section"><crm-progress-controls scope="opportunity" :subject="opportunity" :metadata="metadata" @changed="changed" @refresh="changed" /></div>
       <el-tabs v-model="tab" @tab-click="loadTab"><el-tab-pane label="概览" name="overview" /><el-tab-pane label="图纸需求" name="drawing_requests" /><el-tab-pane label="业务附件" name="files" /><el-tab-pane v-if="canViewOrder" label="关联订单" name="orders" /><el-tab-pane label="跟进记录" name="followups" /><el-tab-pane label="阶段历史" name="logs" /></el-tabs>
-      <small class="crm-sub">在此发起技术图纸需求并完善产品方案。</small><crm-drawing-requests v-if="tab === 'drawing_requests'" :key="'drawing-requests-' + session" :subject="{ type: 'opportunity', id: opportunity.id }" :editable="allowed.file" @changed="changed" />
+      <small class="crm-sub">在此发起技术图纸需求并完善产品方案。</small><slot v-if="tab === 'drawing_requests'" name="drawing-requests" :subject="{ type: 'opportunity', id: opportunity.id }" :editable="allowed.file" :session="session" :changed="changed" />
       <section v-if="tab === 'overview'" class="crm-box">
         <h3 class="crm-section-title">商机概览</h3>
         <el-descriptions :column="2" border size="small"><el-descriptions-item label="商机编号">{{ opportunity.opportunity_no }}</el-descriptions-item><el-descriptions-item label="业务线">{{ opportunity.business_line || '—' }}</el-descriptions-item><el-descriptions-item label="对接人">{{ opportunity.contact_name || '—' }}</el-descriptions-item><el-descriptions-item label="当前状态">{{ opportunity.status_label }} · {{ opportunity.stage_label }}</el-descriptions-item><el-descriptions-item label="采购需求" :span="2">{{ opportunity.demand_summary || '—' }}</el-descriptions-item><el-descriptions-item label="最近跟进">{{ date(opportunity.last_contact_at) }}</el-descriptions-item><el-descriptions-item label="下次跟进">{{ date(opportunity.next_contact_at) }}</el-descriptions-item><el-descriptions-item label="下次计划" :span="2">{{ opportunity.next_plan || '—' }}</el-descriptions-item><template v-if="opportunity.status === 'lost'"><el-descriptions-item label="丢单原因">{{ opportunity.lost_reason }}</el-descriptions-item><el-descriptions-item label="竞品 / 去向">{{ opportunity.lost_destination }}</el-descriptions-item><el-descriptions-item label="丢单说明" :span="2">{{ opportunity.lost_note }}</el-descriptions-item></template></el-descriptions>
       </section>
       <section v-if="tab === 'files'" v-loading="files.loading">
         <div class="crm-inline crm-opportunity-section"><h3 class="crm-section-title">客户来图与业务附件</h3><el-button v-if="allowed.file" class="crm-actions" size="mini" @click="openAction('file')">上传业务附件</el-button></div>
-        <el-table :data="files.rows" size="small"><el-table-column label="文件名称" min-width="200"><template slot-scope="{row}">{{ (row.attachment || {}).name || '—' }}<div v-if="row.technical_drawing" class="drawing-identification">{{ row.technical_drawing.drawing_no }} · V{{ row.technical_drawing.version_no }} · {{ row.technical_drawing.designer_name }}</div></template></el-table-column><el-table-column label="资料类别 / 版本" min-width="160"><template slot-scope="{row}">{{ fileCategoryVersion(row) }}</template></el-table-column><el-table-column label="上传日期" min-width="110"><template slot-scope="{row}">{{ shortDate(row.created_at) }}</template></el-table-column><el-table-column prop="created_by_name" label="上传人" min-width="90" /><el-table-column label="状态" min-width="120"><template slot-scope="{row}"><el-tag size="mini" :type="row.status === 'current' ? 'success' : row.status === 'pending' ? 'warning' : 'info'">{{ row.status_label }}</el-tag></template></el-table-column><el-table-column label="操作" width="320" fixed="right"><template slot-scope="{row}"><div class="crm-actions"><el-button size="mini" type="text" @click="preview(row)">查看</el-button><el-button size="mini" type="text" @click="download(row)">下载</el-button><el-button v-if="allowed.file && row.category !== 'solution' && row.status === 'pending'" size="mini" type="text" @click="openAction('confirm',row)">确认当前版</el-button><el-button v-if="row.technical_drawing" size="mini" type="text" @click="$refs.drawingDetail.open(row.technical_drawing.drawing_id)">图纸详情</el-button><el-button v-if="allowed.file" class="crm-danger-link" size="mini" type="text" :disabled="loading || action.saving" @click="openAction('deleteFile',row)">删除</el-button></div></template></el-table-column></el-table>
+        <el-table :data="files.rows" size="small"><el-table-column label="文件名称" min-width="200"><template slot-scope="{row}">{{ (row.attachment || {}).name || '—' }}<div v-if="row.technical_drawing" class="drawing-identification">{{ row.technical_drawing.drawing_no }} · V{{ row.technical_drawing.version_no }} · {{ row.technical_drawing.designer_name }}</div></template></el-table-column><el-table-column label="资料类别 / 版本" min-width="160"><template slot-scope="{row}">{{ fileCategoryVersion(row) }}</template></el-table-column><el-table-column label="上传日期" min-width="110"><template slot-scope="{row}">{{ shortDate(row.created_at) }}</template></el-table-column><el-table-column prop="created_by_name" label="上传人" min-width="90" /><el-table-column label="状态" min-width="120"><template slot-scope="{row}"><el-tag size="mini" :type="row.category === 'requirement' || row.status === 'current' ? 'success' : row.status === 'pending' ? 'warning' : 'info'">{{ row.status_label }}</el-tag></template></el-table-column><el-table-column label="操作" width="320" fixed="right"><template slot-scope="{row}"><div class="crm-actions"><el-button size="mini" type="text" @click="preview(row)">查看</el-button><el-button size="mini" type="text" @click="download(row)">下载</el-button><el-button v-if="allowed.file && !['solution', 'requirement'].includes(row.category) && row.status === 'pending'" size="mini" type="text" @click="openAction('confirm',row)">确认当前版</el-button><el-button v-if="row.technical_drawing" size="mini" type="text" @click="openEntity('drawing', row.technical_drawing.drawing_id, changed)">图纸详情</el-button><el-button v-if="allowed.file" class="crm-danger-link" size="mini" type="text" :disabled="loading || action.saving" @click="openAction('deleteFile',row)">删除</el-button></div></template></el-table-column></el-table>
         <div class="crm-pager"><el-pagination background layout="total, prev, pager, next" :total="files.total" :current-page.sync="files.page" :page-size="10" @current-change="loadFiles" /></div>
         <div v-if="allowed.order && !opportunity.orders_count" class="crm-box crm-opportunity-empty"><b>暂无关联订单</b><p class="crm-muted">从商机新建订单会带入客户和商机；订单仍走原审批，订单生效后计入成交</p><el-button size="small" type="success" @click="createOrder">新建关联订单</el-button></div>
       </section>
@@ -36,15 +36,20 @@
       <section v-if="tab === 'logs'" v-loading="logs.loading"><el-timeline><el-timeline-item v-for="row in logs.rows" :key="row.id" :timestamp="date(row.created_at) + ' · ' + (row.operator_name || '系统')" color="#008b4b"><b>{{ row.summary || row.action }}</b><span v-if="row.reason" class="crm-sub">{{ row.reason }}</span><span v-if="row.from_stage || row.to_stage" class="crm-sub">{{ historicalStage(row.from_stage, row.from_stage_label) }} → {{ historicalStage(row.to_stage, row.to_stage_label) }}</span></el-timeline-item></el-timeline><el-empty v-if="!logs.loading && !logs.rows.length" description="暂无阶段历史" :image-size="65" /><div class="crm-pager"><el-pagination background layout="total, prev, pager, next" :total="logs.total" :current-page.sync="logs.page" :page-size="10" @current-change="loadLogs" /></div></section>
     </div>
     <div slot="footer" class="crm-footer"><el-button v-if="allowed.edit" size="small" :disabled="loading" @click="$refs.form.open({id: opportunity.id})">编辑</el-button><el-button v-if="allowed.lose" size="small" type="danger" plain :disabled="loading" @click="openAction('lose')">丢单</el-button><el-button v-if="allowed.follow" size="small" :disabled="loading" @click="openFollowup()">记录跟进</el-button><el-button v-if="allowed.stage" size="small" type="success" :disabled="loading" @click="openAction('stage')">推进阶段</el-button><el-button size="small" @click="close">关闭</el-button></div>
-    <template v-if="visible"><technical-drawing-detail-dialog ref="drawingDetail" @changed="changed" /><crm-opportunity-form-dialog :key="'form-' + session" ref="form" @saved="changed" /><crm-followup-dialog :key="'follow-' + session" ref="follow" @saved="changed" /><crm-lead-detail-dialog v-if="canViewLead" :key="'lead-' + session" ref="lead" /><sales-order-attachment-preview-dialog :key="'preview-' + session" :visible.sync="previewVisible" :file="previewFile" :preview-request="downloadAttachment" :download-request="downloadAttachment" /></template>
+    <template v-if="visible"><crm-opportunity-form-dialog :key="'form-' + session" ref="form" @saved="changed" /><crm-followup-dialog :key="'follow-' + session" ref="follow" @saved="changed" /><sales-order-attachment-preview-dialog :key="'preview-' + session" :visible.sync="previewVisible" :file="previewFile" :preview-request="downloadAttachment" :download-request="downloadAttachment" /></template>
     <el-dialog class="crm-dialog" :title="actionTitle" :visible.sync="action.visible" :width="action.mode === 'stage' ? '660px' : '620px'" append-to-body :close-on-click-modal="false" :before-close="closeAction">
       <el-descriptions :column="1" border size="small"><el-descriptions-item label="商机">{{ action.subject.name }}</el-descriptions-item><el-descriptions-item label="当前阶段">{{ action.subject.stage_label }}</el-descriptions-item></el-descriptions>
       <el-form label-width="100px" size="small" :disabled="action.saving">
         <template v-if="action.mode === 'stage'"><el-form-item label="目标阶段"><el-select v-model="action.form.target_stage" popper-class="crm-select-popper"><el-option v-for="item in actionStages" :key="item.value" :value="item.value" :label="item.label" :disabled="item.historical" /></el-select></el-form-item><el-form-item label="阶段说明"><el-input v-model.trim="action.form.reason" type="textarea" :rows="2" maxlength="2000" /></el-form-item><el-form-item label="关联附件"><paged-record-select v-if="action.visible" :key="'stage-file-' + actionSession" v-model="action.form.file_id" :request="loadActionFiles" :columns="fileColumns" :label="fileLabel" title="选择关联附件" /></el-form-item><el-form-item label="预计金额"><erp-money-input v-model="action.form.expected_amount"><template slot="prepend">{{ action.subject.currency }}</template></erp-money-input></el-form-item><el-form-item label="预计成交日期"><el-date-picker v-model="action.form.expected_close_date" type="date" value-format="yyyy-MM-dd" popper-class="crm-date-popper" /></el-form-item><div class="crm-note">阶段变化自动记入历史；关联订单生效后自动标记已成交。</div></template>
         <template v-if="action.mode === 'lose'"><el-form-item label="丢单原因" required><el-select v-model="action.form.lost_reason" filterable allow-create default-first-option popper-class="crm-select-popper"><el-option v-for="item in ['选择竞品','价格原因','需求取消','暂缓采购','其他']" :key="item" :value="item" :label="item" /></el-select></el-form-item><el-form-item label="竞品 / 去向"><el-input v-model.trim="action.form.lost_destination" maxlength="200" /></el-form-item><el-form-item label="说明" required><el-input v-model.trim="action.form.lost_note" type="textarea" :rows="3" maxlength="2000" /></el-form-item><div class="crm-note warning">丢单后进入“已丢单”，阶段历史和跟进记录保留；已有生效关联订单的商机不能丢单。</div></template>
-        <template v-if="action.mode === 'file'"><el-form-item label="类型" required><el-select v-model="action.form.category" popper-class="crm-select-popper"><el-option v-for="(label,key) in salesFileCategories" :key="key" :value="key" :label="label" /></el-select></el-form-item><el-form-item label="状态"><el-radio-group v-model="action.form.status"><el-radio label="current">当前版</el-radio><el-radio label="pending">待客户确认</el-radio></el-radio-group></el-form-item><el-form-item label="附件" required><crm-attachments v-if="action.visible" :key="'upload-' + actionSession" v-model="action.attachments" @busy="action.uploading = $event" /></el-form-item><el-form-item label="说明"><el-input v-model.trim="action.form.note" type="textarea" :rows="2" maxlength="1000" /></el-form-item></template>
+        <template v-if="action.mode === 'file'"><el-form-item label="类型" required><el-select v-model="action.form.category" popper-class="crm-select-popper"><el-option v-for="(label,key) in salesFileCategories" :key="key" :value="key" :label="label" /></el-select></el-form-item><el-form-item v-if="action.form.category !== 'requirement'" label="状态"><el-radio-group v-model="action.form.status"><el-radio label="current">当前版</el-radio><el-radio label="pending">待客户确认</el-radio></el-radio-group></el-form-item><el-form-item label="附件" required><crm-attachments v-if="action.visible" :key="'upload-' + actionSession" v-model="action.attachments" @busy="action.uploading = $event" /></el-form-item><el-form-item label="说明"><el-input v-model.trim="action.form.note" type="textarea" :rows="2" maxlength="1000" /></el-form-item></template>
         <el-form-item v-if="action.mode === 'confirm'" label="确认说明" required><el-input v-model.trim="action.form.reason" type="textarea" :rows="2" maxlength="2000" /></el-form-item>
-        <div v-if="action.mode === 'deleteFile'" class="crm-note warning crm-opportunity-content">确认从本商机的业务附件列表删除“{{ fileLabel(action.file) }}”吗？已有绘图需求、技术图纸、订单及历史记录中的关联资料继续保留。</div>
+        <div v-if="action.mode === 'deleteFile'" class="crm-note warning crm-opportunity-content">
+          <div>确认从本商机的业务附件列表删除“{{ fileLabel(action.file) }}”吗？</div>
+          <p v-if="drawingRequestRefs.pending_removal.length">将同步从待交图图纸需求（{{ drawingRequestNames(drawingRequestRefs.pending_removal) }}）的参考资料中移除。</p>
+          <p v-if="drawingRequestRefs.retained_history.length">已交图或非待交图的历史需求（{{ drawingRequestNames(drawingRequestRefs.retained_history) }}）将保留历史记录并标记为已移除。</p>
+          <div>技术图纸及订单中的独立历史记录继续保留。</div>
+        </div>
       </el-form>
       <span slot="footer"><el-button size="small" :disabled="action.saving" @click="closeAction">取消</el-button><el-button size="small" :type="['lose','deleteFile'].includes(action.mode) ? 'danger' : 'success'" :loading="action.saving" :disabled="action.uploading" @click="submitAction">{{ action.mode === 'deleteFile' ? '确认删除' : action.mode === 'lose' ? '确认丢单' : action.mode === 'stage' ? '确认阶段' : '确认保存' }}</el-button></span>
     </el-dialog>
@@ -57,8 +62,8 @@ import { updateCrmProgress, getCrmOpportunity, getCrmOpportunityMetadata, listCr
 import { erpDateTime } from '@/utils/dateTime'
 import { stageOptions, stageLabel } from '@/utils/crmProgress'
 import { statusText } from '@/utils/erpStatus'
-import TechnicalDrawingDetailDialog from '@/components/technical-drawings/TechnicalDrawingDetailDialog.vue'
-import CrmDrawingRequests from './CrmDrawingRequests.vue'
+
+
 import CrmAttachments from './CrmAttachments.vue'
 import CrmFollowupDialog from './CrmFollowupDialog.vue'
 import CrmOpportunityFormDialog from './CrmOpportunityFormDialog.vue'
@@ -69,8 +74,8 @@ const page = () => ({ rows: [], total: 0, page: 1, loading: false, sequence: 0 }
 const blankAction = () => ({ visible: false, mode: '', saving: false, uploading: false, subject: {}, file: null, form: {}, attachments: [] })
 export default {
   name: 'CrmOpportunityDetailDialog',
-  components: { CrmProgressControls, TechnicalDrawingDetailDialog, CrmDrawingRequests, CrmAttachments, CrmFollowupDialog, CrmOpportunityFormDialog, PagedRecordSelect, SalesOrderAttachmentPreviewDialog, CrmLeadDetailDialog: () => import('./CrmLeadDetailDialog.vue') },
-  data: () => ({ visible: false, loading: false, session: 0, sequence: 0, actionSession: 0, opportunity: {}, metadata: {}, error: '', tab: 'files', previewVisible: false, previewFile: null, files: page(), orders: page(), followups: page(), logs: page(), action: blankAction(), fileColumns: [{ prop: 'name', label: '文件名称' }, { prop: 'category_version_label', label: '资料类别 / 版本' }] }),
+  components: { CrmProgressControls, CrmAttachments, CrmFollowupDialog, CrmOpportunityFormDialog, PagedRecordSelect, SalesOrderAttachmentPreviewDialog },
+  data: () => ({ visible: false, loading: false, session: 0, sequence: 0, actionSession: 0, opportunity: {}, metadata: {}, error: '', tab: 'overview', previewVisible: false, previewFile: null, files: page(), orders: page(), followups: page(), logs: page(), action: blankAction(), fileColumns: [{ prop: 'name', label: '文件名称' }, { prop: 'category_version_label', label: '资料类别 / 版本' }] }),
   computed: {
     allowed() { return this.opportunity.abilities || {} },
     stages() { return Object.fromEntries(stageOptions(this.metadata, 'opportunity', this.opportunity).map(item => [item.value, item.label])) },
@@ -80,9 +85,11 @@ export default {
     canViewOrder() { return !this.$can || this.$can('sales_order.view') },
     actionTitle() { return ({stage:'推进阶段',lose:'丢单',file:'上传业务附件',confirm:'确认当前版本',deleteFile:'删除业务附件'})[this.action.mode] || '' },
     salesFileCategories() { return Object.fromEntries(Object.entries(this.metadata.file_categories || {}).filter(([key]) => key !== 'solution')) },
+    drawingRequestRefs() { return { pending_removal: [], retained_history: [], ...((this.action.file || {}).drawing_request_refs || {}) } },
   },
   beforeDestroy() { this.session += 1; this.actionSession += 1 },
   methods: {
+    openEntity(type, id, onChanged) { this.$emit('open-entity', { type, args: [id], onChanged }) },
     async changeToStage(stage) {
       if (!this.allowed.stage || this.loading || this.opportunity.stage === stage) return
       this.loading = true
@@ -106,7 +113,7 @@ export default {
       this.opportunity = {id}
       this.metadata = {}
       this.error = ''
-      this.tab = 'files'
+      this.tab = 'overview'
       this.files = page(); this.orders = page(); this.followups = page(); this.logs = page()
       this.action = blankAction(); this.actionSession += 1
       try { const { data } = await getCrmOpportunityMetadata(); if (session !== this.session || !this.visible) return; this.metadata = data.data || data; await this.load(); if (session === this.session && this.visible && !this.error) this.loadTab() }
@@ -156,11 +163,13 @@ export default {
     },
     closeAction() { if (this.action.saving) return; this.actionSession += 1; this.action.visible = false },
     fileCategoryVersion(row) { return `${row.category_label || '资料'} V${row.version_no}` },
+    drawingRequestNames(rows) { return rows.map(row => [row.title, row.request_no].filter(Boolean).join(' / ')).join('、') },
     fileLabel(row) { return `${(row.attachment || {}).name || row.name || '附件'} · ${this.fileCategoryVersion(row)}` },
     async loadActionFiles(params) { const {data} = await listCrmOpportunityFiles(this.action.subject.id,params); return {data:{...data,data:(data.data || []).map(row => ({...row,name:(row.attachment || {}).name,category_version_label:this.fileCategoryVersion(row)}))}} },
     async submitAction() {
       const action = this.action; if (action.saving || action.uploading) return
       const form = {...action.form}; const id = action.subject.id; const session = this.session; const actionSession = this.actionSession
+      if (action.mode === 'file' && form.category === 'requirement') form.status = 'current'
       if (action.mode === 'confirm' && !form.reason) return this.$message.warning('请填写说明')
       if (action.mode === 'lose' && (!form.lost_reason || !form.lost_note)) return this.$message.warning('请填写丢单原因及说明')
       if (action.mode === 'file' && action.attachments.length !== 1) return this.$message.warning('每次请选择一个新版本附件')
@@ -186,3 +195,25 @@ export default {
   }
 }
 </script>
+
+<style>
+.opportunity-detail-dialog .el-dialog {
+  height: min(86vh, 800px);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+.opportunity-detail-dialog .el-dialog__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.opportunity-detail-dialog .el-dialog__header,
+.opportunity-detail-dialog .el-dialog__footer {
+  flex-shrink: 0;
+}
+.opportunity-detail-dialog .opportunity-detail-body {
+  min-height: 100%;
+}
+</style>

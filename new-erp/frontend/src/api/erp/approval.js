@@ -53,6 +53,8 @@ export const updateApprovalFlow = (id, data) =>
   api.put(`/v1/erp/approvals/flows/${id}`, data);
 export const validateApprovalFlow = (definition) =>
   api.post("/v1/erp/approvals/flows/validate", { definition });
+export const validateApprovalFlows = (filters) =>
+  api.post("/v1/erp/approvals/flows/validate-batch", filters);
 export const publishApprovalFlow = (id, data) =>
   api.post(`/v1/erp/approvals/flows/${id}/publish`, data);
 export const toggleApprovalFlow = (id, enabled) =>
@@ -71,6 +73,8 @@ export const updateApprovalForm = (id, data) =>
   api.put(`/v1/erp/approvals/forms/${id}`, data);
 export const validateApprovalForm = (schema) =>
   api.post("/v1/erp/approvals/forms/validate", { schema });
+export const validateApprovalForms = (filters) =>
+  api.post("/v1/erp/approvals/forms/validate-batch", filters);
 export const publishApprovalForm = (id, data = {}) =>
   api.post(`/v1/erp/approvals/forms/${id}/publish`, data);
 export const toggleApprovalForm = (id, enabled) =>
@@ -79,5 +83,3 @@ export const copyApprovalForm = (id) =>
   api.post(`/v1/erp/approvals/forms/${id}/copy`);
 export const deleteApprovalForm = (id) =>
   api.delete(`/v1/erp/approvals/forms/${id}`);
-export const submitApprovalForm = (id, data) =>
-  api.post(`/v1/erp/approvals/forms/${id}/submit`, data);

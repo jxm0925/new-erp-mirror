@@ -14,7 +14,6 @@ use App\Services\Erp\CuttingDecimal;
 use App\Services\Erp\DocumentNumberService;
 use App\Services\Erp\InventoryAlertApplicationService;
 use App\Services\Erp\InventoryAvailabilityService;
-use App\Services\Erp\PurchaseReceiptCostAdjustmentService;
 use App\Services\Erp\WarehouseManagementScopeService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -25,6 +24,9 @@ use Illuminate\Validation\ValidationException;
  */
 class InventoryPostingKernel
 {
+    public const PURCHASE_RECEIPT_COST_ADJUSTMENT_TYPE = 'purchase_receipt_cost_adjustment';
+    public const PURCHASE_FINANCE_CORRECTION_SOURCE = 'purchase_finance_correction';
+
     public function __construct(
         private readonly InventoryAvailabilityService $availability,
         private readonly PhysicalPostingGuard $physicalGuard,
@@ -65,8 +67,8 @@ class InventoryPostingKernel
         ];
         $balance = InventoryBalance::query()->where($locator)->lockForUpdate()->first() ?? new InventoryBalance($locator);
 
-        if ($transaction->transaction_type === PurchaseReceiptCostAdjustmentService::TYPE
-            || ($line['cost_source_type'] ?? null) === PurchaseReceiptCostAdjustmentService::SOURCE) {
+        if ($transaction->transaction_type === self::PURCHASE_RECEIPT_COST_ADJUSTMENT_TYPE
+            || ($line['cost_source_type'] ?? null) === self::PURCHASE_FINANCE_CORRECTION_SOURCE) {
             return $this->applyCostAdjustment($transaction, $line, $item, $balance);
         }
 
@@ -226,7 +228,7 @@ class InventoryPostingKernel
             'warehouse_id' => $balance->warehouse_id, 'location_id' => $balance->location_id, 'batch_no' => $balance->batch_no,
             'unit_id' => $balance->unit_id, 'material_lot_id' => $balance->material_lot_id,
             'change_qty' => '0', 'unit_cost' => $balance->average_unit_cost, 'cost_amount' => (string) $line['cost_amount'],
-            'balance_after_qty' => $quantity, 'cost_source_type' => PurchaseReceiptCostAdjustmentService::SOURCE,
+            'balance_after_qty' => $quantity, 'cost_source_type' => self::PURCHASE_FINANCE_CORRECTION_SOURCE,
             'source_type' => $line['source_type'], 'source_id' => $line['source_id'], 'source_item_id' => $line['source_item_id'],
             'remark' => $line['remark'] ?? null,
         ]);

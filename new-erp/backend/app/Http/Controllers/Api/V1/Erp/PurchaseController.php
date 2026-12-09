@@ -8,10 +8,8 @@ use App\Http\Controllers\Concerns\AuthorizesErpPermissions;
 use App\Models\Erp\{ApprovalTask, Item, PurchaseAttachment, PurchaseDefectHandling, PurchaseExchangeOrder, PurchaseLog, PurchaseOrder, PurchaseOrderItem, PurchasePlan, PurchasePlanItem, PurchasePlanSupplierSplit, PurchasePriceHistory, PurchaseReceipt, PurchaseReceiptItem, PurchaseRequest, PurchaseRequestItem, Supplier, SupplierItemStat};
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\DocumentNumberService;
-use App\Services\Erp\PurchaseReturnApplicationService;
 use App\Services\Erp\PurchaseReceiptApplicationService;
 use App\Services\Erp\PurchaseReceiptConfirmationApplicationService;
-use App\Services\Erp\PurchaseReceiptAllocationService;
 use App\Services\Erp\PurchaseWorkflowApplicationService;
 use App\Services\Erp\PurchaseManagementScopeService;
 use App\Services\Erp\InventorySerialApplicationService;
@@ -21,8 +19,6 @@ use App\Services\Erp\PurchaseDraftDeletionApplicationService;
 use App\Services\Erp\PurchaseRequestLifecycleApplicationService;
 use App\Services\Erp\PurchaseOrderFinanceSummaryService;
 use App\Services\Erp\PurchasePriceCheckService;
-use App\Services\Erp\SupplierCapabilityService;
-use App\Services\Erp\SupplierPerformanceService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -190,41 +186,8 @@ class PurchaseController extends Controller
             'items.*.spec_model' => 'nullable|string|max:255',
             'items.*.remark' => 'nullable|string',
         ]);
-        return DB::transaction(function () use ($data, $id, $request, $actor) {
-            // 缺口计算的普通读取必须晚于物料锁，避免等待并发转采购后仍沿用旧 RR 快照。
-            Item::whereIn('id', collect($data['items'])->pluck('item_id')->unique()->sort()->values())->orderBy('id')->lockForUpdate()->get();
-            $lifecycle = app(PurchaseRequestLifecycleApplicationService::class);
-            $record = $lifecycle->query()->lockForUpdate()->findOrFail($id);
-            abort_if(isset($data['source_type']) && $data['source_type'] !== $record->source_type, 422, '采购需求来源不能变更，请保留原来源。');
-            $lifecycle->prepareEdit($record, $this->operatorName($request));
-            $items = $data['items'];
-            $priorItems = $record->items()->lockForUpdate()->get()->keyBy('id');
-            $scopes = app(PurchaseManagementScopeService::class);
-            $data['management_scope'] = $scopes->resolveDocumentScope($items, $data, $record,
-                requiredScope: $scopes->requiredScopeForSource($record->source_type));
-            // 工单来源保持原归属；销售订单可在尚无下游的需求编辑中整单重选。
-            abort_if(array_key_exists('source_id', $data) && $record->source_type !== 'sales'
-                && (string) ($data['source_id'] ?? '') !== (string) ($record->source_id ?? ''), 422, '采购需求来源单据不能变更，请保留原来源。');
-            abort_if($record->source_type === 'sales' && $record->source_id && array_key_exists('source_id', $data)
-                && !$data['source_id'], 422, '请选择关联销售订单。');
-            unset($data['source_type']);
-            unset($data['items']);
-            $priorSource = $record->only(['source_id', 'source_no']);
-            $record->update($data);
-            $existingLinks = app(\App\Services\Erp\PurchaseRequestSalesAllocationService::class)->existing($record);
-            app(\App\Services\Erp\PurchaseRequestSalesAllocationService::class)->prepareHeader($record, $actor, $existingLinks);
-            if ($record->source_type === 'sales' && $priorSource !== $record->only(['source_id', 'source_no'])) {
-                $this->log('purchase_request', $id, 'sales_source_change', json_encode([
-                    'before' => $priorSource, 'after' => $record->only(['source_id', 'source_no']),
-                ], JSON_UNESCAPED_UNICODE));
-            }
-            $production = app(\App\Services\Erp\PurchaseRequestProductionSourceService::class)->prepare($record, $items, $actor);
-            PurchaseRequestItem::where('request_id', $id)->delete();
-            app(\App\Services\Erp\PurchaseRequestCreationApplicationService::class)->saveItems($record, $items, $priorItems, $actor, $existingLinks, $production);
-            $this->log('purchase_request', $id, 'update', '编辑采购需求');
-            return response()->json(['message' => '采购需求已更新', 'data' => $lifecycle->present(
-                $record->fresh(['items.item.unit.standardUnit', 'items.unit.standardUnit', 'items.warehouse']))]);
-        }, 5);
+        $record = app(\App\Services\Erp\PurchaseRequestApplicationService::class)->update($id, $data, fn () => $this->operatorName($request), $actor);
+        return response()->json(['message' => '采购需求已更新', 'data' => $record]);
     }
 
     public function submitRequest(Request $request, int $id, PurchaseWorkflowApplicationService $workflow)
@@ -305,7 +268,7 @@ class PurchaseController extends Controller
                     'line_status' => 'planned',
                 ]);
             }
-            $this->refreshPlanTotal($plan->id);
+            app(\App\Services\Erp\PurchasePlanApplicationService::class)->refreshPlanTotal($plan->id);
             $request->update(['request_status' => 'planned', 'status' => 'planned', 'planned_qty' => DB::raw('request_qty')]);
             $this->log('purchase_request', $request->id, 'to_plan', "转采购计划 {$plan->plan_no}");
             $this->log('purchase_plan', $plan->id, 'create_from_request', "由采购需求 {$request->request_no} 生成");
@@ -338,24 +301,8 @@ class PurchaseController extends Controller
         $payload = $this->validatePlan($request);
         $operatorId = app(AuthContextService::class)->currentUser($request)?->legacy_id;
         $operator = $this->operatorName($request);
-        return DB::transaction(function () use ($payload, $numbers, $operatorId, $operator, $actor) {
-            $plan = PurchasePlan::create([
-                'created_by' => $operator,
-                'management_scope' => app(PurchaseManagementScopeService::class)->resolveDocumentScope($payload['items'], $payload),
-                'plan_no' => !empty($payload['reservation_token']) ? $this->reservedDocumentNo($payload, 'purchase_plan', $operatorId) : ($payload['plan_no'] ?? $this->nextNo('PPL')),
-                'plan_date' => $payload['plan_date'] ?? now()->toDateString(),
-                'plan_status' => 'draft',
-                'audit_status' => 'pending',
-                'remark' => $payload['remark'] ?? null,
-                'data_source' => $payload['data_source'] ?? 'manual',
-            ]);
-            $this->savePlanItems($plan, $payload['items'], actor: $actor);
-            if (!empty($payload['reservation_token'])) {
-                $numbers->consume($payload['reservation_token'], 'purchase_plan', $plan->plan_no, $operatorId, 'purchase_plan', $plan->id);
-            }
-            $this->log('purchase_plan', $plan->id, 'create', '新增采购计划');
-            return response()->json(['message' => '采购计划已保存', 'data' => $plan->fresh(['items.item.unit', 'items.splits.supplier'])], 201);
-        });
+        $plan = app(\App\Services\Erp\PurchasePlanApplicationService::class)->create($payload, $numbers, $operatorId, $operator, $actor);
+        return response()->json(['message' => '采购计划已保存', 'data' => $plan], 201);
     }
 
     public function showPlan(Request $request, int $id)
@@ -373,22 +320,8 @@ class PurchaseController extends Controller
     {
         $actor = $this->erpAuthorize($request, 'purchase.plan.edit');
         $payload = $this->validatePlan($request);
-        return DB::transaction(function () use ($id, $payload, $actor) {
-            // 与提交/删除共用计划行锁，等待后重新读取，不能凭事务外的草稿快照改明细。
-            $plan = PurchasePlan::query()->lockForUpdate()->findOrFail($id);
-            abort_if($plan->plan_status !== 'draft', 422, '只有草稿采购计划可以编辑');
-            $plan->update([
-                'management_scope' => app(PurchaseManagementScopeService::class)->resolveDocumentScope($payload['items'], $payload, $plan),
-                'plan_date' => $payload['plan_date'] ?? $plan->plan_date,
-                'remark' => $payload['remark'] ?? null,
-            ]);
-            $priorItems = $plan->items()->with('splits')->lockForUpdate()->get()->keyBy('id');
-            PurchasePlanSupplierSplit::where('plan_id', $plan->id)->delete();
-            PurchasePlanItem::where('plan_id', $plan->id)->delete();
-            $this->savePlanItems($plan, $payload['items'], $priorItems, $actor);
-            $this->log('purchase_plan', $plan->id, 'update', '编辑采购计划及供应商拆分');
-            return response()->json(['message' => '采购计划已更新', 'data' => $plan->fresh(['items.item.unit', 'items.splits.supplier'])]);
-        }, 5);
+        $plan = app(\App\Services\Erp\PurchasePlanApplicationService::class)->update($id, $payload, $actor);
+        return response()->json(['message' => '采购计划已更新', 'data' => $plan]);
     }
 
     public function submitPlan(Request $request, int $id, PurchaseWorkflowApplicationService $workflow)
@@ -559,33 +492,8 @@ class PurchaseController extends Controller
         $payload = $this->validateOrder($request);
         $this->assertSupplierValid((int) $payload['supplier_id']);
         $operatorId = app(AuthContextService::class)->currentUser($request)?->legacy_id;
-        return DB::transaction(function () use ($payload, $numbers, $operatorId) {
-            $order = PurchaseOrder::create([
-                'management_scope' => app(PurchaseManagementScopeService::class)->resolveDocumentScope($payload['items'], $payload),
-                'purchase_order_no' => !empty($payload['reservation_token']) ? $this->reservedDocumentNo($payload, 'purchase_order', $operatorId) : ($payload['purchase_order_no'] ?? $this->nextNo('POD')),
-                'supplier_id' => $payload['supplier_id'],
-                'order_date' => $payload['order_date'] ?? now()->toDateString(),
-                'expected_arrival_date' => $payload['expected_arrival_date'] ?? null,
-                'currency' => $payload['currency'] ?? 'CNY',
-                'tax_mode' => $payload['tax_mode'] ?? 'tax_included',
-                'settlement_method' => $payload['settlement_method'] ?? null,
-                'delivery_method' => $payload['delivery_method'] ?? null,
-                'freight_amount' => $payload['freight_amount'] ?? 0,
-                'discount_amount' => $payload['discount_amount'] ?? 0,
-                'purchase_status' => 'draft',
-                'audit_status' => 'pending',
-                'receipt_status' => 'not_received',
-                'remark' => $payload['remark'] ?? null,
-                'data_source' => $payload['data_source'] ?? 'manual',
-            ]);
-            $this->saveOrderItems($order, $payload['items']);
-            app(PurchaseAttachmentApplicationService::class)->bindDraft('order', $order->id, $payload['attachment_draft_token'] ?? null);
-            if (!empty($payload['reservation_token'])) {
-                $numbers->consume($payload['reservation_token'], 'purchase_order', $order->purchase_order_no, $operatorId, 'purchase_order', $order->id);
-            }
-            $this->log('purchase_order', $order->id, 'create', '手工新增采购订单');
-            return response()->json(['message' => '采购订单已保存', 'data' => $order->fresh(['items.item.unit', 'supplier'])], 201);
-        });
+        $order = app(\App\Services\Erp\PurchaseOrderDraftApplicationService::class)->create($payload, $numbers, $operatorId);
+        return response()->json(['message' => '采购订单已保存', 'data' => $order], 201);
     }
 
     public function showOrder(
@@ -633,32 +541,8 @@ class PurchaseController extends Controller
         abort_if($order->purchase_status !== 'draft', 422, '只有草稿采购订单可以编辑');
         $payload = $this->validateOrder($request);
         $this->assertSupplierValid((int) $payload['supplier_id']);
-        return DB::transaction(function () use ($order, $payload) {
-            $order = PurchaseOrder::lockForUpdate()->findOrFail($order->id);
-            abort_if($order->purchase_status !== 'draft', 422, '只有草稿采购订单可以编辑');
-            $priorItems = $order->items()->lockForUpdate()->get()->keyBy('id');
-            app(\App\Services\Erp\PurchasePlanningConversionService::class)->assertOrderEdit($order, $payload, $priorItems);
-            $order->update([
-                'management_scope' => app(PurchaseManagementScopeService::class)->resolveDocumentScope($payload['items'], $payload, $order,
-                    $order->plan_id ? PurchasePlan::query()->lockForUpdate()->findOrFail($order->plan_id) : null),
-                'supplier_id' => $payload['supplier_id'],
-                'order_date' => $payload['order_date'] ?? $order->order_date,
-                'expected_arrival_date' => $payload['expected_arrival_date'] ?? null,
-                'currency' => $payload['currency'] ?? 'CNY',
-                'tax_mode' => $payload['tax_mode'] ?? 'tax_included',
-                'settlement_method' => $payload['settlement_method'] ?? null,
-                'delivery_method' => $payload['delivery_method'] ?? null,
-                'freight_amount' => $payload['freight_amount'] ?? 0,
-                'discount_amount' => $payload['discount_amount'] ?? 0,
-                'remark' => $payload['remark'] ?? null,
-            ]);
-            $retainedIds = array_filter(array_column($payload['items'], 'id'));
-            PurchaseOrderItem::where('order_id', $order->id)->whereNotIn('id', $retainedIds)->delete();
-            $this->saveOrderItems($order, $payload['items'], $priorItems);
-            app(PurchaseAttachmentApplicationService::class)->bindDraft('order', $order->id, $payload['attachment_draft_token'] ?? null);
-            $this->log('purchase_order', $order->id, 'update', '编辑采购订单');
-            return response()->json(['message' => '采购订单已更新', 'data' => $order->fresh(['items.item.unit', 'supplier'])]);
-        });
+        $order = app(\App\Services\Erp\PurchaseOrderDraftApplicationService::class)->update($order, $payload);
+        return response()->json(['message' => '采购订单已更新', 'data' => $order]);
     }
 
     public function submitOrder(Request $request, int $id, PurchaseWorkflowApplicationService $workflow)
@@ -717,7 +601,8 @@ class PurchaseController extends Controller
         $this->erpAuthorize($request, 'purchase.receipt.create');
         $payload = $this->validateReceipt($request);
         $payload['_operator_id'] = app(AuthContextService::class)->currentUser($request)?->legacy_id;
-        return DB::transaction(fn () => $this->persistReceipt($payload, null));
+        $receipt = app(\App\Services\Erp\PurchaseReceiptDraftApplicationService::class)->save($payload, null);
+        return response()->json(['message' => '到货单已保存', 'data' => $receipt], 201);
     }
 
     public function showReceipt(Request $request, int $id)
@@ -831,7 +716,8 @@ class PurchaseController extends Controller
         $receipt = PurchaseReceipt::findOrFail($id);
         abort_if($receipt->confirm_status !== 'draft', 422, '只有草稿到货单可以编辑');
         $payload = $this->validateReceipt($request);
-        return DB::transaction(fn () => $this->persistReceipt($payload, $receipt));
+        $receipt = app(\App\Services\Erp\PurchaseReceiptDraftApplicationService::class)->save($payload, $receipt);
+        return response()->json(['message' => '到货单已保存', 'data' => $receipt]);
     }
 
     public function confirmReceipt(int $id, Request $request, PurchaseReceiptConfirmationApplicationService $service)
@@ -1013,12 +899,64 @@ class PurchaseController extends Controller
 
     public function conversionPreview(Request $request, \App\Services\Erp\PurchasePlanningConversionService $service)
     {
+        $this->authorizeConversionPreview($request);
+        $line = $request->validate($this->conversionPreviewRules());
+        return response()->json(['data' => $this->previewConversionLine($line, $service)]);
+    }
+
+    public function batchConversionPreview(Request $request, \App\Services\Erp\PurchasePlanningConversionService $service,
+        \App\Services\Erp\UnitConversionDomainService $domain)
+    {
+        app(\App\Services\Erp\MasterDataAccessService::class)->authorizeRead($request, 'items');
+        $data = $request->validate([
+            'item_ids' => 'sometimes|array', 'item_ids.*' => 'required|integer|min:1',
+            'selections' => 'sometimes|array', 'selections.*.item_id' => 'required|integer|min:1',
+            'selections.*.unit_id' => 'nullable|integer|min:1',
+            'lines' => 'sometimes|array', 'lines.*' => 'required|array',
+        ]);
+        if (!empty($data['lines'])) $this->authorizeConversionPreview($request);
+        $itemIds = array_values(array_unique(array_map('intval', $data['item_ids'] ?? [])));
+        $selections = collect($data['selections'] ?? [])->groupBy('item_id');
+        $options = [];
+        if ($itemIds) {
+            abort_if(Item::whereIn('id', $itemIds)->count() !== count($itemIds), 422, '采购物料不存在');
+            $conversions = $domain->activePurchaseConversions($itemIds)
+                ->with(['purchaseUnit.standardUnit', 'baseUnit.standardUnit'])
+                ->orderByDesc('is_default')->orderBy('id')->get()->groupBy('item_id');
+            foreach ($itemIds as $itemId) {
+                $rows = $conversions->get($itemId, collect());
+                $unitIds = $selections->get($itemId, collect())->pluck('unit_id')->filter()->map('intval')->all();
+                // 默认选项仍为 10 条；已选单位单独带回，不能截断完整单据的历史选择。
+                $options[$itemId] = $rows->take(10)->merge($rows->whereIn('purchase_unit_id', $unitIds))->unique('id')->values();
+            }
+        }
+        $previews = [];
+        foreach ($data['lines'] ?? [] as $line) {
+            try {
+                $validated = \Illuminate\Support\Facades\Validator::make($line, $this->conversionPreviewRules())->validate();
+                $previews[] = ['data' => $this->previewConversionLine($validated, $service)];
+            } catch (\Illuminate\Validation\ValidationException $error) {
+                $previews[] = ['error' => collect($error->errors())->flatten()->first() ?: $error->getMessage()];
+            } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
+                if ($error->getStatusCode() !== 422) throw $error;
+                $previews[] = ['error' => $error->getMessage()];
+            }
+        }
+        return response()->json(['data' => ['options' => (object) $options, 'previews' => $previews]]);
+    }
+
+    private function authorizeConversionPreview(Request $request): void
+    {
         $auth = app(AuthContextService::class);
         $user = $auth->currentUser($request);
         abort_unless($user && array_intersect($auth->permissionCodes($user), [
             'purchase.request.create', 'purchase.request.edit', 'purchase.plan.create', 'purchase.plan.edit',
         ]), 403, '没有采购需求或计划编辑权限');
-        $line = $request->validate([
+    }
+
+    private function conversionPreviewRules(): array
+    {
+        return [
             'item_id' => 'required|integer|exists:erp_items,id',
             'management_scope' => 'sometimes|required|string|in:factory,office',
             'required_qty' => 'required_without:purchase_quantity|numeric|gt:0',
@@ -1031,7 +969,11 @@ class PurchaseController extends Controller
             'split_id' => 'nullable|integer',
             'is_split' => 'nullable|boolean',
             'request_item_id' => 'nullable|integer',
-        ]);
+        ];
+    }
+
+    private function previewConversionLine(array $line, \App\Services\Erp\PurchasePlanningConversionService $service): array
+    {
         $prior = null;
         if (!empty($line['line_id']) && !empty($line['document_id'])) {
             $prior = $line['document_type'] === 'request'
@@ -1043,9 +985,9 @@ class PurchaseController extends Controller
         }
         if (!$prior && !empty($line['request_item_id'])) $prior = PurchaseRequestItem::findOrFail($line['request_item_id']);
         $sourceRequired = $prior instanceof PurchasePlanItem && $prior->request_item_id && empty($line['split_id']) && empty($line['is_split']) ? (float) $prior->required_qty : null;
-        return response()->json(['data' => isset($line['purchase_quantity'])
+        return isset($line['purchase_quantity'])
             ? $service->fromPurchaseQuantity($line, $prior?->purchase_conversion_snapshot, $sourceRequired)
-            : $service->calculate($line, $prior?->purchase_conversion_snapshot)]);
+            : $service->calculate($line, $prior?->purchase_conversion_snapshot);
     }
 
     private function validatePlan(Request $request): array
@@ -1194,311 +1136,6 @@ class PurchaseController extends Controller
         ]);
     }
 
-    private function savePlanItems(PurchasePlan $plan, array $items, $priorItems = null, ?object $actor = null): void
-    {
-        foreach ($items as $line) {
-            $item = app(PurchaseManagementScopeService::class)->assertItemScope((int) $line['item_id'], $plan->management_scope)->load('unit.standardUnit');
-            $line['management_scope'] = $plan->management_scope;
-            if (!empty($line['warehouse_id'])) app(\App\Services\Erp\WarehouseManagementScopeService::class)
-                ->assertWarehouseItem($item, (int) $line['warehouse_id'], 'warehouse_id', $plan->management_scope);
-            $baseUnit = app(\App\Services\Erp\UnitConversionDomainService::class)->canonicalUnit($item->unit);
-            $prior = $priorItems?->get($line['id'] ?? 0);
-            abort_if(!empty($line['id']) && !$prior, 422, '采购计划明细不属于当前计划');
-            // 与需求编辑、删除共用主单锁，避免校验后需求被删，再写入孤立的计划来源。
-            if (!empty($line['request_id'])) {
-                $sourceRequest = PurchaseRequest::query()->lockForUpdate()->find($line['request_id']);
-                abort_unless($sourceRequest, 422, '来源采购需求已删除，不能用于采购计划');
-                app(\App\Services\Erp\PurchaseRequestSalesAllocationService::class)->assertCanAdvance($sourceRequest, $actor);
-                app(\App\Services\Erp\PurchaseRequestProductionSourceService::class)->assertCanAdvance($sourceRequest, $actor);
-                abort_if(app(PurchaseManagementScopeService::class)->assertDocumentScope($sourceRequest) !== $plan->management_scope,
-                    422, '采购计划管理范围必须与来源采购需求一致');
-            }
-            $source = !empty($line['request_item_id']) ? PurchaseRequestItem::findOrFail($line['request_item_id']) : null;
-            abort_if($source && !$source->request()->exists(), 422, '来源采购需求已删除，不能用于采购计划');
-            abort_if($prior?->request_item_id && (int) $prior->request_item_id !== (int) ($line['request_item_id'] ?? 0), 422, '需求生成的计划须保留原需求来源');
-            abort_if($source && ((int) $source->item_id !== (int) $item->id || (int) $source->request_id !== (int) ($line['request_id'] ?? 0)), 422, '采购需求来源与物料不一致');
-            $planning = app(\App\Services\Erp\PurchasePlanningConversionService::class);
-            $prepared = $planning->preparePlanLine($line, $prior?->purchase_conversion_snapshot ?? $source?->purchase_conversion_snapshot,
-                $source ? (float) ($prior?->required_qty ?? $source->request_qty) : null, $prior?->splits);
-            $snapshot = $prepared['snapshot'];
-            $requiredQty = (float) $snapshot['required_base_qty'];
-            $splits = $prepared['splits'];
-            $allocatedQty = $prepared['allocated'];
-            $planItem = PurchasePlanItem::create([
-                'plan_id' => $plan->id,
-                'request_id' => $line['request_id'] ?? null,
-                'request_item_id' => $line['request_item_id'] ?? null,
-                'item_id' => $line['item_id'],
-                'spec_model' => $line['spec_model'] ?? $source?->spec_model ?? $item->spec ?? $item->model ?? null,
-                'unit_id' => $snapshot['base_unit_id'],
-                'purchase_conversion_snapshot' => $snapshot,
-                'plan_qty' => $requiredQty,
-                'unit_price' => $snapshot['base_unit_price'],
-                'required_qty' => $requiredQty,
-                'allocated_qty' => $allocatedQty,
-                'remaining_qty' => max(0, $requiredQty - $allocatedQty),
-                'warehouse_id' => $line['warehouse_id'] ?? null,
-                'expected_date' => $line['expected_date'] ?? null,
-                'expected_arrival_date' => $line['expected_date'] ?? null,
-                'status' => $allocatedQty <= 0 ? 'unallocated' : ($allocatedQty < $requiredQty ? 'partial_allocated' : 'allocated'),
-                'remark' => $line['remark'] ?? null,
-                'data_source' => 'manual',
-                ...$this->materialPolicySnapshotForPlanLine($item, $line),
-            ]);
-            foreach ($splits as $split) {
-                $supplier = Supplier::find($split['supplier_id']);
-                $this->assertSupplierValid((int) $split['supplier_id']);
-                $this->assertRecommendationOverride($split, (int) $split['supplier_id']);
-                abort_if(!$supplier || $this->isBadSupplierName($supplier), 422, '供应商无效或名称异常，不能保存供应商拆分');
-                $qty = (float) $split['purchase_qty'];
-                $splitSnapshot = $split['purchase_conversion_snapshot'];
-                $price = $splitSnapshot['base_unit_price'];
-                PurchasePlanSupplierSplit::create([
-                    'plan_id' => $plan->id,
-                    'plan_item_id' => $planItem->id,
-                    'request_id' => $planItem->request_id,
-                    'request_item_id' => $planItem->request_item_id,
-                    'item_id' => $line['item_id'],
-                    'supplier_id' => $split['supplier_id'],
-                    'purchase_qty' => $qty,
-                    'purchase_conversion_snapshot' => $splitSnapshot,
-                    'unit_price' => $price,
-                    'tax_rate' => $split['tax_rate'] ?? 0,
-                    'delivery_days' => $split['delivery_days'] ?? 0,
-                    'moq_qty' => $split['moq_qty'] ?? 0,
-                    'expected_date' => $split['expected_date'] ?? ($line['expected_date'] ?? null),
-                    'amount' => $splitSnapshot['amount'],
-                    'status' => 'draft',
-                    'split_status' => 'not_ordered',
-                    'recommended_supplier_id_snapshot' => $split['recommended_supplier_id_snapshot'] ?? null,
-                    'recommended_price_snapshot' => $split['recommended_price_snapshot'] ?? null,
-                    'recommendation_basis_snapshot' => $split['recommendation_basis_snapshot'] ?? null,
-                    'recommendation_time' => $split['recommendation_time'] ?? null,
-                    'actual_supplier_id' => $split['supplier_id'],
-                    'supplier_override_reason' => $split['supplier_override_reason'] ?? null,
-                    'supplier_override_remark' => $split['supplier_override_remark'] ?? null,
-                    'supplier_override_by' => !empty($split['supplier_override_reason'])
-                        ? app(AuthContextService::class)->currentUser(request())?->legacy_id
-                        : null,
-                    'supplier_override_at' => !empty($split['supplier_override_reason']) ? now() : null,
-                    'remark' => $split['remark'] ?? null,
-                    'data_source' => 'manual',
-                ]);
-            }
-        }
-        $this->refreshPlanTotal($plan->id);
-    }
-
-    private function saveOrderItems(PurchaseOrder $order, array $items, $priorItems = null): void
-    {
-        $finance = app(\App\Services\Erp\PurchaseFinancialFactService::class);
-        foreach ($items as $line) {
-            $this->assertRecommendationOverride($line, (int) $order->supplier_id);
-            $item = app(PurchaseManagementScopeService::class)->assertItemScope((int) $line['item_id'], $order->management_scope)->load('activeMaterialPolicy');
-            $line['management_scope'] = $order->management_scope;
-            if (!empty($line['target_warehouse_id'])) app(\App\Services\Erp\WarehouseManagementScopeService::class)
-                ->assertWarehouseItem($item, (int) $line['target_warehouse_id'], 'target_warehouse_id', $order->management_scope);
-            $qty = (float) $line['order_qty'];
-            $prior = $priorItems?->get($line['id'] ?? 0);
-            $sameSource = $prior && (int) $prior->item_id === (int) $line['item_id']
-                && (int) ($line['purchase_unit_id'] ?? $prior->purchase_unit_id) === (int) $prior->purchase_unit_id;
-            $keepAmount = $sameSource && !isset($line['unit_price']) && $qty === (float) $prior->order_qty;
-            $commercial = $finance->commercialLine($line['order_qty'], $line['amount'] ?? ($keepAmount ? $prior->amount : null),
-                $line['unit_price'] ?? ($sameSource && !isset($line['amount']) ? $prior->unit_price : '0'));
-            $price = $commercial['unit_price'];
-            $line['unit_price'] = $price;
-            $line['amount'] = $commercial['amount'];
-            $taxRate = (float) ($line['tax_rate'] ?? 0);
-            $conversion = app(\App\Services\Erp\PurchaseConversionApplicationService::class)->orderLineSnapshot($line, $priorItems?->get($line['id'] ?? 0));
-            $finance->assertUnitPrice($conversion['base_unit_price']);
-            PurchaseOrderItem::updateOrCreate(['id' => $priorItems?->get($line['id'] ?? 0)?->id], [
-                'order_id' => $order->id,
-                'plan_id' => $order->plan_id,
-                'item_id' => $line['item_id'],
-                'spec_model' => $line['spec_model'] ?? $priorItems?->get($line['id'] ?? 0)?->spec_model ?? $item->spec ?? $item->model ?? null,
-                'order_qty' => $qty,
-                'remaining_qty' => $qty,
-                'unit_price' => $price,
-                ...$conversion,
-                'tax_rate' => $taxRate,
-                'amount' => $commercial['amount'],
-                'expected_arrival_date' => $line['expected_arrival_date'] ?? null,
-                'target_warehouse_id' => $line['target_warehouse_id'] ?? null,
-                'recommended_supplier_id_snapshot' => $line['recommended_supplier_id_snapshot'] ?? null,
-                'recommended_price_snapshot' => $line['recommended_price_snapshot'] ?? null,
-                'recommendation_basis_snapshot' => $line['recommendation_basis_snapshot'] ?? null,
-                'recommendation_time' => $line['recommendation_time'] ?? null,
-                'actual_supplier_id' => $order->supplier_id,
-                'supplier_override_reason' => $line['supplier_override_reason'] ?? null,
-                'supplier_override_remark' => $line['supplier_override_remark'] ?? null,
-                'supplier_override_by' => !empty($line['supplier_override_reason'])
-                    ? app(AuthContextService::class)->currentUser(request())?->legacy_id
-                    : null,
-                'supplier_override_at' => !empty($line['supplier_override_reason']) ? now() : null,
-                'remark' => $line['remark'] ?? null,
-                'data_source' => 'manual',
-                ...($priorItems?->get($line['id'] ?? 0)?->item_id === $item->id
-                    ? $priorItems->get($line['id'])->only(['material_policy_id_snapshot', 'material_policy_version_snapshot', 'material_policy_snapshot'])
-                    : $this->materialPolicySnapshotForOrderLine($item, $line)),
-            ]);
-        }
-        $finance->refreshOrder($order);
-    }
-
-    private function persistReceipt(array $payload, ?PurchaseReceipt $receipt)
-    {
-        $receiptService = app(PurchaseReceiptApplicationService::class);
-        $scopes = app(PurchaseManagementScopeService::class);
-        $priorLines = collect();
-        if ($receipt) {
-            $lockedOrderId = $receipt->order_id;
-            if ($lockedOrderId) PurchaseOrder::query()->lockForUpdate()->findOrFail($lockedOrderId);
-            $receipt = PurchaseReceipt::query()->lockForUpdate()->findOrFail($receipt->id);
-            abort_if((int) $receipt->order_id !== (int) $lockedOrderId, 422, '到货来源已变化，请刷新后重新保存');
-            abort_if($receipt->confirm_status !== 'draft', 422, '只有草稿到货单可以编辑');
-            $priorLines = $receipt->items()->lockForUpdate()->get()->keyBy('id');
-            if (array_key_exists('management_scope', $payload)) {
-                $submittedScope = $scopes->assertScope($payload['management_scope']);
-                abort_if($receipt->management_scope !== null && $submittedScope !== $receipt->management_scope,
-                    422, '到货单管理范围不能改变');
-            }
-            if ($receipt->order_id) {
-                abort_if(array_key_exists('order_id', $payload) && (int) $payload['order_id'] !== (int) $receipt->order_id,
-                    422, '到货单必须保留原采购订单来源');
-                $payload['order_id'] = $receipt->order_id;
-            }
-        }
-        if ($receipt) $payload = $receiptService->protectReplacementDraft($receipt, $payload);
-        $receiptService->assertDraftAllocation($payload, $receipt);
-        $sourceOrder = !empty($payload['order_id']) ? PurchaseOrder::query()->lockForUpdate()->findOrFail($payload['order_id']) : null;
-        $scope = $scopes->resolveDocumentScope($payload['items'], $payload, $receipt, $sourceOrder);
-        $created = !$receipt;
-        if (!$receipt) {
-            $receipt = PurchaseReceipt::create([
-                'management_scope' => $scope,
-                'receipt_no' => !empty($payload['reservation_token']) ? $this->reservedDocumentNo($payload, 'purchase_receipt', $payload['_operator_id'] ?? null) : ($payload['receipt_no'] ?? $this->nextNo('PRC')),
-                'order_id' => $payload['order_id'] ?? null,
-                'supplier_id' => $payload['supplier_id'],
-                'receipt_date' => $payload['receipt_date'] ?? now()->toDateString(),
-                'receipt_status' => 'draft',
-                'confirm_status' => 'draft',
-                'stock_post_status' => 'pending',
-                'remark' => $payload['remark'] ?? null,
-                'data_source' => 'manual',
-            ]);
-            $action = 'create';
-        } else {
-            $receipt->update([
-                'management_scope' => $scope,
-                'order_id' => $receipt->settlement_mode === 'replacement_no_charge' ? $receipt->order_id : ($payload['order_id'] ?? null),
-                'supplier_id' => $receipt->settlement_mode === 'replacement_no_charge' ? $receipt->supplier_id : $payload['supplier_id'],
-                'receipt_date' => $payload['receipt_date'] ?? $receipt->receipt_date,
-                'remark' => $payload['remark'] ?? null,
-            ]);
-            PurchaseReceiptItem::where('receipt_id', $receipt->id)->delete();
-            $action = 'update';
-        }
-        if ($created && !empty($payload['reservation_token'])) {
-            app(DocumentNumberService::class)->consume(
-                $payload['reservation_token'],
-                'purchase_receipt',
-                $receipt->receipt_no,
-                $payload['_operator_id'] ?? null,
-                'purchase_receipt',
-                $receipt->id
-            );
-        }
-        foreach ($payload['items'] as $line) {
-            $item = $scopes->assertItemScope((int) $line['item_id'], $scope);
-            $line['management_scope'] = $scope;
-            $priorLine = $priorLines->get($line['id'] ?? 0);
-            abort_if(!empty($line['id']) && (!$priorLine || (int) $priorLine->item_id !== (int) $item->id), 422, '到货明细不属于当前单据或物料已改变');
-            $orderItem = !empty($line['order_item_id'])
-                ? PurchaseOrderItem::query()->lockForUpdate()->find($line['order_item_id'])
-                : null;
-            $policySource = $priorLine ?: $orderItem;
-            $materialPolicy = $policySource
-                ? $this->materialPolicySnapshot(
-                    $item,
-                    $policySource->material_policy_snapshot,
-                    $policySource->material_policy_id_snapshot,
-                    $policySource->material_policy_version_snapshot,
-                )
-                : app(\App\Services\Erp\MaterialPolicySnapshotService::class)->fromItem($item);
-            $stockManaged = $priorLine ? (bool) $priorLine->is_stock_item_snapshot
-                : (bool) data_get($materialPolicy, 'material_policy_snapshot.is_stock_managed');
-            abort_if($stockManaged !== (bool) $item->is_stock_item, 422, '冻结库存政策与当前物料不一致，请核对物料档案和来源单据');
-            $line['is_stock_item_snapshot'] = $stockManaged;
-            // 未指定入库仓库时沿用采购单行的目标仓库。
-            if ($stockManaged && empty($line['warehouse_id']) && $orderItem?->target_warehouse_id) $line['warehouse_id'] = (int) $orderItem->target_warehouse_id;
-            if ($stockManaged && !empty($line['warehouse_id'])) app(\App\Services\Erp\WarehouseManagementScopeService::class)
-                ->assertWarehouseItem($item, (int) $line['warehouse_id'], 'warehouse_id', $scope);
-            $qty = (float) $line['receipt_qty'];
-            // 修改到货单时未传单价：沿用原到货行单价，新行取采购单行单价，不能清零。
-            $price = $line['unit_price'] ?? $priorLine?->unit_price ?? $orderItem?->unit_price ?? '0';
-            $finance = app(\App\Services\Erp\PurchaseFinancialFactService::class);
-            if ($orderItem && $receipt->settlement_mode !== 'replacement_no_charge') {
-                $amountFacts = $finance->orderReceiptFacts($receipt, $orderItem, $line['receipt_qty']);
-            } elseif ($receipt->settlement_mode === 'replacement_no_charge') {
-                $amountFacts = ['unit_price' => $priorLine->unit_price, 'receipt_cost' => $priorLine->receipt_cost,
-                    'amount_excl_tax' => $priorLine->receipt_cost, 'tax_amount_snapshot' => '0.0000', 'amount_incl_tax' => $priorLine->receipt_cost];
-            } else {
-                $keepAmount = $priorLine && !isset($line['unit_price']) && (float) $priorLine->receipt_qty === $qty;
-                $commercial = $finance->commercialLine($line['receipt_qty'], $line['receipt_cost'] ?? ($keepAmount ? $priorLine->receipt_cost : null),
-                    $line['unit_price'] ?? (isset($line['receipt_cost']) ? '0' : $price));
-                $amountFacts = ['unit_price' => $commercial['unit_price'], 'receipt_cost' => $commercial['amount'],
-                    ...$finance->amountFacts($commercial['amount'], $line['tax_rate'] ?? 13, 'tax_included', 2)];
-            }
-            $batchNo = $stockManaged ? trim((string) ($line['batch_no'] ?? '')) : null;
-            if ($stockManaged && $batchNo === '') {
-                $batchNo = app(DocumentNumberService::class)->next('inventory_batch', 'BAT');
-            }
-            $conversion = app(\App\Services\Erp\PurchaseConversionApplicationService::class)->receiptLineSnapshot(
-                $line,
-                $receipt->settlement_mode === 'replacement_no_charge',
-            );
-            $receiptItem = PurchaseReceiptItem::create([
-                'receipt_id' => $receipt->id,
-                'order_item_id' => $line['order_item_id'] ?? null,
-                'item_id' => $line['item_id'],
-                'management_scope_snapshot' => $scope,
-                'is_stock_item_snapshot' => $stockManaged,
-                'warehouse_id' => $stockManaged ? ($line['warehouse_id'] ?? null) : null,
-                'location_id' => $stockManaged ? ($line['location_id'] ?? null) : null,
-                'receipt_qty' => $qty,
-                'qualified_qty' => $line['qualified_qty'] ?? $qty,
-                'unqualified_qty' => $line['unqualified_qty'] ?? 0,
-                'unit_price' => $amountFacts['unit_price'],
-                'tax_rate' => $orderItem && $receipt->settlement_mode !== 'replacement_no_charge'
-                    ? $orderItem->tax_rate : ($line['tax_rate'] ?? 13),
-                ...$amountFacts,
-                ...$conversion,
-                'batch_no' => $batchNo,
-                // 管材按根入库：这一行每根的实际长度（不填按物料标准长度），过账时记到材料批次上。
-                'stock_length_mm' => $stockManaged && $item->cuttingMode() === 'length' && isset($line['stock_length_mm']) && $line['stock_length_mm'] !== ''
-                    ? round((float) $line['stock_length_mm'], 2) : null,
-                'expected_arrival_date' => $line['expected_arrival_date'] ?? null,
-                // 只做了逐台结构化录入时同步出编号文本，确认/过账按同一份编号校验。
-                'serial_text' => $stockManaged ? (trim((string) ($line['serial_text'] ?? '')) !== '' ? $line['serial_text']
-                    : (collect($line['serial_entries'] ?? [])->pluck('serial_no')->map(fn ($no) => trim((string) $no))->filter()->implode("\n") ?: null)) : null,
-                'serial_entries' => $stockManaged ? ($line['serial_entries'] ?? null) : null,
-                'serial_number_source' => $stockManaged ? ($line['serial_number_source'] ?? null) : null,
-                'inventory_posting_status' => $stockManaged ? 'pending' : 'not_required',
-                'remark' => $line['remark'] ?? null,
-                'data_source' => $line['data_source'] ?? 'manual',
-                ...$materialPolicy,
-            ]);
-            app(PurchaseReceiptAllocationService::class)->replace(
-                $receiptItem,
-                $stockManaged ? ($line['allocations'] ?? []) : [],
-            );
-        }
-        app(PurchaseAttachmentApplicationService::class)->bindDraft('receipt', $receipt->id, $payload['attachment_draft_token'] ?? null);
-        $this->refreshReceiptTotal($receipt->id);
-        $this->log('purchase_receipt', $receipt->id, $action, $action === 'create' ? '新增到货单' : '编辑到货单');
-        return response()->json(['message' => '到货单已保存', 'data' => $receipt->fresh(['items.item.unit', 'items.orderItem', 'items.receipt:id,settlement_mode', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries', 'order', 'supplier', 'attachments'])], $action === 'create' ? 201 : 200);
-    }
-
     private function visibleAttachment(Request $request, int $id): PurchaseAttachment
     {
         $attachment = PurchaseAttachment::where('status', 'active')->findOrFail($id);
@@ -1582,67 +1219,19 @@ class PurchaseController extends Controller
             })->values()->all();
     }
 
-    private function materialPolicySnapshotForPlanLine(Item $item, array $line): array
-    {
-        $requestItem = !empty($line['request_item_id'])
-            ? PurchaseRequestItem::query()->find($line['request_item_id'])
-            : null;
-
-        return $requestItem
-            ? $this->materialPolicySnapshot(
-                $item,
-                $requestItem->material_policy_snapshot,
-                $requestItem->material_policy_id_snapshot,
-                $requestItem->material_policy_version_snapshot,
-            )
-            : app(\App\Services\Erp\MaterialPolicySnapshotService::class)->fromItem($item);
-    }
-
-    private function materialPolicySnapshotForOrderLine(Item $item, array $line): array
-    {
-        $planItem = !empty($line['plan_item_id'])
-            ? PurchasePlanItem::query()->find($line['plan_item_id'])
-            : null;
-
-        return $planItem
-            ? $this->materialPolicySnapshot(
-                $item,
-                $planItem->material_policy_snapshot,
-                $planItem->material_policy_id_snapshot,
-                $planItem->material_policy_version_snapshot,
-            )
-            : app(\App\Services\Erp\MaterialPolicySnapshotService::class)->fromItem($item);
-    }
-
     private function materialPolicySnapshot(
         Item $item,
         ?array $snapshot,
         ?int $policyId,
         ?int $versionNo,
-    ): array {
-        if (is_array($snapshot) && $snapshot !== []) {
-            return [
-                'material_policy_id_snapshot' => $policyId,
-                'material_policy_version_snapshot' => $versionNo,
-                'material_policy_snapshot' => $snapshot,
-            ];
-        }
-
-        return app(\App\Services\Erp\MaterialPolicySnapshotService::class)->fromItem($item);
-    }
-
-    private function refreshPlanTotal(int $planId): void
+    ): array
     {
-        $totals = PurchasePlanItem::where('plan_id', $planId)
-            ->selectRaw('COALESCE(SUM(required_qty),0) qty')->first();
-        $amount = PurchasePlanSupplierSplit::where('plan_id', $planId)->sum('amount');
-        PurchasePlan::whereKey($planId)->update(['total_qty' => $totals->qty, 'total_amount' => $amount]);
+        return app(\App\Services\Erp\PurchaseDocumentApplicationService::class)->materialPolicySnapshot($item, $snapshot, $policyId, $versionNo);
     }
 
     private function isBadSupplierName(Supplier $supplier): bool
     {
-        $name = trim((string) $supplier->supplier_name);
-        return $name === '' || preg_match('/^\?+$/', $name) || str_contains($name, '????');
+        return app(\App\Services\Erp\PurchaseDocumentApplicationService::class)->isBadSupplierName($supplier);
     }
 
     private function assertOrderCanReceive(PurchaseOrder $order): void
@@ -1654,39 +1243,7 @@ class PurchaseController extends Controller
 
     private function assertSupplierValid(int $supplierId): void
     {
-        $supplier = Supplier::find($supplierId);
-        abort_if(!$supplier || $this->isBadSupplierName($supplier), 422, '供应商为空或名称异常，请先修复供应商资料');
-        abort_unless(
-            app(SupplierCapabilityService::class)->supplierEligibleQuery()->whereKey($supplierId)->exists(),
-            422,
-            '该供应商已停用、未通过审批、受限、黑名单或处于质量冻结状态，不能用于采购。'
-        );
-    }
-
-    private function assertRecommendationOverride(array $line, int $actualSupplierId): void
-    {
-        $recommendedSupplierId = (int) ($line['recommended_supplier_id_snapshot'] ?? 0);
-        if (!$recommendedSupplierId || $recommendedSupplierId === $actualSupplierId) return;
-
-        $reason = trim((string) ($line['supplier_override_reason'] ?? ''));
-        abort_if($reason === '', 422, '选择非系统推荐供应商时必须填写调整原因。');
-        if ($reason === 'other') {
-            abort_if(trim((string) ($line['supplier_override_remark'] ?? '')) === '', 422, '调整原因选择“其他”时必须填写说明。');
-        }
-    }
-
-    private function refreshReceiptTotal(int $receiptId): void
-    {
-        $totals = PurchaseReceiptItem::where('receipt_id', $receiptId)
-            ->selectRaw('COALESCE(SUM(receipt_qty),0) qty, COALESCE(SUM(qualified_qty),0) q, COALESCE(SUM(unqualified_qty),0) uq, COALESCE(SUM(COALESCE(amount_incl_tax, receipt_cost)),0) amount, COALESCE(SUM(tax_amount_snapshot),0) tax_amount')->first();
-        PurchaseReceipt::whereKey($receiptId)->update([
-            'total_receipt_qty' => $totals->qty,
-            'total_qualified_qty' => $totals->q,
-            'total_unqualified_qty' => $totals->uq,
-            'total_amount' => $totals->amount,
-            'tax_amount' => $totals->tax_amount,
-        ]);
-        app(\App\Services\Erp\PurchaseReceiptSettlementService::class)->refresh($receiptId);
+        app(\App\Services\Erp\PurchaseDocumentApplicationService::class)->assertSupplierValid($supplierId);
     }
 
     private function refreshOrderReceiptStatus(int $orderId): void
@@ -1727,36 +1284,17 @@ class PurchaseController extends Controller
     /** 带预占令牌新建时以预占号为准，不再另取新号（另取会与预占号不一致导致创建失败并跳号）。 */
     private function reservedDocumentNo(array $payload, string $documentType, ?int $operatorId): string
     {
-        return app(DocumentNumberService::class)->reservedNumber((string) $payload['reservation_token'], $documentType, $operatorId, $payload['creation_session_id'] ?? null);
+        return app(\App\Services\Erp\PurchaseDocumentApplicationService::class)->reservedDocumentNo($payload, $documentType, $operatorId);
     }
 
     private function nextNo(string $prefix): string
     {
-        $type = match ($prefix) {
-            'PRQ' => 'purchase_request',
-            'PPL' => 'purchase_plan',
-            'POD' => 'purchase_order',
-            'PRC' => 'purchase_receipt',
-            'PDH' => 'purchase_defect_handling',
-            'PRT' => 'purchase_return',
-            default => strtolower($prefix),
-        };
-
-        return app(DocumentNumberService::class)->next($type, $prefix);
+        return app(\App\Services\Erp\PurchaseDocumentApplicationService::class)->nextNo($prefix);
     }
 
     private function log(string $targetType, int $targetId, string $action, string $content): void
     {
-        $operator = app(AuthContextService::class)->currentUser(request());
-        DB::table('erp_purchase_logs')->insert([
-            'target_type' => $targetType,
-            'target_id' => $targetId,
-            'action' => $action,
-            'content' => $content,
-            'operator' => $operator?->nickname ?: $operator?->username ?: '系统任务',
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        app(\App\Services\Erp\PurchaseDocumentApplicationService::class)->log($targetType, $targetId, $action, $content);
     }
 
     private function operatorName(Request $request): ?string

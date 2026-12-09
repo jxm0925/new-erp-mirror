@@ -13,7 +13,7 @@ final class ShipmentOutboundApplicationController extends Controller
     {
         $actor = $this->reviewer($request);
         $filters = $request->validate([
-            'status' => 'nullable|in:pending,processed',
+            'status' => 'nullable|in:pending,processed,all',
             'keyword' => 'nullable|string|max:100',
             'page' => 'nullable|integer|min:1',
             'per_page' => 'nullable|integer|in:10',

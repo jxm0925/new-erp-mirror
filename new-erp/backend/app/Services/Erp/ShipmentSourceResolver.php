@@ -12,6 +12,26 @@ use Illuminate\Validation\ValidationException;
 /** 发货打包用的库存来源与包装工艺解析（不依赖生产执行数据）。 */
 class ShipmentSourceResolver
 {
+    private ?ShipmentSourceReadContext $readFacts = null;
+
+    /** 只读工位在候选明细范围内批量预取，原写入口不使用这份快照。 */
+    public function contextsForShipmentLines(\Illuminate\Support\Collection $lines): array
+    {
+        if ($lines->isEmpty()) return [];
+        $reader = clone $this;
+        $reader->readFacts = new ShipmentSourceReadContext($lines, $this);
+        $contexts = [];
+        foreach ($lines as $line) {
+            $context = $reader->contextForShipmentLine($line);
+            unset($context['source_rows']);
+            $accessory = $context['direct_accessory'];
+            $route = $reader->readFacts->contents->get($line->id, collect())->first()?->routing_snapshot ?? $context['routing_snapshot'];
+            $context['direct_accessory'] = $accessory;
+            $context['requires_route_selection'] = ! $accessory && collect($route['operations'] ?? [])->where('execution_context', 'shipment')->isEmpty();
+            $contexts[(int) $line->id] = $context;
+        }
+        return $contexts;
+    }
     /** 只在原证明仍成立时重签成本部分；设备、数量、来源截止和已选工艺保持原事实。 */
     public function repriceLegacyCostEvidence(array $movementCosts): array
     {
@@ -98,18 +118,22 @@ class ShipmentSourceResolver
         $route = $line->packing_source_snapshot !== null ? $line->packing_routing_snapshot : ($routes === [] ? null : reset($routes));
         if ($route === null && $line->packing_source_snapshot === null) {
             $orderLine = $line->orderLine;
-            $matches = app(ProductionMasterDataService::class)->defaultRoutingMatches((int) $line->item_id,
-                $orderLine?->product_id ? (int) $orderLine->product_id : null, $orderLine?->sku_id ? (int) $orderLine->sku_id : null, false);
+            $matches = $this->readFacts ? ($this->readFacts->defaultRoutes[$line->id] ?? collect())
+                : app(ProductionMasterDataService::class)->defaultRoutingMatches((int) $line->item_id,
+                    $orderLine?->product_id ? (int) $orderLine->product_id : null, $orderLine?->sku_id ? (int) $orderLine->sku_id : null, false);
             if ($matches->count() > 1) $blockers[] = '该产品的默认包装工艺不唯一，请先核对工艺配置。';
-            elseif ($matches->count() === 1) $route = app(ProductionMasterDataService::class)->snapshot($matches->first(), (int) $line->item_id);
+            elseif ($matches->count() === 1) $route = app(ProductionMasterDataService::class)->snapshot($matches->first(), (int) $line->item_id, $this->readFacts ? $line->item : null);
         }
-        $effectiveRoute = $line->shipment->packingContents()->current()->where('shipment_line_id', $line->id)->orderBy('id')->first()?->routing_snapshot ?? $route;
+        $firstContent = $this->readFacts ? $this->readFacts->contents->get($line->id, collect())->first()
+            : $line->shipment->packingContents()->current()->where('shipment_line_id', $line->id)->orderBy('id')->first();
+        $effectiveRoute = $firstContent?->routing_snapshot ?? $route;
         $sourceLine = clone $line;
         $sourceLine->packing_source_snapshot = $sources;
-        if (! app(ShipmentPackingApplicationService::class)->isDirectDispatchableAccessory($sourceLine)
+        $accessory = app(ShipmentPackingPolicy::class)->isDirectDispatchableAccessory($sourceLine, $this->readFacts?->workOrderLineIds->all());
+        if (! $accessory
             && collect($effectiveRoute['operations'] ?? [])->where('execution_context', 'shipment')->isEmpty())
-            $blockers[] = ShipmentPackingApplicationService::MISSING_SHIPMENT_ROUTE;
-        return ['routing_snapshot' => $route, 'source_rows' => $sources, 'production_ready' => $blockers === [],
+            $blockers[] = ShipmentPackingPolicy::MISSING_SHIPMENT_ROUTE;
+        return ['routing_snapshot' => $route, 'source_rows' => $sources, 'direct_accessory' => $accessory, 'production_ready' => $blockers === [],
             'blockers' => array_values(array_unique($blockers)), 'continuations' => $continuations];
     }
 
@@ -124,7 +148,8 @@ class ShipmentSourceResolver
         if ($serialIds !== []) {
             $allocatedSalesQty = '0';
             foreach (array_values($serialIds) as $index => $id) {
-                $serial = DB::table('erp_inventory_serials')->where('id', $id)->where('item_id', $line->item_id)->first();
+                $serial = $this->readFacts ? $this->readFacts->serials->where('item_id', $line->item_id)->get($id)
+                    : DB::table('erp_inventory_serials')->where('id', $id)->where('item_id', $line->item_id)->first();
                 $outputId = null;
                 $origin = ! $serial ? 'unresolved' : ($serial->source_document_type === 'production_output' ? 'production' : 'legacy_stock');
                 $evidence = ! $outputId && $origin === 'legacy_stock' ? $this->directEvidence($line, $serial ? (array) $serial : null) : null;
@@ -149,10 +174,14 @@ class ShipmentSourceResolver
         if ($evidence = $this->manufacturingEvidence($line, 0)) {
             return [$this->row($line, null, (string) $line->base_qty, (string) $line->sales_qty, null, 'mfg_production', $evidence)];
         }
-        $reservation = DB::table('erp_inventory_reservations')->where('id', $line->inventory_reservation_id)->first();
-        $balance = $reservation ? DB::table('erp_inventory_balances')->where('id', $reservation->inventory_balance_id)->first() : null;
-        if (! $balance) $balance = DB::table('erp_inventory_balances')->where('item_id', $line->item_id)
-            ->where('warehouse_id', $line->warehouse_id)->where('location_id', $line->location_id)->where('batch_no', $line->batch_no)->first();
+        $reservation = $this->readFacts ? $this->readFacts->reservations->get($line->inventory_reservation_id)
+            : DB::table('erp_inventory_reservations')->where('id', $line->inventory_reservation_id)->first();
+        $balance = $reservation ? ($this->readFacts ? $this->readFacts->balances->get($reservation->inventory_balance_id)
+            : DB::table('erp_inventory_balances')->where('id', $reservation->inventory_balance_id)->first()) : null;
+        if (! $balance) $balance = $this->readFacts ? $this->readFacts->balances->where('item_id', $line->item_id)->where('warehouse_id', $line->warehouse_id)
+            ->where('location_id', $line->location_id)->where('batch_no', $line->batch_no)->first()
+            : DB::table('erp_inventory_balances')->where('item_id', $line->item_id)
+                ->where('warehouse_id', $line->warehouse_id)->where('location_id', $line->location_id)->where('batch_no', $line->batch_no)->first();
         $outputId = null;
         $origin = ! $balance ? 'unresolved' : ($this->hasProductionSource($balance) ? 'production' : 'legacy_stock');
         $evidence = ! $outputId && $origin === 'legacy_stock' ? $this->directEvidence($line) : null;
@@ -190,22 +219,24 @@ class ShipmentSourceResolver
 
     private function hasProductionSource(object $balance): bool
     {
-        return $balance->material_lot_id && DB::table('erp_material_lots')->where('id', $balance->material_lot_id)
-            ->where('source_type', 'production_output_record')->exists();
+        return $balance->material_lot_id && ($this->readFacts ? $this->readFacts->lots->get($balance->material_lot_id)?->source_type === 'production_output_record'
+            : DB::table('erp_material_lots')->where('id', $balance->material_lot_id)->where('source_type', 'production_output_record')->exists());
     }
 
     private function directEvidence(SalesShipmentLine $line, ?array $serial = null): ?array
     {
-        $reservation = DB::table('erp_inventory_reservations')->where('id', $line->inventory_reservation_id)->first();
-        $balance = $reservation ? DB::table('erp_inventory_balances')->where('id', $reservation->inventory_balance_id)->first() : null;
+        $reservation = $this->readFacts ? $this->readFacts->reservations->get($line->inventory_reservation_id)
+            : DB::table('erp_inventory_reservations')->where('id', $line->inventory_reservation_id)->first();
+        $balance = $reservation ? ($this->readFacts ? $this->readFacts->balances->get($reservation->inventory_balance_id)
+            : DB::table('erp_inventory_balances')->where('id', $reservation->inventory_balance_id)->first()) : null;
         if (! $reservation || ! $balance) return null;
-        $item = Item::find($line->item_id);
+        $item = $this->readFacts ? $line->item : Item::find($line->item_id);
         // The order's explicit supply decision wins over later master-data edits.
         // A missing historical decision may use current qualification only when
         // the actual stock has no production-origin marker and has a real receipt.
         $strategy = data_get($line->orderLine?->item_match_snapshot, 'fulfillment_strategy');
         $purchase = $strategy === 'purchase' || ($strategy === null && ($item?->isPurchaseFulfilledItem() ?? false));
-        $facts = $this->inboundFacts($line)->get()->map(fn ($fact) => (array) $fact)->all();
+        $facts = ($this->readFacts ? $this->readFacts->inboundFacts($line) : $this->inboundFacts($line)->get())->map(fn ($fact) => (array) $fact)->all();
         return app(ShipmentDirectSourcePolicy::class)->inventoryEvidence($line->getAttributes(), (array) $reservation, (array) $balance,
             $facts, $purchase, $this->hasProductionSource($balance), $serial);
     }
@@ -251,7 +282,8 @@ class ShipmentSourceResolver
         }
         if ((int) ($source['inventory_serial_id'] ?? 0) !== (int) ($evidence['inventory_serial_id'] ?? 0)) return false;
         $ids = array_column($evidence['inbound_facts'], 'id');
-        $live = $this->inboundFacts($line)->whereIn('inbound.id', $ids)->get()->keyBy('id');
+        $live = $this->readFacts ? $this->readFacts->inboundFacts($line)->whereIn('id', $ids)->keyBy('id')
+            : $this->inboundFacts($line)->whereIn('inbound.id', $ids)->get()->keyBy('id');
         foreach ($evidence['inbound_facts'] as $fact) {
             $row = $live->get($fact['id'] ?? 0);
             if (! $row) return false;
@@ -302,7 +334,8 @@ class ShipmentSourceResolver
             'source_origin' => $origin ?? ($outputId ? 'production' : 'legacy_stock'),
             'trace_status' => $outputId || ($origin === 'mfg_production' && $evidence !== null) ? 'complete' : 'pending'];
         if ($evidence !== null) $row['source_evidence'] = $evidence;
-        if (app(ShipmentDirectSourcePolicy::class)->hasDirectEvidence($row) && $this->directShipmentCompleted($line)) $row['trace_status'] = 'complete';
+        // 工位只判来源与路线，不展示历史出库追溯；详情仍核对完整出库证明。
+        if (! $this->readFacts && app(ShipmentDirectSourcePolicy::class)->hasDirectEvidence($row) && $this->directShipmentCompleted($line)) $row['trace_status'] = 'complete';
         return $row;
     }
 
@@ -323,15 +356,22 @@ class ShipmentSourceResolver
     {
         if (! $serialId) {
             // 无 SN 的直交仍须追溯本批正式入库预留；移待发后用原来源快照核对，不能借当前库位猜来源。
-            $reservation = DB::table('erp_inventory_reservations')->where('id', $line->inventory_reservation_id)
+            $reservation = $this->readFacts ? $this->readFacts->reservations->where('source_type', \App\Models\Erp\InventoryReservation::SOURCE_SALES_ORDER)
+                ->where('source_order_id', $line->shipment->sales_order_id)->where('source_order_line_id', $line->sales_order_line_id)
+                ->where('sales_order_fulfillment_id', $line->sales_order_fulfillment_id)->where('item_id', $line->item_id)->get($line->inventory_reservation_id)
+                : DB::table('erp_inventory_reservations')->where('id', $line->inventory_reservation_id)
                 ->where('source_type', \App\Models\Erp\InventoryReservation::SOURCE_SALES_ORDER)
                 ->where('source_order_id', $line->shipment->sales_order_id)->where('source_order_line_id', $line->sales_order_line_id)
                 ->where('sales_order_fulfillment_id', $line->sales_order_fulfillment_id)->where('item_id', $line->item_id)->first();
             $snapshot = $reservation ? json_decode($reservation->reservation_snapshot ?: 'null', true) : null;
-            $receipt = ! empty($snapshot['mfg_receipt_id']) ? DB::table('erp_mfg_receipts')->where('id', $snapshot['mfg_receipt_id'])->first() : null;
-            $wo = $receipt ? DB::table('erp_mfg_work_orders')->where('id', $receipt->work_order_id)->where('item_id', $line->item_id)
+            $receipt = ! empty($snapshot['mfg_receipt_id']) ? ($this->readFacts ? $this->readFacts->receipts->get($snapshot['mfg_receipt_id'])
+                : DB::table('erp_mfg_receipts')->where('id', $snapshot['mfg_receipt_id'])->first()) : null;
+            $wo = $receipt ? ($this->readFacts ? $this->readFacts->workOrders->where('item_id', $line->item_id)
                 ->where('sales_order_id', $line->shipment->sales_order_id)->where('sales_order_line_id', $line->sales_order_line_id)
-                ->where('sales_fulfillment_id', $line->sales_order_fulfillment_id)->first() : null;
+                ->where('sales_fulfillment_id', $line->sales_order_fulfillment_id)->get($receipt->work_order_id)
+                : DB::table('erp_mfg_work_orders')->where('id', $receipt->work_order_id)->where('item_id', $line->item_id)
+                ->where('sales_order_id', $line->shipment->sales_order_id)->where('sales_order_line_id', $line->sales_order_line_id)
+                ->where('sales_fulfillment_id', $line->sales_order_fulfillment_id)->first()) : null;
             if (! $receipt || ! $wo || (int) ($snapshot['mfg_work_order_id'] ?? 0) !== (int) $wo->id
                 || (string) $line->batch_no !== (string) $wo->work_order_no
                 || (int) $receipt->warehouse_id !== (int) data_get($line->preparation_snapshot, 'warehouse_id', $line->warehouse_id)
@@ -339,7 +379,12 @@ class ShipmentSourceResolver
                 || bccomp((string) $line->base_qty, '0', 8) <= 0 || bccomp((string) $line->base_qty, (string) $receipt->qty, 8) > 0
                 || bccomp((string) $line->base_qty, (string) $reservation->reserved_qty, 8) !== 0
                 || bccomp((string) ($snapshot['receipt_qty'] ?? '0'), (string) $receipt->qty, 8) !== 0) return null;
-            $posted = DB::table('erp_inventory_transaction_items as inbound')->join('erp_inventory_transactions as tx', 'tx.id', '=', 'inbound.transaction_id')
+            $posted = $this->readFacts ? $this->readFacts->ledger->get($line->id, collect())
+                ->where('transaction_id', $receipt->inventory_transaction_id)->where('transaction_source_type', 'mfg_receipt')->where('transaction_source_id', $receipt->id)
+                ->where('transaction_type', 'production_receipt_inbound')->where('source_type', 'mfg_receipt')->where('source_id', $receipt->id)
+                ->where('warehouse_id', $receipt->warehouse_id)->where('location_id', $receipt->location_id)->where('batch_no', $wo->work_order_no)
+                ->where('unit_id', $line->unit_id)->first(fn ($row) => bccomp((string) $row->change_qty, (string) $receipt->qty, 8) === 0)
+                : DB::table('erp_inventory_transaction_items as inbound')->join('erp_inventory_transactions as tx', 'tx.id', '=', 'inbound.transaction_id')
                 ->where('tx.id', $receipt->inventory_transaction_id)->where('tx.source_type', 'mfg_receipt')->where('tx.source_id', $receipt->id)
                 ->where('tx.transaction_type', 'production_receipt_inbound')->where('tx.posting_status', 'posted')
                 ->where('inbound.source_type', 'mfg_receipt')->where('inbound.source_id', $receipt->id)->where('inbound.item_id', $line->item_id)
@@ -352,13 +397,18 @@ class ShipmentSourceResolver
                 'inventory_transaction_id' => (int) $receipt->inventory_transaction_id, 'inventory_transaction_item_id' => (int) $posted->id,
                 'routing_snapshot' => json_decode($wo->routing_snapshot ?: 'null', true)];
         }
-        $serial = $serialId ? DB::table('erp_inventory_serials')->where('id', $serialId)->where('item_id', $line->item_id)->where('source_document_type', 'mfg_receipt')->first() : null;
+        $serial = $serialId ? ($this->readFacts ? $this->readFacts->serials->where('item_id', $line->item_id)->where('source_document_type', 'mfg_receipt')->get($serialId)
+            : DB::table('erp_inventory_serials')->where('id', $serialId)->where('item_id', $line->item_id)->where('source_document_type', 'mfg_receipt')->first()) : null;
         if (! $serial) return null;
-        $receipt = DB::table('erp_mfg_receipts')->where('id', $serial->source_document_id)->first();
-        $unit = DB::table('erp_mfg_work_order_units')->where('inventory_serial_id', $serial->id)->where('serial_no', $serial->serial_no)->first();
-        $wo = $receipt ? DB::table('erp_mfg_work_orders')->where('id', $receipt->work_order_id)->where('item_id', $line->item_id)->first() : null;
+        $receipt = $this->readFacts ? $this->readFacts->receipts->get($serial->source_document_id) : DB::table('erp_mfg_receipts')->where('id', $serial->source_document_id)->first();
+        $unit = $this->readFacts ? $this->readFacts->units->where('inventory_serial_id', $serial->id)->where('serial_no', $serial->serial_no)->first()
+            : DB::table('erp_mfg_work_order_units')->where('inventory_serial_id', $serial->id)->where('serial_no', $serial->serial_no)->first();
+        $wo = $receipt ? ($this->readFacts ? $this->readFacts->workOrders->where('item_id', $line->item_id)->get($receipt->work_order_id)
+            : DB::table('erp_mfg_work_orders')->where('id', $receipt->work_order_id)->where('item_id', $line->item_id)->first()) : null;
         if (! $receipt || ! $wo || ! $unit || (int) $unit->work_order_id !== (int) $wo->id) return null;
-        $posted = DB::table('erp_inventory_transactions')->where('id', $receipt->inventory_transaction_id)->where('source_type', 'mfg_receipt')
+        $posted = $this->readFacts ? $this->readFacts->transactions->where('source_type', 'mfg_receipt')->where('source_id', $receipt->id)
+            ->where('transaction_type', 'production_receipt_inbound')->where('posting_status', 'posted')->get($receipt->inventory_transaction_id)
+            : DB::table('erp_inventory_transactions')->where('id', $receipt->inventory_transaction_id)->where('source_type', 'mfg_receipt')
             ->where('source_id', $receipt->id)->where('transaction_type', 'production_receipt_inbound')->where('posting_status', 'posted')->first();
         if (! $posted) return null;
         return ['version' => 1, 'source_origin' => 'mfg_production', 'mfg_receipt_id' => (int) $receipt->id,
@@ -369,15 +419,24 @@ class ShipmentSourceResolver
     private function legacyProductionEvidence(SalesShipmentLine $line, ?array $frozen = null, array $movementCosts = []): ?array
     {
         $balanceId = data_get($line->preparation_snapshot, 'inventory_balance_id');
-        if (! $balanceId) $balanceId = DB::table('erp_inventory_reservations')->where('id', $line->inventory_reservation_id)->value('inventory_balance_id');
-        $balance = $balanceId ? DB::table('erp_inventory_balances')->where('id', $balanceId)->where('item_id', $line->item_id)->first() : null;
-        $item = Item::find($line->item_id);
-        $lot = $balance?->material_lot_id ? DB::table('erp_material_lots')->where('id', $balance->material_lot_id)->where('item_id', $line->item_id)
-            ->where('material_form', 'PRODUCT')->where('source_type', 'production_output_record')->whereNull('configuration_id')->whereNull('stage_id')->first() : null;
+        if (! $balanceId) $balanceId = $this->readFacts ? $this->readFacts->reservations->get($line->inventory_reservation_id)?->inventory_balance_id
+            : DB::table('erp_inventory_reservations')->where('id', $line->inventory_reservation_id)->value('inventory_balance_id');
+        $balance = $balanceId ? ($this->readFacts ? $this->readFacts->balances->where('item_id', $line->item_id)->get($balanceId)
+            : DB::table('erp_inventory_balances')->where('id', $balanceId)->where('item_id', $line->item_id)->first()) : null;
+        $item = $this->readFacts ? $line->item : Item::find($line->item_id);
+        $lot = $balance?->material_lot_id ? ($this->readFacts ? $this->readFacts->lots->where('item_id', $line->item_id)->where('material_form', 'PRODUCT')
+            ->where('source_type', 'production_output_record')->whereNull('configuration_id')->whereNull('stage_id')->get($balance->material_lot_id)
+            : DB::table('erp_material_lots')->where('id', $balance->material_lot_id)->where('item_id', $line->item_id)
+                ->where('material_form', 'PRODUCT')->where('source_type', 'production_output_record')->whereNull('configuration_id')->whereNull('stage_id')->first()) : null;
         if (! $lot || $item?->item_type !== 'finished_product' || $item->materialManagementMode() !== 'quantity') return null;
         if (($frozen['version'] ?? null) === 2) return $this->legacyTransferredEvidence($line, $balance, $lot, $frozen, $movementCosts);
         if ($frozen !== null && (($frozen['version'] ?? null) !== 1 || ! is_array($frozen['inbound_facts'] ?? null))) return null;
-        $facts = DB::table('erp_inventory_transaction_items as inbound')->join('erp_inventory_transactions as tx', 'tx.id', '=', 'inbound.transaction_id')
+        $facts = $this->readFacts ? $this->readFacts->ledger->get($line->id, collect())->where('material_lot_id', $lot->id)
+            ->where('warehouse_id', $balance->warehouse_id)->where('location_id', $balance->location_id)->where('change_qty', '>', 0)
+            ->where('source_type', 'work_order_finished_goods_receipt')->where('transaction_type', 'finished_goods_receipt')
+            ->when($frozen !== null, fn ($rows) => $rows->whereIn('id', array_column($frozen['inbound_facts'] ?? [], 'id')))
+            ->map(fn ($row) => ['id' => $row->id, 'transaction_id' => $row->transaction_id, 'change_qty' => $row->change_qty, 'source_type' => $row->source_type, 'source_id' => $row->source_id])->values()->all()
+            : DB::table('erp_inventory_transaction_items as inbound')->join('erp_inventory_transactions as tx', 'tx.id', '=', 'inbound.transaction_id')
             ->where('inbound.item_id', $line->item_id)->where('inbound.material_lot_id', $lot->id)->where('inbound.warehouse_id', $balance->warehouse_id)
             ->where('inbound.location_id', $balance->location_id)->where('inbound.batch_no', $line->batch_no)->where('inbound.change_qty', '>', 0)
             ->where('inbound.source_type', 'work_order_finished_goods_receipt')->where('tx.transaction_type', 'finished_goods_receipt')->where('tx.posting_status', 'posted')
@@ -398,7 +457,8 @@ class ShipmentSourceResolver
             || bccomp((string) $line->base_qty, '0', 8) <= 0) return null;
         $cutoff = $frozen['ledger_through_id'] ?? null;
         if ($frozen !== null && (! is_int($cutoff) || $cutoff <= 0)) return null;
-        $facts = DB::table('erp_inventory_transaction_items as fact')->join('erp_inventory_transactions as tx', 'tx.id', '=', 'fact.transaction_id')
+        $facts = $this->readFacts ? $this->readFacts->legacyFacts($line, $cutoff)
+            : DB::table('erp_inventory_transaction_items as fact')->join('erp_inventory_transactions as tx', 'tx.id', '=', 'fact.transaction_id')
             ->where('fact.item_id', $line->item_id)->where('fact.batch_no', $line->batch_no)->where('tx.posting_status', 'posted')
             ->when($cutoff !== null, fn ($query) => $query->where('fact.id', '<=', $cutoff))->orderBy('fact.id')
             ->get(['fact.id', 'fact.transaction_id', 'fact.item_id', 'fact.warehouse_id', 'fact.location_id', 'fact.batch_no', 'fact.unit_id',
@@ -497,28 +557,12 @@ class ShipmentSourceResolver
                 $split = $out['transaction_type'] === 'inventory_transfer_outbound' && $in['transaction_type'] === 'inventory_transfer_inbound'
                     && (int) $out['transaction_id'] !== (int) $in['transaction_id'];
                 if (! $single && ! $split) continue;
-                $transfer = DB::table('erp_inventory_transfer_lines as line')->join('erp_inventory_transfers as transfer', 'transfer.id', '=', 'line.transfer_id')
-                    ->join('erp_inventory_balances as balance', 'balance.id', '=', 'line.inventory_balance_id')
-                    ->where('line.id', $out['source_item_id'])->where('line.transfer_id', $out['source_id'])->where('transfer.transfer_status', 'posted')
-                    ->where('transfer.source_warehouse_id', $out['warehouse_id'])
-                    ->where('transfer.target_warehouse_id', $in['warehouse_id'])->where('line.item_id', $out['item_id'])
-                    ->where('line.source_location_id', $out['location_id'])->where('line.target_location_id', $in['location_id'])
-                    ->where('line.batch_no', $out['batch_no'])->where('line.unit_id', $unitId)->where('line.quantity', $in['change_qty'])
-                    ->where('line.cost_amount', $in['cost_amount']);
-                if ($single) $transfer->where('transfer.inventory_transaction_id', $out['transaction_id'])
-                    ->where('balance.item_id', $out['item_id'])->where('balance.warehouse_id', $out['warehouse_id'])
-                    ->where('balance.location_id', $out['location_id'])->where('balance.batch_no', $out['batch_no'])
-                    ->where('balance.material_lot_id', $lotId)->where('balance.unit_id', $unitId);
-                else $transfer->where('transfer.outbound_transaction_id', $out['transaction_id'])->where('transfer.inbound_transaction_id', $in['transaction_id'])
-                    ->whereNotNull('transfer.confirmed_at')->whereColumn('transfer.source_warehouse_id', '!=', 'transfer.target_warehouse_id')
-                    ->where('line.source_snapshot->outbound_transaction_item_id', $out['id'])->where('line.source_snapshot->material_lot_id', $lotId)
-                    ->where('line.source_snapshot->unit_id', $unitId)->where('line.source_snapshot->warehouse_id', $out['warehouse_id'])
-                    ->where('line.source_snapshot->location_id', $out['location_id'])->where('line.source_snapshot->batch_no', $out['batch_no']);
-                if (! $transfer->exists()) continue;
+                $proven = $this->readFacts ? $this->readFacts->movementProofs->has($out['id'].':'.$in['id'])
+                    : $this->legacyTransferQuery($out, $in, $single, $lotId, $unitId)->exists();
+                if (! $proven) continue;
             } else {
-                $movement = DB::table('erp_sales_shipment_logs as log')->join('erp_sales_shipment_lines as line', 'line.shipment_id', '=', 'log.shipment_id')
-                    ->where('log.id', $out['source_id'])->where('log.action', 'internal_move')->where('line.id', $out['source_item_id'])
-                    ->where('line.item_id', $out['item_id'])->where('line.batch_no', $out['batch_no'])->where('line.unit_id', $unitId)->where('line.base_qty', $in['change_qty'])->exists();
+                $movement = $this->readFacts ? $this->readFacts->movementProofs->has($out['id'].':'.$in['id'])
+                    : $this->legacyShipmentMovementQuery($out, $in, $unitId)->exists();
                 if (! $movement || $out['transaction_type'] !== 'shipment_internal_transfer') continue;
             }
             $pairs[$out['id']] = (int) $in['id'];
@@ -526,11 +570,42 @@ class ShipmentSourceResolver
         return $pairs;
     }
 
+    /** 单条正式核验与批量只读预取复用 SQL，保留金额、JSON 及数据库字符串比较口径。 */
+    public function legacyTransferQuery(array $out, array $in, bool $single, int $lotId, int $unitId): \Illuminate\Database\Query\Builder
+    {
+        $transfer = DB::table('erp_inventory_transfer_lines as line')->join('erp_inventory_transfers as transfer', 'transfer.id', '=', 'line.transfer_id')
+            ->join('erp_inventory_balances as balance', 'balance.id', '=', 'line.inventory_balance_id')
+            ->where('line.id', $out['source_item_id'])->where('line.transfer_id', $out['source_id'])->where('transfer.transfer_status', 'posted')
+            ->where('transfer.source_warehouse_id', $out['warehouse_id'])
+            ->where('transfer.target_warehouse_id', $in['warehouse_id'])->where('line.item_id', $out['item_id'])
+            ->where('line.source_location_id', $out['location_id'])->where('line.target_location_id', $in['location_id'])
+            ->where('line.batch_no', $out['batch_no'])->where('line.unit_id', $unitId)->where('line.quantity', $in['change_qty'])
+            ->where('line.cost_amount', $in['cost_amount']);
+        if ($single) $transfer->where('transfer.inventory_transaction_id', $out['transaction_id'])
+            ->where('balance.item_id', $out['item_id'])->where('balance.warehouse_id', $out['warehouse_id'])
+            ->where('balance.location_id', $out['location_id'])->where('balance.batch_no', $out['batch_no'])
+            ->where('balance.material_lot_id', $lotId)->where('balance.unit_id', $unitId);
+        else $transfer->where('transfer.outbound_transaction_id', $out['transaction_id'])->where('transfer.inbound_transaction_id', $in['transaction_id'])
+            ->whereNotNull('transfer.confirmed_at')->whereColumn('transfer.source_warehouse_id', '!=', 'transfer.target_warehouse_id')
+            ->where('line.source_snapshot->outbound_transaction_item_id', $out['id'])->where('line.source_snapshot->material_lot_id', $lotId)
+            ->where('line.source_snapshot->unit_id', $unitId)->where('line.source_snapshot->warehouse_id', $out['warehouse_id'])
+            ->where('line.source_snapshot->location_id', $out['location_id'])->where('line.source_snapshot->batch_no', $out['batch_no']);
+        return $transfer;
+    }
+
+    public function legacyShipmentMovementQuery(array $out, array $in, int $unitId): \Illuminate\Database\Query\Builder
+    {
+        return DB::table('erp_sales_shipment_logs as log')->join('erp_sales_shipment_lines as line', 'line.shipment_id', '=', 'log.shipment_id')
+            ->where('log.id', $out['source_id'])->where('log.action', 'internal_move')->where('line.id', $out['source_item_id'])
+            ->where('line.item_id', $out['item_id'])->where('line.batch_no', $out['batch_no'])->where('line.unit_id', $unitId)->where('line.base_qty', $in['change_qty']);
+    }
+
     /** 退回只能恢复已证明的原销售出库数量，并受原成本分摊及本次合格入库数量约束。 */
-    private function legacyReturnLinks(array $facts): array
+    public function legacyReturnLinks(array $facts): array
     {
         $ids = array_column(array_filter($facts, fn ($fact) => $fact['source_type'] === 'sales_return_receipt'), 'source_item_id');
         if ($ids === []) return [];
+        if ($this->readFacts) return array_intersect_key($this->readFacts->returnLinks, array_flip($ids));
         return DB::table('erp_sales_return_receipt_items as line')->join('erp_sales_return_receipts as receipt', 'receipt.id', '=', 'line.receipt_id')
             ->join('erp_sales_return_cost_allocations as allocation', 'allocation.sales_return_item_id', '=', 'line.sales_return_item_id')
             ->whereIn('line.id', $ids)->where('receipt.receipt_status', 'confirmed')->where('receipt.stock_post_status', 'posted')

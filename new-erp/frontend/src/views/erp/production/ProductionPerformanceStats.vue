@@ -96,29 +96,37 @@
                 <div class="formula-val">{{ hours(monthData.totals.opening) }} <small>小时</small></div>
                 <div class="formula-sub">往月已完工尚未出库</div>
               </div>
-              <div class="formula-op">+</div>
-              <div class="formula-card">
-                <div class="formula-label">本月新做工时</div>
-                <div class="formula-val">{{ hours(monthData.totals.new) }} <small>小时</small></div>
-                <div class="formula-sub">本月车间登记报工</div>
+              <div class="formula-term">
+                <div class="formula-op">+</div>
+                <div class="formula-card">
+                  <div class="formula-label">本月新做工时</div>
+                  <div class="formula-val">{{ hours(monthData.totals.new) }} <small>小时</small></div>
+                  <div class="formula-sub">本月车间登记报工</div>
+                </div>
               </div>
-              <div class="formula-op">−</div>
-              <div class="formula-card is-ok">
-                <div class="formula-label">本月出库结算</div>
-                <div class="formula-val">{{ hours(monthData.totals.settled) }} <small>小时</small></div>
-                <div class="formula-sub">随产品发货正式结算</div>
+              <div class="formula-term">
+                <div class="formula-op">−</div>
+                <div class="formula-card is-ok">
+                  <div class="formula-label">本月出库结算</div>
+                  <div class="formula-val">{{ hours(monthData.totals.settled) }} <small>小时</small></div>
+                  <div class="formula-sub">随产品发货正式结算</div>
+                </div>
               </div>
-              <div class="formula-op">−</div>
-              <div class="formula-card is-danger">
-                <div class="formula-label">本月报废（单独列）</div>
-                <div class="formula-val">{{ hours(monthData.totals.scrap) }} <small>小时</small></div>
-                <div class="formula-sub">报废审批不摊给合格品</div>
+              <div class="formula-term">
+                <div class="formula-op">−</div>
+                <div class="formula-card is-danger">
+                  <div class="formula-label">本月报废（单独列）</div>
+                  <div class="formula-val">{{ hours(monthData.totals.scrap) }} <small>小时</small></div>
+                  <div class="formula-sub">报废审批不摊给合格品</div>
+                </div>
               </div>
-              <div class="formula-op">=</div>
-              <div class="formula-card is-warn">
-                <div class="formula-label">结转下月（未出库）</div>
-                <div class="formula-val">{{ hours(monthData.totals.closing) }} <small>小时</small></div>
-                <div class="formula-sub">留待后续出库月份结算</div>
+              <div class="formula-term">
+                <div class="formula-op">=</div>
+                <div class="formula-card is-warn">
+                  <div class="formula-label">结转下月（未出库）</div>
+                  <div class="formula-val">{{ hours(monthData.totals.closing) }} <small>小时</small></div>
+                  <div class="formula-sub">留待后续出库月份结算</div>
+                </div>
               </div>
               <div v-if="monthData.totals.rework" class="formula-card is-danger">
                 <div class="formula-label">本月返工（单独列）</div>
@@ -991,7 +999,7 @@
               </div>
             </div>
 
-            <el-table :data="flatten(line)" size="mini" border :row-class-name="rowClass" class="perf-table">
+            <el-table :data="line.detail_rows || []" size="mini" border :row-class-name="rowClass" class="perf-table">
               <el-table-column label="来源工单 / 工序" min-width="235">
                 <template slot-scope="{ row }">
                   <div v-if="row.kind === 'wo'" :style="{ paddingLeft: row.level * 18 + 'px' }">
@@ -1003,7 +1011,7 @@
                     <el-tag size="mini" effect="plain" class="tag">{{ row.source_label }}</el-tag>
                     <span class="muted">{{ row.item_name }}</span>
                   </div>
-                  <div v-else-if="row.kind === 'note'" :style="{ paddingLeft: row.level * 18 + 18 + 'px' }" class="note">{{ row.text }}</div>
+                  <div v-else-if="row.kind === 'note'" :style="{ paddingLeft: row.level * 18 + 18 + 'px' }" class="note">{{ detailRowText(row) }}</div>
                   <div v-else :style="{ paddingLeft: row.level * 18 + 18 + 'px' }">
                     <b>{{ row.operation_name }}</b>
                     <span v-if="row.shipment_no" class="muted">（{{ row.shipment_no }}）</span>
@@ -1313,24 +1321,7 @@ export default {
       )
     },
     allDetailOperationRows() {
-      if (!this.detail || !this.detail.lines) return []
-      const seen = new Set()
-      const list = []
-      const walk = node => {
-        ;(node.operations || []).forEach(op => {
-          const k = op.share_source ? `${op.share_source.type}:${op.share_source.id}` : `op:${list.length}`
-          if (!seen.has(k)) { seen.add(k); list.push(op) }
-        })
-        ;(node.children || []).forEach(c => walk(c))
-      }
-      this.detail.lines.forEach(line => {
-        ;(line.sources || []).forEach(s => walk(s))
-        ;(line.packing || []).forEach(op => {
-          const k = op.share_source ? `${op.share_source.type}:${op.share_source.id}` : `pk:${list.length}`
-          if (!seen.has(k)) { seen.add(k); list.push(op) }
-        })
-      })
-      return list
+      return this.detail?.operation_rows || []
     },
     adjustedOpNames() {
       return this.allDetailOperationRows.filter(op => op.share_mode === 'adjusted').map(op => op.shipment_no ? `${op.operation_name}（${op.shipment_no}）` : op.operation_name)
@@ -1471,39 +1462,21 @@ export default {
     },
     openAdjustDialog(row, line) {
       if (!this.canAdjustOrderShares || !row.share_adjustable || !row.share_source) return
-      const eligible = (row.employees || []).filter(e => e.share_eligible !== false)
-      const hasFixedOwner = Boolean(row.owner_legacy_id && row.owner_share_ratio !== null && row.owner_share_ratio !== undefined)
-      const lockedBps = hasFixedOwner ? Math.round(Number(row.owner_share_ratio) * 10000) : 0
-      const ownerPct = lockedBps / 100
-      const rows = eligible.map(e => {
-        const isOwner = Boolean(row.owner_legacy_id && Number(e.employee_legacy_id) === Number(row.owner_legacy_id))
-        return {
-          employee_legacy_id: e.employee_legacy_id,
-          employee_name: e.employee_name,
-          is_owner: isOwner,
-          locked: hasFixedOwner && isOwner,
-          system_percent: String((hasFixedOwner && isOwner ? lockedBps : Math.round(Number(e.system_share_ratio || 0) * 10000)) / 100),
-          percent: String((hasFixedOwner && isOwner ? lockedBps : Math.round(Number(e.share_ratio || 0) * 10000)) / 100),
-          labor_minutes: e.labor_minutes || 0,
-        }
-      })
-      // 逐人四舍五入的基点尾差由最后一名可编辑人员承接，负责人固定份额不变。
-      const editable = rows.filter(e => !e.locked)
-      const remainingBps = 10000 - rows.filter(e => e.locked).reduce((sum, e) => sum + Math.round(Number(e.system_percent) * 100), 0)
-      const sumEditableBps = editable.reduce((sum, e) => sum + Math.round(Number(e.system_percent) * 100), 0)
-      if (editable.length) {
-        const last = editable[editable.length - 1]
-        last.system_percent = String((Math.round(Number(last.system_percent) * 100) + remainingBps - sumEditableBps) / 100)
-      }
-      if (!row.share_adjustment) rows.forEach(e => { e.percent = e.system_percent })
+      const policy = row.adjustment_policy
+      if (!policy) return this.$message.warning('分成信息尚未加载，请刷新订单详情后重试')
+      const rows = policy.rows.map(employee => ({
+        ...employee,
+        system_percent: String(employee.system_basis_points / 100),
+        percent: String(employee.basis_points / 100)
+      }))
       this.adjustDialog = {
         open: true,
         saving: false,
         title: `调整提成比例 · ${row.operation_name}${row.shipment_no ? '（' + row.shipment_no + '）' : ''}`,
         itemName: (line && (line.product_name || line.item_name)) || '',
         row,
-        hasFixedOwner,
-        ownerPct,
+        hasFixedOwner: policy.has_fixed_owner,
+        ownerPct: policy.owner_basis_points / 100,
         rows,
         reason: (row.share_adjustment && row.share_adjustment.reason) || '',
       }
@@ -1779,27 +1752,11 @@ export default {
         this.batchLoading = false
       }
     },
-    flatten(line) {
-      const rows = []
-      const walk = (node, level) => {
-        const label = node.kind_label && !level ? node.kind_label + ' · ' + (node.source_label || '库存') : (node.source_label || '库存')
-        rows.push(Object.assign({}, node, { kind: 'wo', level, source_label: label }))
-        if (node.note) rows.push({ kind: 'note', level, text: node.note })
-        ;(node.operations || []).forEach(op => rows.push(Object.assign({}, op, { kind: 'op', level })))
-        ;(node.notes || []).forEach(text => rows.push({ kind: 'note', level, text }))
-        ;(node.rework_orders || []).forEach(r => {
-          rows.push({ kind: 'wo', level: level + 1, work_order_id: r.work_order_id, work_order_no: r.work_order_no, source_label: '返工工单', item_name: r.item_name })
-          const who = (r.employees || []).map(e => `${e.employee_name} ${this.hours(e.rework_minutes)}h`).join('、')
-          rows.push({ kind: 'note', level: level + 1, text: `返工工时 ${this.hours(r.rework_minutes)} 小时（单独列，不算提成）${who ? '：' + who : ''}` })
-        })
-        ;(node.children || []).forEach(c => walk(c, level + 1))
-      }
-      ;(line.sources || []).forEach(s => walk(s, 0))
-      if ((line.packing || []).length) {
-        rows.push({ kind: 'wo', level: 0, source_label: '发货包装', work_order_no: '', batch_no: '包装作业', item_name: '' })
-        line.packing.forEach(op => rows.push(Object.assign({}, op, { kind: 'op', level: 0 })))
-      }
-      return rows
+    detailRowText(row) {
+      if (!row.rework) return row.text
+      const rework = row.rework
+      const who = (rework.employees || []).map(employee => `${employee.employee_name} ${this.hours(employee.rework_minutes)}h`).join('、')
+      return `返工工时 ${this.hours(rework.rework_minutes)} 小时（单独列，不算提成）${who ? '：' + who : ''}`
     },
     rowClass({ row }) {
       return row.kind === 'wo' ? 'wo-row' : (row.kind === 'note' ? 'note-row' : '')
@@ -1975,6 +1932,15 @@ export default {
   gap: 8px;
   margin-bottom: 14px;
 }
+.formula-term {
+  display: flex;
+  flex: 1 1 164px;
+  gap: 8px;
+  min-width: 0;
+}
+.formula-term .formula-card {
+  min-width: 0;
+}
 .formula-card {
   flex: 1 1 140px;
   background: #f8fafc;
@@ -2034,6 +2000,7 @@ export default {
 }
 .formula-op {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   font-size: 18px;

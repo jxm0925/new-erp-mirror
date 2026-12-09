@@ -1,0 +1,102 @@
+<!-- 配置协同人员弹窗（组件化重构） -->
+<view wx:if="{{peopleOpen}}" class="packing-overlay packing-selector-overlay" catchtouchmove="stop">
+  <view class="packing-dialog packing-people-dialog">
+    <view class="packing-dialog-accent"></view>
+    <view class="packing-dialog-head">
+      <view class="packing-dialog-head-left">
+        <view class="packing-dialog-title">配置协同人员</view>
+        <view class="packing-dialog-sub">选择本工序协同人员，已记录工时保留</view>
+      </view>
+      <view class="packing-close-btn" bindtap="closePeople"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
+    </view>
+    <scroll-view scroll-y class="packing-dialog-body">
+      <view class="packing-people-body-inner">
+      <!-- 自定义部门下拉组件（替代微信原生 picker） -->
+      <production-select wx:if="{{operation.id}}"
+        options="{{departments}}"
+        label-key="name"
+        value="{{departmentIndex}}"
+        icon="cluster-o"
+        prefix="所属部门："
+        placeholder="全部部门"
+        bind:change="chooseDepartment"
+      />
+
+      <!-- 搜索栏 -->
+      <view class="packing-search-box">
+        <van-icon name="search" size="32rpx" color="#94a3b8" />
+        <input class="packing-search-input" value="{{peopleKeyword}}" bindinput="peopleInput" placeholder="搜索员工姓名 / 账号" confirm-type="search" bindconfirm="searchPeople"/>
+        <view wx:if="{{peopleKeyword}}" class="packing-search-clear" bindtap="clearPeopleKeyword">
+          <van-icon name="clear" size="30rpx" color="#cbd5e1" />
+        </view>
+        <view class="packing-search-btn" bindtap="searchPeople">查询</view>
+      </view>
+
+      <!-- 员工列表 -->
+      <view wx:if="{{!peopleRows.length}}" class="packing-empty-box">
+        <van-empty image="search" description="未找到符合条件的人员" />
+      </view>
+      <view class="collab-list">
+        <view
+          wx:for="{{peopleRows}}"
+          wx:for-item="person"
+          wx:key="legacy_id"
+          class="collab-person-item {{person.selected ? 'active' : ''}} {{person.legacy_id === operation.owner_legacy_id ? 'is-owner' : ''}}"
+          data-id="{{person.legacy_id}}"
+          bindtap="togglePerson"
+        >
+          <view class="collab-checkbox {{person.selected ? 'checked' : ''}}">
+            <van-icon wx:if="{{person.selected}}" name="success" size="26rpx" color="#ffffff" />
+          </view>
+          <view class="collab-avatar {{person.selected ? 'active' : ''}}">{{person.avatarText || '工'}}</view>
+          <view class="collab-person-info">
+            <view class="collab-person-top">
+              <text class="collab-person-name">{{person.nickname || person.username}}</text>
+              <van-tag wx:if="{{person.legacy_id === operation.owner_legacy_id}}" color="#fff7ed" text-color="#d97706" round>主责接单人</van-tag>
+              <van-tag wx:elif="{{person.selected}}" color="#fff1f0" text-color="#d81e06" round>已选协同</van-tag>
+            </view>
+            <view class="collab-person-meta">账号：{{person.username}}<text wx:if="{{person.department_name}}"> · {{person.department_name}}</text></view>
+          </view>
+        </view>
+      </view>
+
+      <!-- 分页器 -->
+      <view class="packing-pager">
+        <view class="packing-page-btn {{peoplePage <= 1 ? 'disabled' : ''}}" data-delta="-1" bindtap="turnPeople">
+          <van-icon name="arrow-left" size="24rpx" color="{{peoplePage <= 1 ? '#cbd5e1' : '#d81e06'}}" />
+          <text>上一页</text>
+        </view>
+        <text class="packing-page-num">{{peoplePage}} / {{peopleLast}}</text>
+        <view class="packing-page-btn {{peoplePage >= peopleLast ? 'disabled' : ''}}" data-delta="1" bindtap="turnPeople">
+          <text>下一页</text>
+          <van-icon name="arrow" size="24rpx" color="{{peoplePage >= peopleLast ? '#cbd5e1' : '#d81e06'}}" />
+        </view>
+      </view>
+
+      <!-- 已选协同与计件分摊卡片 -->
+      <view class="collab-card">
+        <view class="collab-card-head">
+          <view class="collab-card-title-wrap">
+            <text class="collab-card-title">已选协同人员</text>
+            <van-tag color="#fff1f0" text-color="#d81e06" round>{{selectedPeople.length}} 人</van-tag>
+          </view>
+          <text wx:if="{{selectedPeople.length}}" class="collab-card-hint">点击标签可移除</text>
+        </view>
+        <view wx:if="{{selectedPeople.length}}" class="collab-selected-list">
+          <view wx:for="{{selectedPeople}}" wx:for-item="person" wx:key="legacy_id" class="collab-selected-pill" data-id="{{person.legacy_id}}" bindtap="togglePerson">
+            <text>{{person.nickname || person.username}}</text>
+            <van-icon name="cross" size="22rpx" color="#d81e06" />
+          </view>
+        </view>
+        <view wx:else class="collab-empty-hint">暂未勾选协同人员，由主责接单人独立完成</view>
+      </view>
+      <view wx:if="{{peopleError}}" class="packing-error">{{peopleError}}</view>
+      </view>
+    </scroll-view>
+    <view class="packing-dialog-footer">
+      <view class="packing-btn-cancel" bindtap="closePeople">取消</view>
+      <view class="packing-btn-confirm {{busy ? 'disabled' : ''}}" bindtap="savePeople">{{pending ? '重试原操作' : '确认协同人员'}}</view>
+    </view>
+  </view>
+</view>
+

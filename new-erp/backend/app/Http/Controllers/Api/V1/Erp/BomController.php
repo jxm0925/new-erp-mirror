@@ -45,11 +45,9 @@ class BomController extends Controller
                 ->orWhereHas('sku', fn ($sq) => $sq->where('sku_code', 'like', "%{$keyword}%")->orWhere('sku_name', 'like', "%{$keyword}%"))
                 ->orWhereHas('product', fn ($pq) => $pq->where('product_code', 'like', "%{$keyword}%")->orWhere('product_name', 'like', "%{$keyword}%")));
         }
-        foreach (['status', 'audit_status', 'bom_type', 'product_id', 'sku_id', 'output_item_id'] as $field) {
+        foreach (['bom_type', 'product_id', 'sku_id', 'output_item_id'] as $field) {
             if ($request->filled($field)) $query->where($field, $request->input($field));
         }
-        if ($request->input('submission_state') === 'draft') $query->where('status', 'draft')->where('audit_status', '<>', 'approved')->whereNull('submitted_at');
-        if ($request->input('submission_state') === 'pending') $query->where('status', 'draft')->where('audit_status', 'pending')->whereNotNull('submitted_at');
         if ($request->filled('is_default')) {
             $query->where('is_default', filter_var($request->input('is_default'), FILTER_VALIDATE_BOOLEAN));
         }
@@ -63,6 +61,12 @@ class BomController extends Controller
                 COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) AS active")->first();
             $stats = collect((array) $counts)->map(fn ($count) => (int) $count)->all();
         }
+        // 概览保留基础筛选，但不随状态卡片收窄，否则其他状态计数会归零。
+        foreach (['status', 'audit_status'] as $field) {
+            if ($request->filled($field)) $query->where($field, $request->input($field));
+        }
+        if ($request->input('submission_state') === 'draft') $query->where('status', 'draft')->where('audit_status', '<>', 'approved')->whereNull('submitted_at');
+        if ($request->input('submission_state') === 'pending') $query->where('status', 'draft')->where('audit_status', 'pending')->whereNotNull('submitted_at');
         $page = $query->orderByDesc('id')->paginate(isset($selected) ? count($selected['ids']) : $this->perPage($request));
         $page->through(fn ($bom) => app(\App\Services\Erp\BomApplicationService::class)->withApprovalState($bom));
         return response()->json([
@@ -505,6 +509,12 @@ class BomController extends Controller
 
     private function withStandards(Request $request, Bom $bom): Bom
     {
+        // 子 BOM 仅投影编号/版本；一次读取全部显式引用，避免逐物料行查询。
+        $childBoms = Bom::withTrashed()->whereIn('id', $bom->items->pluck('child_bom_id')->filter()->unique())
+            ->get(['id', 'bom_no', 'version'])->keyBy('id');
+        foreach ($bom->items as $item) {
+            $item->setRelation('childBom', $childBoms->get($item->child_bom_id));
+        }
         $bom->setAttribute('operation_standards', $this->standards()->describe($bom, $this->canPerformance($request, 'view')));
         $bom->setAttribute('performance_permissions', ['view' => $this->canPerformance($request, 'view'), 'edit' => $this->canPerformance($request, 'edit')]);
         $bom->setAttribute('position_performance', $this->positionPerformance()->tree($bom, $this->canPerformance($request, 'view')));

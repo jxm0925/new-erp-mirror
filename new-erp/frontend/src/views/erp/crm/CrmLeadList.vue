@@ -416,29 +416,30 @@
       </footer>
     </section>
     <crm-lead-form-dialog ref="form" @saved="load" />
-    <crm-lead-detail-dialog ref="detail" @changed="load" />
+    <entity-detail-dialog-host entity="lead" ref="detail" @changed="load" />
     <crm-lead-action-dialog ref="action" @busy="quickActionId = $event" @changed="load" />
     <crm-followup-dialog ref="follow" @saved="load" />
     <crm-identity-review-dialog ref="review" @saved="load" />
     <crm-opportunity-form-dialog ref="opportunityForm" @saved="opportunitySaved" />
-    <crm-opportunity-detail-dialog ref="opportunityDetail" @changed="load" />
-    <customer-detail-dialog ref="customer" @changed="load" />
+    <entity-detail-dialog-host entity="opportunity" ref="opportunityDetail" @changed="load" />
+    <entity-detail-dialog-host entity="customer" ref="customer" @changed="load" />
   </div>
 </template>
 
 <script>
+import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import CrmProgressControls from '@/components/crm/CrmProgressControls.vue'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { getCrmLeadMetadata, listCrmLeads, crmError, crmDate } from '@/api/erp/crm'
 import { poolNames, stageLabel } from '@/utils/crmProgress'
 import { crmDepartmentTree } from '@/utils/crmDepartmentTree'
 import CrmLeadFormDialog from '@/components/crm/CrmLeadFormDialog.vue'
-import CrmLeadDetailDialog from '@/components/crm/CrmLeadDetailDialog.vue'
+
 import CrmLeadActionDialog from '@/components/crm/CrmLeadActionDialog.vue'
 import CrmFollowupDialog from '@/components/crm/CrmFollowupDialog.vue'
 import CrmIdentityReviewDialog from '@/components/crm/CrmIdentityReviewDialog.vue'
 import CrmOpportunityFormDialog from '@/components/crm/CrmOpportunityFormDialog.vue'
-import CrmOpportunityDetailDialog from '@/components/crm/CrmOpportunityDetailDialog.vue'
+
 import CrmListViewControls from '@/components/crm/CrmListViewControls.vue'
 import { leadColumnGroups, orderedColumnGroups, listViewQuery, listViewGroupSpan } from '@/components/crm/listViewColumns'
 import '@/styles/crm.css'
@@ -446,7 +447,7 @@ import '@/styles/crm.css'
 const PUBLIC_ONLY_FIELDS = ['recycle_reason', 'recycled_at', 'previous_owner_name', 'recycled_by_name']
 const STANDARD_ONLY_FIELDS = ['owner_name', 'status', 'customer_pool', 'nine_step_stage', 'last_contact_at', 'latest_followup_summary', 'next_contact_at', 'next_plan']
 const VIEW_ACTION = { key: 'view', label: '查看', icon: 'el-icon-view', cls: '' }
-const OVERFLOW_ACTION_KEYS = new Set(['recycle', 'invalidate', 'return', 'pool'])
+const OVERFLOW_ACTION_KEYS = new Set(['recycle', 'invalidate', 'return'])
 const MINOR_TAB_KEYS = ['delegated', 'collaborating', 'draft']
 const readViewMode = () => {
   try { return localStorage.getItem('erp_crm_lead_view_mode') === 'card' ? 'card' : 'table' }
@@ -479,7 +480,6 @@ const ACTION_META = [
   { key: 'claim', label: '领取', icon: 'el-icon-thumb', cls: '' },
   { key: 'review', label: '核实', icon: 'el-icon-coordinate', cls: 'crm-warn-link' },
   { key: 'edit', label: '编辑', icon: 'el-icon-edit', cls: '' },
-  { key: 'pool', label: '客户池', icon: 'el-icon-collection-tag', cls: '' },
   { key: 'transfer', label: '转交', icon: 'el-icon-sort', cls: '' },
   { key: 'return', label: '退回', icon: 'el-icon-refresh-left', cls: 'crm-danger-link' },
   { key: 'recycle', label: '回收', icon: 'el-icon-box', cls: 'crm-danger-link' },
@@ -488,17 +488,7 @@ const ACTION_META = [
 
 export default {
   name: 'CrmLeadList',
-  components: { CrmProgressControls,
-    CrmListViewControls,
-    CrmLeadFormDialog,
-    CrmLeadDetailDialog,
-    CrmLeadActionDialog,
-    CrmFollowupDialog,
-    CrmIdentityReviewDialog,
-    CrmOpportunityFormDialog,
-    CrmOpportunityDetailDialog,
-    CustomerDetailDialog: () => import('@/components/sales/CustomerDetailDialog.vue')
-  },
+  components: { EntityDetailDialogHost, CrmProgressControls, CrmListViewControls, CrmLeadFormDialog, CrmLeadActionDialog, CrmFollowupDialog, CrmIdentityReviewDialog, CrmOpportunityFormDialog },
   data: () => ({
     columnGroups: leadColumnGroups,
     viewConfiguration: { columns: leadColumnGroups.flatMap(group => group.fields), filters: {}, sort: { field: '', direction: 'desc' }, group_by: '' },
@@ -894,6 +884,7 @@ export default {
 }
 .page-head-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -912,7 +903,7 @@ export default {
   min-width: 0;
 }
 .head-left {
-  flex: 1 1 0;
+  flex: 1 1 260px;
   flex-wrap: nowrap;
   gap: 8px;
 }
@@ -963,19 +954,25 @@ export default {
   color: #b45309;
 }
 .page-head-card .crm-actions {
-  flex: 0 0 auto;
-  flex-wrap: nowrap;
-  gap: 6px;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  gap: 8px;
 }
 .page-head-card .crm-actions ::v-deep .el-button--small {
   padding: 9px 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .minor-pills {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   flex-shrink: 0;
   gap: 4px;
   min-width: 0;
+  max-width: 100%;
 }
 .minor-pill {
   display: inline-flex;

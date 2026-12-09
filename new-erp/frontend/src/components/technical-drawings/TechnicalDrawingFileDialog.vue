@@ -1,6 +1,6 @@
 <template>
   <el-dialog class="drawing-dialog-shell" :title="title" :visible.sync="visible" custom-class="drawing-dialog" width="870px" append-to-body :close-on-click-modal="false" @close="closed">
-    <technical-drawing-source-info v-if="showSource" :source="revision" class="drawing-file-source" />
+    <slot v-if="showSource" name="source-info" :source="revision" source-class="drawing-file-source" />
     <el-table :data="files" border size="small" class="drawing-version-files">
       <el-table-column prop="original_name" label="文件名称" min-width="250" />
       <el-table-column prop="file_type_label" label="图纸类型" min-width="110" />
@@ -16,13 +16,13 @@
 
 <script>
 import SalesOrderAttachmentPreviewDialog from '@/components/sales/SalesOrderAttachmentPreviewDialog.vue'
-import TechnicalDrawingSourceInfo from './TechnicalDrawingSourceInfo.vue'
+
 import { downloadTechnicalDrawing, previewTechnicalDrawing, drawingError } from '@/api/erp/technicalDrawings'
 import '@/styles/technical-drawings.css'
 
 export default {
   name: 'TechnicalDrawingFileDialog',
-  components: { SalesOrderAttachmentPreviewDialog, TechnicalDrawingSourceInfo },
+  components: { SalesOrderAttachmentPreviewDialog },
   props: { showSource: { type: Boolean, default: true } },
   data: () => ({ visible: false, revision: {}, previewVisible: false, previewFile: null, downloading: null, sequence: 0 }),
   computed: {
@@ -37,7 +37,7 @@ export default {
       this.visible = true
     },
     close() { this.visible = false; this.previewVisible = false },
-    closed() { this.sequence += 1; this.previewVisible = false; this.downloading = null },
+    closed() { this.$emit('close-entity'); this.sequence += 1; this.previewVisible = false; this.downloading = null },
     fileParams(fileId) { return { file_id: fileId, ...(this.revision.work_order_id ? { work_order_id: this.revision.work_order_id } : this.revision.usage_id ? { usage_id: this.revision.usage_id } : {}) } },
     canPreview(file) { return ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(file.mime_type) },
     previewRequest(id) { return previewTechnicalDrawing(id, this.fileParams(this.previewFile.file_id)) },

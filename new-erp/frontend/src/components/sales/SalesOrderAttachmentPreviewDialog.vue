@@ -61,7 +61,7 @@ export default {
       return this.mimeType === 'application/pdf'
     },
     isImage() {
-      return ['image/jpeg', 'image/png', 'image/webp'].includes(this.mimeType)
+      return ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp'].includes(this.mimeType)
     },
     canDownload() {
       return Boolean(this.file && this.file.attachment_id && this.file.can_download !== false)

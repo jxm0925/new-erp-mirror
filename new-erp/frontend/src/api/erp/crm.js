@@ -41,7 +41,6 @@ export const listCrmTeamUsers = params => api.get('/v1/erp/crm/team/users', { pa
 export const listCrmSalesDelegations = params => api.get('/v1/erp/crm/team/sales-delegations', { params })
 export const createCrmSalesDelegation = data => api.post('/v1/erp/crm/team/sales-delegations', data)
 export const endCrmSalesDelegation = (id, data) => api.post(`/v1/erp/crm/team/sales-delegations/${id}/end`, data)
-export const listCrmDuplicateReviews = params => api.get('/v1/erp/crm/duplicate-reviews', { params })
 export const getCrmDuplicateReview = id => api.get(`/v1/erp/crm/duplicate-reviews/${id}`)
 export const createCrmDuplicateReview = data => api.post('/v1/erp/crm/duplicate-reviews', data)
 export const resolveCrmDuplicateReview = (id, data) => api.post(`/v1/erp/crm/duplicate-reviews/${id}/resolve`, data)

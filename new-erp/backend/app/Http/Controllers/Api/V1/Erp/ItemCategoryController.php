@@ -8,6 +8,7 @@ use App\Services\Erp\AuthContextService;
 use App\Services\Erp\CategoryTreeEngine;
 use App\Services\Erp\ItemCategoryApplicationService;
 use App\Services\Erp\ItemManagementScopeService;
+use App\Services\Erp\MasterDataAccessService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -16,12 +17,16 @@ class ItemCategoryController extends Controller
 {
     public function index(Request $request)
     {
-        $this->authorizePermission($request, 'item_category.view');
+        app(MasterDataAccessService::class)->authorizeRead($request, 'items');
         $scope = app(ItemManagementScopeService::class)->requestScope($request);
         $all = $this->allCategories($scope);
         $tree = new CategoryTreeEngine($all);
         $query = ItemCategory::query()->where('category_type', 'item');
         app(ItemManagementScopeService::class)->applyScope($query, $scope);
+        if ($request->has('ids')) {
+            $selected = $request->validate(['ids' => 'required|array|min:1|max:1000', 'ids.*' => 'required|integer|min:1|distinct']);
+            $query->whereIn('id', $selected['ids']);
+        }
         if ($request->boolean('root_only')) $query->whereNull('parent_id');
         elseif ($request->filled('parent_id')) $query->where('parent_id', $request->integer('parent_id'));
         if ($request->filled('status')) $query->where('status', $request->input('status'));
@@ -40,14 +45,14 @@ class ItemCategoryController extends Controller
 
     public function tree(Request $request)
     {
-        $this->authorizePermission($request, 'item_category.view');
+        app(MasterDataAccessService::class)->authorizeRead($request, 'items');
         $all = $this->allCategories(app(ItemManagementScopeService::class)->requestScope($request));
         return response()->json(['data' => (new CategoryTreeEngine($all))->tree()]);
     }
 
     public function show(Request $request, int $id)
     {
-        $this->authorizePermission($request, 'item_category.view');
+        app(MasterDataAccessService::class)->authorizeRead($request, 'items');
         $all = $this->allCategories(app(ItemManagementScopeService::class)->requestScope($request));
         $category = (new CategoryTreeEngine($all))->node($id);
         abort_unless($category, 404);

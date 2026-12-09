@@ -86,12 +86,12 @@ final class DispositionMaterialService
         }
         foreach (DB::table('erp_mfg_cutting_batches')->where('work_order_id', $wo->id)->where('status', '!=', 'cancelled')->lockForUpdate()->get() as $batch) {
             $inputs = json_decode((string) $batch->input_lines, true) ?: [];
-            $cohort = data_get($inputs, '0.unit_ids') ?? $all;
+            $cohort = array_map('intval', data_get($inputs, '0.completed_unit_ids', data_get($inputs, '0.unit_ids')) ?? $all);
             if (!in_array($unitId, $cohort, true)) continue;
             $cost = (string) ($batch->status === 'settled' ? $batch->net_cost_amount : $batch->input_cost_amount);
             $sources[] = ['kind' => 'cutting_batch', 'id' => (int) $batch->id, 'material_id' => 0,
                 'allocated_qty' => '0', 'has_material' => !empty($inputs), 'allocated_cost' => self::share($cost, $cohort, $unitId, 4), 'unit_ids' => $cohort,
-                'allocation_method' => data_get($inputs, '0.unit_ids') === null ? 'legacy_work_order_unit_count' : 'recorded_unit_count'];
+                'allocation_method' => data_get($inputs, '0.completed_unit_ids', data_get($inputs, '0.unit_ids')) === null ? 'legacy_work_order_unit_count' : 'recorded_unit_count'];
         }
         $existing = collect($old['sources'] ?? [])->mapWithKeys(fn ($s) => [$s['kind'].':'.$s['id'] => $s])->all();
         foreach ($sources as $source) $existing[$source['kind'].':'.$source['id']] ??= $source;
@@ -110,8 +110,13 @@ final class DispositionMaterialService
         foreach ($snapshot['sources'] as &$source) {
             if ($source['kind'] === 'cutting_batch') {
                 $batch = DB::table('erp_mfg_cutting_batches')->where('id', $source['id'])->first();
-                if ($batch) $source['allocated_cost'] = self::share((string) ($batch->status === 'settled' ? $batch->net_cost_amount : $batch->input_cost_amount),
-                    $source['unit_ids'], (int) $d->work_order_unit_id, 4);
+                if ($batch) {
+                    // 开料结算前冻结的原领入名单，结算后须以实际合格名单重新核对份额。
+                    $inputs = json_decode((string) $batch->input_lines, true) ?: [];
+                    $source['unit_ids'] = array_map('intval', data_get($inputs, '0.completed_unit_ids', $source['unit_ids']));
+                    $source['allocated_cost'] = self::share((string) ($batch->status === 'settled' ? $batch->net_cost_amount : $batch->input_cost_amount),
+                        $source['unit_ids'], (int) $d->work_order_unit_id, 4);
+                }
             }
             $cost = bcadd($cost, (string) $source['allocated_cost'], 4);
         }

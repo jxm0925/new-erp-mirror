@@ -3,7 +3,7 @@ const path = require('path')
 const compiler = require('vue-template-compiler')
 
 const root = path.resolve(__dirname, '..')
-const files = [
+const files = process.argv.length > 2 ? process.argv.slice(2) : [
   'src/api/erp/production.js',
   'src/main.js',
   'src/App.vue',
@@ -45,7 +45,7 @@ function fail(file, message) {
 function lintJavaScript(file, source) {
   const withoutImports = source.split('\n').filter((line) => !line.trim().startsWith('import ')).join('\n')
   const executable = withoutImports
-    .replace(/export\s+default\s+/, 'const __component = ')
+    .replace(/export\s+default\b/, 'const __component = ')
     .replace(/export\s+(?=(const|function|class)\b)/g, '')
   try {
     new Function(executable)
@@ -70,4 +70,4 @@ for (const relative of files) {
   }
 }
 
-if (!process.exitCode) console.log(`Production lint passed (${files.length} files).`)
+if (!process.exitCode) console.info(`Production lint passed (${files.length} files).`)

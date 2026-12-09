@@ -126,7 +126,7 @@
             <div class="lane-content">
               <div
                 v-for="c in col.cards"
-                :key="c.operation_id"
+                :key="c.key"
                 :class="['board-card', { 'is-rework': c.rework_count, 'is-paused': c.paused }]"
               >
                 <div class="card-head-row">
@@ -319,7 +319,7 @@
             <div class="side-card-title">
               <h2 class="section-title">待指派作业任务 <small class="text-warning">{{ board.unclaimed.length }} 项</small></h2>
             </div>
-            <div v-for="t in board.unclaimed" :key="t.operation_id" class="unclaimed-item">
+            <div v-for="t in board.unclaimed" :key="t.key" class="unclaimed-item">
               <div class="unclaimed-info">
                 <b>{{ t.operation_name }} · {{ t.product_name }} ×{{ t.qty }}</b>
                 <div class="text-muted small">{{ t.is_custom ? '定制 · ' : '' }}要求交期 {{ shortDate(t.planned_finish_date) }}</div>
@@ -497,7 +497,7 @@ export default {
     videoVisible: false,
     videoMedia: null,
     filters: { keyword: '', owner_legacy_id: null, urgent_only: false, custom_only: false },
-    assign: { visible: false, op: null, title: '', employee: null },
+    assign: { visible: false, op: null, lane: 'normal', title: '', employee: null },
     receipt: {
       visible: false,
       row: null,
@@ -574,7 +574,7 @@ export default {
       this.$router.push(`/production/work-orders/${id}`)
     },
     openAssign(c) {
-      this.assign = { visible: true, op: c.operation_id, title: `${c.operation_name} · ${c.product_name}`, employee: null }
+      this.assign = { visible: true, op: c.operation_id, lane: c.lane || 'normal', title: `${c.operation_name} · ${c.product_name}`, employee: null }
       this.people = []
     },
     async searchPeople(keyword) {
@@ -589,7 +589,7 @@ export default {
     async saveAssign() {
       this.saving = true
       try {
-        const { data } = await taskAction(this.assign.op, { action: 'assign', employee_legacy_id: this.assign.employee })
+        const { data } = await taskAction(this.assign.op, { action: 'assign', lane: this.assign.lane, employee_legacy_id: this.assign.employee })
         this.$message.success(data.message || '派工指派已完成')
         this.assign.visible = false
         this.load(true)

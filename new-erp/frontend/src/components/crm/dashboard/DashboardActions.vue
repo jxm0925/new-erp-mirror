@@ -1,23 +1,24 @@
 <template>
   <div>
-    <crm-lead-detail-dialog v-if="can('crm.lead.view')" ref="lead" @changed="changed" />
-    <crm-opportunity-detail-dialog v-if="can('crm.opportunity.view')" ref="opportunity" @changed="changed" />
-    <customer-detail-dialog v-if="can('sales.customer')" ref="customer" @changed="changed" />
+    <entity-detail-dialog-host entity="lead" v-if="can('crm.lead.view')" ref="lead" @changed="changed" />
+    <entity-detail-dialog-host entity="opportunity" v-if="can('crm.opportunity.view')" ref="opportunity" @changed="changed" />
+    <entity-detail-dialog-host entity="customer" v-if="can('sales.customer')" ref="customer" @changed="changed" />
     <crm-followup-dialog ref="follow" @saved="changed" />
     <crm-lead-action-dialog ref="action" @changed="changed" />
     <crm-identity-review-dialog ref="review" @saved="changed" />
   </div>
 </template>
 <script>
-import CrmLeadDetailDialog from '@/components/crm/CrmLeadDetailDialog.vue'
-import CrmOpportunityDetailDialog from '@/components/crm/CrmOpportunityDetailDialog.vue'
+import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
+
+
 import CrmFollowupDialog from '@/components/crm/CrmFollowupDialog.vue'
 import CrmLeadActionDialog from '@/components/crm/CrmLeadActionDialog.vue'
 import CrmIdentityReviewDialog from '@/components/crm/CrmIdentityReviewDialog.vue'
 import { getCrmLead, crmError } from '@/api/erp/crm'
 export default {
   name: 'DashboardActions',
-  components: { CrmLeadDetailDialog, CrmOpportunityDetailDialog, CrmFollowupDialog, CrmLeadActionDialog, CrmIdentityReviewDialog, CustomerDetailDialog: () => import('@/components/sales/CustomerDetailDialog.vue') },
+  components: { EntityDetailDialogHost, CrmFollowupDialog, CrmLeadActionDialog, CrmIdentityReviewDialog },
   data: () => ({ sequence: 0, acting: false }),
   beforeDestroy() { this.sequence += 1 },
   methods: {

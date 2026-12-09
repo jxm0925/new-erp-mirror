@@ -72,19 +72,21 @@ final class UnitComponentService
      */
     public function unbound(MfgWorkOrder $wo): array
     {
-        $issues = MfgMaterialIssue::query()->where('work_order_id', $wo->id)->orderBy('id')->get(['id', 'issue_no', 'issue_lines']);
+        // 结案及补绑事务已锁工单，必须当前读，避免等待工单锁期间的旧快照漏掉刚领出的编号。
+        $lock = DB::transactionLevel() > 0;
+        $issues = MfgMaterialIssue::query()->where('work_order_id', $wo->id)->orderBy('id')->when($lock, fn ($q) => $q->lockForUpdate())->get(['id', 'issue_no', 'issue_lines']);
         $picked = [];
         foreach ($issues as $issue) foreach ((array) $issue->issue_lines as $line) foreach ((array) ($line['picks'] ?? []) as $pick)
             foreach ((array) ($pick['serial_ids'] ?? []) as $sid) $picked[(int) $sid] = ['issue_id' => (int) $issue->id, 'issue_no' => $issue->issue_no,
                 'item_id' => (int) ($line['component_item_id'] ?? 0), 'item_name' => (string) ($line['component_item_name'] ?? '')];
         if (! $picked) return [];
-        $serials = InventorySerial::query()->whereIn('id', array_keys($picked))->where('serial_status', 'production_consumed')->orderBy('serial_no')->get();
+        $serials = InventorySerial::query()->whereIn('id', array_keys($picked))->where('serial_status', 'production_consumed')->orderBy('serial_no')->when($lock, fn ($q) => $q->lockForUpdate())->get();
         if ($serials->isEmpty()) return [];
         $last = InventorySerialEvent::query()->whereIn('inventory_serial_id', $serials->pluck('id')->all())->where('event_type', 'production_material_issued')
-            ->selectRaw('inventory_serial_id, MAX(id) AS id')->groupBy('inventory_serial_id')->pluck('id', 'inventory_serial_id');
-        $events = InventorySerialEvent::query()->whereIn('id', $last->values()->all() ?: [0])->get(['id', 'inventory_serial_id', 'document_type', 'document_id'])->keyBy('inventory_serial_id');
+            ->selectRaw('inventory_serial_id, MAX(id) AS id')->groupBy('inventory_serial_id')->when($lock, fn ($q) => $q->lockForUpdate())->pluck('id', 'inventory_serial_id');
+        $events = InventorySerialEvent::query()->whereIn('id', $last->values()->all() ?: [0])->when($lock, fn ($q) => $q->lockForUpdate())->get(['id', 'inventory_serial_id', 'document_type', 'document_id'])->keyBy('inventory_serial_id');
         $installed = MfgUnitComponent::query()->installed()->where('work_order_id', $wo->id)->whereIn('component_serial_no', $serials->pluck('serial_no')->all())
-            ->pluck('component_serial_no')->flip();
+            ->when($lock, fn ($q) => $q->lockForUpdate())->pluck('component_serial_no')->flip();
         $out = [];
         foreach ($serials as $s) {
             $e = $events->get($s->id);

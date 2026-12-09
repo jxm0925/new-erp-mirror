@@ -201,7 +201,7 @@
               <el-image
                 v-if="row.image_url"
                 class="item-thumbnail"
-                :src="row.image_url"
+                :src="ossImageThumbUrl(row.image_url, { width: 160 })"
                 :alt="row.item_name"
                 fit="contain"
                 :preview-src-list="[row.image_url]"
@@ -355,7 +355,7 @@
       <div v-if="selected.id" class="modal-detail-content">
         <!-- 弹窗顶栏摘要 -->
         <div class="modal-summary-banner">
-          <el-image v-if="selected.image_url" class="banner-icon" :src="selected.image_url" :alt="selected.item_name" fit="contain" :preview-src-list="[selected.image_url]" title="点击查看大图" tabindex="0" @keydown.enter.native="$event.target.click()">
+          <el-image v-if="selected.image_url" class="banner-icon" :src="ossImageThumbUrl(selected.image_url, { width: 320 })" :alt="selected.item_name" fit="contain" :preview-src-list="[selected.image_url]" title="点击查看大图" tabindex="0" @keydown.enter.native="$event.target.click()">
             <span slot="placeholder" class="item-image-state"><i class="el-icon-loading" aria-label="图片加载中" /></span>
             <span slot="error" class="item-image-state">加载失败</span>
           </el-image>
@@ -583,6 +583,7 @@
 </template>
 
 <script>
+import { ossImageThumbUrl } from '@/utils/legacyMedia'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import WarehouseLabelPrintDialog from '@/components/common/WarehouseLabelPrintDialog.vue'
 import { createWarehouseLabel } from '@/utils/warehouseLabels'
@@ -590,17 +591,7 @@ import { erpDateTime } from '../../../utils/dateTime'
 import { minimalValidPurchaseQuantity } from '../../../utils/unitConversion'
 import cachedPageRoute from '../../../utils/cachedPageRoute'
 import { routeMaterialScope, materialRecordScope, materialScopeLabel, materialListPath, materialTypesForScope } from '../../../utils/materialManagementScope.mjs'
-import {
-  deleteEntity,
-  disableEntity,
-  disableItemPurchaseConversion,
-  enableEntity,
-  getEntity,
-  getItemCategoryTree,
-  listEntity,
-  listItemPurchaseConversions,
-  saveItemPurchaseConversion
-} from '../../../api/erp/master'
+import { deleteEntity, disableEntity, disableItemPurchaseConversion, enableEntity, getEntity, getItemCategoryTree, listEntity, listItemPurchaseConversions, saveItemPurchaseConversion } from '../../../api/erp/master'
 
 const emptyConversion = () => ({
   id: null,
@@ -774,6 +765,7 @@ export default {
     }
   },
   methods: {
+    ossImageThumbUrl,
     openLabelPrint () {
       try {
         this.printLabels = this.selectedLabelRows.map(row => createWarehouseLabel('item', row))
@@ -1402,10 +1394,22 @@ export default {
   flex-shrink: 0;
 }
 
-.metric-all .metric-icon-box { background: #eaf7ef; color: #008b4b; }
-.metric-enabled .metric-icon-box { background: #f0fdf4; color: #059669; }
-.metric-disabled .metric-icon-box { background: #f1f5f9; color: #64748b; }
-.metric-cutting .metric-icon-box { background: #f0fdfa; color: #0f766e; }
+.metric-all .metric-icon-box {
+  background: #eaf7ef;
+  color: #008b4b;
+}
+.metric-enabled .metric-icon-box {
+  background: #f0fdf4;
+  color: #059669;
+}
+.metric-disabled .metric-icon-box {
+  background: #f1f5f9;
+  color: #64748b;
+}
+.metric-cutting .metric-icon-box {
+  background: #f0fdfa;
+  color: #0f766e;
+}
 
 .metric-info {
   display: flex;
@@ -2011,7 +2015,13 @@ export default {
   color: #64748b;
 }
 
-.conversion-warning { margin-top: 4px; color: #b7791f; font-size: 12px; line-height: 1.45; white-space: normal; }
+.conversion-warning {
+  margin-top: 4px;
+  color: #b7791f;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
+}
 .conversion-tip {
   margin: 8px 0 0;
   font-size: 11px;
@@ -2105,7 +2115,9 @@ export default {
 }
 
 @media (max-width: 768px) {
-  .table-pagination-footer { min-width: 0; }
+  .table-pagination-footer {
+    min-width: 0;
+  }
   .table-pagination-footer ::v-deep .el-pagination {
     display: flex;
     flex-wrap: wrap;
@@ -2117,7 +2129,9 @@ export default {
     white-space: normal;
   }
   .table-pagination-footer ::v-deep .el-pagination__sizes,
-  .table-pagination-footer ::v-deep .el-pagination__jump { margin: 0; }
+  .table-pagination-footer ::v-deep .el-pagination__jump {
+    margin: 0;
+  }
   .item-page-container {
     padding: 10px 12px;
   }

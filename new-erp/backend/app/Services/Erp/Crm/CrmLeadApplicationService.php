@@ -551,7 +551,7 @@ final class CrmLeadApplicationService
             abort_unless($abilities[$action] ?? false, 403, '当前线索状态或授权范围不允许该操作，请刷新后重试。');
             $before = $this->snapshot($lead);
             $reason = trim((string) ($data['reason'] ?? ''));
-            if (in_array($action, ['assign', 'transfer', 'return', 'recycle', 'invalidate'], true)) {
+            if (in_array($action, ['transfer', 'return', 'recycle', 'invalidate'], true)) {
                 abort_if($reason === '', 422, '请选择操作原因。');
                 abort_if($reason === '其他' && trim((string) ($data['note'] ?? '')) === '', 422, '选择其他原因时请补充说明。');
             }
@@ -575,7 +575,7 @@ final class CrmLeadApplicationService
                     $lead->assigned_by_legacy_id = $actor->legacy_id;
                     $lead->assigned_by_name = $this->actorName($actor);
                     $lead->assigned_at = now();
-                    $lead->assignment_reason = $reason;
+                    $lead->assignment_reason = $reason === '' ? null : $reason;
                     $lead->accepted_at = null;
                     $lead->status = 'pending_acceptance';
                     if (array_key_exists('assignment_attachment_ids', $data)) app(CrmAttachmentApplicationService::class)->bind($data['assignment_attachment_ids'] ?? [], 'lead', $lead->id, $actor, 'assignment');

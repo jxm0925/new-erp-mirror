@@ -1,0 +1,22 @@
+.planning-conversion-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 8px 0 16px; min-width: 0; }
+.planning-conversion-row > * { min-width: 0; max-width: 100%; }
+.planning-error { display: block; color: #b91c1c; font-size: 12px; line-height: 1.6; white-space: normal; }
+.planning-status { display: block; color: #64748b; font-size: 12px; }
+.base-stock-val { color: #0f172a; font-weight: 600; }
+.stock-conversion-cell { height: 32px; display: flex; align-items: center; }
+.stock-qty-display { display: flex; align-items: center; gap: 4px; font-size: 13px; line-height: 1; }
+.stock-num { font-size: 14px; font-weight: 700; color: #008b4b; }
+.stock-unit-label { color: #475569; font-size: 12px; }
+.stock-info-icon { color: #008b4b; font-size: 13px; cursor: pointer; margin-left: 2px; }
+.stock-info-icon:hover { color: #00763f; }
+.planning-calc-hint { color: #008b4b; font-size: 12px; }
+.planning-error-badge { color: #ef4444; font-size: 12px; cursor: help; }
+.cell-empty-dash { color: #94a3b8; font-size: 14px; }
+
+.purchase-form-page {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: calc(100vh - 52px);
+  background: #f8fafc;
+  padding: 16px 20px 0;
+}

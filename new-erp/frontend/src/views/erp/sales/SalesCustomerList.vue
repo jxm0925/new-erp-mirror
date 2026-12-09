@@ -45,8 +45,10 @@
           <el-option v-for="name in pools" :key="name" :value="name" :label="name" />
         </el-select>
       </label>
-      <el-button size="small" type="success" icon="el-icon-search" @click="search">查询</el-button>
-      <el-button size="small" icon="el-icon-refresh" @click="reset">重置</el-button>
+      <div class="filter-actions">
+        <el-button size="small" type="success" icon="el-icon-search" @click="search">查询</el-button>
+        <el-button size="small" icon="el-icon-refresh" @click="reset">重置</el-button>
+      </div>
     </section>
 
     <section class="table-card">
@@ -98,32 +100,33 @@
       </footer>
     </section>
 
-    <crm-lead-detail-dialog ref="leadDetail" @changed="load" />
-    <crm-opportunity-detail-dialog ref="opportunityDetail" @changed="load" />
+    <entity-detail-dialog-host entity="lead" ref="leadDetail" @changed="load" />
+    <entity-detail-dialog-host entity="opportunity" ref="opportunityDetail" @changed="load" />
     <customer-drawer ref="customerDrawer" @saved="handleCustomerSaved" />
-    <customer-detail-dialog ref="detail" @edit="openEdit" @changed="load" />
+    <entity-detail-dialog-host entity="customer" ref="detail" @edit="openEdit" @changed="load" />
   </div>
 </template>
 
 <script>
+import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import CrmProgressControls from '@/components/crm/CrmProgressControls.vue'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { listSalesCustomers } from '@/api/erp/sales'
 import { getCrmProgressCatalog } from '@/api/erp/crm'
 import { poolNames } from '@/utils/crmProgress'
 import CustomerDrawer from '@/components/sales/CustomerDrawer.vue'
-import CustomerDetailDialog from '@/components/sales/CustomerDetailDialog.vue'
+
 import CrmListViewControls from '@/components/crm/CrmListViewControls.vue'
 import CrmCustomerListExpansion from '@/components/crm/CrmCustomerListExpansion.vue'
-import CrmLeadDetailDialog from '@/components/crm/CrmLeadDetailDialog.vue'
-import CrmOpportunityDetailDialog from '@/components/crm/CrmOpportunityDetailDialog.vue'
+
+
 import { customerColumnGroups, orderedColumnGroups, listViewQuery, listViewGroupSpan } from '@/components/crm/listViewColumns'
 
 const blankQuery = (perPage = 10, tab = 'mine') => ({ tab, keyword: '', industry: '', customer_grade: '', owner_name: '', status: '', customer_pool: '', page: 1, per_page: perPage })
 
 export default {
   name: 'SalesCustomerList',
-  components: { CrmProgressControls, CustomerDrawer, CustomerDetailDialog, CrmListViewControls, CrmCustomerListExpansion, CrmLeadDetailDialog, CrmOpportunityDetailDialog },
+  components: { EntityDetailDialogHost, CrmProgressControls, CustomerDrawer, CrmListViewControls, CrmCustomerListExpansion },
   data: () => ({
     columnGroups: customerColumnGroups,
     viewConfiguration: { columns: customerColumnGroups.filter(group => !['open_opportunity_count','expected_amounts','region','credit_code','first_source','customer_tags','remark'].includes(group.key)).flatMap(group => group.fields), filters: {}, sort: { field: '', direction: 'desc' }, group_by: '' },
@@ -191,8 +194,9 @@ export default {
     },
     groupValue(row) { return this.viewConfiguration.group_by === 'status' ? this.statusText(row.status) : this.viewConfiguration.group_by === 'customer_kind' ? (row.customer_kind === 'enterprise' ? '企业' : '个人') : (row[this.viewConfiguration.group_by] || '未填写') },
     async openExpanded(tab,row,section) {
-      const detail = this.$refs[tab === 'opportunities' ? 'opportunityDetail' : 'leadDetail']
-      await detail.open(row.id)
+      const host = this.$refs[tab === 'opportunities' ? 'opportunityDetail' : 'leadDetail']
+      await host.open(row.id)
+      const detail = host.getCurrent()
       if (section === 'orders' && detail.visible && detail.opportunity.id === row.id && !detail.error && detail.canViewOrder) {
         detail.tab = 'orders'
         detail.loadOrders()
@@ -200,7 +204,8 @@ export default {
     },
     async openOpportunities(row) {
       await this.$refs.detail.open(row.id,'leads')
-      if (this.$refs.detail.customerId === row.id) this.$refs.detail.openOpportunities()
+      const detail = this.$refs.detail.getCurrent()
+      if (detail.customerId === row.id) detail.openOpportunities()
     },
     orderMoney(value, currency) {
       if (value === null || value === undefined || value === '') return `${currency || '—'} 待核实`
@@ -209,7 +214,8 @@ export default {
     async openFollowup(row) {
       await this.$refs.detail.open(row.id, 'followups')
       await this.$nextTick()
-      if (this.$refs.detail.customerId === row.id && this.$refs.detail.can('follow')) this.$refs.detail.openFollowup()
+      const detail = this.$refs.detail.getCurrent()
+      if (detail.customerId === row.id && detail.can('follow')) detail.openFollowup()
     },
     statusText(status) {
       return ({ enabled: '启用', potential: '潜在', disabled: '停用', blacklisted: '黑名单' })[status] || '—'
@@ -280,7 +286,8 @@ export default {
     },
     async handleCustomerSaved(customer) {
       await this.load()
-      if (customer && customer.id && this.$refs.detail.visible) this.$refs.detail.load(customer.id)
+      const detail = this.$refs.detail.getCurrent()
+      if (customer && customer.id && detail.visible) detail.load(customer.id)
     }
   }
 }
@@ -312,6 +319,17 @@ export default {
 .filter-card .kw { width: 260px; }
 .filter-card label { display: flex; align-items: center; gap: 6px; color: #475569; font-size: 13px; }
 .filter-card label .el-select { width: 130px; }
+.filter-actions {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.filter-actions .el-button {
+  margin: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .table-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; min-width: 0; }
 .table-card :deep(.el-table th.el-table__cell) { background: #f8fafc; color: #475569; font-weight: 600; }
 .name-link { padding: 0; font-weight: 600; color: #008b4b; }

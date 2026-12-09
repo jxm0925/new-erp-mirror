@@ -3,7 +3,8 @@
     <shipment-packing-panel v-if="executionOnly" execution-only />
     <template v-else>
     <stocktake-freeze-alert />
-    <header class="shipment-header"><h1>销售发货</h1><el-button v-if="$can('sales_order.shipment.create')" type="success" size="small" icon="el-icon-plus" @click="openCreate()">新建发货单</el-button></header>
+    <header class="shipment-header"><h1>销售发货</h1><div class="shipment-actions"><el-button v-if="$can('sales_order.shipment.post')" size="small" icon="el-icon-check" @click="reviewOpen = true">出库申请审核</el-button><el-button v-if="$can('sales_order.shipment.create')" type="success" size="small" icon="el-icon-plus" @click="openCreate()">新建发货单</el-button></div></header>
+    <shipment-outbound-review-dialog :visible.sync="reviewOpen" @reviewed="reviewedOutbound" />
     <form class="shipment-filter" @submit.prevent="search"><el-input v-model.trim="query.keyword" size="small" clearable placeholder="发货单号 / 运单号" /><el-select v-model="query.shipment_status" size="small" clearable placeholder="发货状态"><el-option v-for="state in states" :key="state.value" :value="state.value" :label="state.label" /></el-select><el-button type="success" size="small" native-type="submit" icon="el-icon-search">查询</el-button><el-button size="small" icon="el-icon-refresh" @click="reset">重置</el-button></form>
     <div class="shipment-card">
       <el-alert v-if="error" type="error" :title="error" :closable="false" />
@@ -62,7 +63,7 @@
           <el-table-column label="更换设备" min-width="165"><template slot-scope="{ row }">{{ replacementSerialNo(row) }}</template></el-table-column>
           <el-table-column label="操作" min-width="150"><template slot-scope="{ row }"><el-button v-if="$can('sales_order.shipment.post') && row.allowed_actions && row.allowed_actions.repair_return" type="text" :disabled="busy || !!pendingAction" @click="openSerialAction(row, 'repair-return')">返修合格返回</el-button><el-button v-if="$can('sales_order.shipment.post') && row.allowed_actions && row.allowed_actions.replace" type="text" :disabled="busy || !!pendingAction" @click="openSerialAction(row, 'replace')">换机</el-button></template></el-table-column>
         </el-table>
-        <shipment-packing-panel v-if="detail.id && $can('sales_order.shipment.packing.view')" class="shipment-packing-section" :shipment-id="Number(detail.id)" :shipment-status="detail.shipment_status" @refresh="refreshDetail" />
+        <shipment-packing-panel v-if="detail.id && $can('sales_order.shipment.packing.view')" :key="detail.id + ':' + packingRefresh" class="shipment-packing-section" :shipment-id="Number(detail.id)" :shipment-status="detail.shipment_status" @refresh="refreshDetail" />
         <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon />
       </div>
       <div slot="footer" class="shipment-actions">
@@ -77,16 +78,26 @@
       </div>
     </el-dialog>
 
-    <el-dialog title="移至待发区" :visible.sync="prepare.visible" append-to-body top="8vh" width="min(560px, calc(100vw - 32px))" custom-class="sales-shipment-dialog" :close-on-click-modal="false">
+    <el-dialog title="移至待发区" :visible.sync="prepare.visible" append-to-body top="8vh" :width="unboundSerialLines.length ? 'min(900px, calc(100vw - 32px))' : 'min(560px, calc(100vw - 32px))'" custom-class="sales-shipment-dialog" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy">
+      <template v-if="unboundSerialLines.length">
+        <el-alert title="请为需要序列号的明细选齐设备，确认后将一起绑码并移至待发区。" type="warning" :closable="false" show-icon />
+        <el-table :data="unboundSerialLines" size="small" border>
+          <el-table-column label="产品 / 物料" min-width="160"><template slot-scope="{ row }">{{ row.order_line && (row.order_line.item_name || row.order_line.product_name) }}</template></el-table-column>
+          <el-table-column prop="base_qty" label="本次数量" width="100" />
+          <el-table-column label="序列号" min-width="240"><template slot-scope="{ row }"><el-button type="text" :disabled="busy || !!pendingAction" @click="openPrepareSerialPicker(row)">选择序列号（{{ (prepare.serials[row.id] || []).length }} / {{ row.base_qty }}{{ row.serial_tracking_mode === 'optional' ? '，可选' : '' }}）</el-button><div>{{ (prepare.serials[row.id] || []).map(serial => serial.serial_no).join('、') }}</div></template></el-table-column>
+        </el-table>
+      </template>
       <el-form label-position="top" size="small">
         <el-form-item label="待发仓库"><el-button class="shipment-locator" :disabled="busy" @click="openLocator(prepare, 'warehouses', 'shipping_staging')">{{ prepare.warehouse_name || '选择仓库' }}<i class="el-icon-search" /></el-button></el-form-item>
         <el-form-item label="待发库位"><el-button class="shipment-locator" :disabled="busy || !prepare.warehouse_id" @click="openLocator(prepare, 'locations', 'shipping_staging')">{{ prepare.location_name || '选择待发库位' }}<i class="el-icon-search" /></el-button></el-form-item>
       </el-form>
       <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" />
-      <span slot="footer"><el-button size="small" :disabled="busy" @click="prepare.visible = false">取消</el-button><el-button type="success" size="small" :loading="busy" :disabled="!prepare.location_id" @click="shipmentAction('post-outbound', { staging_location_id: prepare.location_id })">确认移至待发区</el-button></span>
+      <span slot="footer"><el-button size="small" :disabled="busy" @click="prepare.visible = false">取消</el-button><el-button v-if="pendingAction" type="success" size="small" :loading="busy" @click="shipmentAction(pendingAction, {}, true)">重试原移库操作</el-button><el-button v-else type="success" size="small" :loading="busy" :disabled="!prepare.location_id || !prepareSerialsReady" @click="stageShipment">确认移至待发区</el-button></span>
     </el-dialog>
 
     <el-dialog title="确认发货 / 提货" :visible.sync="dispatchForm.visible" append-to-body top="8vh" width="min(780px, calc(100vw - 32px))" custom-class="sales-shipment-dialog" :close-on-click-modal="false">
+      <el-alert v-if="fundingBlocked" :title="'订单资金尚未放行：' + (detail.funding_gate.message || '请先核对收款及放行状态。')" type="warning" :closable="false" show-icon />
+      <el-button size="small" type="text" :loading="detailLoading" :disabled="busy" @click="refreshFunding">刷新资金状态</el-button>
       <el-radio-group v-model="dispatchForm.delivery_mode" size="small" :disabled="busy"><el-radio label="dispatch">公司发货</el-radio><el-radio label="pickup">客户提货</el-radio></el-radio-group>
       <div v-if="dispatchForm.delivery_mode === 'dispatch'" class="shipment-form-grid"><label>快递公司<el-input v-model.trim="dispatchForm.carrier_name" size="small" maxlength="120" placeholder="如：顺丰速运" :disabled="busy" /></label><label>运单号<el-input v-model.trim="dispatchForm.tracking_no" size="small" maxlength="120" placeholder="选中的包裹共用这个单号" :disabled="busy" /></label></div>
       <h4>本次发出的包裹（已选 {{ dispatchForm.package_ids.length }} 件）<el-button type="text" :disabled="busy" @click="selectAllReady">全选就绪</el-button></h4>
@@ -97,7 +108,7 @@
         <el-table-column label="发货条件" min-width="200"><template slot-scope="{ row }">{{ row.ready ? '已就绪' : (row.blockers || []).join('；') }}</template></el-table-column>
       </el-table>
       <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" />
-      <span slot="footer"><el-button size="small" :disabled="busy" @click="dispatchForm.visible = false">取消</el-button><el-button type="success" size="small" :loading="busy" :disabled="!dispatchForm.package_ids.length" @click="shipmentAction('dispatch', dispatchPayload())">{{ dispatchForm.delivery_mode === 'pickup' ? '确认提货并出库' : '确认发货并出库' }}</el-button></span>
+      <span slot="footer"><el-button size="small" :disabled="busy" @click="dispatchForm.visible = false">取消</el-button><el-button type="success" size="small" :loading="busy" :disabled="!dispatchForm.package_ids.length || fundingBlocked || fundingLoadFailed || detailLoading" @click="shipmentAction('dispatch', dispatchPayload())">{{ dispatchForm.delivery_mode === 'pickup' ? '确认提货并出库' : '确认发货并出库' }}</el-button></span>
     </el-dialog>
 
     <el-dialog :title="serialAction.type === 'replace' ? '更换发货设备' : '返修合格返回'" :visible.sync="serialAction.visible" append-to-body top="8vh" width="min(850px, calc(100vw - 32px))" custom-class="sales-shipment-dialog" :close-on-click-modal="false">
@@ -144,10 +155,11 @@
 
     <el-dialog title="选择发货序列号" :visible.sync="serialOpen" append-to-body width="min(850px, calc(100vw - 32px))" top="8vh" custom-class="sales-shipment-dialog" :close-on-click-modal="false">
       <form class="shipment-filter" @submit.prevent="searchSerials"><el-input v-model.trim="serialKeyword" size="small" placeholder="设备编号 / 序列号" /><el-button size="small" type="success" native-type="submit">查询</el-button></form>
-      <el-table :data="serialRows" border size="small"><el-table-column label="选择" width="55"><template slot-scope="{ row }"><el-checkbox :value="Boolean(serialSelected[row.id])" @change="toggleSerial(row, $event)" /></template></el-table-column><el-table-column prop="serial_no" label="设备编号 / 序列号" min-width="180" /><el-table-column prop="batch_no" label="来源批次" min-width="180" /></el-table>
+      <el-alert v-if="serialError" :title="serialError" type="error" :closable="false" />
+      <el-table v-loading="serialLoading" :data="serialRows" border size="small"><el-table-column label="选择" width="55"><template slot-scope="{ row }"><el-checkbox :value="Boolean(serialSelected[row.id])" :disabled="serialUnavailable(row)" @change="toggleSerial(row, $event)" /></template></el-table-column><el-table-column prop="serial_no" label="设备编号 / 序列号" min-width="180" /><el-table-column prop="batch_no" label="来源批次" min-width="180" /></el-table>
       <el-pagination background :current-page="serialPage" :page-size="10" :total="serialTotal" layout="total, prev, pager, next" @current-change="changeSerialPage" />
       <div class="shipment-selected"><el-tag v-for="serial in Object.values(serialSelected)" :key="serial.id" closable @close="$delete(serialSelected, serial.id)">{{ serial.serial_no }}</el-tag></div>
-      <span slot="footer"><el-button size="small" @click="serialOpen = false">取消</el-button><el-button size="small" type="success" @click="confirmSerials">确认选择</el-button></span>
+      <span slot="footer"><el-button size="small" @click="serialOpen = false">取消</el-button><el-button size="small" type="success" :disabled="serialLoading || !!serialError" @click="confirmSerials">确认选择</el-button></span>
     </el-dialog>
     </template>
   </section>
@@ -157,21 +169,23 @@
 import { listSalesOrders, getSalesOrder } from '@/api/erp/sales'
 import { erpDateTime } from '../../../utils/dateTime'
 import ShipmentPackingPanel from './ShipmentPackingPanel.vue'
+import ShipmentOutboundReviewDialog from './ShipmentOutboundReviewDialog.vue'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import StocktakeFreezeAlert from '@/components/common/StocktakeFreezeAlert.vue'
-import { listShipments, getShipment, createShipment, actShipment, listShipmentSources, listShipmentSourceSerials, listShipmentReplacementSerials } from '@/api/erp/shipment-packing'
+import { listShipments, getShipment, createShipment, actShipment, listShipmentSources, listShipmentSourceSerials, listShipmentReplacementSerials, listShipmentPickSerials, pickAndStageShipment, pendingPackingCommand } from '@/api/erp/shipment-packing'
 import { pendingProductionDecision } from '@/api/erp/production-decisions'
 
 export default {
   name: 'SalesShipmentBoard',
-  components: { ShipmentPackingPanel, SystemRecordPicker, StocktakeFreezeAlert },
+  components: { ShipmentPackingPanel, ShipmentOutboundReviewDialog, SystemRecordPicker, StocktakeFreezeAlert },
   data: () => ({ loading: false, busy: false, error: '', rows: [], total: 0, query: { keyword: '', shipment_status: '', sales_order_id: '', page: 1, per_page: 10 },
     states: [{ value: 'draft', label: '草稿' }, { value: 'pending_outbound', label: '待移待发区' }, { value: 'prepared', label: '待发作业' }, { value: 'partially_shipped', label: '部分发货' }, { value: 'outbound_posted', label: '已出库待发货' }, { value: 'shipped', label: '已发货' }, { value: 'cancelled', label: '已取消' }],
-    detailOpen: false, detailLoading: false, detail: {}, detailError: '', createOpen: false, createError: '', pendingCreate: false, selectedOrder: {}, addingStock: false, createForm: { carrier_name: '', tracking_no: '', remark: '' },
+    detailOpen: false, detailLoading: false, detailSequence: 0, detail: {}, detailError: '', createOpen: false, createError: '', pendingCreate: false, selectedOrder: {}, addingStock: false, createForm: { carrier_name: '', tracking_no: '', remark: '' },
     orderPickerOpen: false, orderRows: [], orderTotal: 0, orderQuery: { keyword: '', page: 1, per_page: 10 },
     sourceLoading: false, sourceRows: [], sourceSelected: {}, sourcePage: 1, sourceTotal: 0,
-    serialOpen: false, serialRows: [], serialSelected: {}, serialSource: {}, serialPage: 1, serialTotal: 0, serialKeyword: '', loadSequence: 0,
-    pendingAction: '', prepare: { visible: false, warehouse_id: null, warehouse_name: '', location_id: null, location_name: '' },
+    serialOpen: false, serialRows: [], serialSelected: {}, serialSource: {}, serialPage: 1, serialTotal: 0, serialKeyword: '', serialMode: 'create', serialLoading: false, serialError: '', serialSequence: 0, loadSequence: 0,
+    reviewOpen: false, packingRefresh: 0, fundingLoadFailed: false,
+    pendingAction: '', prepare: { visible: false, warehouse_id: null, warehouse_name: '', location_id: null, location_name: '', serials: {} },
     dispatchForm: { visible: false, package_ids: [], delivery_mode: 'dispatch', carrier_name: '', tracking_no: '' },
     serialAction: { visible: false, type: '', row: {}, replacement: null, reason: '', warehouse_id: null, warehouse_name: '', location_id: null, location_name: '' },
     locator: { visible: false, type: 'warehouses', purpose: '', row: null },
@@ -180,6 +194,9 @@ export default {
     // 一个订单一张发货单：后来追加的明细是“待移待发区”，先移位再发
     canPrepare () { return this.detail.shipment_status === 'pending_outbound' || (['prepared', 'partially_shipped'].includes(this.detail.shipment_status) && (this.detail.lines || []).some(line => line.line_status === 'pending_outbound')) },
     openPackages () { return (this.detail.dispatchable_packages || []).filter(row => row.package_status !== 'shipped') },
+    fundingBlocked () { return this.detail.funding_gate && this.detail.funding_gate.can_ship === false },
+    unboundSerialLines () { return (this.detail.lines || []).filter(line => line.line_status === 'pending_outbound' && ['required', 'optional'].includes(line.serial_tracking_mode) && !(line.serial_snapshot?.inventory_serial_ids || []).length) },
+    prepareSerialsReady () { return this.unboundSerialLines.every(line => line.serial_tracking_mode !== 'required' || (this.prepare.serials[line.id] || []).length === Number(line.base_qty)) },
     executionOnly () { return !this.$can('sales_order.shipment.view') && this.$can(['sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality']) },
     locatorValue () {
       const row = this.locator.row
@@ -199,7 +216,7 @@ export default {
     }
   },
   created () { this.query.sales_order_id = this.$route.query.sales_order_id || ''; this.load() },
-  beforeDestroy () { this.loadSequence++ },
+  beforeDestroy () { this.loadSequence++; this.serialSequence++; this.detailSequence++ },
   methods: {
     qty (value) { return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 8 }) },
     isAwaitingGoods (shipment) { return shipment.shipment_status === 'draft' && Array.isArray(shipment.lines) && !this.currentShipmentLines(shipment.lines).length },
@@ -214,16 +231,55 @@ export default {
     reset () { this.query = { keyword: '', shipment_status: '', sales_order_id: '', page: 1, per_page: 10 }; this.load() },
     changePage (page) { this.query.page = page; this.load() },
     changeSize (size) { this.query.per_page = size; this.search() },
-    async openDetail (id) { this.detailOpen = true; this.detailLoading = true; this.detailError = ''; this.detail = {}; this.pendingAction = ''; try { const { data } = await getShipment(id); this.detail = data.data; this.readPendingAction() } catch (e) { this.detailError = e.userMessage || '发货详情读取失败' } finally { this.detailLoading = false } },
-    async refreshDetail () { if (!this.detail.id) return; const { data } = await getShipment(this.detail.id); this.detail = data.data; this.readPendingAction(); await this.load() },
+    async openDetail (id) {
+      const sequence = ++this.detailSequence
+      this.detailOpen = true; this.detailLoading = true; this.detailError = ''; this.detail = {}; this.pendingAction = ''
+      try {
+        const { data } = await getShipment(id)
+        if (sequence !== this.detailSequence || !this.detailOpen) return
+        this.detail = data.data; this.readPendingAction()
+      } catch (e) { if (sequence === this.detailSequence) this.detailError = e.userMessage || '发货详情读取失败' }
+      finally { if (sequence === this.detailSequence) this.detailLoading = false }
+    },
+    async refreshDetail () {
+      const id = this.detail.id; const sequence = ++this.detailSequence
+      if (!id) return false
+      const { data } = await getShipment(id)
+      if (sequence !== this.detailSequence || !this.detailOpen || this.detail.id !== id) return false
+      this.detail = data.data; this.readPendingAction(); await this.load(); return true
+    },
+    async reviewedOutbound () {
+      try { if (this.detailOpen && this.detail.id) { await this.refreshDetail(); this.packingRefresh++ } else await this.load() }
+      catch (e) { this.detailError = e.userMessage || '审核已完成，发货单刷新失败，请重新打开详情' }
+    },
     readPendingAction () {
       const actions = ['post-outbound', 'dispatch', 'cancel', 'cancel-remaining']
       for (const batch of this.detail.dispatches || []) actions.push('dispatches/' + batch.id + '/tracking')
       for (const row of this.detail.serial_results || []) actions.push('serials/' + row.shipment_line_id + '/repair-return', 'serials/' + row.shipment_line_id + '/replace')
       this.pendingAction = actions.find(action => pendingProductionDecision('shipment_' + this.detail.id + '_' + action)) || ''
+      if (!this.pendingAction && pendingPackingCommand('pick-and-stage', this.detail.id)) this.pendingAction = 'pick-and-stage'
     },
-    openPrepare () { this.detailError = ''; this.prepare = { visible: true, warehouse_id: null, warehouse_name: '', location_id: null, location_name: '' } },
-    openDispatch () { this.detailError = ''; this.dispatchForm = { visible: true, package_ids: [], delivery_mode: 'dispatch', carrier_name: this.detail.carrier_name_snapshot || '', tracking_no: '' } },
+    openPrepare () { this.detailError = ''; this.prepare = { visible: true, warehouse_id: null, warehouse_name: '', location_id: null, location_name: '', serials: {} } },
+    stageShipment () {
+      if (!this.prepareSerialsReady || !this.prepare.location_id) return
+      const payload = { staging_location_id: this.prepare.location_id }
+      if (this.unboundSerialLines.length) {
+        payload.shipment_line_ids = (this.detail.lines || []).filter(line => line.line_status === 'pending_outbound').map(line => line.id)
+        payload.line_serials = this.unboundSerialLines.map(line => ({ shipment_line_id: line.id, picked_serial_ids: (this.prepare.serials[line.id] || []).map(serial => serial.id) }))
+      }
+      this.shipmentAction(this.unboundSerialLines.length ? 'pick-and-stage' : 'post-outbound', payload)
+    },
+    async openDispatch () {
+      if (this.busy || this.detailLoading || this.pendingAction) return
+      if (!await this.refreshFunding()) return
+      this.dispatchForm = { visible: true, package_ids: [], delivery_mode: 'dispatch', carrier_name: this.detail.carrier_name_snapshot || '', tracking_no: '' }
+    },
+    async refreshFunding () {
+      this.detailLoading = true; this.detailError = ''; this.fundingLoadFailed = false
+      try { return await this.refreshDetail() }
+      catch (e) { this.fundingLoadFailed = true; this.detailError = e.userMessage || '资金状态读取失败，请刷新后重试'; return false }
+      finally { this.detailLoading = false }
+    },
     selectAllReady () { const ready = this.openPackages.filter(row => row.ready).map(row => row.id); this.dispatchForm.package_ids = ready.every(id => this.dispatchForm.package_ids.includes(id)) ? [] : ready },
     dispatchPayload () { const form = this.dispatchForm; return { package_ids: form.package_ids, delivery_mode: form.delivery_mode, ...(form.delivery_mode === 'dispatch' ? { carrier_name: form.carrier_name, tracking_no: form.tracking_no } : {}) } },
     trackingText (row) { const list = row.dispatches?.length ? row.dispatches.map(d => d.tracking_no) : [row.tracking_no]; return [...new Set(list.filter(Boolean))].join('、') || '—' },
@@ -266,11 +322,14 @@ export default {
     },
     async shipmentAction (action, payload = {}, retry = false) {
       if (this.busy || this.pendingAction && !retry) return
-      const label = { 'post-outbound': '移至待发区', dispatch: payload.delivery_mode === 'pickup' ? '确认提货并出库' : '确认发货并出库', cancel: '取消发货单', 'cancel-remaining': '取消剩余未发' }[action] || (action.endsWith('/tracking') ? '补录运单号' : action.endsWith('/replace') ? '更换发货设备' : '返修合格返回')
+      if (action === 'dispatch' && !retry && (this.fundingBlocked || this.fundingLoadFailed || this.detailLoading)) return
+      const label = { 'post-outbound': '移至待发区', 'pick-and-stage': '绑码并移至待发区', dispatch: payload.delivery_mode === 'pickup' ? '确认提货并出库' : '确认发货并出库', cancel: '取消发货单', 'cancel-remaining': '取消剩余未发' }[action] || (action.endsWith('/tracking') ? '补录运单号' : action.endsWith('/replace') ? '更换发货设备' : '返修合格返回')
+      this.busy = true
       try {
         if (!retry) await this.$confirm('确认执行“' + label + '”？', label, { type: 'warning' })
-        this.busy = true; this.detailError = ''
-        await actShipment(this.detail.id, action, { expected_version: this.detail.business_version, ...payload })
+        this.detailError = ''
+        if (action === 'pick-and-stage') await pickAndStageShipment(this.detail.id, payload)
+        else await actShipment(this.detail.id, action, { expected_version: this.detail.business_version, ...payload })
         this.prepare.visible = false; this.dispatchForm.visible = false; this.serialAction.visible = false
         this.$message.success(label + '已完成'); await this.refreshDetail()
       } catch (e) { if (!['cancel', 'close'].includes(e)) { this.detailError = e.userMessage || '发货操作失败'; this.readPendingAction() } }
@@ -297,12 +356,32 @@ export default {
     async loadSources () { if (!this.selectedOrder.id) return; this.sourceLoading = true; try { const { data } = await listShipmentSources({ sales_order_id: this.selectedOrder.id, page: this.sourcePage, per_page: 10 }); this.sourceRows = data.data.data; this.sourceTotal = data.data.total } catch (e) { this.createError = e.userMessage || '预留库存读取失败' } finally { this.sourceLoading = false } },
     changeSourcePage (page) { this.sourcePage = page; this.loadSources() },
     toggleSource (row, selected) { if (this.busy || this.pendingCreate) return; if (selected) this.$set(this.sourceSelected, row.id, { ...row, base_qty: row.serial_tracking_mode === 'required' ? 0 : Number(row.available_base_qty), serials: [] }); else this.$delete(this.sourceSelected, row.id) },
-    async openSerialPicker (row) { this.serialSource = row; this.serialSelected = Object.fromEntries(this.sourceSelected[row.id].serials.map(serial => [serial.id, serial])); this.serialPage = 1; this.serialKeyword = ''; this.serialOpen = true; await this.loadSerials() },
-    async loadSerials () { try { const { data } = await listShipmentSourceSerials(this.serialSource.id, { page: this.serialPage, per_page: 10, keyword: this.serialKeyword }); this.serialRows = data.data.data; this.serialTotal = data.data.total } catch (e) { this.$message.error(e.userMessage || '发货序列号读取失败') } },
+    async openSerialPicker (row) { this.serialMode = 'create'; this.serialSource = row; this.serialSelected = Object.fromEntries(this.sourceSelected[row.id].serials.map(serial => [serial.id, serial])); this.serialPage = 1; this.serialKeyword = ''; this.serialOpen = true; await this.loadSerials() },
+    async openPrepareSerialPicker (row) { this.serialMode = 'prepare'; this.serialSource = row; this.serialSelected = Object.fromEntries((this.prepare.serials[row.id] || []).map(serial => [serial.id, serial])); this.serialPage = 1; this.serialKeyword = ''; this.serialOpen = true; await this.loadSerials() },
+    async loadSerials () {
+      const sequence = ++this.serialSequence
+      this.serialLoading = true; this.serialError = ''; this.serialRows = []
+      try {
+        const params = { page: this.serialPage, per_page: 10, keyword: this.serialKeyword }
+        const { data } = this.serialMode === 'prepare' ? await listShipmentPickSerials(this.detail.id, this.serialSource.id, params) : await listShipmentSourceSerials(this.serialSource.id, params)
+        if (sequence !== this.serialSequence || !this.serialOpen) return
+        this.serialRows = data.data.data; this.serialTotal = Number(data.data.total)
+      } catch (e) { if (sequence === this.serialSequence) this.serialError = e.userMessage || '发货序列号读取失败' }
+      finally { if (sequence === this.serialSequence) this.serialLoading = false }
+    },
     searchSerials () { this.serialPage = 1; this.loadSerials() },
     changeSerialPage (page) { this.serialPage = page; this.loadSerials() },
-    toggleSerial (row, selected) { if (selected) this.$set(this.serialSelected, row.id, row); else this.$delete(this.serialSelected, row.id) },
-    confirmSerials () { const row = this.sourceSelected[this.serialSource.id]; row.serials = Object.values(this.serialSelected); if (row.serial_tracking_mode === 'required') row.base_qty = row.serials.length; this.serialOpen = false },
+    serialUnavailable (row) {
+      if (this.serialMode !== 'prepare' || this.serialSelected[row.id]) return false
+      return Object.keys(this.serialSelected).length >= Number(this.serialSource.base_qty)
+        || Object.entries(this.prepare.serials).some(([id, serials]) => Number(id) !== Number(this.serialSource.id) && serials.some(serial => serial.id === row.id))
+    },
+    toggleSerial (row, selected) { if (selected && !this.serialUnavailable(row)) this.$set(this.serialSelected, row.id, row); else if (!selected) this.$delete(this.serialSelected, row.id) },
+    confirmSerials () {
+      if (this.serialMode === 'prepare') this.$set(this.prepare.serials, this.serialSource.id, Object.values(this.serialSelected))
+      else { const row = this.sourceSelected[this.serialSource.id]; row.serials = Object.values(this.serialSelected); if (row.serial_tracking_mode === 'required') row.base_qty = row.serials.length }
+      this.serialOpen = false
+    },
     async saveCreate () {
       if (this.busy) return
       const selected = Object.values(this.sourceSelected)
@@ -348,6 +427,14 @@ export default {
 .shipment-filter .el-select { width: 160px; max-width: 100%; }
 .shipment-filter .el-button { margin: 0; }
 .shipment-card { min-width: 0; background: #fff; padding: 16px; border-radius: 8px; }
+.shipment-card ::v-deep .el-table__empty-block {
+  position: sticky;
+  left: 0;
+  max-width: 100%;
+}
+.shipment-card ::v-deep .el-table__empty-text {
+  width: auto;
+}
 .shipment-board .el-button--text { color: #008b4b; }
 .shipment-pager { display: flex; justify-content: flex-end; padding-top: 16px; overflow-x: auto; }
 .shipment-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }

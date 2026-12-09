@@ -509,15 +509,19 @@ class ProductionInventoryPosting
                 $input = $inputs->get($remnant['source_key']);
                 if (! $input) throw ValidationException::withMessages(['remnants' => '余料缺少真实开料来源。']);
                 $item = Item::query()->lockForUpdate()->findOrFail($input['item_id']);
-                $lotId = DB::table('erp_material_lots')->insertGetId([
+                $uncut = ! empty($remnant['uncut_return']) && bccomp((string) $remnant['measure_qty'], (string) $input['input_measure'], 8) === 0
+                    && bccomp((string) $remnant['consumed_measure'], '0', 8) === 0;
+                // 全退沿原批次和原实物回库，不能把未切整板变成一个新的余料身份。
+                $lotId = $uncut ? ($input['material_lot_id'] ?: null) : DB::table('erp_material_lots')->insertGetId([
                     'lot_no' => app(DocumentNumberService::class)->next('material_lot', 'ML'), 'item_id' => $item->id,
                     'material_form' => 'REMNANT', 'cut_length_mm' => $input['mode'] === 'length' ? bcmul($remnant['measure_qty'], '1000', 2) : null,
                     'source_type' => 'mfg_cutting_batch', 'source_id' => $batch->id, 'parent_lot_id' => $input['material_lot_id'] ?: null,
                     'created_at' => now(), 'updated_at' => now(),
                 ]);
                 $inventoryKind = $input['inventory_unit_kind'] ?? $input['unit_kind'];
-                $qty = in_array($inventoryKind, ['root', 'sheet'], true) ? '1.00000000' : $remnant['measure_qty'];
-                $batchNo = $batch->batch_no.'-R'.($index + 1);
+                $qty = $uncut ? (string) ($input['inventory_qty'] ?? $input['qty'])
+                    : (in_array($inventoryKind, ['root', 'sheet'], true) ? '1.00000000' : $remnant['measure_qty']);
+                $batchNo = $uncut ? $input['batch_no'] : $batch->batch_no.'-R'.($index + 1);
                 $fact = $this->kernel->apply($transaction, [
                     'item_id' => $item->id, 'warehouse_id' => $remnant['warehouse_id'], 'location_id' => $remnant['location_id'],
                     'batch_no' => $batchNo, 'unit_id' => $input['unit_id'], 'material_lot_id' => $lotId,
@@ -534,7 +538,7 @@ class ProductionInventoryPosting
                 }
                 $lines[$input['source_key']] = ['transaction_item_id' => (int) $fact->id, 'inventory_balance_id' => (int) $balance->id,
                     'material_lot_id' => $lotId, 'batch_no' => $batchNo, 'physical_material_id' => $physicalId, 'qty' => $qty,
-                    'inventory_qty' => $qty, 'inventory_unit_kind' => $inventoryKind];
+                    'inventory_qty' => $qty, 'inventory_unit_kind' => $inventoryKind, 'uncut_return' => $uncut];
             }
             InventoryPostingLog::create([
                 'source_type' => 'mfg_cutting_batch', 'source_id' => $batch->id, 'source_no' => $batch->batch_no,

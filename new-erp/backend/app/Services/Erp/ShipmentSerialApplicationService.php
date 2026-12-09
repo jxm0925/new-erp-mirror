@@ -11,18 +11,16 @@ use Illuminate\Validation\ValidationException;
 /** 发货失败仍是公司库存；返修沿用原台身份，换机另留原台到新台的关系。 */
 final class ShipmentSerialApplicationService
 {
-    public const REPAIR_RETURN_PERMISSIONS = ['sales_order.shipment.post', 'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality'];
+    public const REPAIR_RETURN_PERMISSIONS = ShipmentPackingPolicy::REPAIR_RETURN_PERMISSIONS;
 
     public static function canReturnRepair(?ShipmentRework $repair): bool
     {
-        return $repair && ! $repair->returned_at && ($repair->status === 'completed'
-            || ($repair->unit_id === null && $repair->status === 'in_progress'));
+        return ShipmentPackingPolicy::canReturnRepair($repair);
     }
 
     public static function canReturnAs(?object $actor): bool
     {
-        $auth = app(AuthContextService::class);
-        return $actor && ($auth->isSuperAdmin($actor) || array_intersect(self::REPAIR_RETURN_PERMISSIONS, $auth->permissionCodes($actor)) !== []);
+        return ShipmentPackingPolicy::canReturnAs($actor);
     }
     public function __construct(private readonly SalesInventoryPosting $inventory, private readonly InventoryReservationService $reservations,
         private readonly ShipmentCommandService $commands, private readonly DocumentNumberService $numbers) {}
@@ -32,6 +30,7 @@ final class ShipmentSerialApplicationService
         $line = $shipment->lines()->findOrFail($lineId);
         $unit = MfgWorkOrderUnit::query()->whereIn('inventory_serial_id', $line->serial_snapshot['inventory_serial_ids'] ?? [])->first();
         return MfgWorkOrderOperation::query()->where('work_order_id', $unit?->work_order_id ?: 0)->where('execution_context', 'production')
+            ->whereNotIn('id', \App\Services\Erp\Manufacturing\MaterialIssueService::cuttingOperationIds((int) ($unit?->work_order_id ?: 0)))
             ->when(trim((string) ($filters['keyword'] ?? '')) !== '', fn ($q) => $q->where('operation_name', 'like', '%'.trim($filters['keyword']).'%'))
             ->orderBy('sequence')->orderBy('id')->paginate(10, ['id', 'operation_name', 'sequence'], 'page', max(1, (int) ($filters['page'] ?? 1)))->toArray();
     }
@@ -65,6 +64,8 @@ final class ShipmentSerialApplicationService
             $target = MfgWorkOrderOperation::query()->where('work_order_id', $wo->id)->where('execution_context', 'production')
                 ->whereKey((int) ($payload['return_operation_id'] ?? 0))->lockForUpdate()->first();
             if (! $target) $this->fail('请选择原设备制造路线中实际要返回的工序。');
+            if (in_array((int) $target->id, \App\Services\Erp\Manufacturing\MaterialIssueService::cuttingOperationIds((int) $wo->id), true))
+                $this->fail('发货试水返修不能退回开料或下料工序，请选择原制造路线中的后续加工工序。');
             $unit = MfgWorkOrderUnit::query()->lockForUpdate()->findOrFail($unitIdentity->id);
             if ($unit->status !== 'stored') $this->fail('原设备已在其他制造作业中，不能重复创建发货返工。');
             $unit->update(['status' => 'rework', 'current_operation_id' => $target->id, 'rework_count' => (int) $unit->rework_count + 1]);
@@ -147,8 +148,11 @@ final class ShipmentSerialApplicationService
                 $line->update(['line_status' => 'prepared', 'quality_round' => (int) $line->quality_round + 1]);
                 app(ShipmentPackingApplicationService::class)->resetSerialRound($line);
             } else {
+                if ($line->reservation()->where('reservation_status', 'converted_to_shipment')->exists())
+                    $this->reservations->releaseShipmentReservation((int) $line->inventory_reservation_id, '原待发安排已结束，返修合格设备返回成品库存');
                 InventorySerial::query()->whereIn('id', $ids)->update(['serial_status' => 'available', 'reserved_at' => null]);
                 if ($locked->shipment_status === 'cancelled' && $line->line_status !== 'cancelled') $this->reservations->restoreRepairedShipmentToOrder($line);
+                if ($line->line_status === 'repair') $line->update(['line_status' => 'cancelled']);
             }
             $repair->update(['status' => 'completed', 'completed_at' => $repair->completed_at ?: now(), 'returned_at' => now()]);
             if ($repair->unit_id) MfgWorkOrderUnit::query()->whereKey($repair->unit_id)->update(['status' => 'stored', 'warehouse_id' => $line->warehouse_id, 'location_id' => $line->location_id]);
