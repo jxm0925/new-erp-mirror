@@ -28,7 +28,7 @@ class RbacBootstrapService
         $created = $this->seedPermissions($force);
         $this->ensureDefaultMenuGroups();
         // 新拆出的模板查看/编辑权限由角色管理显式分配，已有 manage 授权继续有效。
-        $grantableCreated = array_values(array_diff($created, ['inventory.amount.view', 'inventory.inbound.confirm', 'production.performance.view', 'production.performance.edit', 'production.performance_stats.adjust']));
+        $grantableCreated = array_values(array_diff($created, ['inventory.amount.view', 'ai.cost.analyze', 'inventory.inbound.confirm', 'production.performance.view', 'production.performance.edit', 'production.performance_stats.adjust']));
         // 已完成旧业务员升级的实例即使人工清空全部授权，也不能被当成全新安装恢复默认矩阵。
         $freshInstall = Schema::hasTable('erp_rbac_role_permissions') && ! DB::table('erp_rbac_role_permissions')->exists()
             && !DB::table('erp_operation_logs')->where('module', 'system_management')->where('target_type', 'business_staff_backfill')->exists();
@@ -87,19 +87,21 @@ class RbacBootstrapService
     {
         $adminRoleId = DB::table('erp_rbac_roles')->where('code', 'admin')->value('id');
         if ($adminRoleId) {
-            DB::table('erp_rbac_role_permissions')->insertOrIgnore(DB::table('erp_rbac_permissions')->where('code', '<>', 'inventory.amount.view')->pluck('id')
+            DB::table('erp_rbac_role_permissions')->insertOrIgnore(DB::table('erp_rbac_permissions')->whereNotIn('code', ['inventory.amount.view', 'ai.cost.analyze'])->pluck('id')
                 ->map(fn ($id) => ['role_id' => $adminRoleId, 'permission_id' => $id])->all());
         }
         $this->ensureProductionRolePermissions();
         $this->ensureSalesInventoryLockPermission();
         $this->ensureSalesAttachmentPermissions();
         $this->ensureWarehouseRolePermissions();
-        $permissions = DB::table('erp_rbac_permissions')->where('code', '<>', 'inventory.amount.view')->get(['id', 'code', 'parent_id']);
+        $permissions = DB::table('erp_rbac_permissions')->whereNotIn('code', ['inventory.amount.view', 'ai.cost.analyze'])->get(['id', 'code', 'parent_id']);
         $byCode = $permissions->keyBy('code');
         $byId = $permissions->keyBy('id');
         foreach (self::BUILTIN_ROLE_DEFAULTS as $roleCode => $patterns) {
             $roleId = DB::table('erp_rbac_roles')->where('code', $roleCode)->value('id');
             if (! $roleId) continue;
+            // Seeder 可能已先登记权限目录；全新安装也要给指定角色工作台，升级时不恢复人工撤销的授权。
+            if (in_array($roleCode, self::NEW_PERMISSION_DEFAULTS['ai.workspace.use'], true)) $patterns[] = 'ai.workspace.use';
             $ids = [];
             foreach ($patterns as $pattern) {
                 $matched = str_ends_with($pattern, '.*')
@@ -139,6 +141,12 @@ class RbacBootstrapService
      * 库管角色若还没有任何权限（审核流程种子建的空角色），一并初始化库管的默认权限。
      */
     private const NEW_PERMISSION_DEFAULTS = [
+        // AI 成本白名单不参与任何自动授权；工作台入口只在权限首次创建时增量授予。
+        'ai' => ['admin', 'sales_manager', 'sales_user', 'department_principal', 'finance_manager', 'fulfillment_manager', 'purchaser', 'warehouse_manager'],
+        'ai.chat' => ['admin', 'sales_manager', 'sales_user', 'department_principal', 'finance_manager', 'fulfillment_manager', 'purchaser', 'warehouse_manager'],
+        'ai.workspace.use' => ['admin', 'sales_manager', 'sales_user', 'department_principal', 'finance_manager', 'fulfillment_manager', 'purchaser', 'warehouse_manager'],
+        'ai.studio.manage' => ['admin'],
+        'ai.audit.view' => ['admin'],
         'production.material_return.request' => ['production_manager', 'production_operator'],
         'production.drawing_stats' => ['production_manager'],
         'production.material_return.approve' => ['warehouse_manager'],
@@ -310,6 +318,12 @@ class RbacBootstrapService
             ['sales', '销售管理', 'menu', null, null, null, 'el-icon-s-order', 500],
             ['finance', '财务管理', 'menu', null, null, null, 'el-icon-bank-card', 600],
             ['approval', '审核中心', 'menu', null, null, null, 'el-icon-circle-check', 700],
+            ['ai', 'AI 智能体', 'menu', null, null, null, 'el-icon-chat-dot-round', 800],
+            ['ai.chat', 'AI 对话工作台', 'menu', 'ai', '/ai/chat', 'AiChat', 'el-icon-chat-dot-round', 801],
+            ['ai.workspace.use', '使用 AI 对话工作台', 'button', 'ai.chat', null, null, 'el-icon-mouse', 1],
+            ['ai.studio.manage', '管理系统智能体', 'button', 'ai.chat', null, null, 'el-icon-mouse', 2],
+            ['ai.audit.view', '查看 AI 调用审计', 'button', 'ai.chat', null, null, 'el-icon-mouse', 3],
+            ['ai.cost.analyze', 'AI 成本分析白名单', 'button', 'ai.chat', null, null, 'el-icon-lock', 4],
             ['system', '系统管理', 'menu', null, null, null, 'el-icon-setting', 900],
 
             ['production.work_order', '工单管理', 'menu', 'production', '/production/work-orders', 'WorkOrderList', 'el-icon-s-order', 51],
@@ -957,7 +971,7 @@ class RbacBootstrapService
         $adminRoleId = DB::table('erp_rbac_roles')->where('code', 'admin')->value('id');
         if ($adminRoleId && ($rebuildAdminPermissions || $newPermissionCodes)) {
             // 已有管理员仅补新增权限码，不能因版本升级恢复其已被撤销的旧授权。
-            $permissionIds = DB::table('erp_rbac_permissions')->whereNotIn('code', ['inventory.amount.view', 'inventory.inbound.confirm'])
+            $permissionIds = DB::table('erp_rbac_permissions')->whereNotIn('code', ['inventory.amount.view', 'ai.cost.analyze', 'inventory.inbound.confirm'])
                 ->when(!$rebuildAdminPermissions, fn ($query) => $query->whereIn('code', $newPermissionCodes))->pluck('id')->all();
             $records = array_map(fn ($id) => [
                 'role_id' => $adminRoleId,

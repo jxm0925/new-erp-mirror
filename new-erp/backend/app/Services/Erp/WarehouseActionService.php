@@ -29,7 +29,7 @@ final class WarehouseActionService
         'material_physical_transfer.dispatch' => 'inventory.physical.manage', 'material_physical_transfer.confirm' => 'inventory.inbound.confirm',
         'material_physical_transfer.exception' => ['inventory.inbound.confirm', 'inventory.physical.manage'],
         'mfg_receipt.request' => 'production.receipt.execute',
-        'mfg_task.pass' => 'production.task.execute', 'mfg_task.prepare' => 'production.task.execute',
+        'mfg_task.pass' => 'production.task.execute', 'mfg_task.prepare' => ['production.task.execute', 'production.work_order.edit'],
         'mfg_receipt.confirm' => 'inventory.inbound.confirm', 'mfg_receipt.reject' => 'inventory.inbound.confirm',
         'mfg_receipt.cancel' => ['production.receipt.execute', 'production.task.execute'],
         'purchase.post' => 'inventory.post.execute', 'purchase.allocate' => 'inventory.post.repair',

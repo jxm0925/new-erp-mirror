@@ -194,7 +194,7 @@
       <!-- BOM 数据列表表格 -->
       <el-table ref="bomTable" :data="rows" border size="small" class="bom-table erp-page-table" v-loading="loading" @selection-change="onSelection">
         <el-table-column type="selection" width="42" />
-        <el-table-column label="BOM 编号 / 名称" min-width="210">
+        <el-table-column label="BOM 编号 / 名称" min-width="180">
           <template slot-scope="{ row }">
             <div class="bom-code-row">
               <span class="item-code-chip cell-ellipsis" :title="row.bom_no">{{ row.bom_no }}</span>
@@ -206,7 +206,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="商品 / SKU" min-width="190">
+        <el-table-column label="商品 / SKU" min-width="150">
           <template slot-scope="{ row }">
             <div class="cell-stack">
               <span class="cell-ellipsis" :title="row.product && row.product.product_name">{{ (row.product && row.product.product_name) || '-' }}</span>
@@ -215,7 +215,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="产出物料" min-width="175">
+        <el-table-column label="产出物料" min-width="150">
           <template slot-scope="{ row }">
             <div class="cell-stack">
               <code class="code-mono cell-ellipsis" :title="row.output_item && row.output_item.item_code">{{ (row.output_item && row.output_item.item_code) || '-' }}</code>
@@ -224,7 +224,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="version" label="版本" width="95" align="center">
+        <el-table-column prop="version" label="版本" width="72" align="center">
           <template slot-scope="{ row }">
             <div class="cell-stack cell-stack-center">
               <span class="version-tag cell-ellipsis" :title="row.version">{{ row.version }}</span>
@@ -233,7 +233,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="有效期" width="150" align="center">
+        <el-table-column label="有效期" width="116" align="center">
           <template slot-scope="{ row }">
             <div class="cell-stack validity-text">
               <span>{{ dateText(row.effective_date) }} 起</span>
@@ -242,7 +242,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="状态 / 审核" width="115" align="center">
+        <el-table-column label="状态 / 审核" width="96" align="center">
           <template slot-scope="{ row }">
             <div class="cell-stack cell-stack-center">
               <span class="status-pill" :class="displayStatusClass(row)">{{ displayStatusText(row) }}</span>
@@ -251,13 +251,13 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="updated_at" label="更新时间" width="115" align="center">
+        <el-table-column prop="updated_at" label="更新时间" width="100" align="center">
           <template slot-scope="{ row }">
             <span class="updated-time" :title="row.updated_at">{{ minuteText(row.updated_at) }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="190" fixed="right" align="center">
+        <el-table-column label="操作" width="172" fixed="right" align="center">
           <template slot-scope="{ row }">
             <div class="row-action-links">
               <el-button v-for="item in rowActionGroups[row.id].direct" :key="item.key" type="text" size="small" :class="item.danger ? 'danger-btn-link' : item.key === 'setDefault' ? 'warning-btn-link' : 'theme-btn-link'" @click="handleRowAction(row, item.key)">{{ item.label }}</el-button>
@@ -513,7 +513,7 @@
                 启用
               </el-button>
               <el-button
-                v-if="isActiveApproved(detailDialog.data) && canAction('deactivate')"
+                v-if="isActiveApproved(detailDialog.data) && detailDialog.data.is_default !== true && canAction('deactivate')"
                 size="mini"
                 type="danger"
                 plain
@@ -1027,7 +1027,7 @@ export default {
         { key: 'setDefault', label: '设默认', icon: 'el-icon-star-off', visible: this.canSetDefault(row) && this.canAction('setDefault') },
         { key: 'copyVersion', label: '复制新版', icon: 'el-icon-document-copy', visible: row.audit_status === 'approved' && this.$can('bom.manage.create') },
         { key: 'reject', label: '驳回', icon: 'el-icon-circle-close', danger: true, visible: this.isLegacyPendingAudit(row) && this.canAction('reject') },
-        { key: 'deactivate', label: '停用', icon: 'el-icon-video-pause', danger: true, visible: this.isActiveApproved(row) && this.canAction('deactivate') },
+        { key: 'deactivate', label: '停用', icon: 'el-icon-video-pause', danger: true, visible: this.isActiveApproved(row) && row.is_default !== true && this.canAction('deactivate') },
         { key: 'delete', label: '移入回收站', icon: 'el-icon-delete', danger: true, visible: this.canDeleteBom(row) }
       ].filter(item => item.visible)
     },
@@ -1332,7 +1332,10 @@ export default {
       this.search()
     },
     clearFilterTag() {
-      this.filterAll()
+      if (this.activeFilterTag.startsWith('搜索:')) {
+        this.query.keyword = ''
+        this.search()
+      } else this.filterAll()
     },
     clearSubmissionAndSearch() {
       this.query.submission_state = ''
@@ -1778,7 +1781,7 @@ export default {
 /* 顶部概览指标卡片 (100% 对齐主数据中心 / SkuList.vue 风格) */
 .metric-overview-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 14px;
 }
@@ -1908,7 +1911,29 @@ export default {
   width: 110px;
 }
 .filter-date-picker {
-  width: 260px;
+  width: 290px;
+  flex: 0 1 290px;
+}
+.filter-date-picker ::v-deep .el-range-separator {
+  flex: 0 0 24px;
+  width: 24px;
+  padding: 0;
+  white-space: nowrap;
+}
+.filter-date-picker ::v-deep .el-range-input {
+  flex: 1;
+  min-width: 0;
+  width: 0;
+}
+.metric-overview-grid,
+.metric-card,
+.metric-info {
+  min-width: 0;
+  box-sizing: border-box;
+}
+.bom-table ::v-deep .cell {
+  padding-left: 8px;
+  padding-right: 8px;
 }
 .filter-actions {
   display: flex;
@@ -2157,7 +2182,7 @@ export default {
 /* 响应式断点 */
 @media (max-width: 1200px) {
   .metric-overview-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (max-width: 768px) {
@@ -2174,7 +2199,7 @@ export default {
     justify-content: flex-end;
   }
   .metric-overview-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .filter-input-search,
   .filter-select-md,
@@ -2187,6 +2212,35 @@ export default {
 </style>
 
 <style>
+.bom-list-dialog {
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+  min-width: 0;
+}
+.bom-detail-dialog.el-dialog:not(.is-fullscreen) {
+  display: flex;
+  flex-direction: column;
+  max-height: 88vh;
+  margin-top: 6vh !important;
+  margin-bottom: 6vh;
+  overflow: hidden;
+}
+.bom-detail-dialog .el-dialog__header,
+.bom-detail-dialog .el-dialog__footer {
+  flex-shrink: 0;
+}
+.bom-detail-dialog .el-dialog__body {
+  min-height: 0;
+  overflow-y: auto;
+}
+.bom-list-dialog .info-grid-4,
+.bom-list-dialog .info-item,
+.bom-list-dialog .version-log-layout,
+.bom-list-dialog .version-section,
+.bom-list-dialog .log-section {
+  min-width: 0;
+  box-sizing: border-box;
+}
 .bom-list-dialog .detail-position-block {
   min-width: 0;
   margin-bottom: 16px;
@@ -2408,7 +2462,7 @@ export default {
 }
 .bom-list-dialog .info-grid-4 {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px 16px;
 }
 .bom-list-dialog .info-item {
@@ -2502,7 +2556,7 @@ export default {
 }
 .bom-list-dialog .version-log-layout {
   display: grid;
-  grid-template-columns: 280px 1fr;
+  grid-template-columns: 280px minmax(0, 1fr);
   gap: 16px;
 }
 .bom-list-dialog .version-section,
@@ -2590,15 +2644,15 @@ export default {
 }
 @media (max-width: 900px) {
   .bom-list-dialog .info-grid-4 {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .bom-list-dialog .version-log-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 600px) {
   .bom-list-dialog .info-grid-4 {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .bom-list-dialog .detail-actions-bar {
     flex-direction: column;

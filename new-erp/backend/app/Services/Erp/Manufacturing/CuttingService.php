@@ -255,18 +255,22 @@ final class CuttingService
             if ($unitIds !== null) {
                 $completedIds = $data['completed_unit_ids'] ?? ($registered ? data_get($batch->input_lines, '0.completed_unit_ids')
                     : ($actualUnits === (int) $batch->unit_qty ? $unitIds : null));
+                if (! isset($data['completed_unit_ids']) && $actualUnits === 0) $completedIds = [];
                 if ($completedIds === null) $this->fail('completed_unit_selection_required', '本批只完成部分套数，请明确选择已经完成的设备编号。');
                 $completedIds = array_map('intval', $completedIds);
                 if (count(array_unique($completedIds)) !== count($completedIds) || array_diff($completedIds, array_map('intval', $unitIds)))
                     $this->fail('completed_unit_invalid', '实际完成编号必须从本批原领入名单中选择，且不能重复。');
                 sort($completedIds);
+                if (array_key_exists('unit_qty', $data) && isset($data['completed_unit_ids']) && $actualUnits !== count($completedIds))
+                    $this->fail('completed_unit_qty_mismatch', '实际合格套数与所选完成设备编号数量不一致。');
                 $actualUnits = count($completedIds);
                 $frozenIds = array_map('intval', data_get($batch->input_lines, '0.completed_unit_ids', []));
                 sort($frozenIds);
                 if ($registered && $completedIds !== $frozenIds) $this->fail('outputs_frozen', '本批已登记的实际完成编号不能改动。', 409);
             } elseif (isset($data['completed_unit_ids'])) {
                 if ($data['completed_unit_ids'] !== []) $this->fail('legacy_batch_scope', '本批原记录没有设备编号，继续按原共同套数结算，不能补猜历史归属。');
-                $completedIds = []; $actualUnits = 0;
+                $completedIds = [];
+                if (! array_key_exists('unit_qty', $data) || $actualUnits === 0) $actualUnits = 0;
             }
             if ($actualUnits < 0 || $actualUnits > (int) $batch->unit_qty) $this->fail('qty_invalid', '实际合格套数不能小于零或超过本批计划套数。');
             $rows = $data['assignments'] ?? ($registered ? $batch->actual_outputs : ($actualUnits === 0 ? [] : ($actualUnits === (int) $batch->unit_qty ? $batch->planned_outputs : null)));
@@ -579,7 +583,7 @@ final class CuttingService
         return $query;
     }
 
-    public function source(InventoryBalance $balance, Item $item, array $stockDimensions = []): array
+    public function source(InventoryBalance $balance, Item $item, array $stockDimensions = [], ?array $heldBalances = null): array
     {
         $unit = $this->units->canonicalUnit($item->unit);
         if (! $unit) $this->fail('unit_missing', '原料必须维护真实的库存基本单位。');
@@ -637,7 +641,7 @@ final class CuttingService
         }
         $available = bcsub(bcsub(bcsub((string) $balance->quantity_on_hand, (string) $balance->quantity_locked, 8), (string) $balance->quantity_defective, 8), (string) $balance->quantity_pending, 8);
         $available = $this->minimum($available, (string) $balance->quantity_available);
-        $held = MaterialDeliveryService::holds()['balances'][(int) $balance->id] ?? 0;
+        $held = ($heldBalances ?? MaterialDeliveryService::holds()['balances'])[(int) $balance->id] ?? 0;
         $available = bcsub($available, sprintf('%.4F', $held), 8);
         if (bccomp($available, '0', 8) < 0) $available = '0.00000000';
         // 数量余料允许部分领用，展示的是当前可用长度/面积，历史整块尺寸只留在原入库事实中。

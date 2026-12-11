@@ -118,7 +118,7 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column v-if="picker.mode !== 'output'" label="图片" width="66" align="center">
+            <el-table-column v-if="picker.mode !== 'output'" label="图片" width="56" align="center">
               <template slot-scope="{ row }">
                 <el-image v-if="row.image_url" :src="ossImageThumbUrl(row.image_url, { width: 160 })" :alt="row.item_name" :preview-src-list="[row.image_url]" fit="contain" class="picker-item-image" @click.native.stop>
                   <span slot="placeholder" class="picker-image-state"><i class="el-icon-loading" aria-label="图片加载中" /></span>
@@ -126,7 +126,7 @@
                 </el-image>
               </template>
             </el-table-column>
-            <el-table-column prop="item_name" label="物料名称 / 编码" min-width="230">
+            <el-table-column prop="item_name" label="物料名称 / 编码" min-width="180">
               <template slot-scope="{ row }">
                 <div class="picker-name-cell">
                   <span class="picker-name-text">{{ row.item_name }}</span>
@@ -138,19 +138,19 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column prop="spec" label="规格型号" min-width="140">
+            <el-table-column prop="spec" label="规格型号" min-width="110">
               <template slot-scope="{ row }">{{ row.spec || '—' }}</template>
             </el-table-column>
-            <el-table-column label="类型 / 分类" min-width="135">
+            <el-table-column label="类型 / 分类" min-width="104">
               <template slot-scope="{ row }">
                 <el-tag size="mini" type="info">{{ itemTypeText(row.item_type) }}</el-tag>
                 <div class="picker-category-name">{{ row.category ? row.category.category_name : '—' }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="单位" width="64" align="center">
+            <el-table-column label="单位" width="52" align="center">
               <template slot-scope="{ row }">{{ row.unit ? row.unit.unit_name : '-' }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="86" align="center">
+            <el-table-column label="操作" width="76" align="center">
               <template slot-scope="{ row }">
                 <div class="picker-select-cell" @click.stop>
                   <el-button
@@ -433,6 +433,18 @@ export default {
   overflow: hidden;
   box-sizing: border-box;
 }
+@media (max-width: 1120px) {
+  .bom-item-picker-body {
+    grid-template-columns: 190px minmax(0, 1fr);
+  }
+  .bom-item-results {
+    padding: 12px;
+  }
+  .picker-table ::v-deep .cell {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+}
 @media (max-width: 860px) {
   .bom-item-picker-body {
     grid-template-columns: minmax(0, 1fr);
@@ -644,8 +656,15 @@ export default {
 }
 .picker-pager {
   min-width: 0;
-  overflow-x: auto;
+  max-width: 100%;
   box-sizing: border-box;
+}
+.picker-pager ::v-deep .el-pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  white-space: normal;
 }
 .picker-footer-actions {
   display: flex;
@@ -744,21 +763,21 @@ export default {
   background: #ffffff !important;
 }
 
-.dialog-custom-header {
+.item-picker-dialog .dialog-custom-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   min-width: 0;
 }
 
-.dialog-title-left {
+.item-picker-dialog .dialog-title-left {
   display: flex;
   align-items: center;
   gap: 12px;
   min-width: 0;
 }
 
-.dialog-icon-circle {
+.item-picker-dialog .dialog-icon-circle {
   width: 36px;
   height: 36px;
   border-radius: 8px;
@@ -772,28 +791,28 @@ export default {
   flex-shrink: 0;
 }
 
-.dialog-title-texts {
+.item-picker-dialog .dialog-title-texts {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
 }
 
-.dialog-title-line {
+.item-picker-dialog .dialog-title-line {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
 
-.dialog-title-main {
+.item-picker-dialog .dialog-title-main {
   font-size: 16px;
   font-weight: 700;
   color: #0f172a;
   letter-spacing: -0.2px;
 }
 
-.dialog-title-tag {
+.item-picker-dialog .dialog-title-tag {
   font-size: 11px;
   color: #15803d;
   background: #f0fdf4;
@@ -803,7 +822,7 @@ export default {
   font-weight: 600;
 }
 
-.dialog-subtitle-text {
+.item-picker-dialog .dialog-subtitle-text {
   margin: 0;
   font-size: 12px;
   color: #64748b;

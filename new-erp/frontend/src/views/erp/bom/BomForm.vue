@@ -202,7 +202,7 @@
 
             <div class="table-container">
               <el-table :data="form.items" border size="mini" class="bom-lines-table">
-                <el-table-column prop="line_no" label="行号" width="44" align="center">
+                <el-table-column prop="line_no" label="行号" width="56" align="center" label-class-name="line-number-head">
                   <template slot-scope="{ row }">
                     <span class="line-badge code-mono">{{ row.line_no }}</span>
                   </template>
@@ -755,13 +755,19 @@ export default {
     isCustomBom() {
       return this.form.bom_type === 'custom'
     },
+    currentPosPerfRoots() {
+      return this.posPerf.filter(pos => this.form.items.some(row => this.madeComponent(row) && (
+        row.position_uid ? row.position_uid === pos.position_path.split('/')[0]
+          : !Object.prototype.hasOwnProperty.call(row, 'position_uid') && Number(row.id || row.bom_item_id) === Number(pos.bom_item_id) && Number(row.component_item_id) === Number(pos.item_id)
+      )))
+    },
     posPerfPositions() {
       const out = []
       const walk = (list, depth) => (list || []).forEach(pos => {
         out.push({ ...pos, depth })
         walk(pos.children, depth + 1)
       })
-      walk(this.posPerf, 0)
+      walk(this.currentPosPerfRoots, 0)
       return out
     },
     bomTypeLabel() {
@@ -1201,12 +1207,13 @@ export default {
         })
         walk(pos.children)
       })
-      walk(this.posPerf)
+      walk(this.currentPosPerfRoots)
       return rows
     },
     madeComponent(row) {
+      if (!row.component_item_id || !row.component_item || row.component_item.manufacturing_strategy === 'purchase') return false
       const type = row.component_item && row.component_item.item_type
-      return ! type || ['semi_finished', 'finished_product'].includes(type)
+      return !type || ['semi_finished', 'finished_product'].includes(type)
     },
     minutesToHoursText(minutes) {
       return String(Number((Number(minutes) / 60).toFixed(4)))
@@ -1370,14 +1377,14 @@ export default {
       if (seq === this.pageLoadSeq) this.hydratingDetail = false
     },
     addLine() {
-      this.posPerfStale = true
       if (!this.canEdit) return
       this.openPicker('component', this.form.items.findIndex(row => !row.component_item_id))
     },
     removeLine(index) {
-      this.posPerfStale = true
+      if (!this.canEdit || !this.form.items[index]) return
       if (this.form.items.length === 1) return this.$message.warning('至少保留一行物料明细')
       this.form.items.splice(index, 1)
+      this.posPerfStale = true
       this.form.items.forEach((line, idx) => { line.line_no = idx + 1 })
     },
     openPicker(mode, index = -1, options = {}) {
@@ -1453,6 +1460,7 @@ export default {
       this.picker.visible = false
     },
     applyComponentItem(row, item) {
+      if (Number(row.component_item_id) !== Number(item.id)) this.$set(row, 'position_uid', null)
       this.$set(row, 'component_item_id', item.id)
       this.$set(row, 'component_item', item)
       this.$set(row, 'child_bom_id', null)
@@ -1689,6 +1697,8 @@ export default {
 /* 顶部轻量头部 (对标 ItemForm.vue 规范) */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 10px;
@@ -1770,8 +1780,14 @@ export default {
   white-space: nowrap;
 }
 
+.bom-form-page ::v-deep .line-number-head .cell {
+  white-space: nowrap;
+}
+
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 10px;
 }
@@ -2413,6 +2429,8 @@ export default {
   box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.05);
   padding: 10px 20px;
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   align-items: center;
   justify-content: space-between;
   margin-top: 14px;

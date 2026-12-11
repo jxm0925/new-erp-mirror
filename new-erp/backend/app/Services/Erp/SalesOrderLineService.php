@@ -86,9 +86,8 @@ class SalesOrderLineService
     private function splitPayload(SalesOrder $order, array $line, int $index, SalesOrderLine $source): array
     {
         $configuration = $this->lengthCutRequirements->normalizeConfiguration($this->configurationSnapshot($line, $source->configuration_snapshot));
-        foreach (['is_customized' => 'allow_customized', 'is_special_customized' => 'allow_special_customized'] as $flag => $permission) {
-            abort_if($configuration[$flag] && !$source->{$flag} && !data_get($source->sku_snapshot, $permission), 422, '原销售SKU不允许所选定制方式');
-        }
+        abort_if(!SalesOrderFulfillmentPolicy::isPhysical((string) $source->line_type)
+            && ($configuration['is_customized'] || $configuration['is_special_customized']), 422, '非实物行不能选择普通定制或特殊定制');
         $data = $source->only([
             'product_id', 'sku_id', 'item_id', 'item_base_unit_id', 'item_base_unit_name_snapshot', 'item_base_unit_code_snapshot',
             'fulfillment_factor_snapshot', 'item_match_status', 'item_match_rule', 'item_match_block_reason', 'item_match_snapshot',
@@ -174,10 +173,8 @@ class SalesOrderLineService
         $configuration = $this->configurationSnapshot($line, $existing?->configuration_snapshot);
         $isCustomized = $configuration['is_customized'];
         $isSpecialCustomized = $configuration['is_special_customized'];
-        abort_if($isCustomized && !$sku->allow_customized, 422, '当前 SKU 不允许普通定制');
-        abort_if($isSpecialCustomized && !$sku->allow_special_customized, 422, '当前 SKU 不允许特殊定制');
-
-        $configuration['is_customized'] = $isCustomized || (bool) $sku->is_custom_sku;
+        abort_if(!SalesOrderFulfillmentPolicy::isPhysical($lineType)
+            && ($isCustomized || $isSpecialCustomized), 422, '非实物行不能选择普通定制或特殊定制');
         $configuration = $this->lengthCutRequirements->normalizeConfiguration($configuration);
         $electric = $configuration['electric'];
         $needPump = $configuration['need_pump'];

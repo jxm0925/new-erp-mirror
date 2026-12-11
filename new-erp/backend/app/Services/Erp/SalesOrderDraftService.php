@@ -171,15 +171,9 @@ class SalesOrderDraftService
                 "订单行 {$line->line_no} 必须选择原水泵控制"
             );
             if ($line->is_special_customized) {
-                $types = $line->attachments->where('status', 'active')->pluck('attachment_type');
-                // 加工图纸由技术岗位在工单确认，不能阻断销售确认及自动建单。
+                // 销售确认只要求说明，协议和图纸可后续补充。
                 abort_if(
-                    $sku->special_custom_agreement_required && !$types->contains('technical_agreement'),
-                    422,
-                    "订单行 {$line->line_no} 缺少特殊定制技术协议"
-                );
-                abort_if(
-                    $sku->special_custom_description_required && blank($line->customization_description),
+                    blank($line->customization_description),
                     422,
                     "订单行 {$line->line_no} 缺少特殊定制说明"
                 );
@@ -241,9 +235,7 @@ class SalesOrderDraftService
             $add($prefix.'ELECTRIC', $sku->electric_mode !== 'required' || filled($line->electric), "第 {$line->line_no} 行电压配置符合 SKU 要求", "第 {$line->line_no} 行必须填写电压", "lines.{$line->line_no}.electric");
             $add($prefix.'PUMP', $sku->need_pump_mode !== 'required' || !is_null($line->need_pump), "第 {$line->line_no} 行原水泵控制配置符合 SKU 要求", "第 {$line->line_no} 行必须选择原水泵控制", "lines.{$line->line_no}.need_pump");
             if (!$line->is_special_customized) continue;
-            $types = $line->attachments->where('status', 'active')->pluck('attachment_type');
-            $add($prefix.'AGREEMENT', !$sku->special_custom_agreement_required || $types->contains('technical_agreement'), "第 {$line->line_no} 行特殊定制技术协议要求已满足", "第 {$line->line_no} 行缺少特殊定制技术协议", "lines.{$line->line_no}.attachments");
-            $add($prefix.'DESCRIPTION', !$sku->special_custom_description_required || filled($line->customization_description), "第 {$line->line_no} 行特殊定制说明已填写", "第 {$line->line_no} 行缺少特殊定制说明", "lines.{$line->line_no}.customization_description");
+            $add($prefix.'DESCRIPTION', filled($line->customization_description), "第 {$line->line_no} 行特殊定制说明已填写", "第 {$line->line_no} 行缺少特殊定制说明", "lines.{$line->line_no}.customization_description");
         }
         return ['passed' => collect($checks)->every(fn (array $check) => $check['status'] === 'passed'), 'checks' => $checks, 'downstream_created' => false, 'message' => '当前仅进行确认前检查，不改变订单状态，不生成下游单据。'];
     }
@@ -278,9 +270,7 @@ class SalesOrderDraftService
             abort_if($sku->electric_mode === 'required' && blank($line->electric), 422, "Order line {$line->line_no} requires electric voltage.");
             abort_if($sku->need_pump_mode === 'required' && is_null($line->need_pump), 422, "Order line {$line->line_no} requires pump-control selection.");
             if (!$line->is_special_customized) continue;
-            $types = $line->attachments->where('status', 'active')->pluck('attachment_type');
-            abort_if($sku->special_custom_agreement_required && !$types->contains('technical_agreement'), 422, "Order line {$line->line_no} is missing a special-custom technical agreement.");
-            abort_if($sku->special_custom_description_required && blank($line->customization_description), 422, "Order line {$line->line_no} is missing a special-custom description.");
+            abort_if(blank($line->customization_description), 422, "订单行 {$line->line_no} 缺少特殊定制说明");
         }
     }
 

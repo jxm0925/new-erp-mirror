@@ -35,6 +35,7 @@ use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 final class WorkOrderService
 {
     public const UNIT_LIMIT = 1000;
+    public const CUSTOM_SALES_ROUTING_REQUIRED = '销售订单定制工单的工艺路线须同时包含车间生产工序和发货工序（如试水/打包/装车），否则完工后无法安排发货；请选用含发货工序的路线或先补齐发货工序。';
     private const OPEN = ['planned', 'released', 'paused'];
 
     public function __construct(
@@ -234,7 +235,7 @@ final class WorkOrderService
         $executionQty = $parent->units()->exists() ? count(CancellationProductionService::productionUnitIds((int) $parent->id)) : (float) $parent->planned_qty;
         $materials = $parent->materials->map(fn ($m) => ['operation_key' => 'o'.$m->work_order_operation_id, 'component_item_id' => (int) $m->component_item_id,
             'required_qty' => app(MfgMaterialRequirementService::class)->neededFor($m, $parent, $executionQty), 'issued_qty' => (float) $m->issued_qty, 'participates_in_kitting' => true])->values()->all();
-        $kit = collect($this->plans->kitting($materials, $operations))->flatMap(fn ($op) => $op['materials']);
+        $kit = collect($this->plans->kitting($materials, $operations, $parent))->flatMap(fn ($op) => $op['materials']);
         $open = MfgMaterialRequirementService::openChildQty((int) $parent->id);
         $held = MaterialReturnService::heldDefectiveQty((int) $parent->id);
         $running = in_array($parent->status, ['planned', 'released', 'in_progress', 'paused'], true);
@@ -259,7 +260,7 @@ final class WorkOrderService
         $executionQty = $parent->units()->exists() ? count(CancellationProductionService::productionUnitIds((int) $parent->id)) : (float) $parent->planned_qty;
         $materials = $parent->materials->map(fn ($m) => ['operation_key' => 'o'.$m->work_order_operation_id, 'component_item_id' => (int) $m->component_item_id,
             'required_qty' => app(MfgMaterialRequirementService::class)->neededFor($m, $parent, $executionQty), 'issued_qty' => (float) $m->issued_qty, 'participates_in_kitting' => true])->values()->all();
-        $short = collect($this->plans->kitting($materials, $operations))->flatMap(fn ($op) => $op['materials'])
+        $short = collect($this->plans->kitting($materials, $operations, $parent))->flatMap(fn ($op) => $op['materials'])
             ->where('component_item_id', $componentItemId)->sum('shortage_qty');
         $open = MfgMaterialRequirementService::openChildQty((int) $parent->id)[$componentItemId] ?? 0;
         // 退回来还冻结着（等处置、返工中）的不良件不算缺口；报废生效后才出缺口。
@@ -276,7 +277,7 @@ final class WorkOrderService
         $materials = $parent->materials->map(fn ($m) => ['id' => (int) $m->id, 'operation_key' => 'o'.$m->work_order_operation_id,
             'component_item_id' => (int) $m->component_item_id, 'required_qty' => app(MfgMaterialRequirementService::class)->neededFor($m, $parent, $executionQty),
             'issued_qty' => (float) $m->issued_qty, 'participates_in_kitting' => true])->all();
-        $short = collect($this->plans->kitting($materials, $operations))->flatMap(fn ($op) => $op['materials'])
+        $short = collect($this->plans->kitting($materials, $operations, $parent))->flatMap(fn ($op) => $op['materials'])
             ->whereIn('id', $materialIds)->sum('shortage_qty');
         $links = MfgWorkOrderLink::query()->where('parent_work_order_id', $parent->id)->where('component_item_id', $itemId)->lockForUpdate()->get();
         $children = MfgWorkOrder::query()->whereIn('id', $links->pluck('child_work_order_id'))
@@ -401,7 +402,8 @@ final class WorkOrderService
                             $matchingItems[$itemId] = ($bom && (int) $bom->output_item_id === $itemId)
                                 || ($routing && ProductionRouting::query()->whereKey($routing->id)->where('status', 'active')->applicableToItem($itemId)->exists());
                         }
-                        if (! $matchingItems[$itemId] && ! ($phantomItemId && $this->retryDependsOnPhantomBom($row, $phantomItemId, (int) $bomId))) continue;
+                        $customRouting = $routing && (int) $row->routing_id === (int) $routing->id && data_get($row->bom_snapshot, 'custom');
+                        if (! $matchingItems[$itemId] && ! $customRouting && ! ($phantomItemId && $this->retryDependsOnPhantomBom($row, $phantomItemId, (int) $bomId))) continue;
                         $didRelease = DB::transaction(function () use ($row, $bomId, $routingId, $actor) {
                             // 先按销售改单的顺序锁订单，再按 ID 锁祖先和本单；锁后重查真实需求，不使用扫描时的状态下达。
                             [$orders, $scope] = $this->lockRetryDemandScope((int) $row->id);
@@ -415,7 +417,8 @@ final class WorkOrderService
                                 || (Item::query()->whereKey($triggerBom->output_item_id)->where('manufacturing_strategy', 'phantom')->lockForUpdate()->first(['id'])
                                     && $this->retryDependsOnPhantomBom($wo, (int) $triggerBom->output_item_id, (int) $triggerBom->id)));
                             if (! $matches && ! ($routingId && ProductionRouting::query()->whereKey($routingId)->where('status', 'active')
-                                ->applicableToItem((int) $wo->item_id)->lockForUpdate()->first(['id']))) return false;
+                                ->when(! (data_get($wo->bom_snapshot, 'custom') && (int) $wo->routing_id === (int) $routingId),
+                                    fn ($q) => $q->applicableToItem((int) $wo->item_id))->lockForUpdate()->first(['id']))) return false;
                             try {
                                 // 保存点覆盖重规划、设备号和下达：业务错误只回滚这一张的部分结果，阻塞原因在外层锁内保存。
                                 return DB::transaction(function () use ($wo, $actor) {
@@ -502,8 +505,12 @@ final class WorkOrderService
 
     private function retryBlockedPlan(MfgWorkOrder $wo, object $actor): void
     {
+        $standalone = self::isStandaloneCustomSnapshot($wo);
+        $custom = $standalone || data_get($wo->bom_snapshot, 'custom')
+            || MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->exists();
+        $allowAnyActiveRouting = $custom && (int) $wo->routing_id > 0;
         $item = Item::query()->with('unit')->where('status', 'enabled')->lockForUpdate()->find($wo->item_id);
-        if (! $item || $item->isPurchaseFulfilledItem() || $item->isPhantom()
+        if (! $item || ($item->isPurchaseFulfilledItem() && ! $custom) || $item->isPhantom()
             || ($wo->source_type === 'work_order' && ! self::isChildOrderItem($item)))
             $this->fail('item_unavailable', '产出物料已停用或不再是自制物料，请核实工单。');
         if (MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id'])
@@ -515,17 +522,19 @@ final class WorkOrderService
         $bomId = $wo->bom_id && $this->plans->isBomEligible((int) $wo->bom_id, (int) $item->id) ? (int) $wo->bom_id : null;
         $routingId = $wo->routing_id && ProductionRouting::query()->whereKey($wo->routing_id)->where('status', 'active')
             ->whereHas('operations', fn ($q) => $q->where('execution_context', 'production')->orWhereNull('execution_context'))
-            ->applicableToItem((int) $item->id)->lockForUpdate()->first(['id']) ? (int) $wo->routing_id : null;
+            ->when(! $allowAnyActiveRouting, fn ($q) => $q->applicableToItem((int) $item->id))->lockForUpdate()->first(['id']) ? (int) $wo->routing_id : null;
+        if ($allowAnyActiveRouting && ! $routingId)
+            $this->fail('custom_routing_unavailable', '原定制工艺路线已失效或缺少车间工序，请人工核实，不能自动改用其他路线。');
         $snapshot = $wo->bom_snapshot;
         $salesBom = $wo->sales_fulfillment_id ? data_get(SalesOrderFulfillment::query()->whereKey($wo->sales_fulfillment_id)->lockForUpdate()->first()?->match_snapshot, 'production_bom') : null;
         $salesReplacements = data_get($salesBom, 'sales_confirmation.has_replacements');
         $protected = data_get($snapshot, 'custom') || data_get($snapshot, 'sales_confirmation.has_replacements') || $salesReplacements;
-        if ($protected && (! $bomId || ! $this->validBomSnapshot($wo, $snapshot)))
+        if ($protected && ((! $bomId && ! $standalone) || ! $this->validBomSnapshot($wo, $snapshot)))
             $this->fail('custom_bom_unavailable', '原定制或销售替换 BOM 已失效，请人工修订确认，不能自动套用标准 BOM。');
         if ($salesReplacements && ! data_get($snapshot, 'custom') && ! data_get($snapshot, 'sales_confirmation.has_replacements'))
             $this->fail('sales_bom_locked', '工单缺少销售确认的替换快照，请人工核实本单用料。');
         $expansionIncomplete = $this->bomExpansionIncomplete($wo);
-        if ($bomId && $snapshot !== null) {
+        if (($bomId || $standalone) && $snapshot !== null) {
             if (! $this->validBomSnapshot($wo, $snapshot)) $this->fail('bom_snapshot_missing', '工单的 BOM 快照不完整，请人工核实原用料依据。');
             if ($expansionIncomplete) {
                 $snapshot = $this->plans->freezeBom($snapshot, (int) $item->id, true);
@@ -537,22 +546,22 @@ final class WorkOrderService
         $routingSnapshot = $routingId && is_array($wo->routing_snapshot) && (int) ($wo->routing_snapshot['routing_id'] ?? 0) === $routingId
             && collect($wo->routing_snapshot['operations'] ?? [])->contains(fn ($op) => ($op['execution_context'] ?? null) === 'production') ? $wo->routing_snapshot : null;
         $plan = $this->plans->build($item, $wo->product_id, $wo->sku_id, $wo->configuration_snapshot, (float) $wo->planned_qty,
-            $bomId, $routingId, $snapshot, $routingSnapshot);
+            $bomId, $routingId, $snapshot, $routingSnapshot, $allowAnyActiveRouting);
         // 旧 BOM 可能绑了纯发货路线；它不能锁死生产重试，仍按既有唯一默认规则寻找真正的生产路线。
-        if (! $routingId && ! collect($plan['operations'])->contains(fn ($op) => ($op['execution_context'] ?? null) === 'production')) {
+        if (! $custom && ! $routingId && ! collect($plan['operations'])->contains(fn ($op) => ($op['execution_context'] ?? null) === 'production')) {
             $matches = app(\App\Services\Erp\ProductionMasterDataService::class)->defaultRoutingMatches((int) $item->id, $wo->product_id, $wo->sku_id);
             if ($matches->count() === 1) $plan = $this->plans->build($item, $wo->product_id, $wo->sku_id, $wo->configuration_snapshot,
                 (float) $wo->planned_qty, $bomId, (int) $matches->first()->id, $plan['bom']);
         }
         $performancePlan = $wo->performance_plan;
-        $this->applyPlan($wo, $item, $bomId, $routingId, true, false, $plan);
+        $this->applyPlan($wo, $item, $bomId, $routingId, true, false, $plan, $allowAnyActiveRouting);
         if (! $expansionIncomplete && $bomId && $performancePlan !== null && (int) $wo->bom_id === $bomId && $routingSnapshot
             && (int) ($routingSnapshot['standards_bom_id'] ?? 0) === $bomId) $wo->performance_plan = $performancePlan;
         $wo->business_version = (int) $wo->business_version + 1;
         $wo->updated_by_legacy_id = $this->actorId($actor);
         $wo->save();
         if ($wo->block_reason) return;
-        if ($this->bomExpansionIncomplete($wo) || ! $wo->bom_id || ! $this->plans->isBomEligible((int) $wo->bom_id, (int) $item->id))
+        if ($this->bomExpansionIncomplete($wo) || (! $standalone && (! $wo->bom_id || ! $this->plans->isBomEligible((int) $wo->bom_id, (int) $item->id))))
             $this->fail('release_blocked', 'BOM 尚未完整展开或已失效，请核实生产资料。');
         $this->doRelease($wo, $actor, true, 'BOM/工艺路线补齐生效，系统自动下达工单');
         \App\Events\AssemblyDisplayChanged::afterCommit('work-order-release:'.$wo->id.':'.$wo->business_version,
@@ -604,6 +613,8 @@ final class WorkOrderService
                 if ($wo->started_at) $this->fail('started', '工单已开工，不能再换 BOM 或工艺路线。');
                 if ($field === 'bom_id' && ! $data[$field] && $wo->bom_id)
                     $this->fail('bom_required', '不能清空已选 BOM，请明确选择需要改用的 BOM。');
+                if ($field === 'bom_id' && self::isStandaloneCustomSnapshot($wo))
+                    $this->fail('custom_bom_locked', '独立定制工单须保留本单定制用料，不能在调整工单时替换成标准 BOM。');
                 $replan = true;
                 $changes[$field] = [$wo->{$field}, $data[$field]];
             }
@@ -900,7 +911,9 @@ final class WorkOrderService
             'planned_finish_date' => $wo->planned_finish_date && $wo->planned_finish_date->gte(now()->startOfDay()) ? $wo->planned_finish_date->toDateString() : now()->toDateString(),
             'remark' => "补做工单 {$wo->work_order_no} 报废的设备",
         ], $item, $qty, $actor);
-        $child->update(['bom_id' => $wo->bom_id, 'bom_snapshot' => $wo->bom_snapshot]);
+        $child->update(['bom_id' => $wo->bom_id, 'bom_snapshot' => $wo->bom_snapshot,
+            'routing_id' => $wo->routing_id, 'routing_no' => $wo->routing_no, 'routing_name' => $wo->routing_name,
+            'routing_version' => $wo->routing_version, 'routing_snapshot' => $wo->routing_snapshot]);
         // 定制产品：技术资料和图纸跟着原工单走，不用技术重新处理。
         $tech = MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->first();
         if ($tech) $tech->replicate()->fill(['work_order_id' => $child->id])->save();
@@ -913,9 +926,12 @@ final class WorkOrderService
         app(\App\Services\Erp\TechnicalDrawingSourceService::class)->copyWorkOrder($wo, $child, $drawingIds, $actor);
         $child = $child->fresh();
         try {
-            $this->applyPlan($child, $item, $wo->bom_id, $wo->routing_id, true);
+            DB::transaction(fn () => $this->applyPlan($child, $item, $wo->bom_id, $wo->routing_id, true,
+                allowAnyActiveRouting: (bool) $tech || self::isStandaloneCustomSnapshot($wo)));
         } catch (WorkOrderDomainException $e) {
-            if (data_get($wo->bom_snapshot, 'sales_confirmation.has_replacements')) $child->update(['block_reason' => $e->getMessage()]);
+            $child->refresh();
+            if ($tech || data_get($wo->bom_snapshot, 'custom') || $item->isPurchaseFulfilledItem()
+                || data_get($wo->bom_snapshot, 'sales_confirmation.has_replacements')) $child->update(['block_reason' => $e->getMessage()]);
             else $this->applyPlan($child, $item, null, null);
         }
         $num = rtrim(rtrim(number_format($qty, 4, '.', ''), '0'), '.');
@@ -926,6 +942,7 @@ final class WorkOrderService
                 $this->doRelease($child, $actor, true);
             } catch (WorkOrderDomainException $e) {
                 $blocked = $e->getMessage();
+                $child->update(['block_reason' => $blocked]);
             }
         }
         $this->log($wo, 'scrap_replaced', $wo->status, $wo->status, "订单还差 {$num} 台设备，已自动开补做工单 {$child->work_order_no}"
@@ -1038,12 +1055,28 @@ final class WorkOrderService
         }, 5);
     }
 
+    /** 技术选路线：调用方已锁工单和技术待办，不触碰 BOM 主档及本单用料依据。 */
+    public function applyTechRouting(MfgWorkOrder $wo, int $routingId, object $actor): void
+    {
+        if ($wo->status !== 'planned') $this->fail('status_invalid', '只有“计划”状态的工单可以选择定制工艺路线。');
+        CancellationProductionService::assertProductionAllowed((int) $wo->id);
+        $bomId = $wo->bom_id;
+        $bomSnapshot = $wo->bom_snapshot;
+        $this->applyPlan($wo, Item::query()->findOrFail($wo->item_id), $bomId, $routingId, true, allowAnyActiveRouting: true);
+        $wo->update(['bom_id' => $bomId, 'bom_snapshot' => $bomSnapshot,
+            'business_version' => (int) $wo->business_version + 1, 'updated_by_legacy_id' => $this->actorId($actor)]);
+    }
+
     /** 定制技术下发车间：用定制 BOM 快照重算用料，再下达生成序列号。调用方已锁工单。 */
     public function releaseCustom(MfgWorkOrder $wo, array $bomSnapshot, object $actor): void
     {
         if ($wo->status !== 'planned') $this->fail('status_invalid', '只有“计划”状态的工单可以下发车间。');
+        $routingVersion = (int) $wo->routing_version;
+        $allowAnyActiveRouting = self::isStandaloneCustomSnapshot($wo, $bomSnapshot) || ! empty($bomSnapshot['custom']);
         $wo->update(['bom_snapshot' => $bomSnapshot]);
-        $this->applyPlan($wo, Item::query()->findOrFail($wo->item_id), $wo->bom_id, $wo->routing_id, true);
+        $this->applyPlan($wo, Item::query()->findOrFail($wo->item_id), $wo->bom_id, $wo->routing_id, true, false, null, $allowAnyActiveRouting);
+        if ((int) $wo->routing_version !== $routingVersion)
+            $this->fail('routing_changed', '工艺路线版本已变化，请重新保存工艺路线并确认定制 BOM 后下发。');
         if ($wo->block_reason) $this->fail('release_blocked', '不能下发：'.$wo->block_reason);
         $this->doRelease($wo, $actor);
     }
@@ -1089,7 +1122,8 @@ final class WorkOrderService
             $delivery->update(['status' => 'cancelled', 'closed_by_name' => $actor ? $this->actorName($actor) : '系统', 'closed_at' => now(), 'close_remark' => '工单取消，未发出的配料单自动取消']);
             $this->log($wo, 'material_delivery_cancelled', $wo->status, $wo->status, "工单取消，配料单 {$delivery->delivery_no} 未发出，自动取消", $actor, ['delivery_id' => $delivery->id]);
         }
-        $wo->update(['status' => 'cancelled', 'cancel_reason' => $reason, 'cancelled_at' => now(), 'business_version' => (int) $wo->business_version + 1, 'updated_by_legacy_id' => $actor ? $this->actorId($actor) : null]);
+        $wo->update(['status' => 'cancelled', 'cancel_reason' => $reason, 'cancelled_at' => now(), 'pause_reason' => null, 'paused_at' => null,
+            'business_version' => (int) $wo->business_version + 1, 'updated_by_legacy_id' => $actor ? $this->actorId($actor) : null]);
         MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->whereIn('status', ['waiting'])->update(['status' => 'cancelled']);
         $this->log($wo, 'cancelled', $before, 'cancelled', '取消工单：'.$reason, $actor);
     }
@@ -1098,8 +1132,12 @@ final class WorkOrderService
     {
         if ($this->bomExpansionIncomplete($wo))
             $this->fail('bom_expansion_incomplete', '不能下达：虚拟件用料尚未完整展开，请补齐资料后在“调整工单”中选择 BOM 并保存，重新规划用料。');
-        if (! $wo->bom_id || ! $this->plans->isBomEligible((int) $wo->bom_id, (int) $wo->item_id))
+        $standalone = self::isStandaloneCustomSnapshot($wo) && $this->validBomSnapshot($wo, $wo->bom_snapshot);
+        if (! $standalone && (! $wo->bom_id || ! $this->plans->isBomEligible((int) $wo->bom_id, (int) $wo->item_id)))
             $this->fail('release_blocked', '不能下达：所选 BOM 已失效或不是这个产品的 BOM，请调整工单明确选择有效的 BOM。');
+        if ($wo->source_type === 'sales_order' && data_get($wo->bom_snapshot, 'custom')
+            && ! collect(data_get($wo->routing_snapshot, 'operations', []))->contains(fn ($op) => ($op['execution_context'] ?? null) === 'shipment'))
+            $this->fail('shipment_routing_required', self::CUSTOM_SALES_ROUTING_REQUIRED);
         [$serials, $range] = $this->generateUnits($wo);
         $wo->update(['status' => 'released', 'released_at' => now(), 'released_by_legacy_id' => $this->actorId($actor),
             'block_reason' => null, 'business_version' => (int) $wo->business_version + 1]);
@@ -1125,8 +1163,9 @@ final class WorkOrderService
     }
 
     /** 写入 BOM/路线快照、工序、用料；已下达工单换版本时只重建工序和用料，序列号不变。 */
-    private function applyPlan(MfgWorkOrder $wo, Item $item, ?int $bomId, ?int $routingId, bool $replace = false, bool $refreshBom = false, ?array $confirmedPlan = null): void
+    private function applyPlan(MfgWorkOrder $wo, Item $item, ?int $bomId, ?int $routingId, bool $replace = false, bool $refreshBom = false, ?array $confirmedPlan = null, bool $allowAnyActiveRouting = false): void
     {
+        $pendingTech = MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->where('status', 'pending')->exists();
         $bomSnapshot = null;
         if ($replace && ! $refreshBom && (int) $bomId === (int) $wo->bom_id) {
             if ($this->bomExpansionIncomplete($wo))
@@ -1140,8 +1179,15 @@ final class WorkOrderService
                 $this->fail('bom_snapshot_missing', '工单的 BOM 快照不完整，不能重新计算用料，请先核实原工单资料。');
             }
         }
+        $allowAnyActiveRouting = $allowAnyActiveRouting || self::isStandaloneCustomSnapshot($wo, $bomSnapshot)
+            || ! empty($bomSnapshot['custom']) || ($pendingTech && (int) $routingId > 0);
+        // 技术空起步选路线时不重新匹配标准 BOM，避免后来新增的主档替换本单独立方案。
+        $keepEmptyCustomBom = $replace && $pendingTech && $bomId === null && $wo->bom_id === null && $wo->bom_snapshot === null;
+        if ($keepEmptyCustomBom) $bomSnapshot = [];
         // 同次销售确认沿用锁内生成的路线和用料，不能在建工单时再次匹配主档。
-        $plan = $confirmedPlan ?? $this->plans->build($item, $wo->product_id, $wo->sku_id, $wo->configuration_snapshot, (float) $wo->planned_qty, $bomId, $routingId, $bomSnapshot);
+        $plan = $confirmedPlan ?? $this->plans->build($item, $wo->product_id, $wo->sku_id, $wo->configuration_snapshot, (float) $wo->planned_qty,
+            $bomId, $routingId, $bomSnapshot, null, $allowAnyActiveRouting);
+        if ($keepEmptyCustomBom) $plan['bom'] = null;
         if (! empty($plan['bom_selection_error'])) $this->fail('bom_unavailable', $plan['bom_selection_error']);
         if ($replace) {
             MfgWorkOrderMaterial::query()->where('work_order_id', $wo->id)->delete();
@@ -1149,8 +1195,11 @@ final class WorkOrderService
         }
         $bom = $plan['bom'];
         $routing = $plan['routing'];
-        if (MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->where('status', 'pending')->exists())
+        if ($pendingTech)
             $plan['block_reasons'][] = '定制产品：等技术上传图纸、确认定制 BOM 后下发车间';
+        if ($wo->source_type === 'sales_order' && ($pendingTech || ! empty($bom['custom']))
+            && ! collect($plan['operations'])->contains(fn ($op) => ($op['execution_context'] ?? null) === 'shipment'))
+            $plan['block_reasons'][] = self::CUSTOM_SALES_ROUTING_REQUIRED;
         if ($item->serialTrackingMode() !== 'none' && ! preg_match(SerialNumberService::PREFIX_PATTERN, (string) $item->serial_number_prefix))
             $plan['block_reasons'][] = '产品启用了序列号追溯但未维护序列号前缀，请先在物料资料里填写';
         // 车间按一台台设备报工：数量必须是整数，一张工单最多 1000 台设备，否则下达后没设备可做。
@@ -1164,7 +1213,7 @@ final class WorkOrderService
         $planBom = $planBomId ? \App\Models\Erp\Bom::query()->find($planBomId) : null;
         $bom = app(\App\Services\Erp\TechnicalDrawingSourceService::class)->freezeForWorkOrder($wo, $bom, ! $replace || $refreshBom || $planBomId !== (int) $wo->bom_id);
         $wo->update([
-            'bom_id' => $bom['id'] ?? $bomId, 'bom_no' => $bom['bom_no'] ?? null, 'bom_version' => isset($bom['version']) ? (string) $bom['version'] : null,
+            'bom_id' => ! empty($bom['standalone_custom']) ? null : ($bom['id'] ?? $bomId), 'bom_no' => $bom['bom_no'] ?? null, 'bom_version' => isset($bom['version']) ? (string) $bom['version'] : null,
             'bom_snapshot' => $bom, 'routing_id' => $routing['routing_id'] ?? $routingId, 'routing_no' => $routing['routing_no'] ?? null,
             'routing_name' => $routing['routing_name'] ?? null, 'routing_version' => $routing['version'] ?? null,
             'routing_snapshot' => $routing,
@@ -1201,10 +1250,18 @@ final class WorkOrderService
         return $complete === false || ($complete === null && str_contains((string) $wo->block_reason, '虚拟件'));
     }
 
+    public static function isStandaloneCustomSnapshot(MfgWorkOrder $wo, mixed $snapshot = null): bool
+    {
+        $snapshot ??= $wo->bom_snapshot;
+        return $wo->bom_id === null && is_array($snapshot) && ($snapshot['custom'] ?? false) === true
+            && ($snapshot['standalone_custom'] ?? false) === true && is_array($snapshot['items'] ?? null) && ! empty($snapshot['items']);
+    }
+
     private function validBomSnapshot(MfgWorkOrder $wo, mixed $snapshot): bool
     {
-        if (! $wo->bom_id || ! is_array($snapshot) || (int) ($snapshot['id'] ?? 0) !== (int) $wo->bom_id
-            || ! is_array($snapshot['items'] ?? null) || ! $snapshot['items']) return false;
+        if (! is_array($snapshot) || ! is_array($snapshot['items'] ?? null) || ! $snapshot['items']) return false;
+        if (! self::isStandaloneCustomSnapshot($wo, $snapshot)
+            && (! $wo->bom_id || (int) ($snapshot['id'] ?? 0) !== (int) $wo->bom_id)) return false;
         foreach ($snapshot['items'] as $line) {
             if (! is_array($line)) return false;
             $qty = data_get($line, 'cutting_quantity_snapshot.theoretical_qty') ?? ($line['qty'] ?? null);

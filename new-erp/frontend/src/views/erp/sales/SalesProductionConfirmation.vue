@@ -139,6 +139,14 @@
 
               <!-- 备货数量分配 -->
               <div class="line-qty-col">
+                <div v-if="row.is_special_customized" class="custom-requirement">
+                  <span class="chip chip-warning">特殊定制</span>
+                  <p>{{ row.customization_description || '未填写定制说明' }}</p>
+                </div>
+                <el-radio-group v-if="row.can_choose_custom_production" v-model="row.custom_fulfillment_choice" class="custom-fulfillment-choice" size="mini" :disabled="!editable || row.plan_locked" @change="changeCustomFulfillment(row)">
+                  <el-radio label="purchase">供应商定制（转采购）</el-radio>
+                  <el-radio label="production">本厂车间定制（转生产）</el-radio>
+                </el-radio-group>
                 <div v-if="isService(row)" class="svc-status-box">
                   <el-checkbox v-model="row.service_completed" :disabled="!editable || row.plan_locked">服务已完成</el-checkbox>
                   <span class="text-muted small">（默认勾选已履约）</span>
@@ -176,21 +184,23 @@
                       <label class="qty-cell">
                         <span class="qty-cell-title">工单生产</span>
                         <el-input-number
-                          v-if="editable && !row.plan_locked && !row.is_purchase_fulfilled"
+                          v-if="editable && !row.plan_locked && (!row.is_purchase_fulfilled || row.can_choose_custom_production)"
                           v-model="row.production_qty"
+                          :disabled="row.can_choose_custom_production && row.custom_fulfillment_choice !== 'production'"
                           size="mini"
                           :min="0"
                           :max="row.confirm_qty"
                           :precision="salesPrecision(row)"
                           :controls="false"
                         />
-                        <b v-else class="qty-val">{{ row.is_purchase_fulfilled ? '—' : number(row.production_qty) }}</b>
+                        <b v-else class="qty-val">{{ row.is_purchase_fulfilled && !row.can_choose_custom_production ? '—' : number(row.production_qty) }}</b>
                       </label>
                       <label class="qty-cell">
                         <span class="qty-cell-title">采购外购</span>
                         <el-input-number
                           v-if="editable && !row.plan_locked && row.is_purchase_fulfilled"
                           v-model="row.purchase_qty"
+                          :disabled="row.can_choose_custom_production && row.custom_fulfillment_choice !== 'purchase'"
                           size="mini"
                           :min="0"
                           :max="row.confirm_qty"
@@ -521,6 +531,7 @@ export default {
           system_suggested_purchase_qty: Number(row.system_suggested_purchase_qty || 0),
           service_completed: row.service_completed !== false,
           ...pendingLines[row.sales_order_line_id],
+          custom_fulfillment_choice: Number((pendingLines[row.sales_order_line_id] || row).production_qty || 0) > 0 ? 'production' : 'purchase',
           bom_draft: row.plan_locked ? null : availableDrafts[row.sales_order_line_id] || null,
           ...this.operationNotesDraft(row, pendingLines[row.sales_order_line_id], noteDrafts[row.sales_order_line_id])
         }))
@@ -681,7 +692,7 @@ export default {
       const tags = []
       if (this.isService(row)) tags.push({ text: '服务', cls: 'chip-muted' })
       else if (this.isNoDelivery(row)) tags.push({ text: '无需交付', cls: 'chip-muted' })
-      else tags.push(row.is_purchase_fulfilled ? { text: '采购外购', cls: 'chip-purple' } : { text: '自主制造', cls: 'chip-blue' })
+      else tags.push(row.is_purchase_fulfilled ? { text: '采购外购', cls: 'chip-purple' } : { text: '自主制造', cls: 'chip-green' })
       if (row.commercial_role === 'gift') tags.push({ text: '赠品', cls: 'chip-warning' })
       if (row.delivery_inspection_required) tags.push({ text: '交付前检验', cls: 'chip-warning' })
       return tags
@@ -693,7 +704,7 @@ export default {
       if (this.isNoDelivery(row)) return '→ 无需物理发货交付'
       const parts = []
       if (row.production_qty > 0) {
-        parts.push(row.routing_summary && row.bom_summary ? '安排生产工单 1 张（自动下达）' : '安排生产工单 1 张（资料待补齐）')
+        parts.push(row.is_special_customized ? '安排定制工单 1 张（待技术审核）' : (row.routing_summary && row.bom_summary ? '安排生产工单 1 张（自动下达）' : '安排生产工单 1 张（资料待补齐）'))
       }
       if (row.inventory_qty > 0) parts.push(`调拨库存 ${this.number(row.inventory_qty)}`)
       if (row.purchase_qty > 0) parts.push(`采购外购 ${this.number(row.purchase_qty)}（到货后自动锁定）`)
@@ -771,6 +782,14 @@ export default {
     normalizeAllocation (row) { row.undetermined_qty = this.remainingUndetermined(row) },
     changeConfirmQuantity (row) {
       Object.assign(row, currentConfirmationSuggestion(row))
+      if (row.can_choose_custom_production) this.changeCustomFulfillment(row)
+      this.normalizeAllocation(row)
+    },
+    changeCustomFulfillment (row) {
+      if (!this.editable || row.plan_locked) return
+      row.inventory_qty = 0
+      row.purchase_qty = row.custom_fulfillment_choice === 'purchase' ? Number(row.confirm_qty || 0) : 0
+      row.production_qty = row.custom_fulfillment_choice === 'production' ? Number(row.confirm_qty || 0) : 0
       this.normalizeAllocation(row)
     },
     allocationSum (row) { return row ? confirmationAllocationSum(row) : 0 },
@@ -962,6 +981,7 @@ export default {
   color: #1e293b;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding-left: 10px;
   border-left: 3px solid #008b4b;
@@ -975,7 +995,7 @@ export default {
 /* 明细行卡片 */
 .line-box {
   display: grid;
-  grid-template-columns: minmax(160px, 1fr) minmax(220px, 1.5fr) minmax(230px, 1.3fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1.3fr);
   gap: 14px;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -983,6 +1003,44 @@ export default {
   margin-bottom: 12px;
   background: #ffffff;
   transition: all 0.2s;
+}
+.line-box > div {
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+.custom-requirement p {
+  margin: 6px 0;
+  color: #92400e;
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+.custom-fulfillment-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 8px 0;
+}
+.custom-fulfillment-choice .el-radio {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  margin-right: 0;
+  white-space: normal;
+  line-height: 1.5;
+}
+.custom-fulfillment-choice ::v-deep .el-radio__input.is-checked .el-radio__inner {
+  background: #008b4b;
+  border-color: #008b4b;
+}
+.custom-fulfillment-choice ::v-deep .el-radio__input.is-checked + .el-radio__label {
+  color: #008b4b;
+}
+.custom-fulfillment-choice ::v-deep .el-radio__inner:hover {
+  border-color: #008b4b;
+}
+.custom-fulfillment-choice ::v-deep .el-radio:focus:not(.is-focus):not(:active):not(.is-disabled) .el-radio__inner {
+  box-shadow: 0 0 2px 2px #bbf7d0;
 }
 .line-box:hover {
   border-color: #cbd5e1;
@@ -1020,12 +1078,12 @@ export default {
   line-height: 18px;
 }
 .chip-muted   { background: #f1f5f9; color: #64748b; }
-.chip-blue    { background: #eff6ff; color: #1d4ed8; }
+.chip-green    { background: #f0fdf4; color: #008b4b; }
 .chip-purple  { background: #faf5ff; color: #7e22ce; }
 .chip-warning { background: #fffbeb; color: #b45309; }
 .chip-ready   { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
 .chip-missing { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
-.chip-step    { background: #eff6ff; color: #2563eb; }
+.chip-step    { background: #f0fdf4; color: #008b4b; }
 .chip-pack    { background: #ecfdf5; color: #059669; }
 
 /* 路线流程 */
@@ -1249,7 +1307,7 @@ export default {
   text-decoration: underline;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1180px) {
   .layout-grid { grid-template-columns: 1fr; }
   .line-box { grid-template-columns: 1fr 1fr; }
   .line-qty-col { grid-column: 1 / -1; }

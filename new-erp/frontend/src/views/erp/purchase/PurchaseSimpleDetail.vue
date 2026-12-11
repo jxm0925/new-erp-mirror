@@ -92,6 +92,8 @@
       </el-descriptions>
     </div>
 
+    <purchase-sales-custom-context :rows="doc.sales_custom_context || []" />
+
     <!-- 业务进度：需求 → 计划 → 订单 → 到货 → 入库 → 付款，可点击跳到上下游单据（仅采购订单）。 -->
     <section v-if="type==='orders'" class="detail-card progress-card">
       <div class="card-head-title">
@@ -287,6 +289,7 @@
 </template>
 
 <script>
+import PurchaseSalesCustomContext from '@/components/purchase/PurchaseSalesCustomContext.vue'
 import { formatPurchasePrice } from '@/utils/purchaseLineAmount'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { purchaseScopeLabel, purchaseScopeIssue } from '@/utils/purchaseManagementScope.mjs'
@@ -317,7 +320,7 @@ const statusMap = {
 
 export default {
   name: 'PurchaseSimpleDetail',
-  components: { PurchasePriceCheckPanel, PurchasePaymentPlanDialog: () => import('@/components/finance/PurchasePaymentPlanDialog.vue') },
+  components: { PurchaseSalesCustomContext, PurchasePriceCheckPanel, PurchasePaymentPlanDialog: () => import('@/components/finance/PurchasePaymentPlanDialog.vue') },
   props: { type: { type: String, required: true } },
   data: () => ({ doc: null, confirmingRequest: false, paymentPlanVisible: false, priceCheck: null, priceCheckError: '', viewportWidth: window.innerWidth }),
   computed: {

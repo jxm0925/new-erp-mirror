@@ -33,6 +33,14 @@ class MfgTechController extends Controller
         return response()->json(['data' => $data]);
     }
 
+    public function selectRouting(Request $request, int $id, TechService $tech)
+    {
+        [$user] = $this->user($request, ['production.tech.manage']);
+        $data = $request->validate(['routing_id' => 'required|integer|min:1']);
+        $tech->selectRouting($id, (int) $data['routing_id'], $user);
+        return response()->json(['message' => '工艺路线已保存，请核对并确认定制 BOM。', 'data' => $tech->detail($id, ...$this->perfPerms($user))]);
+    }
+
     public function saveBom(Request $request, int $id, TechService $tech)
     {
         [$user] = $this->user($request, ['production.tech.manage']);

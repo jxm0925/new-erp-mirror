@@ -17,7 +17,7 @@
         <el-button size="small" icon="el-icon-back" class="btn-default" @click="$router.push('/bom/boms')">
           返回 BOM 管理
         </el-button>
-        <el-button v-if="$can(['bom.expand', 'bom.manage.view'])" size="small" type="success" icon="el-icon-cpu" class="btn-theme-create" @click="expand">
+        <el-button v-if="$can(['bom.expand', 'bom.manage.view'])" size="small" type="success" icon="el-icon-cpu" class="btn-theme-create" :loading="expanding" @click="expand">
           执行用料算量
         </el-button>
       </div>
@@ -172,6 +172,7 @@
             <el-table-column prop="demand_qty" label="汇总需求" width="105" align="right">
               <template slot-scope="{ row }">
                 <span class="code-mono fw-bold">{{ row.demand_qty }}</span>
+                <div v-if="row.item_line_count > 1" class="material-note">同料共需 {{ row.item_total_demand_qty }}</div>
               </template>
             </el-table-column>
             <el-table-column prop="quantity_on_hand" label="账面库存" width="95" align="right" class-name="code-mono text-muted" />
@@ -186,7 +187,9 @@
                 <span v-if="row.shortage_qty > 0" class="shortage-badge">
                   -{{ row.shortage_qty }}
                 </span>
+                <span v-else-if="row.item_shortage_qty > 0" class="status-pill warning">本行可覆盖</span>
                 <span v-else class="status-pill enabled">足额</span>
+                <div v-if="row.item_shortage_qty > 0 && (row.item_line_count > 1 || row.shortage_qty <= 0)" class="material-note">同料总缺 {{ row.item_shortage_qty }}</div>
               </template>
             </el-table-column>
             <el-table-column label="来源路径" min-width="260" show-overflow-tooltip>
@@ -259,7 +262,7 @@
       title="选择产出物料"
       width="860px"
       top="8vh"
-      custom-class="erp-themed-dialog"
+      custom-class="erp-themed-dialog bom-expand-picker-dialog"
       append-to-body
       :close-on-click-modal="false"
     >
@@ -334,6 +337,7 @@ export default {
   name: 'BomExpand',
   data: () => ({
     mode: 'bom',
+    expanding: false,
     form: { bom_id: null, sku_id: null, output_item_id: null, planned_qty: 1 },
     outputItem: null,
     boms: [],
@@ -345,13 +349,24 @@ export default {
   }),
   computed: {
     materialMetrics() {
-      const lines = ((this.result && this.result.lines) || []).filter(line => Number(line.demand_qty) > 0)
-      const shortage = lines.filter(line => Number(line.shortage_qty) > 0).length
-      const sufficient = lines.length - shortage
-      return { required: lines.length, shortage, sufficient, kittingRate: lines.length ? `${Number((sufficient / lines.length * 100).toFixed(2))}%` : '—' }
+      const items = new Map()
+      const lines = (this.result && this.result.lines) || []
+      lines.forEach((line, index) => {
+        const key = line.component_item_id ? `item:${line.component_item_id}` : `line:${index}`
+        const item = items.get(key) || { demand: 0, shortage: 0, itemShortage: null }
+        item.demand += Number(line.demand_qty) || 0
+        item.shortage += Number(line.shortage_qty) || 0
+        if (line.item_shortage_qty != null) item.itemShortage = Number(line.item_shortage_qty)
+        items.set(key, item)
+      })
+      const requiredItems = Array.from(items.values()).filter(item => item.demand > 0)
+      const required = requiredItems.length
+      const shortage = requiredItems.filter(item => (item.itemShortage ?? item.shortage) > 0).length
+      const sufficient = required - shortage
+      return { required, shortage, sufficient, kittingRate: required ? `${Number((sufficient / required * 100).toFixed(2))}%` : '—' }
     },
     outputItemLabel() {
-      return this.outputItem ? `${this.outputItem.item_code} / ${this.outputItem.item_name}` : '点击选择目标产出物料...'
+      return this.outputItem ? `${this.outputItem.item_code} / ${this.outputItem.item_name}` : '请选择物料'
     }
   },
   async created() {
@@ -385,11 +400,12 @@ export default {
       }
     },
     async expand() {
-      if (!this.$can(['bom.expand', 'bom.manage.view'])) return
+      if (this.expanding || !this.$can(['bom.expand', 'bom.manage.view'])) return
       const payload = this.requestPayload()
       if (!payload.bom_id && !payload.sku_id && !payload.output_item_id) {
         return this.$message.error('请选择需要展开算量的 BOM 方案、SKU 或产出物料')
       }
+      this.expanding = true
       try {
         const { data } = await expandBom(payload)
         this.result = data
@@ -397,6 +413,8 @@ export default {
         this.$message.success('BOM 展开计算完成，库存未被修改')
       } catch (error) {
         this.$message.error(error.userMessage || 'BOM 展开算量失败')
+      } finally {
+        this.expanding = false
       }
     },
     openPicker() {
@@ -414,6 +432,8 @@ export default {
           management_scope: 'factory',
           keyword: this.picker.keyword,
           item_type: this.picker.item_type,
+          status: 'enabled',
+          is_production_item: 1,
           page: this.picker.page,
           per_page: this.picker.perPage
         })
@@ -600,6 +620,7 @@ export default {
   align-items: end;
 }
 .form-field-group {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -653,11 +674,13 @@ export default {
 /* 5 维概览指标卡片 */
 .metric-overview-grid {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 14px;
   margin: 16px 0;
 }
 .metric-card {
+  min-width: 0;
+  box-sizing: border-box;
   background: #ffffff;
   border-radius: 8px;
   padding: 14px 18px;
@@ -703,6 +726,8 @@ export default {
 }
 
 .metric-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -748,6 +773,13 @@ export default {
 .text-muted {
   color: #94a3b8;
 }
+.material-note {
+  margin-top: 3px;
+  color: #94a3b8;
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
 .text-success {
   color: #008b4b;
   font-weight: 600;
@@ -778,6 +810,11 @@ export default {
   background: #f1f5f9;
   color: #94a3b8;
   border: 1px solid #e2e8f0;
+}
+.status-pill.warning {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fde68a;
 }
 .level-tag {
   display: inline-block;
@@ -872,12 +909,14 @@ export default {
 }
 .picker-filter-toolbar {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   align-items: center;
   margin-bottom: 12px;
 }
 .picker-input {
-  flex: 1;
+  min-width: 0;
+  flex: 1 1 220px;
 }
 .picker-select {
   width: 140px;
@@ -896,12 +935,12 @@ export default {
 }
 
 /* 响应式断点 */
-@media (max-width: 1200px) {
+@media (max-width: 1380px) {
   .expand-form-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .metric-overview-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (max-width: 768px) {
@@ -918,10 +957,18 @@ export default {
     justify-content: flex-end;
   }
   .expand-form-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .metric-overview-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
+}
+</style>
+
+<style>
+.bom-expand-picker-dialog {
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+  min-width: 0;
 }
 </style>

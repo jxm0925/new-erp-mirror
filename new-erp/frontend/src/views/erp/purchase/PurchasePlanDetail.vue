@@ -55,7 +55,7 @@
         </div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-icon-wrap blue-light"><i class="el-icon-shopping-cart-2" /></div>
+        <div class="kpi-icon-wrap green-soft"><i class="el-icon-shopping-cart-2" /></div>
         <div class="kpi-content">
           <span class="kpi-label">计划采购总量</span>
           <strong class="kpi-value text-green">{{ quantitySummary }}</strong>
@@ -129,6 +129,8 @@
         </div>
       </div>
     </section>
+
+    <purchase-sales-custom-context :rows="plan.sales_custom_context || []" />
 
     <!-- 计划物料与供应商拆分全貌表格 -->
     <section class="form-card items-card">
@@ -346,6 +348,7 @@
 </template>
 
 <script>
+import PurchaseSalesCustomContext from '@/components/purchase/PurchaseSalesCustomContext.vue'
 import { sumInvoiceAmounts } from '@/utils/financeInvoiceAmount'
 import { formatPurchasePrice } from '@/utils/purchaseLineAmount'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
@@ -373,6 +376,7 @@ const statusLabelMap = {
 }
 
 export default {
+  components: { PurchaseSalesCustomContext },
   name: 'PurchasePlanDetail',
   data: () => ({
     plan: null,
@@ -688,7 +692,7 @@ export default {
 }
 
 .kpi-icon-wrap.green-light { background: #f0fdf4; color: #008b4b; }
-.kpi-icon-wrap.blue-light { background: #eff6ff; color: #2563eb; }
+.kpi-icon-wrap.green-soft { background: #f0fdf4; color: #008b4b; }
 .kpi-icon-wrap.amber-light { background: #fffbeb; color: #d97706; }
 .kpi-icon-wrap.purple-light { background: #faf5ff; color: #7c3aed; }
 

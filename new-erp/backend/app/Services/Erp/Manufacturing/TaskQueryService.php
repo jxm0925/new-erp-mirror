@@ -211,7 +211,7 @@ final class TaskQueryService
             'cutting' => $hasCutting && $canExecute && $isParticipant && in_array($wo->status, ['released', 'in_progress'], true),
             'shared_cutting' => ($hasCutting || $isPrep) && ($canExecute || in_array('production.work_order.edit', $permissions, true)) && $canDo,
             'report' => $canExecute && $runnable && $isParticipant && $here > 0,
-            'prepare' => $isPrep && $canExecute && $runnable && $here > 0 && MfgTaskStateService::canHandleOperation((int) $op->id, $actor, 'normal'),
+            'prepare' => $isPrep && ($canExecute || in_array('production.work_order.edit', $permissions, true)) && $runnable && $here > 0 && MfgTaskStateService::canHandleOperation((int) $op->id, $actor, 'normal'),
             'semi_order' => $canOrderSemi,
             'collaborators' => $canExecute && $runnable && $isOwner,
             'assign' => $runnable && $canAssign,

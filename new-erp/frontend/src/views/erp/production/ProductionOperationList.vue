@@ -64,12 +64,12 @@
         <!-- 数据表格卡片 -->
         <section class="table-card operation-table-card">
           <el-table :data="rows" border highlight-current-row :row-class-name="rowClass" @row-click="selectRow">
-            <el-table-column prop="operation_no" label="工序编码" min-width="120">
+            <el-table-column prop="operation_no" label="工序编码" min-width="110">
               <template slot-scope="s">
                 <span class="mono-code">{{ s.row.operation_no }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="operation_name" label="工序名称" min-width="170">
+            <el-table-column prop="operation_name" label="工序名称" min-width="140">
               <template slot-scope="s">
                 <span class="operation-name">{{ s.row.operation_name }}</span>
                 <el-tag v-if="booleanFlag(s.row.is_public)" size="mini" type="success" effect="plain" class="public-operation-tag">公共工序</el-tag>
@@ -81,24 +81,24 @@
               </template>
             </el-table-column>
             <el-table-column prop="sort" label="排序" width="55" align="center" />
-            <el-table-column label="生效路线引用" width="115" align="center">
+            <el-table-column label="生效路线引用" width="108" align="center">
               <template slot-scope="s">
                 <button class="reference-count" :class="{ active:Number(s.row.active_routing_count)>0 }" @click.stop="selectRow(s.row)">
                   {{ Number(s.row.active_routing_count || 0) }} 条
                 </button>
               </template>
             </el-table-column>
-            <el-table-column prop="description" label="工序说明" min-width="150">
+            <el-table-column prop="description" label="工序说明" min-width="120">
               <template slot-scope="s">
                 <span class="description-text">{{ s.row.description || '-' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="更新时间" width="135">
+            <el-table-column label="更新时间" width="115">
               <template slot-scope="s">
                 <span class="date-text">{{ time(s.row.updated_at) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="270" align="center" fixed="right">
+            <el-table-column label="操作" width="252" align="center" fixed="right">
               <template slot-scope="s">
                 <span class="row-actions" @click.stop>
                   <el-button type="text" icon="el-icon-view" @click="selectRow(s.row)">详情</el-button>
@@ -524,6 +524,7 @@ export default {
 </script>
 
 <style scoped src="./production-master.css"></style>
+
 <style scoped>
 .operation-page {
   padding: 16px 20px 30px;
@@ -590,6 +591,8 @@ export default {
 }
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 10px;
 }
@@ -718,7 +721,7 @@ export default {
   vertical-align: middle;
 }
 .date-text {
-  white-space: nowrap;
+  white-space: normal;
 }
 .description-text,
 .date-text {
@@ -776,6 +779,8 @@ export default {
 }
 .table-footer {
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   justify-content: space-between;
   align-items: center;
   padding: 12px 16px;
@@ -924,7 +929,9 @@ export default {
 }
 
 .operation-create-shell ::v-deep .operation-create-dialog {
-  margin: 0 auto !important;
+  margin: 8vh auto !important;
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
   border-radius: 8px;
   display: flex;
   flex-direction: column;
@@ -996,6 +1003,27 @@ export default {
   .operation-create-shell ::v-deep .operation-create-dialog {
     width: calc(100% - 24px) !important;
   }
+}
+</style>
+
+<style>
+.operation-detail-dialog.el-dialog:not(.is-fullscreen) {
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 32px);
+  max-height: 88vh;
+  min-width: 0;
+  box-sizing: border-box;
+  margin: 6vh auto !important;
+  overflow: hidden;
+}
+.operation-detail-dialog .el-dialog__header,
+.operation-detail-dialog .el-dialog__footer {
+  flex-shrink: 0;
+}
+.operation-detail-dialog .el-dialog__body {
+  min-height: 0;
+  overflow-y: auto;
 }
 </style>
 

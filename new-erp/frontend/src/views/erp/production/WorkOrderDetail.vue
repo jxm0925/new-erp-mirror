@@ -881,7 +881,7 @@
                     </div>
                     <div class="related-doc-right">
                       <span class="mat-qty code-mono">{{ d.status_label }}{{ d.reject_reason ? '（' + d.reject_reason + '）' : '' }}</span>
-                      <template v-if="d.status === 'dispatched' && canReceiveMaterials">
+                      <template v-if="canReceiveDelivery(d)">
                         <el-button type="text" size="mini" :disabled="saving" @click="signDelivery(d)">签收</el-button>
                         <el-button type="text" size="mini" class="text-danger" :disabled="saving" @click="rejectDelivery(d)">拒收</el-button>
                       </template>
@@ -942,7 +942,7 @@
       title="调整生产工单参数"
       :visible.sync="adjust.visible"
       width="600px"
-      custom-class="master-style-dialog"
+      custom-class="master-style-dialog work-order-detail-dialog"
       :close-on-click-modal="false"
     >
       <el-form label-position="top" size="small" class="adj-form">
@@ -1013,7 +1013,7 @@
       title="选择设备 / 子件并收料"
       :visible.sync="serialReceive.visible"
       width="640px"
-      custom-class="master-style-dialog"
+      custom-class="master-style-dialog work-order-detail-dialog"
       :close-on-click-modal="false"
     >
       <el-form label-position="top" size="small">
@@ -1051,7 +1051,7 @@
       title="互换部件编号"
       :visible.sync="swap.visible"
       width="480px"
-      custom-class="master-style-dialog"
+      custom-class="master-style-dialog work-order-detail-dialog"
       :close-on-click-modal="false"
     >
       <p v-if="swap.component" class="dialog-hint">
@@ -1070,7 +1070,7 @@
       title="登记部件编号"
       :visible.sync="assign.visible"
       width="480px"
-      custom-class="master-style-dialog"
+      custom-class="master-style-dialog work-order-detail-dialog"
       :close-on-click-modal="false"
     >
       <p v-if="assign.component" class="dialog-hint">
@@ -1089,7 +1089,7 @@
       title="工序派工"
       :visible.sync="dispatch.visible"
       width="460px"
-      custom-class="master-style-dialog"
+      custom-class="master-style-dialog work-order-detail-dialog"
       :close-on-click-modal="false"
     >
       <p class="dialog-hint">{{ dispatch.title }}。前道还没交过来也可以先派，设备到了接单人就能开始。</p>
@@ -1111,7 +1111,7 @@
       </span>
     </el-dialog>
 
-    <el-dialog :title="`主管备注 · ${supervisorNote.operationName}`" :visible.sync="supervisorNote.visible" width="min(520px, calc(100vw - 32px))" append-to-body :close-on-click-modal="false" :show-close="!supervisorNote.saving" :close-on-press-escape="!supervisorNote.saving">
+    <el-dialog :title="`主管备注 · ${supervisorNote.operationName}`" :visible.sync="supervisorNote.visible" custom-class="work-order-detail-dialog" width="min(520px, calc(100vw - 32px))" append-to-body :close-on-click-modal="false" :show-close="!supervisorNote.saving" :close-on-press-escape="!supervisorNote.saving">
       <el-form label-position="top" size="small" class="supervisor-note-form">
         <el-form-item label="销售备注（只读）"><div class="operation-note-content">{{ supervisorNote.salesContent || '无' }}</div></el-form-item>
         <el-form-item label="主管备注"><el-input v-model="supervisorNote.content" type="textarea" :rows="4" maxlength="1000" show-word-limit :disabled="supervisorNote.saving" placeholder="选填，如有特殊要求写这里" /></el-form-item>
@@ -1427,6 +1427,7 @@ export default {
       if (id) this.$router.push(`/production/work-orders/${id}`)
     },
     async signDelivery(d) {
+      if (this.saving || !this.canReceiveDelivery(d)) return
       try {
         await this.$confirm(`核对 ${d.delivery_no} 的实物：${d.summary}。数量和物料都对就签收。`, '签收仓库送料', { confirmButtonText: '签收', type: 'info' })
       } catch (e) {
@@ -1435,6 +1436,7 @@ export default {
       await this.deliveryAction(d, 'sign', {})
     },
     async rejectDelivery(d) {
+      if (this.saving || !this.canReceiveDelivery(d)) return
       let reason
       try {
         reason = (await this.$prompt(`${d.delivery_no}：${d.summary}。写明哪里不对（如少了几个、拿错型号），库管会补送或收回。`, '拒收', {
@@ -1445,7 +1447,15 @@ export default {
       }
       await this.deliveryAction(d, 'reject', { reason })
     },
+    canReceiveDelivery(d) {
+      if (!this.wo || d.status !== 'dispatched' || !this.canReceiveMaterials) return false
+      if (this.$can('production.work_order.edit')) return true
+      const me = JSON.parse(localStorage.getItem('erp_user') || '{}')
+      const operation = (this.wo.operations || []).find(op => Number(op.id) === Number(d.operation_id))
+      return Boolean(operation && (operation.active_participant_ids || []).some(id => Number(id) === Number(me.legacy_id || me.id || 0)))
+    },
     async deliveryAction(d, action, data) {
+      if (this.saving || !this.canReceiveDelivery(d)) return
       this.saving = true
       try {
         const res = await materialDeliveryAction(d.id, action, { ...data, with_detail: true })
@@ -2491,6 +2501,9 @@ export default {
 /* 工序齐套紧凑表格：让物料名称与数量紧邻对齐，告别左右大跨度空白 */
 .materials-table-scroll {
   max-height: 260px;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
   overflow-y: auto;
   border: 1px solid #eef2f6;
   border-radius: 5px;
@@ -2499,6 +2512,7 @@ export default {
 
 .kitting-mat-table {
   width: 100%;
+  min-width: 760px;
   border-collapse: collapse;
   font-size: 12px;
   table-layout: fixed;
@@ -3097,7 +3111,7 @@ export default {
   }
 }
 
-@media (max-width: 920px) {
+@media (max-width: 1280px) {
   .content-grid {
     grid-template-columns: 1fr;
   }
@@ -3121,5 +3135,13 @@ export default {
   .adj-form {
     grid-template-columns: 1fr;
   }
+}
+</style>
+
+<style>
+.work-order-detail-dialog {
+  max-width: calc(100vw - 32px);
+  min-width: 0;
+  box-sizing: border-box;
 }
 </style>

@@ -158,7 +158,7 @@
             size="small"
             clearable
             prefix-icon="el-icon-search"
-            placeholder="搜索工单编号、产品名称、销售订单号、客户名称、序列号..."
+            placeholder="工单 / 产品 / 订单 / 客户 / 序列号"
             class="filter-input-search"
             @keyup.enter.native="search"
             @clear="search"
@@ -201,24 +201,26 @@
             <el-option label="常规备货" value="stock" />
             <el-option label="半成品补做" value="work_order" />
           </el-select>
-          <el-checkbox
-            v-model="filters.flat"
-            border
-            size="small"
-            class="filter-checkbox"
-            @change="search"
-          >
-            平铺显示半成品工单
-          </el-checkbox>
-          <el-checkbox
-            v-model="filters.stuck_only"
-            border
-            size="small"
-            class="filter-checkbox"
-            @change="search"
-          >
-            仅看异常阻塞
-          </el-checkbox>
+          <div class="filter-toggles">
+            <el-checkbox
+              v-model="filters.flat"
+              border
+              size="small"
+              class="filter-checkbox"
+              @change="search"
+            >
+              平铺显示半成品工单
+            </el-checkbox>
+            <el-checkbox
+              v-model="filters.stuck_only"
+              border
+              size="small"
+              class="filter-checkbox"
+              @change="search"
+            >
+              仅看异常阻塞
+            </el-checkbox>
+          </div>
         </div>
         <div class="filter-actions">
           <el-button size="small" type="success" icon="el-icon-search" class="btn-primary-search" @click="search">查询</el-button>
@@ -238,7 +240,7 @@
           empty-text="暂无匹配的生产工单数据"
           @row-click="open"
         >
-          <el-table-column label="工单编号与产品" min-width="240">
+          <el-table-column label="工单编号与产品" min-width="210">
             <template slot-scope="{ row }">
               <div class="wo-no-row">
                 <span class="code-mono wo-no-link" @click.stop="open(row)">
@@ -265,7 +267,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="需求来源" min-width="160">
+          <el-table-column label="需求来源" min-width="140">
             <template slot-scope="{ row }">
               <template v-if="row.source_type === 'sales_order'">
                 <div class="source-order-no code-mono">
@@ -284,7 +286,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="制令状态" width="110" align="center">
+          <el-table-column label="制令状态" width="90" align="center">
             <template slot-scope="{ row }">
               <el-tag size="small" :type="unitStatusType(row.status)" effect="plain">
                 {{ row.status_label || row.status }}
@@ -293,7 +295,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="工序加工进度" min-width="250">
+          <el-table-column label="工序加工进度" min-width="190">
             <template slot-scope="{ row }">
               <div v-if="row.progress && row.progress.length" class="ops-progress-flow">
                 <div
@@ -310,7 +312,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="计划完工交期" width="150">
+          <el-table-column label="计划完工交期" width="110">
             <template slot-scope="{ row }">
               <div class="due-date-text code-mono">
                 {{ shortDate(row.required_date || row.planned_finish_date) }}
@@ -321,7 +323,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="异常阻塞 / 状态" min-width="150">
+          <el-table-column label="异常阻塞 / 状态" min-width="125">
             <template slot-scope="{ row }">
               <span :class="['stuck-status-box', stuckClass(row)]">
                 <i :class="stuckIcon(row)" />
@@ -330,7 +332,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column prop="owner_name" label="负责人" width="100" align="center">
+          <el-table-column prop="owner_name" label="负责人" width="80" align="center">
             <template slot-scope="{ row }">
               <span>{{ row.owner_name || '—' }}</span>
             </template>
@@ -745,7 +747,10 @@ export default {
   flex-shrink: 0;
 }
 
-.metric-released .metric-icon-box { background: #eff6ff; color: #2563eb; }
+.metric-released .metric-icon-box {
+  background: #ecfdf5;
+  color: #008b4b;
+}
 .metric-in-progress .metric-icon-box { background: #f0fdf4; color: #059669; }
 .metric-stuck .metric-icon-box { background: #fef2f2; color: #dc2626; }
 .metric-due-week .metric-icon-box { background: #eaf7ef; color: #008b4b; }
@@ -853,35 +858,58 @@ export default {
 }
 
 .filter-fields {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  flex: 1;
+  display: contents;
+}
+.filter-toolbar > *,
+.filter-fields > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .filter-input-search {
-  width: 280px;
+  width: 320px;
+  flex: 1 1 300px;
 }
 
 .filter-date-picker {
-  width: 250px;
+  width: 260px;
+  flex: 0 0 260px;
+}
+.filter-date-picker ::v-deep .el-range-separator {
+  flex: 0 0 24px;
+  width: 24px;
+  padding: 0;
+  white-space: nowrap;
+}
+.filter-date-picker ::v-deep .el-range-input {
+  flex: 1;
+  min-width: 0;
+  width: 0;
 }
 
 .filter-select {
-  width: 140px;
+  width: 130px;
 }
 
 .filter-select-sm {
-  width: 140px;
+  width: 130px;
 }
 
-.filter-checkbox {
-  margin-left: 4px;
+.filter-toggles {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.filter-toolbar .filter-checkbox {
+  margin: 0;
 }
 
 .filter-actions {
+  margin-left: auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -916,6 +944,11 @@ export default {
 
 .custom-wo-table {
   width: 100%;
+}
+.custom-wo-table ::v-deep .cell {
+  padding-left: 8px;
+  padding-right: 8px;
+  overflow-wrap: anywhere;
 }
 
 .wo-no-row {
@@ -1006,7 +1039,7 @@ export default {
 
 .source-order-no {
   font-size: 12px;
-  color: #2563eb;
+  color: #008b4b;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1252,7 +1285,7 @@ export default {
 }
 
 .text-primary {
-  color: #2563eb;
+  color: #008b4b;
 }
 
 .text-truncate {

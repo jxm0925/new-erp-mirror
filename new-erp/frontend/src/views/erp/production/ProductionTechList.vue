@@ -43,7 +43,7 @@
         </button>
       </div>
 
-      <div v-if="mode === 'drawings'" class="drawing-requests-box"><entity-detail-dialog-host entity="drawing-requests" ref="drawingRequests" mine @changed="loadWorkOrders" /></div>
+      <div v-if="mode === 'drawings'" class="drawing-requests-box"><entity-detail-dialog-host entity="drawing-requests" ref="drawingRequests" mine compact @changed="loadWorkOrders" /></div>
       <template v-else>
 
       <!-- 筛选工具栏 -->
@@ -75,7 +75,7 @@
           stripe
           @row-click="open"
         >
-          <el-table-column label="工单编号 / 产品信息" min-width="220">
+          <el-table-column label="工单编号 / 产品信息" min-width="190">
             <template slot-scope="s">
               <div class="mono-code">{{ s.row.work_order_no }}</div>
               <div class="prod-name">
@@ -85,14 +85,14 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="销售订单 / 客户" min-width="160">
+          <el-table-column label="销售订单 / 客户" min-width="140">
             <template slot-scope="s">
               <div class="mono-sub">{{ s.row.sales_order_no || '-' }}</div>
               <div class="customer-text">{{ s.row.customer_name || '-' }}</div>
             </template>
           </el-table-column>
 
-          <el-table-column label="客户定制需求" min-width="260">
+          <el-table-column label="客户定制需求" min-width="190">
             <template slot-scope="s">
               <div class="custom-desc" :title="s.row.custom_description || '未填写定制需求描述'">
                 {{ s.row.custom_description || '未填写定制需求描述' }}
@@ -100,7 +100,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="技术资料进度" min-width="170">
+          <el-table-column label="技术资料进度" min-width="140">
             <template slot-scope="s">
               <div :class="['progress-item', s.row.drawing_count ? 'text-success' : 'text-muted']">
                 <i :class="s.row.drawing_count ? 'el-icon-document-checked' : 'el-icon-document-remove'" />
@@ -113,7 +113,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="工艺状态" width="140">
+          <el-table-column label="工艺状态" width="112">
             <template slot-scope="s">
               <el-tag size="mini" :type="s.row.status === 'pending' ? 'warning' : 'success'" effect="plain">
                 {{ s.row.status === 'pending' ? '待工艺确认' : '已下发车间' }}
@@ -125,13 +125,13 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="要求交期" width="110">
+          <el-table-column label="要求交期" width="100">
             <template slot-scope="s">
               <span class="date-text">{{ shortDate(s.row.required_date) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="工艺负责人" width="120">
+          <el-table-column label="工艺负责人" width="90">
             <template slot-scope="s">
               <span class="owner-text">{{ s.row.tech_owner_name || '未指定' }}</span>
             </template>
@@ -234,7 +234,6 @@ export default {
     async loadWorkOrders() {
       const sequence = ++this.sequence
       this.loading = true
-      this.summary = null
       try {
         const params = {
           page: this.page,
@@ -248,7 +247,7 @@ export default {
         if (this.page > lastPage) { this.page = lastPage; await this.loadWorkOrders(); return }
         this.rows = data.data || []
         this.total = data.total || 0
-        this.summary = data.summary || null
+        this.summary = data.summary || this.summary
       } catch (e) {
         if (sequence !== this.sequence) return
         this.rows = []
@@ -310,6 +309,7 @@ export default {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
 }
 .head-left {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -327,6 +327,7 @@ export default {
   flex-shrink: 0;
 }
 .head-title-wrap {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -352,6 +353,8 @@ export default {
   color: #64748b;
 }
 .head-actions {
+  min-width: 0;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -456,6 +459,11 @@ export default {
 /* 表格与字段 */
 .table-wrap {
   padding: 4px 18px 0;
+}
+.custom-tech-table ::v-deep .cell {
+  padding-left: 8px;
+  padding-right: 8px;
+  overflow-wrap: anywhere;
 }
 .custom-tech-table ::v-deep th {
   background: #f8fafc;

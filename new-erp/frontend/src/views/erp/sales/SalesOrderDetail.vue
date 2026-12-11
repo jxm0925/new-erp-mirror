@@ -534,7 +534,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
         </el-table-column>
         <el-table-column label="备货方式" width="92" align="center">
           <template slot-scope="{row}">
-            <el-tag size="mini" :type="statusTag(row.fulfillment_type)">{{ row.is_purchase_fulfilled && row.fulfillment_type === 'mixed' ? '库存+外购' : statusText(row.fulfillment_type) }}</el-tag>
+            <el-tag size="mini" :type="statusTag(row.fulfillment_type)">{{ row.fulfillment_type === 'mixed' ? '混合履约' : statusText(row.fulfillment_type) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="remark" label="行备注" min-width="110" show-overflow-tooltip>

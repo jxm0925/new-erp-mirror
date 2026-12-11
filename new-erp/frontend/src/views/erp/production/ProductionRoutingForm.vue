@@ -25,6 +25,8 @@
           返回列表
         </el-button>
         <el-button v-else size="small" class="btn-back" :disabled="loading" @click="$emit('cancel')">{{ viewOnly ? '关闭' : '取消' }}</el-button>
+        <el-button v-if="!id && reservationError && !pendingSave" size="small" :disabled="loading" icon="el-icon-refresh" @click="reserve">重新获取编号</el-button>
+        <el-button v-if="pendingSave" size="small" :disabled="loading" icon="el-icon-refresh" @click="recoverSave">恢复上次保存</el-button>
         <el-button v-if="!viewOnly" size="small" type="success" plain class="btn-theme-plain" icon="el-icon-document" @click="save(false)">
           保存草稿
         </el-button>
@@ -33,6 +35,8 @@
         </el-button>
       </div>
     </header>
+    <el-alert v-if="pendingSave || reservationError" class="reservation-alert" type="warning" :closable="false" show-icon
+      :title="pendingSave ? '上次保存结果尚未确认，请点击“恢复上次保存”核对原提交结果。' : reservationError" />
 
     <el-form ref="form" :model="form" :rules="rules" label-position="top" size="small">
       <!-- 基础信息卡片 -->
@@ -118,7 +122,7 @@
                 <!-- 顶部专属工序指引条 -->
                 <div class="op-panel-head">
                   <div class="op-panel-meta">
-                    <span class="op-seq-pill">第 {{ Math.floor(s.row.sequence / 10) }} 道工序</span>
+                    <span class="op-seq-pill">第 {{ form.operations.indexOf(s.row) + 1 }} 道工序</span>
                     <span class="op-panel-title">
                       {{ operationName(s.row) ? operationName(s.row) : '未指定工序（请点击选择）' }}
                     </span>
@@ -166,7 +170,7 @@
                   </label>
                 </section>
 
-                <section class="settings-group">
+                <section class="settings-group parameter-group">
                   <h3>参数</h3>
                   <p class="setting-note">标准工时和提成在使用这条路线的 BOM 里分别维护。</p>
                   <label>
@@ -322,6 +326,7 @@ import { safeUuid as uuid } from '@/utils/id'
 import { getProductionRouting, createProductionRouting, updateProductionRouting } from '../../../api/erp/production'
 import { getItemCategoryTree } from '../../../api/erp/master'
 import { reserveForCreatePage, clearCreatePageReservation } from '../../../utils/documentNumberReservation'
+import { createIdempotentCommand } from '../../../utils/idempotentCommand'
 import PurchaseItemPicker from '@/components/purchase/PurchaseItemPicker.vue'
 import ProductSkuPicker from '@/components/sales/ProductSkuPicker.vue'
 import ProductionProcessCatalogPanel from './ProductionProcessCatalogPanel.vue'
@@ -331,6 +336,7 @@ const emptyPercent = value => value === '' || value === null || value === undefi
 const percentFromRate = value => emptyPercent(value) ? '' : String(Number((Number(value) * 100).toFixed(4)))
 const validPercent = value => emptyPercent(value) || (/^\d{1,3}(?:\.\d{1,4})?$/.test(String(value)) && Number(value) <= 100)
 const asBoolean = value => value === true || value === 1 || value === '1'
+const routingCommandStorage = createIdempotentCommand('erp_pending_production')
 
 export default {
   mixins: [cachedPageRoute],
@@ -342,7 +348,7 @@ export default {
     initialApplicableItems: { type: Array, default: () => [] }
   },
   data:()=>({loading:false,sessionId:'',reservationToken:'',reservation:null,savedId:null,operations:[],operationPickerOpen:false,operationPickerTarget:null,operationPickerValue:[],items:{},catalogs:{stages:{},'packaging-schemes':{}},expanded:[],pickerTarget:null,catalogTarget:null,
-    materialKeywordByOp:{},materialTallByOp:{},applicabilityMode:'general',initialItemsApplied:false,
+    materialKeywordByOp:{},materialTallByOp:{},applicabilityMode:'general',initialItemsApplied:false,initialItemsInitialized:false,reservationError:'',pendingSave:false,
     outputModes:{flow_only:'直接交接',warehouse_optional:'可选入库',warehouse_required:'合格后入库'},
     supplyModes:{dedicated_delivery:'专单配送',workstation_stock:'工位库存',no_per_order_delivery:'无需逐单配送'},
     form:{routing_no:'正在生成…',routing_name:'',product_id:null,sku_id:null,product:null,sku:null,version:1,status:'draft',is_default:false,remark:'',business_version:1,operations:[],applicable_items:[],applicable_category_ids:[]},categoryTree:[],
@@ -372,6 +378,14 @@ export default {
         totals.set(id, current)
       }))
       return Array.from(totals.values()).map(item => ({ ...item, percent: item.units / 10000, valid: item.units === 1000000 }))
+    }
+  },
+  watch: {
+    'form.applicable_items.length'(length) {
+      if (!length) this.initialItemsApplied = false
+    },
+    applicabilityMode(mode) {
+      if (mode === 'sku') this.initialItemsApplied = false
     }
   },
   async created(){this.loadCategories();if(this.id)await this.load();else await this.reserve()},
@@ -406,23 +420,58 @@ export default {
     },
     openOperationPicker(row){if(this.viewOnly||!this.form.operations.includes(row))return;this.operationPickerTarget=row;const current=this.operations.find(operation=>Number(operation.id)===Number(row.operation_id));this.operationPickerValue=current?[current]:[];this.operationPickerOpen=true},
     selectOperation(rows){const row=this.operationPickerTarget;if(this.viewOnly||!this.form.operations.includes(row)||rows.length!==1)return;const operation=rows[0];const index=this.operations.findIndex(current=>Number(current.id)===Number(operation.id));if(index<0)this.operations.push(operation);else this.$set(this.operations,index,operation);row.operation_id=operation.id},
+    reservationSession(){
+      // 失败响应没有预占对象，仍按编号工具的账号/环境键定位旧会话。
+      const user=JSON.parse(localStorage.getItem('erp_user')||'{}')
+      const page=this.embedded?'/bom/routing-dialog':this.pageRoute.path
+      const key=`erp:number-session:v2:${encodeURIComponent(process.env.VUE_APP_BASE_API||'')}:${Number(user.legacy_id||user.id||0)}:routing:${page}`
+      return {storage_key:key,creation_session_id:sessionStorage.getItem(key)}
+    },
+    invalidReservation(error){
+      const errors=error.response?.data?.errors||{}
+      const details=['creation_session_id','reservation_token'].flatMap(key=>errors[key]?[key,...[].concat(errors[key])]:[])
+      const text=[error.userMessage,error.response?.data?.message,...details].filter(Boolean).join(' ')
+      return /(?:预占|编号|会话).*(?:过期|失效|无效|不匹配)|(?:reservation_token|creation_session_id).*(?:invalid|expired|valid UUID)/i.test(text)
+    },
     async reserve(){
+      if(this.loading||this.id)return
       this.loading=true
+      this.reservationError=''
       try{
-        this.reservation=await reserveForCreatePage('routing',this.embedded?'/bom/routing-dialog':this.pageRoute.path)
+        for(let attempt=0;attempt<2;attempt++){
+          const cached=this.reservationSession()
+          this.sessionId=cached.creation_session_id||''
+          this.pendingSave=Boolean(this.sessionId&&pendingProductionDecision('routing_save_'+this.sessionId))
+          try{
+            this.reservation=await reserveForCreatePage('routing',this.embedded?'/bom/routing-dialog':this.pageRoute.path)
+            if(this.reservation.status==='reserved'&&this.reservation.expires_at&&Date.parse(this.reservation.expires_at)<=Date.now())throw {userMessage:'该预占编号已过期'}
+            break
+          }catch(e){
+            if(attempt||this.pendingSave||!this.invalidReservation(e))throw e
+            clearCreatePageReservation(cached)
+            this.reservation=null
+            this.reservationToken=''
+          }
+        }
         this.sessionId=this.reservation.creation_session_id
         this.form.routing_no=this.reservation.document_no
         this.reservationToken=this.reservation.reservation_token
-        this.doAddOperation({silent:true})
-        if(this.embedded&&this.initialApplicableItems.length){
+        this.pendingSave=Boolean(pendingProductionDecision('routing_save_'+this.sessionId))
+        if(!this.form.operations.length)this.doAddOperation({silent:true})
+        if(this.embedded&&!this.initialItemsInitialized&&this.initialApplicableItems.length){
           this.form.applicable_items=this.initialApplicableItems.map(item=>({...item}))
           this.form.applicable_items.forEach(item=>this.rememberItem(item))
           this.applicabilityMode='general'
+          this.initialItemsInitialized=true
           this.initialItemsApplied=true
         }
-      }catch(e){this.$message.error(e.userMessage||'编号生成失败')}finally{this.loading=false}
+      }catch(e){
+        this.reservationToken=''
+        this.reservationError=e.userMessage||'编号生成失败，请点击“重新获取编号”重试'
+        this.$message.error(this.reservationError)
+      }finally{this.loading=false}
     },
-    async load(){this.loading=true;try{const r=await getProductionRouting(this.id);this.applyData(r.data.data)}catch(e){this.$message.error(e.userMessage||'路线加载失败')}finally{this.loading=false}},
+    async load(){this.loading=true;try{const r=await getProductionRouting(this.id);this.applyData(r.data.data);this.pendingSave=Boolean(pendingProductionDecision('routing_save_'+this.id))}catch(e){this.$message.error(e.userMessage||'路线加载失败')}finally{this.loading=false}},
     async loadCategories(){try{const r=await getItemCategoryTree({management_scope:'factory'});this.categoryTree=r.data.data||[]}catch(e){this.categoryTree=[]}},
     applyData(data){
       const scopes=data.applicabilities||[]
@@ -510,7 +559,7 @@ export default {
       this.form.operations.push(row);
       this.orderContexts();
       this.expanded=[row.key];
-      const opIndex=Math.floor(row.sequence/10);
+      const opIndex=this.form.operations.indexOf(row)+1;
       if(!options.silent){
         this.$message.success(`已添加第 ${opIndex} 道工序，请选择工序名称并配置参数`)
       }
@@ -527,7 +576,7 @@ export default {
     removePackagingMaterial(row,material){row.packaging_materials=row.packaging_materials.filter(current=>current!==material)},
     remove(index){
       const row=this.form.operations[index];
-      const opIndex=Math.floor(row.sequence/10);
+      const opIndex=this.form.operations.indexOf(row)+1;
       const name=this.operationName(row)||`第 ${opIndex} 道工序`;
       this.$confirm(`确定要移除工序【${name}】吗？`,'移除工序提示',{confirmButtonText:'确定移除',cancelButtonText:'取消',type:'warning'}).then(()=>{
         this.form.operations.splice(index,1);
@@ -599,7 +648,7 @@ export default {
       const issue=this.operationIssue(row)
       if(issue){
         this.expanded=[row.key]
-        this.$message.warning('第 '+Math.floor(row.sequence/10)+' 道工序：'+issue)
+        this.$message.warning('第 '+(this.form.operations.indexOf(row)+1)+' 道工序：'+issue)
         return false
       }
       return true
@@ -626,6 +675,10 @@ export default {
     },
     async save(activate){
       if(this.loading||this.viewOnly)return
+      if(!this.id&&(!this.reservationToken||!this.sessionId)){
+        this.reservationError='编号尚未生成，请重试或重新打开弹窗'
+        return this.$message.warning(this.reservationError)
+      }
       if(!await this.$refs.form.validate().catch(()=>false))return
       if(this.applicabilityMode==='sku'&&!this.form.sku_id)return this.$message.warning('请选择具体 SKU，或切换为通用适用')
       if(!this.form.sku_id&&!this.form.applicable_items.length&&!(this.form.applicable_category_ids||[]).length)return this.$message.warning('请至少选择一个适用物料或适用类目')
@@ -645,9 +698,45 @@ export default {
         const pending=pendingProductionDecision(decisionKey)
         if(pending){
           const previous={...pending};delete previous.client_command_id
-          if(JSON.stringify(previous)!==JSON.stringify(savePayload))return this.$message.warning('上次保存结果尚未确认，请先刷新核对路线状态；继续重试时须保持上次内容和操作一致。')
+          this.pendingSave=true
+          if(JSON.stringify(previous)!==JSON.stringify(savePayload))return this.$message.warning('上次保存结果尚未确认，请点击“恢复上次保存”核对原提交结果，再继续修改。')
         }
-        const r=await executeProductionDecision(decisionKey,savePayload,payload=>id?updateProductionRouting(id,payload):createProductionRouting(payload))
+        await this.persistRouting(id,savePayload)
+      }catch(e){this.showSaveError(e)}finally{this.loading=false}
+    },
+    async recoverSave(){
+      if(this.loading)return
+      const id=this.id
+      const pending=pendingProductionDecision('routing_save_'+(id||this.sessionId))
+      if(!pending){this.pendingSave=false;return}
+      this.loading=true
+      try{
+        // 沿用原请求及命令号确认结果，超时后不能换号重复创建。
+        const payload={...pending};delete payload.client_command_id
+        await this.persistRouting(id,payload)
+      }catch(e){this.showSaveError(e)}finally{this.loading=false}
+    },
+    async persistRouting(id,savePayload){
+        const decisionKey='routing_save_'+(id||this.sessionId)
+        const storageKey=routingCommandStorage.key(decisionKey)
+        const token=localStorage.getItem('erp_token')
+        let r
+        try{
+          r=await executeProductionDecision(decisionKey,savePayload,payload=>id?updateProductionRouting(id,payload):createProductionRouting(payload))
+        }catch(e){
+          // 编号校验在服务端同一事务内拒绝，确认失败后才可清理原命令和会话。
+          if(!id&&Number(e.response?.status)===422&&this.invalidReservation(e)&&!e.response?.data?.errors?.client_command_id
+            &&token===localStorage.getItem('erp_token')&&storageKey===routingCommandStorage.key(decisionKey)){
+            localStorage.removeItem(storageKey)
+            clearCreatePageReservation(this.reservation||this.reservationSession())
+            this.reservation=null;this.reservationToken='';this.sessionId=''
+            this.reservationError='编号已失效，请点击“重新获取编号”后保存，已填内容会保留。'
+            this.pendingSave=false
+          }else this.pendingSave=Boolean(e.pendingCommand)
+          throw e
+        }
+        this.pendingSave=false
+        this.reservationError=''
         if(!id)clearCreatePageReservation(this.reservation)
         this.savedId=r.data.data.id;this.form.business_version=r.data.data.business_version;this.form.status=r.data.data.status
         if(this.embedded){
@@ -657,7 +746,6 @@ export default {
         }
         const active=this.form.status==='active'
         this.$message.success(active?'工艺路线已启用':'工艺路线草稿已保存');const path=`/production/routings/${this.id}${active?'':'/edit'}`;if(this.pageRoute.path!==path)await this.$router.replace(path);await this.load()
-      }catch(e){this.showSaveError(e)}finally{this.loading=false}
     },
     showSaveError(e){this.$message.error(e.userMessage||e.response&&e.response.data&&e.response.data.message||'保存失败')}
   }
@@ -750,6 +838,11 @@ export default {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.reservation-alert {
+  margin-bottom: 14px;
 }
 .btn-back {
   border-color: #cbd5e1 !important;
@@ -1202,14 +1295,24 @@ export default {
   margin-bottom: 14px;
 }
 
+.routing-editor--embedded .operation-settings {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.routing-editor--embedded .settings-group.parameter-group {
+  border-right: 0;
+}
+.routing-editor--embedded .settings-group.material-group {
+  grid-column: 1 / -1;
+  border-top: 1px solid #e2e8f0;
+}
 @media (max-width: 1500px) {
   .operation-settings {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .material-group {
     grid-column: 1 / -1;
   }
-  .settings-group:nth-child(2) {
+  .settings-group.parameter-group {
     border-right: 0;
   }
   .settings-group.material-group {
@@ -1226,6 +1329,7 @@ export default {
     grid-column: auto;
   }
   .routing-editor .form-grid,
+  .routing-editor--embedded .operation-settings,
   .operation-settings {
     grid-template-columns: minmax(0, 1fr);
   }

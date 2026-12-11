@@ -139,6 +139,7 @@ final class CuttingRunService
     /** 登记实际件数并停止实际工时；已登记实际余料的来源在同一事务内结算。 */
     public function finish(int $id, array $data, object $actor): array
     {
+        $this->closeOverdueSessions();
         return DB::transaction(function () use ($id, $data, $actor) {
             $run = MfgCuttingRun::query()->lockForUpdate()->findOrFail($id);
             if ($run->status !== 'running') $this->fail('status_invalid', '这批已经登记实际产出，无需重复登记或继续计时，请到关联批次补齐实际余料。');
@@ -272,6 +273,7 @@ final class CuttingRunService
     /** 误领或整批切废统一先结算真实退料和损耗，再作废并停止计时。 */
     public function cancel(int $id, object $actor, array $data = []): array
     {
+        $this->closeOverdueSessions();
         return DB::transaction(function () use ($id, $actor, $data) {
             $run = MfgCuttingRun::query()->lockForUpdate()->findOrFail($id);
             if ($run->status === 'cancelled') return $this->detail($run, $actor);
@@ -424,11 +426,11 @@ final class CuttingRunService
     /** 计时超过 4 小时没停的，按开始后 4 小时自动停止。 */
     public function closeOverdueSessions(): void
     {
-        $limit = now()->subHours(TaskService::AUTO_STOP_HOURS);
+        $limit = now()->subHours(MfgTaskStateService::AUTO_STOP_HOURS);
         foreach (MfgCuttingRunSession::query()->where('status', 'active')->where('started_at', '<=', $limit)->limit(200)->pluck('id') as $id) {
             DB::transaction(function () use ($id, $limit) {
                 $s = MfgCuttingRunSession::query()->where('status', 'active')->where('started_at', '<=', $limit)->lockForUpdate()->find($id);
-                if ($s) $this->close($s, 'paused', $s->started_at->copy()->addHours(TaskService::AUTO_STOP_HOURS));
+                if ($s) $this->close($s, 'paused', $s->started_at->copy()->addHours(MfgTaskStateService::AUTO_STOP_HOURS));
             }, 5);
         }
     }
@@ -550,6 +552,7 @@ final class CuttingRunService
     private function close(MfgCuttingRunSession $s, string $status, $endedAt = null): void
     {
         $ended = $endedAt ?? now();
+        if ($ended->gt($deadline = $s->started_at->copy()->addHours(MfgTaskStateService::AUTO_STOP_HOURS))) $ended = $deadline;
         $s->update(['status' => $status, 'ended_at' => $ended, 'labor_minutes' => round(max(0, $s->started_at->diffInSeconds($ended, false)) / 60, 2)]);
     }
 
@@ -580,7 +583,7 @@ final class CuttingRunService
     {
         $sum = 0.0;
         foreach (MfgCuttingRunSession::query()->where('cutting_run_id', $run->id)->get() as $s)
-            $sum += $s->status === 'active' ? max(0, $s->started_at->diffInSeconds(now(), false)) / 60 : (float) $s->labor_minutes;
+            $sum += $s->status === 'active' ? min(MfgTaskStateService::AUTO_STOP_HOURS * 60, max(0, $s->started_at->diffInSeconds(now(), false)) / 60) : (float) $s->labor_minutes;
         return $sum;
     }
 
@@ -608,7 +611,7 @@ final class CuttingRunService
             $p ??= ['employee_legacy_id' => (int) $s->employee_legacy_id, 'employee_name' => $s->employee_name, 'labor_minutes' => 0.0, 'timing' => false, 'started_at' => null];
             if ($s->status === 'active') {
                 $p['timing'] = true; $p['started_at'] = $s->started_at?->toIso8601String();
-                $p['labor_minutes'] += max(0, $s->started_at->diffInSeconds(now(), false)) / 60;
+                $p['labor_minutes'] += min(MfgTaskStateService::AUTO_STOP_HOURS * 60, max(0, $s->started_at->diffInSeconds(now(), false)) / 60);
             } else $p['labor_minutes'] += (float) $s->labor_minutes;
             unset($p);
         }

@@ -166,38 +166,10 @@
         <section class="panel custom-panel">
           <div class="panel-header">
             <i class="el-icon-s-claim" />
-            <h2>定制与交付控制</h2>
+            <h2>交付控制</h2>
           </div>
-          <p class="section-note">控制订单行的定制附件门禁与交付前质检要求，确保非标制造合规流转。</p>
+          <p class="section-note">普通定制与特殊定制改由销售在建单时按客户需求直接勾选</p>
           <div class="custom-grid">
-            <div class="form-row vertical">
-              <label>普通定制</label>
-              <el-radio-group v-model="form.allow_customized" size="small">
-                <el-radio :label="true">允许</el-radio>
-                <el-radio :label="false">不允许</el-radio>
-              </el-radio-group>
-            </div>
-            <div class="form-row vertical">
-              <label>特殊定制</label>
-              <el-radio-group v-model="form.allow_special_customized" size="small">
-                <el-radio :label="true">允许</el-radio>
-                <el-radio :label="false">不允许</el-radio>
-              </el-radio-group>
-            </div>
-            <template v-if="form.allow_special_customized">
-              <div class="form-row vertical switch-field">
-                <label>必须上传设计图纸</label>
-                <el-switch v-model="form.special_custom_drawing_required" active-color="#008b4b" />
-              </div>
-              <div class="form-row vertical switch-field">
-                <label>必须上传客户技术协议</label>
-                <el-switch v-model="form.special_custom_agreement_required" active-color="#008b4b" />
-              </div>
-              <div class="form-row vertical switch-field">
-                <label>必须填写配置说明</label>
-                <el-switch v-model="form.special_custom_description_required" active-color="#008b4b" />
-              </div>
-            </template>
             <div class="form-row vertical">
               <label>交付前检验</label>
               <el-radio-group v-model="form.delivery_inspection_required" size="small">
@@ -293,28 +265,6 @@
             <span class="preview-lbl">原水泵控制 <i v-if="form.need_pump_mode === 'required'">*</i></span>
             <div class="preview-val">请选择（{{ form.need_pump_mode === 'required' ? '必填' : '可选' }}）</div>
           </div>
-          <div v-if="form.allow_customized" class="preview-field">
-            <span class="preview-lbl">普通定制</span>
-            <div class="preview-val text-success">可勾选定制</div>
-          </div>
-          <template v-if="form.allow_special_customized">
-            <div class="preview-field">
-              <span class="preview-lbl">特殊定制</span>
-              <div class="preview-val text-success">可勾选特殊定制</div>
-            </div>
-            <div v-if="form.special_custom_drawing_required" class="preview-field">
-              <span class="preview-lbl">设计图纸 <i>*</i></span>
-              <div class="preview-val text-warning">特殊定制时必须上传图纸</div>
-            </div>
-            <div v-if="form.special_custom_agreement_required" class="preview-field">
-              <span class="preview-lbl">技术协议 <i>*</i></span>
-              <div class="preview-val text-warning">特殊定制时必须上传协议</div>
-            </div>
-            <div v-if="form.special_custom_description_required" class="preview-field">
-              <span class="preview-lbl">配置说明 <i>*</i></span>
-              <div class="preview-val text-warning">特殊定制时必须填写说明</div>
-            </div>
-          </template>
           <div v-if="form.delivery_inspection_required" class="preview-field">
             <span class="preview-lbl">交付前检验</span>
             <div class="preview-val text-danger">强制要求发货前终检</div>

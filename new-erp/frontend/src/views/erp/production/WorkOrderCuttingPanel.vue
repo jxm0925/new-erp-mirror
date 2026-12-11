@@ -1,7 +1,7 @@
 <template>
   <div v-if="hasCutting" class="cutting-panel">
     <el-button type="text" size="small" icon="el-icon-scissors" @click="open">开料</el-button>
-    <el-dialog title="开料" :visible.sync="visible" append-to-body top="5vh" width="min(1080px, calc(100vw - 32px))" custom-class="mfg-cutting-dialog" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" @close="close">
+    <el-dialog title="开料" :visible.sync="visible" append-to-body top="5vh" width="min(1080px, calc(100vw - 32px))" custom-class="mfg-cutting-dialog mfg-cutting-plan-dialog" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" @close="close">
       <div v-loading="loading">
         <div class="cutting-summary">
           <div><strong>{{ workOrder.item_name || workOrder.product_name }}</strong><p>{{ workOrder.work_order_no }}</p></div>
@@ -60,7 +60,7 @@
       </span>
     </el-dialog>
 
-    <el-dialog title="选择实际原料" :visible.sync="sourceOpen" append-to-body top="5vh" width="min(1080px, calc(100vw - 32px))" custom-class="mfg-cutting-dialog" :close-on-click-modal="false">
+    <el-dialog title="选择实际原料" :visible.sync="sourceOpen" append-to-body top="5vh" width="min(1080px, calc(100vw - 32px))" custom-class="mfg-cutting-dialog mfg-cutting-source-dialog" :close-on-click-modal="false">
       <div class="cutting-picker">
         <aside><el-tree :data="categoryTree" node-key="id" :props="{ label: 'category_name', children: 'children' }" default-expand-all @node-click="selectCategory" /></aside>
         <main>
@@ -85,7 +85,7 @@
       <span slot="footer"><el-button size="small" @click="sourceOpen = false">取消</el-button><el-button size="small" type="success" :disabled="sourceLoading || !Object.keys(sourceSelected).length" @click="confirmSources">确认选择</el-button></span>
     </el-dialog>
 
-    <el-dialog :title="batchEditable ? '登记产出与余料' : '用料结果'" :visible.sync="batchOpen" append-to-body top="5vh" width="min(960px, calc(100vw - 32px))" custom-class="mfg-cutting-dialog" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy">
+    <el-dialog :title="batchEditable ? '登记产出与余料' : '用料结果'" :visible.sync="batchOpen" append-to-body top="5vh" width="min(960px, calc(100vw - 32px))" custom-class="mfg-cutting-dialog mfg-cutting-result-dialog" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy">
       <div class="cutting-summary"><strong>{{ batch.batch_no }}</strong><el-tag size="small">{{ batch.status === 'settled' ? '已结算' : batch.status === 'awaiting_confirm' ? '待登记结算' : '待登记结果' }}</el-tag></div>
       <el-alert v-if="batch.waiting_reason" :title="batch.waiting_reason" type="warning" :closable="false" />
       <el-button v-if="batch.remnant_receipt && batch.remnant_receipt.id" size="small" type="text" @click="$router.push({ path: '/inventory/inbound-confirmations', query: { kind: 'cutting_remnant', id: batch.remnant_receipt.id } })">查看历史余料申请</el-button>
@@ -424,6 +424,8 @@ export default {
   gap: 16px;
 }
 .cutting-picker aside {
+  max-height: 50vh;
+  overflow-y: auto;
   border-right: 1px solid #e2e8f0;
   padding-right: 12px;
 }
@@ -432,9 +434,11 @@ export default {
 }
 .cutting-search .paged-record-select {
   width: 190px;
+  max-width: 100%;
+  flex: 0 1 190px;
 }
 .cutting-search .el-input {
-  flex: 1;
+  flex: 1 1 180px;
 }
 .cutting-selected {
   border-top: 1px solid #e2e8f0;
@@ -455,12 +459,19 @@ export default {
 .cutting-source-quantity .el-input-number {
   width: 120px;
 }
+@media (max-width: 1120px) {
+  .cutting-search .paged-record-select {
+    flex: 1 1 160px;
+    width: auto;
+  }
+}
 @media (max-width: 780px) {
   .cutting-form,
   .cutting-picker {
     grid-template-columns: minmax(0, 1fr);
   }
   .cutting-picker aside {
+    max-height: 160px;
     border-right: 0;
     border-bottom: 1px solid #e2e8f0;
     padding-bottom: 12px;
@@ -468,8 +479,18 @@ export default {
 }
 </style>
 <style>
-.mfg-cutting-dialog {
+.mfg-cutting-plan-dialog,
+.mfg-cutting-source-dialog,
+.mfg-cutting-result-dialog {
   max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+  min-width: 0;
+}
+.mfg-cutting-plan-dialog *,
+.mfg-cutting-source-dialog *,
+.mfg-cutting-result-dialog * {
+  box-sizing: border-box;
+  min-width: 0;
 }
 .mfg-cutting-dialog .el-dialog__body {
   max-height: 70vh;

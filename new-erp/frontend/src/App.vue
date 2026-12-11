@@ -550,5 +550,15 @@ export default {
 }
 </script>
 <style>
+.el-loading-mask {
+  background-color: rgba(255, 255, 255, 0.82) !important;
+}
+.el-loading-spinner .path {
+  stroke: #008b4b !important;
+}
+.el-loading-spinner .el-loading-text,
+.el-loading-spinner i {
+  color: #008b4b !important;
+}
 .inventory-alert-notices{max-height:360px;overflow:auto}.inventory-alert-notices header{display:flex;align-items:center;justify-content:space-between;padding:4px 4px 8px;border-bottom:1px solid #edf0f4}.inventory-alert-notices header strong{font-size:15px;color:#172033}.inventory-alert-notices header .el-button{padding:0}.inventory-alert-notices>p{margin:18px 4px;color:#8b95a5;text-align:center;font-size:13px}.inventory-alert-notice{display:flex;width:100%;gap:9px;padding:11px 4px;background:#fff;border:0;border-bottom:1px solid #f0f2f5;text-align:left;cursor:pointer}.inventory-alert-notice:hover{background:#f5f9f7}.inventory-alert-notice b{width:8px;height:8px;margin-top:6px;border-radius:50%;background:#f59e0b;flex:0 0 auto}.inventory-alert-notice b.critical{background:#ef4444}.inventory-alert-notice b.info{background:#5d8af8}.inventory-alert-notice span{min-width:0;display:flex;flex-direction:column;gap:3px}.inventory-alert-notice strong{font-size:13px;color:#253043}.inventory-alert-notice small{font-size:12px;color:#718096;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 </style>

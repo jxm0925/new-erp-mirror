@@ -37,7 +37,7 @@ class ItemCategoryController extends Controller
         }
 
         $paginator = $query->orderBy('sort_order')->orderBy('id')
-            ->paginate(min(100, max(5, $request->integer('per_page', 10))));
+            ->paginate(isset($selected) ? max(1, count($selected['ids'])) : min(100, max(5, $request->integer('per_page', 10))));
         $paginator->setCollection($paginator->getCollection()->map(fn (ItemCategory $category) => $tree->node((int) $category->id)));
 
         return response()->json($paginator);

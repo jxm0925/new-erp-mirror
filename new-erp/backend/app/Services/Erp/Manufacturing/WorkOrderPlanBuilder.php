@@ -5,6 +5,7 @@ namespace App\Services\Erp\Manufacturing;
 use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Models\Erp\Bom;
 use App\Models\Erp\Item;
+use App\Models\Erp\MfgWorkOrder;
 use App\Models\Erp\ProductionRouting;
 use App\Services\Erp\BomMatcher;
 use App\Services\Erp\InventoryAvailabilityService;
@@ -28,7 +29,7 @@ final class WorkOrderPlanBuilder
     /**
      * @return array{bom: ?array, routing: ?array, operations: array, materials: array, block_reasons: array, bom_selection_error: ?string}
      */
-    public function build(Item $item, ?int $productId, ?int $skuId, ?array $configuration, float $qty, ?int $bomId = null, ?int $routingId = null, ?array $bomSnapshot = null, ?array $routingSnapshot = null): array
+    public function build(Item $item, ?int $productId, ?int $skuId, ?array $configuration, float $qty, ?int $bomId = null, ?int $routingId = null, ?array $bomSnapshot = null, ?array $routingSnapshot = null, bool $allowAnyActiveRouting = false): array
     {
         $blocks = [];
         // 已保存工单的用量依据来自自身快照，换路线不能重新解析已修改的 BOM 主档。
@@ -44,12 +45,12 @@ final class WorkOrderPlanBuilder
             $bom = null;
         }
         // 未指定路线时优先用 BOM 选用的路线（仍须有效且适用于本物料），否则按原默认路线规则匹配。
-        $bomId = isset($bom['id']) ? (int) $bom['id'] : $bomId;
+        $bomId = ! empty($bom['standalone_custom']) && ($bom['id'] ?? null) === null ? null : (isset($bom['id']) ? (int) $bom['id'] : $bomId);
         if (! $routingId && $bomId) {
             $bomRouting = (int) (Bom::query()->whereKey($bomId)->value('routing_id') ?? 0);
             if ($bomRouting && ProductionRouting::query()->where('status', 'active')->applicableToItem((int) $item->id)->whereKey($bomRouting)->exists()) $routingId = $bomRouting;
         }
-        $routing = $routingSnapshot ?? $this->routing($item, $productId, $skuId, $routingId, $blocks);
+        $routing = $routingSnapshot ?? $this->routing($item, $productId, $skuId, $routingId, $blocks, $allowAnyActiveRouting);
         // 仅自动重试传入已核验有效的原路线；补上新 BOM 时须计算其标准，不能沿用无 BOM 时的计酬。
         if ($routing && ($routingSnapshot === null || (int) ($routing['standards_bom_id'] ?? 0) !== (int) $bomId))
             $routing = $this->applyBomStandards($routing, $bomId, $item, $productId, is_array($bom) ? ($bom['custom_operation_standards'] ?? null) : null);
@@ -85,10 +86,13 @@ final class WorkOrderPlanBuilder
      * 每道工序料够不够：已收的料 + 当前可用库存。
      * 板材、管材统一开料领用（issue_mode=cutting），其余物料按工序收料。
      */
-    public function kitting(array $materials, array $operations): array
+    public function kitting(array $materials, array $operations, ?MfgWorkOrder $wo = null): array
     {
         $ids = array_values(array_unique(array_map('intval', array_column($materials, 'component_item_id'))));
         [$available] = $this->availableForKitting($ids);
+        // 只有自用改装才额外核对原件库存，普通物料仍按原批量查询口径计算。
+        if ($wo && in_array((int) $wo->item_id, $ids, true))
+            $available[(int) $wo->item_id] = app(MaterialIssueService::class)->selfComponentAvailable($wo);
         $remaining = $available;
         $result = [];
         foreach ($operations as $op) {
@@ -125,13 +129,22 @@ final class WorkOrderPlanBuilder
     {
         $ids = array_values(array_unique(array_map('intval', $ids)));
         $available = $this->availability->availableBaseQuantities($ids);
-        $physical = $ids ? Item::query()->whereIn('id', $ids)->get()->filter(fn (Item $i) => $i->materialManagementMode() === 'physical')->pluck('id')->map(fn ($id) => (int) $id)->all() : [];
+        $physicalItems = $ids ? Item::query()->with('unit')->whereIn('id', $ids)->get()->filter(fn (Item $i) => $i->materialManagementMode() === 'physical') : collect();
+        $physical = $physicalItems->pluck('id')->map(fn ($id) => (int) $id)->all();
         if ($physical) {
-            foreach ($physical as $id) $available[$id] = 0;
-            foreach ($this->availability->outboundBalanceQuery($physical)
-                ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('erp_material_lots as lot')
-                    ->whereColumn('lot.id', 'erp_inventory_balances.material_lot_id')->where('lot.material_form', 'REMNANT'))->get() as $b) {
-                $available[(int) $b->item_id] = ($available[(int) $b->item_id] ?? 0) + $this->availability->calculate((float) $b->quantity_on_hand, (float) $b->quantity_locked, (float) $b->quantity_defective, (float) $b->quantity_pending);
+            $cutting = app(CuttingService::class);
+            $heldBalances = MaterialDeliveryService::holds()['balances'];
+            foreach ($physicalItems as $item) {
+                $available[(int) $item->id] = 0;
+                $remaining = [];
+                // 与实际开料共用仓库、库位、实物状态及整张/整根可领口径；余料不计预计齐套。
+                foreach ($cutting->sourceQuery($item)->where('cut_lot.material_form', '!=', 'REMNANT')->get() as $balance) {
+                    $source = $cutting->source($balance, $item, [], $heldBalances);
+                    $remaining[$balance->id] ??= $source['inventory_available_qty'];
+                    if (bccomp($remaining[$balance->id], $source['inventory_qty'], 8) < 0) continue;
+                    $available[(int) $item->id] += (float) $source['inventory_qty'];
+                    $remaining[$balance->id] = bcsub($remaining[$balance->id], $source['inventory_qty'], 8);
+                }
             }
         }
         return [$available, $physical];
@@ -209,10 +222,11 @@ final class WorkOrderPlanBuilder
         return $routing;
     }
 
-    private function routing(Item $item, ?int $productId, ?int $skuId, ?int $routingId, array &$blocks): ?array
+    private function routing(Item $item, ?int $productId, ?int $skuId, ?int $routingId, array &$blocks, bool $allowAnyActiveRouting = false): ?array
     {
         if ($routingId) {
-            $routing = ProductionRouting::query()->where('status', 'active')->applicableToItem((int) $item->id)->lockForUpdate()->find($routingId);
+            $routing = ProductionRouting::query()->where('status', 'active')
+                ->when(! $allowAnyActiveRouting, fn ($q) => $q->applicableToItem((int) $item->id))->lockForUpdate()->find($routingId);
             if (! $routing) { $blocks[] = '所选工艺路线已失效或不是这个产品的路线'; return null; }
         } else {
             $matches = $this->masterData->defaultRoutingMatches((int) $item->id, $productId, $skuId);

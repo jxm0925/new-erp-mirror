@@ -386,13 +386,13 @@ Do not change layout without approval.
                       <div class="field">
                         <div class="inline-switch-box">
                           <span>普通定制</span>
-                          <el-switch v-model="row.is_customized" :disabled="!lineCapabilities(row).allow_customized" active-color="#008b4b" @change="syncHeaderFlags" />
+                          <el-switch v-model="row.is_customized" :disabled="!canEditOrder || !isPhysicalLine(row)" active-color="#008b4b" @change="syncHeaderFlags" />
                         </div>
                       </div>
                       <div class="field">
                         <div class="inline-switch-box">
                           <span>特殊定制</span>
-                          <el-switch v-model="row.is_special_customized" :disabled="!lineCapabilities(row).allow_special_customized" active-color="#008b4b" @change="syncHeaderFlags" />
+                          <el-switch v-model="row.is_special_customized" :disabled="!canEditOrder || !isPhysicalLine(row)" active-color="#008b4b" @change="syncHeaderFlags" />
                         </div>
                       </div>
                       <div class="field">
@@ -408,9 +408,10 @@ Do not change layout without approval.
                           <el-option label="不需要控制水泵" :value="false" />
                         </el-select>
                       </div>
-                      <div v-if="row.is_special_customized && lineCapabilities(row).special_custom_description_required" class="field span-full">
+                      <div v-if="row.is_special_customized" class="field span-full">
                         <label class="required">特殊定制说明</label>
-                        <el-input v-model="row.configuration_snapshot.special_custom_description" size="small" type="textarea" :rows="2" placeholder="请详细填写特殊定制配置说明（必填）" />
+                        <el-input v-model="row.configuration_snapshot.special_custom_description" size="small" type="textarea" :rows="2" placeholder="请详细填写特殊定制配置说明（必填）" :disabled="!canEditOrder" />
+                        <span class="field-tip">勾选特殊定制后可按需走供应商定制或本厂技术审核生产</span>
                       </div>
                     </div>
                   </div>
@@ -522,10 +523,11 @@ Do not change layout without approval.
             <template slot-scope="{row}">
               <div class="chip-list">
                 <span v-if="row.is_customized" class="chip chip-amber">定制</span>
+                <span v-if="row.is_special_customized" class="chip chip-amber">特殊定制</span>
                 <span v-if="row.electric" class="chip chip-blue">{{ row.electric }}</span>
                 <span v-if="row.need_pump === true" class="chip chip-green">原水泵</span>
                 <span v-else-if="row.need_pump === false" class="chip chip-gray">无水泵</span>
-                <span v-if="!row.is_customized && !row.electric && row.need_pump === null" class="muted-text">—</span>
+                <span v-if="!row.is_customized && !row.is_special_customized && !row.electric && row.need_pump === null" class="muted-text">—</span>
               </div>
             </template>
           </el-table-column>
@@ -567,7 +569,7 @@ Do not change layout without approval.
             <span class="total-chip">总数量 <strong>{{ totalQty }}</strong></span>
             <span class="total-chip">需生产 <strong class="emerald-num">{{ productionLineCount }}</strong> 行</span>
             <span class="total-chip">外购备货 <strong>{{ purchaseLineCount }}</strong> 行</span>
-            <span class="total-chip" :class="{ 'is-warning': form.is_customized }">{{ form.is_customized ? '包含定制' : '标准产品' }}</span>
+            <span class="total-chip" :class="{ 'is-warning': form.is_customized || form.is_special_customized }">{{ form.is_customized || form.is_special_customized ? '包含定制' : '标准产品' }}</span>
             <span class="total-chip" :class="missingDataCount ? 'is-warning' : 'is-ready'">待补资料 <strong>{{ missingDataCount }}</strong> 行</span>
           </div>
           <div class="total-amount">订单总额 <strong>¥{{ money(totalAmount) }}</strong></div>
@@ -854,6 +856,7 @@ export default {
       is_urgent: false,
       is_delay: false,
       is_customized: false,
+      is_special_customized: false,
       delay_date: '',
       freight_amount: 0,
       is_share: false,
@@ -1216,6 +1219,7 @@ export default {
         is_urgent: false,
         is_delay: false,
         is_customized: false,
+        is_special_customized: false,
         delay_date: '',
         freight_amount: 0,
         is_share: false,
@@ -1951,6 +1955,10 @@ export default {
     },
     syncHeaderFlags() {
       this.form.is_customized = this.form.lines.some(line => line.is_customized)
+      this.form.is_special_customized = this.form.lines.some(line => line.is_special_customized)
+    },
+    isPhysicalLine(line) {
+      return !['service', 'no_delivery', 'fee', 'auxiliary', 'deduction', 'virtual'].includes(line.line_type)
     },
     lineCapabilities(line) {
       return (line && (line.sku_snapshot || line.sku)) || {}
@@ -1978,10 +1986,7 @@ export default {
     },
     lineCustomizationMessage(line) {
       if (!line.is_special_customized) return ''
-      const sku = this.lineCapabilities(line)
-      const files = this.files(line)
-      if (sku.special_custom_agreement_required && !files.some(file => file.file_type === '技术协议')) return '特殊定制缺少客户技术协议'
-      if (sku.special_custom_description_required && !String((line.configuration_snapshot || {}).special_custom_description || '').trim()) return '请填写特殊定制配置说明'
+      if (!String((line.configuration_snapshot || {}).special_custom_description || '').trim()) return '请填写特殊定制配置说明'
       return ''
     },
     applyImpactPreview(impact) {
@@ -2304,6 +2309,12 @@ export default {
 </script>
 
 <style scoped>
+.field-tip {
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .amount-cell.amount-deduction {
   color: #dc2626;
 }

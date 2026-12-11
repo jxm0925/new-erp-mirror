@@ -84,7 +84,7 @@ final class SalesProductionBomService
         $allocated = $line->fulfillments()->where('demand_status', 'confirmed')->get()
             ->sum(fn (SalesOrderFulfillment $row) => $row->sales_qty !== null ? (float) $row->sales_qty
                 : (float) $row->fulfillment_qty / ((float) $line->fulfillment_factor_snapshot ?: 1));
-        if (! SalesOrderFulfillmentPolicy::isPhysical($line->line_type) || SalesOrderFulfillmentPolicy::isPurchaseLine($line)
+        if (! SalesOrderFulfillmentPolicy::isPhysical($line->line_type) || (SalesOrderFulfillmentPolicy::isPurchaseLine($line) && !$line->is_special_customized)
             || $allocated >= (float) $line->order_qty - (float) $line->cancelled_qty - 0.00000001) {
             $this->invalid('此销售行没有待确认的生产数量。');
         }

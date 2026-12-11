@@ -6,6 +6,11 @@ export const previewPurchaseConversion = data => api.post('/v1/erp/purchase/conv
 export const batchPreviewPurchaseConversions = data => api.post('/v1/erp/purchase/conversion-preview/batch', data)
 export const savePurchaseRequest = data => data.id ? api.put(`/v1/erp/purchase/requests/${data.id}`, data) : api.post('/v1/erp/purchase/requests', data)
 export const listPurchaseSalesCandidates = params => api.get('/v1/erp/purchase/requests/sales-candidates', { params })
+export const listPurchaseSalesDemands = params => api.get('/v1/erp/purchase/sales-demands', { params })
+export const getPurchaseSalesFile = url => {
+  if (!/^\/api\/v1\/erp\/purchase\/sales-context\/\d+\/(attachments|drawings)\/\d+\/(preview|download)(\?file_id=\d+)?$/.test(url)) return Promise.reject(new Error('无效的采购销售附件地址'))
+  return api.get(url.slice(4), { responseType: 'blob' })
+}
 export const listPurchaseWorkOrderCandidates = params => api.get('/v1/erp/purchase/requests/work-order-candidates', { params })
 export const savePurchasePlan = data => data.id ? api.put(`/v1/erp/purchase/plans/${data.id}`, data) : api.post('/v1/erp/purchase/plans', data)
 export const savePurchaseOrder = data => data.id ? api.put(`/v1/erp/purchase/orders/${data.id}`, data) : api.post('/v1/erp/purchase/orders', data)

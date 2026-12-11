@@ -117,7 +117,7 @@ final class WorkOrderQueryService
         $activeUnitIds = CancellationProductionService::productionUnitIds((int) $wo->id);
         $materials = $wo->materials->map(fn ($m) => $this->materialArray($m) + (MaterialIssueService::isCutting($m)
             ? ['cutting_covered_qty' => app(MaterialIssueService::class)->quantityForUnits($m, $wo, $activeUnitIds)] : []))->values()->all();
-        $kitting = $this->semiKitting($wo, $this->plans->kitting($materials, $operations));
+        $kitting = $this->semiKitting($wo, $this->plans->kitting($materials, $operations, $wo));
         $row['kitting'] = $kitting;
         $row['operations'] = $operations;
         [$row['parent_work_order'], $row['child_work_orders']] = $this->links($wo);
@@ -243,6 +243,8 @@ final class WorkOrderQueryService
                 'supervisor_note' => $noteSvc->matchSupervisorNoteForMfgOp($noteBatch, (int) $op['id']),
                 'here_qty' => (int) ($here[$op['id']] ?? 0), 'rework_qty' => (int) ($rework[$op['id']] ?? 0),
                 'owner_name' => $o->firstWhere('lane', 'normal')?->employee_name, 'rework_owner_name' => $o->firstWhere('lane', 'rework')?->employee_name,
+                'active_participant_ids' => ($people->get($op['id']) ?? collect())->where('is_active', true)
+                    ->pluck('employee_legacy_id')->map(fn ($id) => (int) $id)->unique()->values()->all(),
                 'collaborator_names' => ($people->get($op['id']) ?? collect())->where('is_active', true)->where('role', 'collaborator')
                     ->map(fn ($p) => $p->employee_name.($p->lane === 'rework' ? '（返工）' : ''))->values()->all(),
                 'participant_history' => ($people->get($op['id']) ?? collect())->where('is_active', false)->map(fn ($p) => [
@@ -667,20 +669,25 @@ final class WorkOrderQueryService
     {
         if (! $line) return null;
         $snap = is_array($line['cutting_quantity_snapshot'] ?? null) ? $line['cutting_quantity_snapshot'] : [];
-        if (($snap['mode'] ?? null) === 'sheet_dimensions') {
-            $l = $snap['length_mm'] ?? null;
-            $w = $snap['width_mm'] ?? null;
-            $t = $snap['thickness_mm'] ?? null;
-            $c = $snap['piece_count'] ?? null;
+        $dimensions = $snap['dimensions'] ?? [];
+        $l = $dimensions['length_mm'] ?? $snap['length_mm'] ?? null;
+        $c = $dimensions['piece_qty'] ?? $snap['piece_count'] ?? null;
+        if (in_array($snap['mode'] ?? null, ['sheet', 'sheet_dimensions'], true)) {
+            $w = $dimensions['width_mm'] ?? $snap['width_mm'] ?? null;
+            $t = $dimensions['thickness_mm'] ?? $snap['thickness_mm'] ?? null;
             if ($l && $w) {
                 $dim = $l.'×'.$w.($t ? '×'.$t : '').'mm';
                 return '下料 '.$dim.($c ? ' × '.$c.'件' : '');
             }
         }
-        if (($snap['mode'] ?? null) === 'pipe_length' && ! empty($snap['total_length_mm'])) {
-            $mm = (float) $snap['total_length_mm'];
-            $m = rtrim(rtrim(number_format($mm / 1000, 3, '.', ''), '0'), '.');
-            return '下料 '.$mm.'mm（'.$m.'m/台）';
+        if (in_array($snap['mode'] ?? null, ['length', 'pipe_length'], true)) {
+            if (($snap['quantity_basis'] ?? null) === 'total_length' || ($snap['mode'] === 'pipe_length' && ! empty($snap['total_length_mm']))) {
+                if (empty($snap['total_length_mm'])) return null;
+                $mm = (float) $snap['total_length_mm'];
+                $m = rtrim(rtrim(number_format($mm / 1000, 3, '.', ''), '0'), '.');
+                return '下料 '.$mm.'mm（'.$m.'m/台）';
+            }
+            if ($l) return '下料 '.$l.'mm'.($c ? ' × '.$c.'件' : '');
         }
         return null;
     }

@@ -12,7 +12,7 @@
             </el-tag>
           </div>
           <div class="sub-row">
-            维护产品制造标准工艺路线、工序流转顺序、用料定额与报工参数；同一业务路线采用固定编码与版本迭代
+            维护标准工艺、用料定额与路线版本
           </div>
         </div>
       </div>
@@ -21,8 +21,8 @@
           刷新
         </el-button>
         <template v-if="$can('production.routing.create') || $can('production.routing.edit')">
-          <el-button size="small" type="success" plain icon="el-icon-collection-tag" @click="$refs.processCatalog.open('stages', { mode: 'manage' })">维护生产阶段</el-button>
-          <el-button size="small" type="success" plain icon="el-icon-box" @click="$refs.processCatalog.open('packaging-schemes', { mode: 'manage' })">维护包装方案</el-button>
+          <el-button size="small" icon="el-icon-collection-tag" class="btn-refresh" @click="$refs.processCatalog.open('stages', { mode: 'manage' })">维护生产阶段</el-button>
+          <el-button size="small" icon="el-icon-box" class="btn-refresh" @click="$refs.processCatalog.open('packaging-schemes', { mode: 'manage' })">维护包装方案</el-button>
         </template>
         <el-button v-if="$can('production.routing.create')" size="small" type="success" icon="el-icon-plus" class="btn-theme-create" @click="$router.push('/production/routings/new')">
           新增工艺路线
@@ -289,6 +289,7 @@ export default {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
 }
 .head-left {
+  flex: 1 1 280px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -339,9 +340,11 @@ export default {
   border-color: #cbd5e1 !important;
   color: #475569 !important;
 }
-.btn-refresh:hover {
+.btn-refresh:hover,
+.btn-refresh:focus {
   border-color: #008b4b !important;
   color: #008b4b !important;
+  background: #f0fdf4 !important;
 }
 .btn-theme-create {
   background: #008b4b !important;
@@ -365,6 +368,10 @@ export default {
 }
 .head-actions {
   flex-wrap: wrap;
+  gap: 8px;
+}
+.head-actions .el-button + .el-button {
+  margin-left: 0;
 }
 /* 筛选工具栏 */
 .filter-card {
@@ -390,6 +397,9 @@ export default {
 .filter-grid label {
   flex: 1 1 150px;
   min-width: 0;
+}
+.filter-grid label:first-child {
+  flex-basis: 230px;
 }
 .filter-grid label > span {
   display: block;
@@ -500,6 +510,8 @@ export default {
 
 .table-footer {
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   justify-content: space-between;
   align-items: center;
   padding: 12px 16px;

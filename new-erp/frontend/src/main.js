@@ -7,6 +7,7 @@ import 'element-ui/lib/theme-chalk/index.css'
 import App from './App.vue'
 import './styles.css'
 import ConsoleDashboard from './views/erp/console/ConsoleDashboard.vue'
+import AiChat from './views/erp/ai/AiChat.vue'
 import ProductList from './views/erp/master/ProductList.vue'
 import ProductForm from './views/erp/master/ProductForm.vue'
 import SkuList from './views/erp/master/SkuList.vue'
@@ -122,6 +123,7 @@ const router = new VueRouter({
     { path: '/display/assembly', component: () => import('./views/erp/display/AssemblyDisplay.vue'), meta: { title: '总装通知屏', module: '主数据中心', public: true, fullscreen: true } },
     { path: '/', redirect: '/console' },
     { path: '/console', component: ConsoleDashboard, meta: { title: '运营控制台', module: 'ERP', menuTitle: false } },
+    { path: '/ai/chat', component: AiChat, meta: { title: 'AI 对话工作台', module: 'AI 智能体', permission: ['ai', 'ai.chat', 'ai.workspace.use'] } },
     { path: '/master/products', component: ProductList, meta: { title: '商品管理', module: '主数据中心', parentPath: '/master/products', permission: ['master.product', 'master.product.view'] } },
     { path: '/master/products/new', component: ProductForm, meta: { title: '商品管理 / 新增商品', module: '主数据中心', parentPath: '/master/products', permission: 'master.product.create' } },
     { path: '/master/products/:id/edit', component: ProductForm, meta: { title: '商品管理 / 编辑商品', module: '主数据中心', parentPath: '/master/products', permission: 'master.product.edit' } },

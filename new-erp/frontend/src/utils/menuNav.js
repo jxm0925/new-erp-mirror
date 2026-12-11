@@ -32,6 +32,7 @@ function entry(node, router, access) {
  * - 未单独配置时自动回退到此默认业务分组与排序，未列入此映射的自定义菜单归入「其他功能」。
  */
 export const SECTION_GROUPS = {
+  ai: [{ name: '智能体对话', paths: ['/ai/chat'] }],
   production: [
     { name: '工单与车间执行', paths: ['/production/work-orders', '/production/board', '/production/serials'] },
     { name: '技术与绩效统计', paths: ['/production/tech', '/production/drawing-statistics', '/production/performance/orders'] },

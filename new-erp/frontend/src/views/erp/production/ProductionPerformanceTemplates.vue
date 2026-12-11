@@ -92,7 +92,7 @@
         <div v-if="!form" class="perf-tpl-empty big">
           <i class="el-icon-document" />
           <p class="empty-title">{{ canEdit ? '请选择左侧模板查看与编辑，或新建提成模板' : '请选择左侧模板查看' }}</p>
-          <p class="hint">提成比例按“订单折后金额 × 工序比例”计算工序总提成，并按提成分摊规则分配至作业人员。</p>
+          <p class="hint">按“订单折后金额 × 工序比例”计算工序总提成，再按分摊规则分配给作业人员。</p>
         </div>
 
         <template v-else>
@@ -126,7 +126,7 @@
               <el-table-column label="工序名称" min-width="180">
                 <template slot-scope="{ row }">
                   <el-select v-model="row.operation_id" :disabled="!canEdit || detailLoading || saving" filterable placeholder="选择工序" size="small" class="full">
-                    <el-option v-for="op in operations" :key="op.id" :label="op.operation_name" :value="op.id" :disabled="usedOperation(op.id, row)">
+                    <el-option v-for="op in operationOptions" :key="op.id" :label="op.operation_name" :value="op.id" :disabled="op.readonly || usedOperation(op.id, row)">
                       <span>{{ op.operation_name }}</span>
                       <span class="op-no">{{ op.operation_no }}</span>
                     </el-option>
@@ -331,6 +331,14 @@ export default {
   }),
   computed: {
     canEdit () { return this.$can('production.performance.edit') || this.$can('production.performance.manage') },
+    operationOptions () {
+      const options = this.operations.map(op => ({ ...op, id: Number(op.id) }))
+      for (const line of this.form?.lines || []) {
+        if (!line.operation_id || options.some(op => op.id === Number(line.operation_id))) continue
+        options.push({ id: Number(line.operation_id), operation_name: line.operation_name || line.operation_no || '历史工序（已停用或不可选）', operation_no: line.operation_no || '', readonly: true })
+      }
+      return options
+    },
     totalPercent () { return rateToPercent(this.form ? this.form.lines.reduce((sum, row) => sum + Number(percentToRate(row.percent) || 0), 0).toFixed(6) : 0) || '0' },
     shareRuleOwnerNum () { return this.shareRule ? Math.round(Number(this.shareRule.owner_share_ratio || 0) * 10000) / 100 : 0 },
     shareRuleOwnerPct () { return String(Number(this.shareRuleOwnerNum.toFixed(2))) },
@@ -397,7 +405,7 @@ export default {
     },
     search () { this.page = 1; this.load() },
     changePage (p) { this.page = p; this.load() },
-    toForm (t) { return { id: t.id, template_name: t.template_name, remark: t.remark || '', enabled: t.status === 'enabled', business_version: t.business_version, lines: t.lines.map(l => ({ operation_id: l.operation_id, percent: rateToPercent(l.performance_rate) })) } },
+    toForm (t) { return { id: t.id, template_name: t.template_name, remark: t.remark || '', enabled: t.status === 'enabled', business_version: t.business_version, lines: t.lines.map(l => ({ operation_id: Number(l.operation_id), operation_name: l.operation_name, operation_no: l.operation_no, percent: rateToPercent(l.performance_rate) })) } },
     async select (row) {
       if (this.form && Number(this.form.id) === Number(row.id)) return
       if (this.saving || this.categoryPicker.saving || this.confirmingDiscard) return
@@ -456,8 +464,9 @@ export default {
     },
     async makeDefault () {
       if (!this.canEdit || this.saving || this.detailLoading || this.categoryPicker.saving || !this.form?.id) return
-      const saved = this.templates.find(t => t.id === this.form.id)
-      if (!this.form.enabled || (saved && saved.status !== 'enabled')) return this.$message.warning('模板已停用，请先启用并保存')
+      if (this.hasUnsavedChanges()) return this.$message.warning('模板有未保存的修改，请先保存再设为默认')
+      const saved = this.savedSnapshot ? JSON.parse(this.savedSnapshot) : null
+      if (!saved || Number(saved.id) !== Number(this.form.id) || !saved.enabled) return this.$message.warning('模板已停用，请先启用并保存')
       try { await this.$confirm('设为默认后，未命中商品分类模板、也未在 BOM 里指定的工序都将按本模板计提成（已生成工单不受影响）。确认？', '设为默认模板', { type: 'warning' }) } catch (e) { return }
       this.saving = true
       try { const r = await setDefaultPerformanceTemplate(this.form.id); this.$message.success(r.data.message || '已设为默认模板'); this.applyScope(r.data.data); this.load() } catch (e) { this.$message.error(e.userMessage || '设置失败') } finally { this.saving = false }
@@ -579,6 +588,8 @@ export default {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
 }
 .head-left {
+  min-width: 0;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -596,6 +607,7 @@ export default {
   flex-shrink: 0;
 }
 .head-title-wrap {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -621,6 +633,8 @@ export default {
   color: #64748b;
 }
 .head-actions {
+  min-width: 0;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -761,7 +775,8 @@ export default {
 .perf-tpl-empty .hint {
   font-size: 13px;
   color: #64748b;
-  max-width: 520px;
+  max-width: 480px;
+  text-wrap: pretty;
   margin: 0 auto;
   line-height: 1.5;
 }
@@ -1003,12 +1018,17 @@ export default {
   color: #92400e;
   font-size: 12px;
 }
-@media (max-width: 900px) {
+@media (min-width: 1181px) and (max-width: 1366px) {
   .perf-tpl-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: 280px minmax(0, 1fr);
+  }
+}
+@media (max-width: 1180px) {
+  .perf-tpl-layout {
+    grid-template-columns: minmax(0, 1fr);
   }
   .perf-tpl-form {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .perf-tpl-editor {
     padding: 16px;

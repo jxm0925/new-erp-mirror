@@ -143,7 +143,7 @@ class SalesOrderFulfillmentApplicationService
             } else {
                 $confirmQty = $remainingSalesQty;
                 if ($this->isPhysicalLine($line)) {
-                    $analysis = $this->inventoryAvailability->analyzeSalesOrderLine($line, $confirmQty, false, $plannedByBalance);
+                    $analysis = $this->confirmationInventoryAnalysis($line, $confirmQty, false, $plannedByBalance);
                     $quantities = [
                         'inventory_qty' => $analysis['suggested_inventory_qty'],
                         'production_qty' => $analysis['suggested_production_qty'],
@@ -170,10 +170,12 @@ class SalesOrderFulfillmentApplicationService
                         'suggested_purchase_qty' => (float) $quantities['purchase_qty'],
                         'suggestion_reason' => '历史备货方案已锁定',
                     ]
-                    : $this->inventoryAvailability->analyzeSalesOrderLine($line, $confirmQty);
+                    : $this->confirmationInventoryAnalysis($line, $confirmQty);
             }
             $productionQty = (float) $quantities['production_qty'];
-            $canPlanProduction = $remainingSalesQty > 0.00000001 && $this->isPhysicalLine($line) && ! SalesOrderFulfillmentPolicy::isPurchaseLine($line);
+            $canChooseCustomProduction = SalesOrderFulfillmentPolicy::isPurchaseLine($line) && (bool) $line->is_special_customized;
+            $canPlanProduction = $remainingSalesQty > 0.00000001 && $this->isPhysicalLine($line)
+                && (!SalesOrderFulfillmentPolicy::isPurchaseLine($line) || $canChooseCustomProduction);
             $bom = $canPlanProduction ? $this->productionBom->preview($line, $this->salesToBaseQuantity($line, $productionQty)) : null;
             $batches = $lineFulfillments->where('fulfillment_type', 'production')->whereIn('demand_status', ['confirmed', 'superseded'])
                 ->sortBy('id')->values()->map(fn (SalesOrderFulfillment $batch) => $this->productionBom->history($batch));
@@ -190,6 +192,9 @@ class SalesOrderFulfillmentApplicationService
                 'item_name' => $line->item_name,
                 'line_type' => $line->line_type,
                 'is_purchase_fulfilled' => SalesOrderFulfillmentPolicy::isPurchaseLine($line),
+                'is_special_customized' => (bool) $line->is_special_customized,
+                'customization_description' => $line->customization_description ?: data_get($line->configuration_snapshot, 'special_custom_description'),
+                'can_choose_custom_production' => $canChooseCustomProduction,
                 'order_qty' => (float) $line->order_qty,
                 'sales_unit' => $line->unit_name_snapshot,
                 'sales_unit_precision' => (int) (Unit::find($line->unit_id)?->decimal_places ?? 0),
@@ -346,7 +351,7 @@ class SalesOrderFulfillmentApplicationService
                     $currentConfirmQty = (float) $quantities['inventory_qty'] + (float) $quantities['production_qty']
                         + (float) $quantities['purchase_qty'] + (float) $quantities['service_qty'] + (float) $quantities['no_delivery_qty'];
                     $inventoryAnalysis = $this->isPhysicalLine($line)
-                        ? $this->inventoryAvailability->analyzeSalesOrderLine($line, $currentConfirmQty, true, $plannedByBalance)
+                        ? $this->confirmationInventoryAnalysis($line, $currentConfirmQty, true, $plannedByBalance)
                         : null;
                     if ($automatic && $inventoryAnalysis) {
                         // 自动确认在锁内按逐行剩余库存重算；同物料不同 SKU 不能重复借用同一批现货。
@@ -363,7 +368,12 @@ class SalesOrderFulfillmentApplicationService
                         && (abs((float) $quantities['inventory_qty'] - (float) $inventoryAnalysis['suggested_inventory_qty']) > 0.00000001
                             || abs((float) $quantities['production_qty'] - (float) $inventoryAnalysis['suggested_production_qty']) > 0.00000001
                             || abs((float) $quantities['purchase_qty'] - (float) $inventoryAnalysis['suggested_purchase_qty']) > 0.00000001);
-                    if ($isAdjusted && blank($adjustmentReason)) {
+                    // 二选一属于定制的正常履约选择；占用标准现货或混合分配仍须说明原因。
+                    $customProductionChoice = SalesOrderFulfillmentPolicy::isPurchaseLine($line) && $line->is_special_customized
+                        && abs((float) $quantities['inventory_qty']) <= 0.00000001
+                        && abs((float) $quantities['purchase_qty']) <= 0.00000001
+                        && abs((float) $quantities['production_qty'] - $currentConfirmQty) <= 0.00000001;
+                    if ($isAdjusted && !$customProductionChoice && blank($adjustmentReason)) {
                         throw ValidationException::withMessages([
                             'adjustment_reason' => '手工修改系统备货建议时必须填写调整原因。',
                         ]);
@@ -383,10 +393,11 @@ class SalesOrderFulfillmentApplicationService
                     $productionPlan = $production['plan'] ?? null;
                     // 与生产需求状态同一口径：只有 BOM 未匹配才算阻塞；缺图纸由工单发布检查拦截，
                     // 避免履约记录显示“阻塞”而生产需求显示“就绪”。
-                    $lineBlocked = $productionQty > 0 && $bom === null;
+                    $lineBlocked = $productionQty > 0 && $bom === null
+                        && !(SalesOrderFulfillmentPolicy::isPurchaseLine($line) && $line->is_special_customized);
                     $prepared[$line->id] = compact(
                         'quantities', 'bom', 'productionPlan', 'lineBlocked', 'alreadyFulfilled', 'remainingSalesQty',
-                        'inventoryAnalysis', 'inventoryAllocations', 'isAdjusted', 'currentConfirmQty'
+                        'inventoryAnalysis', 'inventoryAllocations', 'isAdjusted', 'currentConfirmQty', 'customProductionChoice'
                     );
                 }
                 if (collect($prepared)->sum('currentConfirmQty') <= 0.00000001) {
@@ -415,7 +426,8 @@ class SalesOrderFulfillmentApplicationService
                             'final_production_qty' => (float) $quantities['production_qty'],
                             'final_purchase_qty' => (float) $quantities['purchase_qty'],
                             'adjusted' => (bool) $prepared[$line->id]['isAdjusted'],
-                            'adjustment_reason' => $prepared[$line->id]['isAdjusted'] ? trim((string) $adjustmentReason) : null,
+                            'adjustment_reason' => $prepared[$line->id]['isAdjusted']
+                                ? (trim((string) $adjustmentReason) ?: ($prepared[$line->id]['customProductionChoice'] ? '外购特殊定制选择本厂车间定制（转生产）' : null)) : null,
                             'confirmed_by' => $operatorName,
                             'confirmed_at' => now()->toDateTimeString(),
                         ] : null;
@@ -456,7 +468,8 @@ class SalesOrderFulfillmentApplicationService
                                 'match_snapshot' => [
                                     'source' => 'order_production_confirmation',
                                     'confirmation_command_id' => $clientCommandId,
-                                    'fulfillment_strategy' => SalesOrderFulfillmentPolicy::isPurchaseLine($line) ? 'purchase' : 'production',
+                                    'fulfillment_strategy' => in_array($type, ['production', 'purchase'], true)
+                                        ? $type : (SalesOrderFulfillmentPolicy::isPurchaseLine($line) ? 'purchase' : 'production'),
                                     'snapshot_locked' => true,
                                     'commercial_role' => $line->commercial_role ?: 'sale',
                                     'sales_qty' => $allocatedSalesQty,
@@ -604,7 +617,7 @@ class SalesOrderFulfillmentApplicationService
         } elseif (in_array($line->line_type, ['no_delivery', 'fee', 'auxiliary', 'deduction'], true)) {
             $result['no_delivery_qty'] = $confirmQty;
         } else {
-            $analysis = $this->inventoryAvailability->analyzeSalesOrderLine($line, $confirmQty);
+            $analysis = $this->confirmationInventoryAnalysis($line, $confirmQty);
             $result['inventory_qty'] = $analysis['suggested_inventory_qty'];
             $result['production_qty'] = $analysis['suggested_production_qty'];
             $result['purchase_qty'] = $analysis['suggested_purchase_qty'];
@@ -644,7 +657,7 @@ class SalesOrderFulfillmentApplicationService
         }
         if ($this->isPhysicalLine($line)) {
             $purchase = SalesOrderFulfillmentPolicy::isPurchaseLine($line);
-            if ($purchase && $quantities['production_qty'] > 0) throw ValidationException::withMessages(['lines' => "第 {$line->line_no} 行为外购物料，缺口只能等待外购，不能生成车间工单。"]);
+            if ($purchase && !$line->is_special_customized && $quantities['production_qty'] > 0) throw ValidationException::withMessages(['lines' => "第 {$line->line_no} 行为普通外购物料，缺口只能等待外购，不能生成车间工单。"]);
             if (! $purchase && $quantities['purchase_qty'] > 0) throw ValidationException::withMessages(['lines' => "第 {$line->line_no} 行不是外购物料，不能填写外购备货数量。"]);
         }
         if ($line->unit_id && ($salesUnit = Unit::find($line->unit_id))) {
@@ -774,7 +787,20 @@ class SalesOrderFulfillmentApplicationService
     private function hasTechnicalAttachment(SalesOrderLine $line): bool
     {
         return SalesOrderAttachment::where('sales_order_line_id', $line->id)->where('status', 'active')
-            ->whereIn('attachment_type', ['design_drawing', 'technical_file', 'customer_technical_agreement'])->exists();
+            ->whereIn('attachment_type', ['design_drawing', 'customer_drawing', 'technical_agreement', 'configuration_note'])->exists();
+    }
+
+    private function confirmationInventoryAnalysis(SalesOrderLine $line, float $qty, bool $lock = false, array $plannedByBalance = []): array
+    {
+        $analysis = $this->inventoryAvailability->analyzeSalesOrderLine($line, $qty, $lock, $plannedByBalance);
+        // 标准现货不代表满足特殊定制要求；预览与锁内提交必须使用同一默认建议。
+        if (SalesOrderFulfillmentPolicy::isPurchaseLine($line) && $line->is_special_customized) {
+            $analysis['suggested_inventory_qty'] = 0.0;
+            $analysis['suggested_purchase_qty'] = $qty;
+            $analysis['suggested_production_qty'] = 0.0;
+            $analysis['suggestion_reason'] = '外购特殊定制：不默认占用标准现货，请确认走供应商定制（转采购）或本厂车间定制（转生产）';
+        }
+        return $analysis;
     }
 
     private function log(SalesOrder $order, string $action, ?string $before, ?string $after, string $content, string $operator): void

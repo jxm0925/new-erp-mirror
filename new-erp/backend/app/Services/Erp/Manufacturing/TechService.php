@@ -9,6 +9,7 @@ use App\Models\Erp\MfgDrawing;
 use App\Models\Erp\MfgWorkOrder;
 use App\Models\Erp\MfgWorkOrderLog;
 use App\Models\Erp\MfgWorkOrderTech;
+use App\Models\Erp\ProductionRouting;
 use App\Models\Erp\ProductionRoutingOperation;
 use App\Models\Erp\SalesOrderAttachment;
 use App\Models\Erp\SalesOrderLine;
@@ -79,8 +80,11 @@ final class TechService
         $ops = $wo->operations->where('execution_context', 'production')->values();
         $opNames = $ops->pluck('operation_name', 'routing_operation_id');
         $itemIds = array_merge(array_column($base, 'component_item_id'), array_column($lines, 'component_item_id'));
-        $items = Item::query()->with('unit')->whereIn('id', $itemIds ?: [0])->get()->keyBy('id');
+        $items = Item::query()->with('unit')->whereIn('id', array_unique([...$itemIds, (int) $wo->item_id]))->get()->keyBy('id');
+        $itemSelf = $items->get((int) $wo->item_id);
         $available = $this->availability->availableBaseQuantities(array_values(array_unique($itemIds)));
+        if (in_array((int) $wo->item_id, array_map('intval', $itemIds), true))
+            $available[(int) $wo->item_id] = app(MaterialIssueService::class)->selfComponentAvailable($wo);
         $baseById = collect($base)->keyBy('id');
         $rows = [];
         $usedBase = [];
@@ -114,13 +118,23 @@ final class TechService
             ->filter(fn ($r) => $r['available_qty'] < $r['required_qty'] - 0.00001)
             ->map(fn ($r) => $r['component_item_name'].' 可用 '.$this->num($r['available_qty']).($r['unit_name'] ?: ''))->values()->all();
         $routingBlock = $wo->block_reason && str_contains($wo->block_reason, '路线');
+        $routingReady = (int) $wo->routing_id > 0 && $ops->isNotEmpty() && ! $routingBlock;
+        $hasShipment = $wo->operations->contains('execution_context', 'shipment');
+        $routingOptions = $tech->status === 'pending' && $wo->status === 'planned'
+            ? ProductionRouting::query()->where('status', 'active')
+                ->whereHas('operations', fn ($q) => $q->where('execution_context', 'production'))->with('operations.operation')
+                ->get(['id', 'routing_no', 'routing_name', 'version'])->map(fn ($r) => [
+                    'id' => (int) $r->id, 'routing_no' => $r->routing_no, 'routing_name' => $r->routing_name, 'version' => (int) $r->version,
+                    'path' => $r->operations->pluck('operation.operation_name')->filter()->implode(' › '),
+                    'has_shipment_operation' => $r->operations->contains('execution_context', 'shipment'),
+                ])->sortBy([['has_shipment_operation', 'desc'], ['routing_no', 'asc']])->values()->all() : [];
         return [
             'work_order' => [
                 'id' => $wo->id, 'work_order_no' => $wo->work_order_no, 'business_version' => $wo->business_version, 'status' => $wo->status, 'status_label' => WorkOrderQueryService::STATUS_LABELS[$wo->status] ?? $wo->status,
                 'item_name' => $wo->item_name, 'item_code' => $wo->item_code, 'product_name' => $wo->product_name ?: $wo->item_name, 'sku_code' => $wo->sku_code, 'sku_name' => $wo->sku_name,
                 'planned_qty' => (float) $wo->planned_qty, 'unit_name' => $wo->unit_name, 'required_date' => $wo->required_date?->toDateString(), 'is_urgent' => (bool) $wo->is_urgent, 'priority' => (int) ($wo->priority ?: 3), 'priority_label' => \App\Services\Erp\SalesOrderPriorityService::label((int) ($wo->priority ?: 3)),
                 'customer_name' => $wo->customer_name, 'sales_order_id' => $wo->sales_order_id, 'sales_order_no' => $wo->sales_order_no, 'sales_order_line_no' => $wo->sales_order_line_no,
-                'owner_name' => $wo->owner_name, 'block_reason' => $wo->block_reason, 'started' => (bool) $wo->started_at,
+                'owner_name' => $wo->owner_name, 'block_reason' => $wo->block_reason, 'started' => (bool) $wo->started_at, 'source_type' => $wo->source_type,
             ],
             'tech' => [
                 'status' => $tech->status, 'status_label' => self::STATUS_LABELS[$tech->status] ?? $tech->status, 'bom_confirmed' => $this->bomConfirmed($tech, $wo),
@@ -135,6 +149,9 @@ final class TechService
             'drawing_history' => $drawings->where('status', 'replaced')->map(fn ($d) => $this->drawingRow($d))->values()->all(),
             'base_bom' => $wo->bom_id ? ['id' => $wo->bom_id, 'bom_no' => $wo->bom_no, 'version' => $wo->bom_version,
                 'bom_name' => data_get($wo->bom_snapshot, 'bom_name')] : null,
+            'standalone_custom_allowed' => $wo->bom_id === null,
+            'item_self' => $itemSelf ? ['id' => (int) $itemSelf->id, 'item_code' => $itemSelf->item_code, 'item_name' => $itemSelf->item_name,
+                'spec' => $itemSelf->spec, 'unit_name' => $itemSelf->unit?->unit_name, 'cutting_mode' => $itemSelf->cuttingMode()] : null,
             'bom_lines' => $rows,
             'bom_changes' => ['changed' => collect($rows)->where('change', 'changed')->count(), 'added' => collect($rows)->where('change', 'added')->count(),
                 'removed' => collect($rows)->where('change', 'removed')->count(), 'same' => collect($rows)->where('change', 'same')->count()],
@@ -142,15 +159,52 @@ final class TechService
             'operations' => $ops->map(fn ($op) => ['routing_operation_id' => $op->routing_operation_id, 'operation_name' => $op->operation_name, 'sequence' => $op->sequence])->values()->all(),
             'routing' => $wo->routing_id ? ['id' => $wo->routing_id, 'routing_no' => $wo->routing_no, 'routing_name' => $wo->routing_name, 'version' => $wo->routing_version,
                 'path' => $wo->operations->pluck('operation_name')->implode(' › ')] : null,
+            'routing_options' => $routingOptions,
             'checks' => [
                 ['ok' => $drawingCount > 0, 'text' => $drawingCount > 0 ? '设计图已准备（'.$drawingCount.' 份）' : '还没上传设计图'],
                 ['ok' => $this->bomConfirmed($tech, $wo), 'text' => $this->bomConfirmed($tech, $wo) ? '定制 BOM 已确认' : '定制 BOM 还没确认'],
-                ['ok' => $wo->bom_id && $wo->routing_id && ! $routingBlock, 'text' => ! $wo->bom_id ? '没有基础 BOM，请在工单里选 BOM' : ($wo->routing_id && ! $routingBlock ? '工艺路线已选' : '工艺路线没选好')],
+                ['ok' => $routingReady, 'text' => $routingReady ? '工艺路线已选，含车间生产工序' : '请先选定有效的制造工艺路线（须含车间生产工序）'],
+                ...($wo->source_type === 'sales_order' ? [['ok' => $hasShipment, 'text' => $hasShipment ? '已包含发货工序，可衔接订单发货' : WorkOrderService::CUSTOM_SALES_ROUTING_REQUIRED]] : []),
                 ...array_map(fn ($s) => ['ok' => null, 'text' => $s.'，缺料只提醒'], array_slice($shortages, 0, 5)),
             ],
-            'logs' => MfgWorkOrderLog::query()->where('work_order_id', $wo->id)->whereIn('action', ['created', 'tech_bom', 'tech_drawing', 'tech_released', 'released', 'adjusted'])
+            'logs' => MfgWorkOrderLog::query()->where('work_order_id', $wo->id)->whereIn('action', ['created', 'tech_routing', 'tech_bom', 'tech_drawing', 'tech_released', 'released', 'adjusted'])
                 ->orderByDesc('id')->limit(20)->get()->map(fn ($l) => ['content' => $l->content, 'operator_name' => $l->operator_name, 'created_at' => $l->created_at?->toDateTimeString()])->values()->all(),
         ];
+    }
+
+    public function selectRouting(int $workOrderId, int $routingId, object $actor): void
+    {
+        DB::transaction(function () use ($workOrderId, $routingId, $actor) {
+            [$wo, $tech] = $this->lock($workOrderId);
+            if ($tech->status !== 'pending' || $wo->status !== 'planned') $this->fail('released', '只有待技术处理且处于计划状态的定制工单可以选择路线。');
+            $routing = ProductionRouting::query()->where('status', 'active')->lockForUpdate()->find($routingId);
+            if (! $routing) $this->fail('routing_invalid', '所选工艺路线不存在或未生效，请刷新后重选。');
+            $routing->load(['operations' => fn ($q) => $q->lockForUpdate()]);
+            $productionIds = $routing->operations->where('execution_context', 'production')->pluck('id')->map(fn ($id) => (int) $id)->all();
+            if (! $productionIds) $this->fail('routing_invalid', '定制工艺路线至少须包含一道车间生产工序。');
+            if ($wo->source_type === 'sales_order' && ! $routing->operations->contains('execution_context', 'shipment'))
+                $this->fail('shipment_routing_required', WorkOrderService::CUSTOM_SALES_ROUTING_REQUIRED);
+            $changed = (int) $wo->routing_id !== $routingId || (int) $wo->routing_version !== (int) $routing->version;
+            $this->workOrders->applyTechRouting($wo, $routingId, $actor);
+            $changes = $this->ownerFields($tech, $actor);
+            if ($changed) {
+                $changes['bom_confirmed'] = false;
+                $custom = $tech->custom_bom;
+                if (is_array($custom)) {
+                    // 保留物料及仍有效的分配；移除旧节点引用后必须由技术重新签认。
+                    $custom['lines'] = array_map(function ($line) use ($productionIds) {
+                        if (! in_array((int) ($line['target_routing_operation_id'] ?? 0), $productionIds, true)) $line['target_routing_operation_id'] = null;
+                        return $line;
+                    }, $custom['lines'] ?? []);
+                    if (isset($custom['operation_standards'])) $custom['operation_standards'] = array_intersect_key(
+                        $custom['operation_standards'], array_fill_keys($routing->operations->pluck('id')->all(), true));
+                    $changes['custom_bom'] = $custom;
+                }
+            }
+            if ($changes) $tech->update($changes);
+            $this->workOrders->log($wo, 'tech_routing', 'planned', 'planned', '选择定制工艺路线 '.$routing->routing_name.' V'.$routing->version
+                .($changed ? '，请重新确认定制 BOM 的工序分配' : ''), $actor);
+        }, 5);
     }
 
     /** 本单工时提成：基础值按 BOM 解析（不含覆盖），生效值含本单覆盖；无查看权限时不返回任何比例字段。 */
@@ -215,7 +269,11 @@ final class TechService
         DB::transaction(function () use ($workOrderId, $rows, $confirmed, $remark, $actor, $standards, $canEditRate) {
             [$wo, $tech] = $this->lock($workOrderId);
             if ($tech->status !== 'pending' || $wo->status !== 'planned') $this->fail('released', '已下发车间，定制 BOM 不能再改；要改请找生产主管调整工单。');
-            $base = $this->baseItems($tech, $wo);
+            if ($confirmed && (int) $wo->routing_id <= 0) $this->fail('routing_required', '请先选择并保存制造工艺路线，再确认定制 BOM。');
+            $standalone = $wo->bom_id === null;
+            $base = $standalone ? [] : $this->baseItems($tech, $wo);
+            $baseById = collect($base)->keyBy('id');
+            $rawSnapshotById = collect((array) data_get($wo->bom_snapshot, 'items', []))->keyBy(fn ($l) => (string) ($l['id'] ?? ''));
             $salesPositions = collect((array) data_get($wo->bom_snapshot, 'items', []))->filter(fn ($line) => ! empty($line['original_component']))->keyBy('id');
             foreach ($salesPositions as $id => $position) {
                 $submitted = collect($rows)->first(fn ($row) => (int) ($row['base_line_id'] ?? 0) === (int) $id);
@@ -232,14 +290,28 @@ final class TechService
                 $n = $i + 1;
                 $item = $items->get((int) ($row['component_item_id'] ?? 0));
                 if (! $item) $this->fail('item_invalid', "第 {$n} 行物料不存在。");
+                if ($item->isPhantom()) $this->fail('phantom_item', "第 {$n} 行（{$item->item_name}）是虚拟件，不能直接加入定制 BOM；请添加实际标准件或已建好的自制半成品。");
                 $qty = (float) ($row['qty'] ?? 0);
                 $loss = (float) ($row['loss_rate'] ?? 0);
                 $fixed = (float) ($row['fixed_qty'] ?? 0);
                 if ($qty <= 0) $this->fail('qty_invalid', "第 {$n} 行（{$item->item_name}）用量要大于 0；不要的料直接删掉这行。");
                 if ($loss < 0 || $loss >= 100 || $fixed < 0) $this->fail('qty_invalid', "第 {$n} 行损耗率或固定用量不对。");
-                $baseLine = isset($row['base_line_id']) && $row['base_line_id'] !== null ? (int) $row['base_line_id'] : null;
+                $baseLine = ! $standalone && isset($row['base_line_id']) && $row['base_line_id'] !== null ? (int) $row['base_line_id'] : null;
                 if ($baseLine !== null && (! in_array($baseLine, $baseIds, true) || in_array($baseLine, $seenBase, true))) $this->fail('base_invalid', "第 {$n} 行对应的标准 BOM 行不对，请刷新后重试。");
                 if ($baseLine !== null) $seenBase[] = $baseLine;
+                $b = $baseLine !== null ? $baseById->get($baseLine) : null;
+                $orig = $baseLine !== null ? $rawSnapshotById->get((string) $baseLine) : null;
+                $cuttingMode = $item->cuttingMode();
+                if (in_array($cuttingMode, ['sheet', 'length'], true)) {
+                    // 定制弹窗不采集几何规格，只能沿用同一基准物料的冻结下料要求。
+                    if ($baseLine === null || ! $b || (int) $b['component_item_id'] !== (int) $item->id
+                        || ! is_array($orig['cutting_quantity_snapshot'] ?? null) || ($orig['cutting_quantity_snapshot']['mode'] ?? null) !== $cuttingMode) {
+                        $this->fail('cutting_snapshot_required', "第 {$n} 行（{$item->item_name}）属于板材／管材下料物料，定制 BOM 弹窗不支持直接新增或替换下料几何规格；请在正式 BOM 中维护下料尺寸与原材规格，并在工单中切换 BOM 版本。");
+                    }
+                    if (abs($qty - (float) $b['qty']) > 0.00001) {
+                        $this->fail('cutting_qty_locked', "第 {$n} 行（{$item->item_name}）为按几何尺寸计算的板材／管材下料行，不能直接修改单台理论用量；如需调整裁切尺寸或件数，请在正式 BOM 中修订后于工单切换 BOM 版本。");
+                    }
+                }
                 $target = (int) ($row['target_routing_operation_id'] ?? 0) ?: null;
                 if ($target && ! in_array($target, $routingOps, true)) $this->fail('operation_invalid', "第 {$n} 行用在的工序不在这张工单的路线里。");
                 $lines[] = ['base_line_id' => $baseLine, 'component_item_id' => $item->id, 'component_item_code' => $item->item_code, 'component_item_name' => $item->item_name,
@@ -289,7 +361,7 @@ final class TechService
                 }
             }
             $customBom = ['base_bom_id' => $wo->bom_id, 'base_routing_id' => $wo->routing_id, 'base_routing_version' => $wo->routing_version,
-                'base_items' => $base, 'lines' => $lines];
+                'standalone_custom' => $standalone, 'base_items' => $base, 'lines' => $lines];
             if ($standards !== null) $customBom['operation_standards'] = $customStandards;
             elseif (isset($tech->custom_bom['operation_standards'])) $customBom['operation_standards'] = $tech->custom_bom['operation_standards'];
             $tech->update(['custom_bom' => $customBom, 'bom_confirmed' => $confirmed,
@@ -354,11 +426,19 @@ final class TechService
     {
         DB::transaction(function () use ($workOrderId, $remark, $actor) {
             [$wo, $tech] = $this->lock($workOrderId);
-            if ($tech->status !== 'pending') $this->fail('released', '已经下发车间了。');
+            if ($tech->status !== 'pending' || $wo->status !== 'planned') $this->fail('released', '只有待技术处理且处于计划状态的定制工单可以下发车间。');
             if (app(TechnicalDrawingSourceService::class)->workOrderDrawingCount($wo) < 1) $this->fail('drawing_required', '请先上传或沿用客户确认设计图。');
+            if ((int) $wo->routing_id <= 0) $this->fail('routing_required', '请先选择并保存制造工艺路线。');
+            if ($wo->source_type === 'sales_order'
+                && ! collect(data_get($wo->routing_snapshot, 'operations', []))->contains(fn ($op) => ($op['execution_context'] ?? null) === 'shipment'))
+                $this->fail('shipment_routing_required', WorkOrderService::CUSTOM_SALES_ROUTING_REQUIRED);
             if (! $this->bomConfirmed($tech, $wo)) $this->fail('bom_unconfirmed', '请先确认定制 BOM。');
-            if (! $wo->bom_id || ! is_array($wo->bom_snapshot)) $this->fail('bom_required', '工单没有基础 BOM，请先让生产主管在工单里选 BOM。');
-            $snapshot = $wo->bom_snapshot;
+            if (empty($tech->custom_bom['lines']) || ! is_array($tech->custom_bom['lines'])) $this->fail('lines_required', '定制 BOM 至少要有一行物料，请先编辑并确认。');
+            if ($wo->bom_id !== null && ! is_array($wo->bom_snapshot)) $this->fail('bom_required', '工单的基础 BOM 快照不完整，请核实后重新确认。');
+            $snapshot = $wo->bom_id === null ? [
+                'id' => null, 'bom_no' => 'CUSTOM-'.$wo->work_order_no, 'bom_name' => $wo->item_name.' 定制方案', 'version' => '定制',
+                'custom' => true, 'standalone_custom' => true, 'phantom_expansion_complete' => true, 'items' => [],
+            ] : $wo->bom_snapshot;
             if ($tech->custom_bom) {
                 $base = collect($tech->custom_bom['base_items'] ?? [])->keyBy('id');
                 $raw = collect($snapshot['items'] ?? [])->keyBy(fn ($l) => (string) ($l['id'] ?? ''));
@@ -383,12 +463,24 @@ final class TechService
                             $out['target_routing_operation_id'] = $orig['target_routing_operation_id'] ?? null;
                         }
                     }
-                    if (isset($out['cutting_quantity_snapshot']) && is_array($out['cutting_quantity_snapshot'])) $out['cutting_quantity_snapshot']['theoretical_qty'] = $line['qty'];
                     return $out;
                 }, $tech->custom_bom['lines'] ?? []);
             }
             $snapshot['custom'] = true;
             $snapshot['custom_operation_standards'] = $tech->custom_bom['operation_standards'] ?? null;
+            // 历史暂存也必须校验，避免下发锁定后既不能开料也不能普通收料。
+            $items = Item::query()->whereIn('id', array_column($snapshot['items'] ?? [], 'component_item_id'))->get()->keyBy('id');
+            foreach ($snapshot['items'] ?? [] as $i => $line) {
+                $item = $items->get((int) $line['component_item_id']);
+                if (! $item || $item->isPhantom()) $this->fail('item_invalid', '定制 BOM 含不存在的物料或虚拟件，请重新选择实际标准件或自制半成品。');
+                $cuttingMode = $item?->cuttingMode();
+                if (in_array($cuttingMode, ['sheet', 'length'], true)
+                    && (empty($line['id']) || ! is_array($line['cutting_quantity_snapshot'] ?? null)
+                        || ($line['cutting_quantity_snapshot']['mode'] ?? null) !== $cuttingMode)) {
+                    $n = $i + 1;
+                    $this->fail('cutting_snapshot_missing', "第 {$n} 行（{$item->item_name}）缺少匹配的冻结下料尺寸与原材规格，不能下发车间；请在正式 BOM 中维护下料尺寸与原材规格，并在工单中切换 BOM 版本后重新确认。");
+                }
+            }
             $tech->update(['status' => 'released', 'released_by_legacy_id' => $this->actorId($actor), 'released_by_name' => $this->actorName($actor),
                 'released_at' => now(), 'remark' => $remark !== null && $remark !== '' ? mb_substr($remark, 0, 500) : $tech->remark] + $this->ownerFields($tech, $actor));
             $this->workOrders->releaseCustom($wo, $snapshot, $actor);
@@ -412,6 +504,7 @@ final class TechService
     /** 定制 BOM 的比对基准：第一次保存时冻结；工单换了 BOM 后以新 BOM 为准、需重新确认。 */
     private function baseItems(MfgWorkOrderTech $tech, MfgWorkOrder $wo): array
     {
+        if ($wo->bom_id === null) return [];
         $custom = $tech->custom_bom;
         if (is_array($custom) && (int) ($custom['base_bom_id'] ?? 0) === (int) $wo->bom_id && isset($custom['base_items'])) return $custom['base_items'];
         if ($tech->status === 'released') return $custom['base_items'] ?? [];
@@ -441,7 +534,7 @@ final class TechService
     private function bomConfirmed(MfgWorkOrderTech $tech, MfgWorkOrder $wo): bool
     {
         if ($tech->status === 'released') return true;
-        if (! $tech->bom_confirmed) return false;
+        if (! $tech->bom_confirmed || (int) $wo->routing_id <= 0) return false;
         $custom = $tech->custom_bom;
         // 旧待下发确认缺少路线身份时重新签认，保留原定制行供技术核对。
         return is_array($custom) && (int) ($custom['base_bom_id'] ?? 0) === (int) $wo->bom_id
@@ -458,6 +551,7 @@ final class TechService
             'key' => ($line['base_line_id'] ?? 'n').'-'.$line['component_item_id'], 'base_line_id' => $line['base_line_id'] ?? null,
             'component_item_id' => (int) $line['component_item_id'], 'component_item_code' => $item?->item_code ?? $line['component_item_code'],
             'component_item_name' => $item?->item_name ?? $line['component_item_name'], 'spec' => $item?->spec, 'unit_name' => $item?->unit?->unit_name,
+            'cutting_mode' => $item?->cuttingMode() ?: 'none', 'base_component_item_id' => $base ? (int) $base['component_item_id'] : null,
             'base_qty' => $base ? (float) $base['qty'] : null, 'qty' => (float) $line['qty'], 'loss_rate' => (float) ($line['loss_rate'] ?? 0), 'fixed_qty' => (float) ($line['fixed_qty'] ?? 0),
             'base_item_name' => $base && (int) $base['component_item_id'] !== (int) $line['component_item_id'] ? $base['component_item_name'] : null,
             'target_routing_operation_id' => $target, 'operation_name' => $target ? ($opNames[$target] ?? null) : null,

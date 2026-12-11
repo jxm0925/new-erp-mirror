@@ -15,10 +15,18 @@
           <el-button v-if="$can(`purchase.${mode.replace(/s$/, '')}.create`)" size="small" type="success" icon="el-icon-plus" @click="openEditor()">新增{{ meta.short }}</el-button>
           <el-button v-if="mode==='requests' && $can(['purchase.request.view', 'purchase.request'])" size="small" icon="el-icon-delete" @click="openDeletedDialog">已删除需求</el-button>
           <el-button v-if="mode==='receipts' && $can(['purchase.quality.view', 'purchase.defect.view', 'purchase.receipt'])" size="small" icon="el-icon-warning-outline" @click="$router.push('/purchase/defects')">不合格品处理</el-button>
-          <el-button size="small" plain icon="el-icon-refresh" @click="load">刷新</el-button>
+          <el-button size="small" plain icon="el-icon-refresh" @click="boardView === 'sales-demands' ? $refs.salesDemands.load() : load()">刷新</el-button>
         </div>
       </div>
 
+      <div v-if="['requests', 'orders'].includes(mode) && $can(['purchase.request.view', 'purchase.request.create', 'purchase.order.view'])" class="purchase-sales-tabs">
+        <el-radio-group v-model="boardView" size="small">
+          <el-radio-button label="documents">{{ meta.title }}</el-radio-button>
+          <el-radio-button label="sales-demands">销售外购待采</el-radio-button>
+        </el-radio-group>
+      </div>
+      <purchase-sales-demands v-if="boardView === 'sales-demands'" ref="salesDemands" />
+      <template v-else>
       <!-- 全局统一页面提示条 (对齐主数据中心规范) -->
       <div class="erp-page-tip">
         <i class="el-icon-info" />
@@ -90,6 +98,7 @@
         </el-table>
         <el-pagination background :current-page="page" :page-size="perPage" :total="total" layout="total, prev, pager, next, sizes" @current-change="p => {page=p;load()}" @size-change="s => {perPage=s;load()}" />
       </div>
+      </template>
     </div>
 
     <!-- 详情居中弹窗：根据 2026-09-24 规则替代贴边侧页，四周留边按视口自适应，长内容内部滚动 -->
@@ -140,6 +149,8 @@
             <div class="spec-item spec-full"><span class="spec-label">备注说明</span><span class="spec-value text-muted">{{ selected.remark || '无备注' }}</span></div>
           </div>
         </section>
+
+        <purchase-sales-custom-context :rows="selected.sales_custom_context || []" />
 
         <section v-if="mode==='orders'" class="dialog-section">
           <div class="section-title-bar">
@@ -557,17 +568,14 @@
 </template>
 
 <script>
+import PurchaseSalesDemands from '@/components/purchase/PurchaseSalesDemands.vue'
+import PurchaseSalesCustomContext from '@/components/purchase/PurchaseSalesCustomContext.vue'
 import { sumInvoiceAmounts } from '@/utils/financeInvoiceAmount'
 import { formatPurchasePrice, purchaseLineAmount } from '@/utils/purchaseLineAmount'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
-import {
-  generateReceiptSerials, listPurchase, getPurchase, savePurchaseRequest, savePurchasePlan, savePurchaseOrder, savePurchaseReceipt,
-  submitRequest, requestToPlan, submitPlan, approvePlan, rejectPlan, previewPlanOrders, generatePlanOrders,
-  submitOrder, approveOrder, orderToReceipt, confirmReceipt,
-  closeRequest, cancelRequest, rejectOrder, cancelOrder, closeOrder, deletePurchaseDraft
-} from '@/api/erp/purchase'
+import { generateReceiptSerials, listPurchase, getPurchase, savePurchaseRequest, savePurchasePlan, savePurchaseOrder, savePurchaseReceipt, submitRequest, requestToPlan, submitPlan, approvePlan, rejectPlan, previewPlanOrders, generatePlanOrders, submitOrder, approveOrder, orderToReceipt, confirmReceipt, closeRequest, cancelRequest, rejectOrder, cancelOrder, closeOrder, deletePurchaseDraft } from '@/api/erp/purchase'
 import { purchaseScopes, purchaseScopeLabel, purchaseScopeIssue } from '@/utils/purchaseManagementScope.mjs'
 import PurchaseConversionFacts from '@/components/purchase/PurchaseConversionFacts.vue'
 import PurchaseAttachmentPanel from '@/components/purchase/PurchaseAttachmentPanel.vue'
@@ -630,9 +638,10 @@ const metaMap = {
 }
 
 export default {
-  components: { PagedRecordSelect, PurchaseAttachmentPanel, PurchaseConversionFacts, PurchasePaymentPlanDialog: () => import('@/components/finance/PurchasePaymentPlanDialog.vue') },
+  components: { PurchaseSalesDemands, PurchaseSalesCustomContext, PagedRecordSelect, PurchaseAttachmentPanel, PurchaseConversionFacts, PurchasePaymentPlanDialog: () => import('@/components/finance/PurchasePaymentPlanDialog.vue') },
   props: { mode: { type: String, required: true } },
   data: () => ({
+    boardView: 'documents',
     rows: [],
     total: 0,
     page: 1,
@@ -731,7 +740,7 @@ export default {
     '$route.query.keyword'(value) {
       if (value && String(value) !== this.filters.keyword) { this.filters.keyword = String(value); this.page = 1; this.load() }
     },
-    mode() { this.listRevision++; this.detailRevision++; this.page = 1; this.selected = null; this.paymentPlanVisible = false; this.paymentPlanOrderId = 0; this.bootstrap() }
+    mode() { this.boardView = 'documents'; this.listRevision++; this.detailRevision++; this.page = 1; this.selected = null; this.paymentPlanVisible = false; this.paymentPlanOrderId = 0; this.bootstrap() }
   },
   methods: {
     scopeLabel(scope) { return purchaseScopeLabel(scope) },
@@ -1417,6 +1426,20 @@ export default {
 </script>
 
 <style scoped>
+.purchase-sales-tabs {
+  margin-bottom: 14px;
+  min-width: 0;
+}
+.purchase-sales-tabs ::v-deep .el-radio-button__orig-radio:checked + .el-radio-button__inner {
+  color: #fff;
+  background: #008b4b;
+  border-color: #008b4b;
+  box-shadow: -1px 0 0 0 #008b4b;
+}
+.purchase-sales-tabs ::v-deep .el-radio-button__inner:hover {
+  color: #008b4b;
+}
+
 .purchase-page {
   box-sizing: border-box;
   min-width: 0;

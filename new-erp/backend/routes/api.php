@@ -126,6 +126,11 @@ Route::prefix('v1/erp/purchase')->group(function () {
     Route::delete('attachments/{id}', [PurchaseController::class, 'deleteAttachment'])->whereNumber('id');
     Route::get('items/{itemId}/supplier-recommendations', [PurchaseSupplierRecommendationController::class, 'index'])->whereNumber('itemId');
     Route::get('requests/sales-candidates', [\App\Http\Controllers\Api\V1\Erp\PurchaseRequestSalesController::class, 'candidates']);
+    Route::get('sales-demands', [\App\Http\Controllers\Api\V1\Erp\PurchaseRequestSalesController::class, 'demands']);
+    Route::get('sales-context/{lineId}/attachments/{attachmentId}/{action}', [\App\Http\Controllers\Api\V1\Erp\PurchaseRequestSalesController::class, 'attachment'])
+        ->whereNumber(['lineId', 'attachmentId'])->where('action', 'preview|download');
+    Route::get('sales-context/{lineId}/drawings/{requestRevisionId}/{action}', [\App\Http\Controllers\Api\V1\Erp\PurchaseRequestSalesController::class, 'drawing'])
+        ->whereNumber(['lineId', 'requestRevisionId'])->where('action', 'preview|download');
     Route::get('requests/work-order-candidates', [\App\Http\Controllers\Api\V1\Erp\PurchaseRequestSalesController::class, 'workOrderCandidates']);
     Route::get('requests', [PurchaseController::class, 'requests']);
     Route::post('requests', [PurchaseController::class, 'storeRequest']);
@@ -761,6 +766,7 @@ Route::prefix('v1/erp/production')->group(function () {
     Route::get('tech', [MfgTechController::class, 'index']);
     Route::get('tech/{id}', [MfgTechController::class, 'show'])->whereNumber('id');
     Route::put('tech/{id}/bom', [MfgTechController::class, 'saveBom'])->whereNumber('id');
+    Route::put('tech/{id}/routing', [MfgTechController::class, 'selectRouting'])->whereNumber('id');
     Route::post('tech/{id}/drawings', [MfgTechController::class, 'upload'])->whereNumber('id');
     Route::delete('tech/drawings/{drawingId}', [MfgTechController::class, 'deleteDrawing'])->whereNumber('drawingId');
     Route::post('tech/{id}/release', [MfgTechController::class, 'release'])->whereNumber('id');
@@ -988,4 +994,21 @@ Route::prefix('v1/erp/master')->group(function () {
     Route::get('imports/{id}/rows', [ImportController::class, 'rows']);
     Route::get('imports/{id}/errors/export', [ImportController::class, 'exportErrors']);
     Route::delete('imports/{id}', [ImportController::class, 'destroy'])->whereNumber('id');
+});
+
+
+Route::prefix('v1/erp/ai')->group(function () {
+    Route::get('bootstrap', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'bootstrap']);
+    Route::get('sessions', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'sessions']);
+    Route::post('sessions', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'createSession']);
+    Route::get('sessions/{id}', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'session'])->whereNumber('id');
+    Route::patch('sessions/{id}', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'renameSession'])->whereNumber('id');
+    Route::delete('sessions/{id}', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'deleteSession'])->whereNumber('id');
+    Route::post('sessions/{id}/messages/stream', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'stream'])->whereNumber('id');
+    Route::post('attachments/extract', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'extract']);
+    Route::get('agents', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'agents']);
+    Route::post('agents/publish-from-draft', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'publish']);
+    Route::patch('agents/{id}', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'updateAgent'])->whereNumber('id');
+    Route::delete('agents/{id}', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'deleteAgent'])->whereNumber('id');
+    Route::get('audit-logs', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'auditLogs']);
 });

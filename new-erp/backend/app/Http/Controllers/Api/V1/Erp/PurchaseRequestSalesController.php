@@ -6,11 +6,44 @@ use App\Http\Controllers\Controller;
 use App\Http\Controllers\Concerns\AuthorizesErpPermissions;
 use App\Services\Erp\PurchaseRequestSalesAllocationService;
 use App\Services\Erp\PurchaseRequestProductionSourceService;
+use App\Services\Erp\PurchaseSalesDemandQueryService;
+use App\Services\Erp\TechnicalDrawingApplicationService;
+use App\Models\Erp\TechnicalDrawingRevision;
 use Illuminate\Http\Request;
 
 class PurchaseRequestSalesController extends Controller
 {
     use AuthorizesErpPermissions;
+
+    public function demands(Request $request, PurchaseSalesDemandQueryService $service)
+    {
+        $actor = $this->erpAuthorize($request, PurchaseSalesDemandQueryService::VIEW_PERMISSIONS);
+        $data = $request->validate(['keyword' => 'nullable|string|max:160', 'special_custom_only' => 'nullable|boolean',
+            'fulfillment_id' => 'nullable|integer|min:1', 'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100']);
+        return response()->json($service->demands($actor, $data));
+    }
+
+    public function attachment(Request $request, int $lineId, int $attachmentId, string $action, PurchaseSalesDemandQueryService $service)
+    {
+        $actor = $this->erpAuthorize($request, [...PurchaseSalesDemandQueryService::VIEW_PERMISSIONS, 'purchase.plan.view']);
+        $line = $service->visibleLine($lineId, $actor);
+        $file = $line->attachments()->where('sales_order_id', $line->sales_order_id)->where('status', 'active')->findOrFail($attachmentId);
+        return $service->fileResponse($file->only(['storage_disk', 'storage_path', 'original_name', 'mime_type']), $action === 'preview');
+    }
+
+    public function drawing(Request $request, int $lineId, int $requestRevisionId, string $action, PurchaseSalesDemandQueryService $service)
+    {
+        $actor = $this->erpAuthorize($request, [...PurchaseSalesDemandQueryService::VIEW_PERMISSIONS, 'purchase.plan.view']);
+        $line = $service->visibleLine($lineId, $actor);
+        $version = collect((array) data_get($line->drawing_snapshot, 'confirmed_versions', []))
+            ->first(fn ($row) => (int) ($row['request_revision_id'] ?? 0) === $requestRevisionId
+                && !empty($row['confirmed_at']) && (int) ($row['customer_id'] ?? 0) === (int) $line->order->customer_id);
+        abort_unless($version, 404, '该销售行未关联此客户确认版本。');
+        $params = $request->validate(['file_id' => 'nullable|integer|min:0']);
+        $revision = TechnicalDrawingRevision::findOrFail((int) $version['revision_id']);
+        $file = app(TechnicalDrawingApplicationService::class)->revisionFile($revision, isset($params['file_id']) ? (int) $params['file_id'] : null);
+        return $service->fileResponse($file, $action === 'preview');
+    }
 
     public function workOrderCandidates(Request $request, PurchaseRequestProductionSourceService $service)
     {

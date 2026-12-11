@@ -279,6 +279,9 @@ final class CancellationProductionService
                 'operator_legacy_id' => (int) ($actor->legacy_id ?? $actor->id ?? 0), 'unit_id' => (int) $unit->id, 'at' => now()->toISOString(), ...$proxySnapshot]];
             $changes = ['reason' => $reason, 'history' => $history, 'business_version' => $row->business_version + 1];
             if ($action === 'stock') {
+                $item = \App\Models\Erp\Item::query()->find($wo->item_id);
+                abort_if(WorkOrderService::isStandaloneCustomSnapshot($wo) || ($item && $item->isPurchaseFulfilledItem()), 422,
+                    '外购品或独立定制工单的改装成品属于客户专属非标件，不能转入标准现货库存池供普通订单占用；请选择拆解退料、报废或延期处置。');
                 abort_if($row->status === 'terminating', 422, '该编号已进入取消、拆解或报废处置，请先完成实物事项。');
                 app(OrderChangeLaborService::class)->settleMaterialDisposition($row, 'stock', $actor);
                 app(DispositionLaborService::class)->closeForDisposition((int) $row->id);

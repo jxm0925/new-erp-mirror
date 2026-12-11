@@ -9,8 +9,6 @@ use App\Models\Erp\SalesCustomerAddress;
 use App\Models\Erp\SalesCustomerContact;
 use App\Models\Erp\SalesChannel;
 use App\Models\Erp\SalesFundingPolicy;
-use App\Models\Erp\SalesOrderAttachment;
-use App\Models\Erp\Sku;
 use App\Models\Erp\SalesOrderChange;
 use App\Models\Erp\SalesOrderChangeCandidate;
 use App\Models\Erp\SalesOrderChangeCandidateApproval;
@@ -798,41 +796,24 @@ class SalesOrderEditImpactService
         app(OrderChangeCrmHandler::class)->validateCustomerIdentity($order, $header, $bind, $actor);
     }
 
-    /** 特殊定制行（新增、换SKU或新开特殊定制）必须带技术协议和定制说明，与正式确认口径一致。 */
+    /** 正式改单与建单使用同一规则：特殊定制必须有说明，协议和图纸可选。 */
     private function assertSpecialCustomRequirements(SalesOrder $order, array $candidate): void
     {
         $current = $order->lines->keyBy('id');
-        $draftToken = $candidate['draft_token'] ?? null;
         foreach (array_values($candidate['lines'] ?? []) as $index => $line) {
             $old = $current->get((int) ($line['id'] ?? 0));
-            $draftLineUuid = $line['line_uuid'] ?? null;
             foreach ($candidate['protected_line_splits'] ?? [] as $sourceId => $split) {
                 if (($line['line_uuid'] ?? null) === $split['line_uuid']) {
-                    $old = $current->get((int) $sourceId); $draftLineUuid = $split['draft_line_uuid']; break;
+                    $old = $current->get((int) $sourceId); break;
                 }
             }
             $special = $line['is_special_customized'] ?? data_get($line, 'configuration_snapshot.is_special_customized') ?? $old?->is_special_customized;
             if (!$special) continue;
-            $skuId = (int) ($line['sku_id'] ?? $old?->sku_id);
-            $sku = $skuId ? Sku::query()->find($skuId) : null;
-            if (!$sku) continue;
             $number = $index + 1;
-            $newlySpecial = !$old || (int) $old->sku_id !== $skuId || !$old->is_special_customized;
             $config = $this->lines->configurationSnapshot($line, $old ? (array) $old->configuration_snapshot : null);
             $description = trim((string) ($config['special_custom_description'] ?? ''));
-            $descriptionChanged = !$old || $description !== trim((string) ($old->customization_description ?: data_get($old->configuration_snapshot, 'special_custom_description')));
-            if ($sku->special_custom_description_required && $description === '' && ($newlySpecial || $descriptionChanged)) {
+            if ($description === '') {
                 throw ValidationException::withMessages(['lines' => "第 {$number} 行是特殊定制，请填写特殊定制说明。"]);
-            }
-            if (!$newlySpecial || !$sku->special_custom_agreement_required) continue;
-            $agreements = SalesOrderAttachment::query()->where('status', 'active')->where('attachment_type', 'technical_agreement');
-            $has = $old && (clone $agreements)->where('sales_order_line_id', $old->id)->exists();
-            if (!$has && $draftToken && filled($draftLineUuid)) {
-                $has = (clone $agreements)->whereNull('sales_order_line_id')
-                    ->where('draft_token', $draftToken)->where('line_uuid', $draftLineUuid)->exists();
-            }
-            if (!$has) {
-                throw ValidationException::withMessages(['lines' => "第 {$number} 行是特殊定制，缺少技术协议。请先在该行附件里上传技术协议再保存。"]);
             }
         }
     }

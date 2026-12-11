@@ -104,6 +104,14 @@ final class SalesOrderFulfillmentPolicy
 
     public static function assertConfirmationRequirements(SalesOrder $order): void
     {
+        foreach ($order->lines as $line) {
+            if (!self::isPhysical((string) $line->line_type) && ($line->is_customized || $line->is_special_customized)) {
+                throw ValidationException::withMessages(['lines' => "第 {$line->line_no} 行为非实物行，不能选择定制。"]);
+            }
+            if ($line->is_special_customized && blank($line->customization_description)) {
+                throw ValidationException::withMessages(['lines' => "第 {$line->line_no} 行缺少特殊定制说明。"]);
+            }
+        }
         $requirements = self::confirmationRequirements($order->attributesToArray(), $order->lines->map(fn ($line) => $line->getAttributes())->all());
         if (! $requirements['customer_complete']) throw ValidationException::withMessages(['customer' => '订单确认前必须填写客户名称及联系电话。']);
         if (! $requirements['shipping_complete']) throw ValidationException::withMessages(['full_address' => '实物订单确认前必须填写收货地址。']);

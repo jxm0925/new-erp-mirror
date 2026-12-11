@@ -718,7 +718,7 @@ import { erpDateTime } from '@/utils/dateTime'
 import { listEntity } from '@/api/erp/master'
 import { priceCheckText, priceWarnings } from '@/utils/purchasePriceCheck'
 import { roundInvoiceAmount, sumInvoiceAmounts } from '@/utils/financeInvoiceAmount'
-import { listPurchaseSalesCandidates, listPurchaseWorkOrderCandidates, checkPurchasePrices, listPriceHistories, batchPreviewPurchaseConversions, getPurchase, getSupplierRecommendations, savePurchaseRequest, savePurchasePlan, savePurchaseOrder, submitRequest, submitPlan, submitOrder } from '@/api/erp/purchase'
+import { listPurchaseSalesDemands, listPurchaseSalesCandidates, listPurchaseWorkOrderCandidates, checkPurchasePrices, listPriceHistories, batchPreviewPurchaseConversions, getPurchase, getSupplierRecommendations, savePurchaseRequest, savePurchasePlan, savePurchaseOrder, submitRequest, submitPlan, submitOrder } from '@/api/erp/purchase'
 import { reserveForCreatePage, clearCreatePageReservation } from '@/utils/documentNumberReservation'
 import PurchaseItemPicker from '@/components/purchase/PurchaseItemPicker.vue'
 import PurchaseConversionFacts from '@/components/purchase/PurchaseConversionFacts.vue'
@@ -1188,9 +1188,38 @@ export default {
       else {
         this.loadingExisting = false
         this.initBlank()
-        await this.reserveNumber()
+        if (this.type === 'request' && this.$route.query.sales_demand_id) {
+          this.loadingExisting = true
+          try { await this.applySalesDemand(revision) }
+          catch (error) {
+            if (revision === this.documentRevision) {
+              this.form.items = []
+              this.$message.error(error.userMessage || error.message || '销售待采需求带入失败')
+            }
+            return
+          } finally { if (revision === this.documentRevision) this.loadingExisting = false }
+        }
+        if (revision === this.documentRevision) await this.reserveNumber()
       }
       if (revision === this.documentRevision) await this.loadScopedWarehouses()
+    },
+    async applySalesDemand(revision) {
+      const { data } = await listPurchaseSalesDemands({ fulfillment_id: this.$route.query.sales_demand_id, per_page: 10 })
+      if (revision !== this.documentRevision) return
+      const demand = (data.data || [])[0]
+      if (!demand || !demand.item || Number(demand.pending_base_qty) <= 0) throw new Error('该销售需求已变化或已不在待采范围，请返回列表刷新')
+      const remark = `${demand.sales_order_no} 第 ${demand.line_no} 行${demand.is_special_customized ? ' · 特殊定制：' + (demand.customization_description || '') : ''}`
+      const line = {
+        item_id: demand.item_id, item: demand.item, spec_model: demand.spec || '',
+        purchase_unit_id: demand.base_unit_id, purchase_quantity: Number(demand.pending_base_qty),
+        expected_date: String(demand.required_delivery_date || '').slice(0, 10),
+        warehouse_id: null, priority: 'normal', remark, _conversionOptions: []
+      }
+      this.form = { ...this.form, management_scope: 'factory', source_type: 'sales',
+        source_id: demand.sales_order_id, source_no: demand.sales_order_no, remark, items: [line] }
+      this.rememberItem(demand.item)
+      // 待采量按销售冻结的基本单位带入，不能把销售单位数量误当采购单位数量。
+      await this.loadLineConversions(line, false)
     },
     initBlank() {
       const today = new Date().toISOString().slice(0, 10)
@@ -1934,14 +1963,14 @@ export default {
   padding: 20px 24px;
   background: #fff;
 }
-.split-mat-card {
+.supplier-split-dialog .split-mat-card {
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   padding: 16px 20px;
   margin-bottom: 18px;
 }
-.mat-card-header {
+.supplier-split-dialog .mat-card-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -1949,13 +1978,13 @@ export default {
   gap: 12px;
   margin-bottom: 14px;
 }
-.mat-title-area {
+.supplier-split-dialog .mat-title-area {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
 }
-.mat-order-badge {
+.supplier-split-dialog .mat-order-badge {
   background: #008b4b;
   color: #fff;
   font-size: 12px;
@@ -1963,7 +1992,7 @@ export default {
   padding: 2px 8px;
   border-radius: 4px;
 }
-.mat-title-area .code-badge {
+.supplier-split-dialog .mat-title-area .code-badge {
   background: #f0fdf4;
   color: #166534;
   border: 1px solid #bbf7d0;
@@ -1972,11 +2001,11 @@ export default {
   padding: 2px 6px;
   border-radius: 4px;
 }
-.mat-name-txt {
+.supplier-split-dialog .mat-name-txt {
   font-size: 16px;
   color: #1e293b;
 }
-.mat-spec-pill {
+.supplier-split-dialog .mat-spec-pill {
   background: #e2e8f0;
   color: #334155;
   font-size: 12px;
@@ -1984,25 +2013,25 @@ export default {
   padding: 3px 10px;
   border-radius: 4px;
 }
-.mat-qty-pills {
+.supplier-split-dialog .mat-qty-pills {
   display: flex;
   flex-wrap: wrap;
   gap: 14px;
   font-size: 13px;
   color: #64748b;
 }
-.mat-qty-pills strong {
+.supplier-split-dialog .mat-qty-pills strong {
   white-space: nowrap;
   color: #0f172a;
   font-size: 14px;
 }
-.mat-balance-banner {
+.supplier-split-dialog .mat-balance-banner {
   background: #fff;
   border: 1px solid #cbd5e1;
   border-radius: 6px;
   padding: 12px 16px;
 }
-.balance-labels {
+.supplier-split-dialog .balance-labels {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -2011,27 +2040,27 @@ export default {
   margin-bottom: 10px;
   flex-wrap: wrap;
 }
-.balance-labels strong {
+.supplier-split-dialog .balance-labels strong {
   font-size: 14px;
 }
-.text-green {
+.supplier-split-dialog .text-green {
   color: #008b4b !important;
 }
-.text-danger {
+.supplier-split-dialog .text-danger {
   color: #ef4444 !important;
 }
-.progress-bar-track {
+.supplier-split-dialog .progress-bar-track {
   width: 100%;
   height: 8px;
   background: #f1f5f9;
   border-radius: 4px;
   overflow: hidden;
 }
-.progress-bar-fill {
+.supplier-split-dialog .progress-bar-fill {
   height: 100%;
   transition: width 0.3s ease, background-color 0.3s ease;
 }
-.split-table-toolbar {
+.supplier-split-dialog .split-table-toolbar {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
@@ -2039,28 +2068,28 @@ export default {
   align-items: center;
   margin-bottom: 12px;
 }
-.toolbar-title {
+.supplier-split-dialog .toolbar-title {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
-.toolbar-title strong {
+.supplier-split-dialog .toolbar-title strong {
   font-size: 14px;
   color: #1e293b;
 }
-.hint-text {
+.supplier-split-dialog .hint-text {
   font-size: 12px;
   color: #94a3b8;
 }
-.dialog-recommend-box {
+.supplier-split-dialog .dialog-recommend-box {
   background: #f0fdf4;
   border: 1px solid #bbf7d0;
   border-radius: 6px;
   padding: 12px;
   margin-bottom: 14px;
 }
-.recommend-head {
+.supplier-split-dialog .recommend-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -2069,7 +2098,7 @@ export default {
   color: #166534;
   font-weight: 600;
 }
-.dialog-splits-table th {
+.supplier-split-dialog .dialog-splits-table th {
   background: #f8fafc !important;
   color: #475569;
   font-weight: 600;
@@ -2082,7 +2111,7 @@ export default {
 .supplier-split-dialog .el-input-number.is-controls-right .el-input-number__decrease {
   width: 28px;
 }
-.dialog-split-footer {
+.supplier-split-dialog .dialog-split-footer {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
@@ -2090,13 +2119,13 @@ export default {
   align-items: center;
   padding: 12px 10px 6px;
 }
-.footer-nav {
+.supplier-split-dialog .footer-nav {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
-.nav-indicator {
+.supplier-split-dialog .nav-indicator {
   font-size: 13px;
   color: #64748b;
   font-weight: 600;

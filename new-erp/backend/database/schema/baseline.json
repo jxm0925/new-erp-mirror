@@ -2,6 +2,11 @@
   "format": 1,
   "source_server_version": "8.0.12",
   "tables": {
+    "erp_ai_agents": "2026_12_11_000001_create_erp_ai_agents_table",
+    "erp_ai_agent_versions": "2026_12_11_000002_create_erp_ai_agent_versions_table",
+    "erp_ai_sessions": "2026_12_11_000003_create_erp_ai_sessions_table",
+    "erp_ai_messages": "2026_12_11_000004_create_erp_ai_messages_table",
+    "erp_ai_invocation_logs": "2026_12_11_000005_create_erp_ai_invocation_logs_table",
     "erp_regions": "2026_11_09_000001_create_erp_regions_table",
     "cache": "2026_10_12_000001_create_cache_table",
     "cache_locks": "2026_10_12_000002_create_cache_locks_table",

@@ -366,7 +366,7 @@
     </div>
 
     <!-- 派工居中弹窗 -->
-    <el-dialog title="工序派工作业指派" :visible.sync="assign.visible" width="460px" custom-class="centered-modal" :close-on-click-modal="false">
+    <el-dialog title="工序派工作业指派" :visible.sync="assign.visible" width="460px" custom-class="centered-modal production-board-dialog" :close-on-click-modal="false">
       <div class="modal-notice">
         <i class="el-icon-info" />
         <span>{{ assign.title }}。系统仅展示具备本道工序操作资质与技能认证的生产人员。</span>
@@ -399,7 +399,7 @@
       title="提交生产入库申请"
       :visible.sync="receipt.visible"
       width="540px"
-      custom-class="centered-modal"
+      custom-class="centered-modal production-board-dialog"
       :close-on-click-modal="false"
       @close="receiptPicker.visible = false"
     >
@@ -450,7 +450,7 @@
       </span>
     </el-dialog>
 
-    <el-dialog title="报废影像" :visible.sync="videoVisible" width="min(960px, calc(100vw - 48px))" top="6vh" append-to-body destroy-on-close @closed="videoMedia = null"><div v-if="videoMedia" class="scrap-video-preview"><video :src="videoMedia.url" :poster="videoMedia.poster_url || undefined" controls autoplay /></div></el-dialog>
+    <el-dialog title="报废影像" :visible.sync="videoVisible" custom-class="production-board-dialog" width="min(960px, calc(100vw - 48px))" top="6vh" append-to-body destroy-on-close @closed="videoMedia = null"><div v-if="videoMedia" class="scrap-video-preview"><video :src="videoMedia.url" :poster="videoMedia.poster_url || undefined" controls autoplay /></div></el-dialog>
 
     <system-record-picker
       :visible.sync="receiptPicker.visible"
@@ -854,7 +854,10 @@ export default {
 .icon-success { background: #ecfdf5; color: #10b981; }
 .icon-warning { background: #fffbeb; color: #f59e0b; }
 .icon-danger  { background: #fef2f2; color: #ef4444; }
-.icon-info    { background: #eff6ff; color: #3b82f6; }
+.icon-info {
+  background: #ecfdf5;
+  color: #008b4b;
+}
 .icon-purple  { background: #faf5ff; color: #8b5cf6; }
 
 .metric-info {
@@ -882,7 +885,9 @@ export default {
 .text-success { color: #10b981 !important; }
 .text-warning { color: #f59e0b !important; }
 .text-danger  { color: #ef4444 !important; }
-.text-info    { color: #3b82f6 !important; }
+.text-info {
+  color: #008b4b !important;
+}
 .text-purple  { color: #8b5cf6 !important; }
 
 .board-body {
@@ -908,6 +913,7 @@ export default {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
 }
 .toolbar-left {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -926,7 +932,11 @@ export default {
   background-color: #008b4b;
   border-color: #008b4b;
 }
+.theme-checkbox.el-checkbox {
+  margin: 0;
+}
 .legend-bar {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -953,15 +963,21 @@ export default {
 /* 看板网格布局 */
 .board-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-columns: minmax(0, 1fr) 240px;
+  min-width: 0;
   gap: 14px;
   align-items: start;
 }
 
 /* 泳道区域 */
 .lanes-wrap {
-  display: flex;
-  gap: 12px;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(200px, calc((100% - 30px) / 4));
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  scroll-behavior: smooth;
   overflow-x: auto;
   padding-bottom: 10px;
   align-items: flex-start;
@@ -971,12 +987,13 @@ export default {
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   padding: 10px;
-  width: 250px;
-  flex: 0 0 250px;
+  min-width: 0;
   min-height: 240px;
   box-sizing: border-box;
 }
 .lane-header {
+  flex-wrap: wrap;
+  gap: 6px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -985,6 +1002,8 @@ export default {
   margin-bottom: 10px;
 }
 .lane-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 14px;
   font-weight: 700;
   color: #1e293b;
@@ -1003,9 +1022,9 @@ export default {
   background: #f0fdf4;
 }
 .count-primary {
-  color: #3b82f6;
-  border-color: #bfdbfe;
-  background: #eff6ff;
+  color: #008b4b;
+  border-color: #bbf7d0;
+  background: #ecfdf5;
 }
 
 /* 看板卡片 */
@@ -1015,6 +1034,8 @@ export default {
   gap: 10px;
 }
 .board-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
@@ -1037,6 +1058,7 @@ export default {
 
 .card-head-row {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 6px;
@@ -1048,6 +1070,7 @@ export default {
 }
 .card-badges {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 .chip {
@@ -1061,7 +1084,10 @@ export default {
 .chip-custom, .sn-chip.chip-custom { background: #f3e8ff; color: #7e22ce; }
 .shipment-working, .sn-chip.shipment-working { background: #fef3c7; color: #92400e; }
 .chip-receipt-ready, .sn-chip.chip-receipt-ready { background: #f0fdf4; color: #15803d; }
-.chip-stored { background: #eff6ff; color: #1d4ed8; }
+.chip-stored {
+  background: #ecfdf5;
+  color: #047857;
+}
 
 .card-prod-title {
   font-weight: 600;
@@ -1105,6 +1131,7 @@ export default {
 
 .card-footer-row {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-end;
   gap: 6px;
@@ -1112,6 +1139,9 @@ export default {
   margin-top: 6px;
   padding-top: 6px;
   border-top: 1px dashed #f1f5f9;
+}
+.card-owner-info {
+  min-width: 0;
 }
 .card-actions {
   display: flex;
@@ -1372,5 +1402,13 @@ export default {
   .metric-strip { grid-template-columns: repeat(2, 1fr); }
   .search-input { width: 100%; }
   .owner-select { width: 100%; }
+}
+</style>
+
+<style>
+.production-board-dialog {
+  max-width: calc(100vw - 32px);
+  min-width: 0;
+  box-sizing: border-box;
 }
 </style>

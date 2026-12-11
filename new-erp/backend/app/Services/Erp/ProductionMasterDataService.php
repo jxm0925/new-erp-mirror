@@ -766,16 +766,21 @@ class ProductionMasterDataService
         $savedBySequence = collect();
         foreach (collect($rows)->sortBy('sequence')->values() as $row) {
             $existing = isset($row['id']) ? $previous->get((int) $row['id']) : null;
-            $attributes = collect($row)->only([
+            $attributes = array_replace(collect($row)->only([
                 'operation_id', 'sequence', 'parameters', 'is_key_operation', 'remark',
                 'output_mode', 'quality_mode', 'work_mode', 'allow_continue_without_warehouse',
                 'production_stage_id', 'execution_context', 'shipment_operation_type', 'packaging_scheme_id', 'packaging_materials',
-            ])->all() + [
+            ])->all(), [
                 'output_mode' => $row['output_mode'] ?? 'flow_only',
                 'quality_mode' => $row['quality_mode'] ?? $existing?->quality_mode ?? 'none',
                 'work_mode' => $row['work_mode'] ?? $existing?->work_mode ?? 'manual',
                 'allow_continue_without_warehouse' => (bool) ($row['allow_continue_without_warehouse'] ?? true),
-            ];
+                'is_key_operation' => (bool) ($row['is_key_operation'] ?? false),
+            ]);
+            if ($existing && ((int) $existing->operation_id !== (int) $attributes['operation_id'] || $existing->execution_context !== $attributes['execution_context'])) {
+                // 节点 ID 保留不代表工序身份不变，旧工时/提成不能随换工序迁移。
+                DB::table('erp_bom_operation_standards')->where('routing_operation_id', $existing->id)->delete();
+            }
             if ($existing) $existing->update($attributes);
             $savedBySequence->put((int) $row['sequence'], $existing ?? $routing->operations()->create($attributes));
         }

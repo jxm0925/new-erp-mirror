@@ -7,7 +7,8 @@ export function confirmationAllocationSum(row) {
 export function currentConfirmationSuggestion(row) {
   const quantity = Math.max(0, Number(row.confirm_qty || 0))
   if (row.line_type === 'service') return { inventory_qty: 0, production_qty: 0, purchase_qty: 0, service_qty: quantity, no_delivery_qty: 0 }
-  if (['no_delivery', 'fee', 'auxiliary'].includes(row.line_type)) return { inventory_qty: 0, production_qty: 0, purchase_qty: 0, service_qty: 0, no_delivery_qty: quantity }
+  if (['no_delivery', 'fee', 'auxiliary', 'deduction'].includes(row.line_type)) return { inventory_qty: 0, production_qty: 0, purchase_qty: 0, service_qty: 0, no_delivery_qty: quantity }
+  if (row.is_purchase_fulfilled && row.is_special_customized) return { inventory_qty: 0, production_qty: 0, purchase_qty: quantity, service_qty: 0, no_delivery_qty: 0 }
   const inventory = Math.min(quantity, Math.max(0, Number(row.available_sales_qty || 0)))
   return { inventory_qty: inventory, production_qty: row.is_purchase_fulfilled ? 0 : quantity - inventory,
     purchase_qty: row.is_purchase_fulfilled ? quantity - inventory : 0, service_qty: 0, no_delivery_qty: 0 }
@@ -15,6 +16,10 @@ export function currentConfirmationSuggestion(row) {
 
 export function confirmationIsAdjusted(row) {
   const suggestion = currentConfirmationSuggestion(row)
+  if (row.is_purchase_fulfilled && row.is_special_customized
+    && Math.abs(Number(row.inventory_qty || 0)) <= 0.00000001
+    && Math.abs(Number(row.purchase_qty || 0)) <= 0.00000001
+    && Math.abs(Number(row.production_qty || 0) - Number(row.confirm_qty || 0)) <= 0.00000001) return false
   return confirmationQuantityKeys.some(key => Math.abs(Number(row[key] || 0) - suggestion[key]) > 0.00000001)
 }
 

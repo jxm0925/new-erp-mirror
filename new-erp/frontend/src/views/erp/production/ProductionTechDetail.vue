@@ -31,7 +31,7 @@
         <el-button v-if="wo.id" size="small" icon="el-icon-document" class="btn-ghost" @click="$router.push(`/production/work-orders/${wo.id}`)">
           工单详情
         </el-button>
-        <el-button v-if="editable" size="small" type="success" icon="el-icon-check" class="btn-theme-create" :loading="releasing" @click="release">
+        <el-button v-if="editable" size="small" type="success" icon="el-icon-check" class="btn-theme-create" :loading="releasing" :disabled="!canRelease" @click="release">
           下发车间
         </el-button>
       </div>
@@ -120,18 +120,26 @@
               </div>
               <div class="title-right">
                 <span v-if="d.base_bom" class="base-bom-desc">基于标准BOM「{{ bomLabel(d.base_bom.bom_name, d.base_bom.bom_no, d.base_bom.version) }}」派生定制，仅对本工单有效</span>
-                <el-button v-if="editable && d.base_bom" size="mini" icon="el-icon-edit" class="btn-theme-plain" @click="openBom">
+                <el-button v-if="editable && (d.base_bom || d.standalone_custom_allowed)" size="mini" icon="el-icon-edit" class="btn-theme-plain" :disabled="savingRouting" @click="openBom">
                   编辑定制BOM
                 </el-button>
               </div>
             </div>
 
-            <div v-if="!d.base_bom" class="notice-alert">
-              <i class="el-icon-warning text-warning" />
-              <span>当前工单尚未关联基准BOM，请先在工单详情中配置基准BOM。</span>
+            <div v-if="!d.base_bom && d.standalone_custom_allowed" class="notice-alert standalone-guide">
+              <i class="el-icon-info" />
+              <div>
+                <strong>无基础 BOM · 独立定制</strong>
+                <p>先选定工艺路线，即可直接添加本品标准件、配件或已建好的自制半成品，仅供本工单使用。</p>
+                <div class="standalone-links">
+                  <el-button v-if="editable" type="text" size="mini" class="theme-link" @click="focusRouting">{{ d.routing ? '查看工艺路线' : '先选择工艺路线' }}</el-button>
+                  <router-link v-if="$can('master.item.create')" class="theme-link" to="/master/items/new" target="_blank" rel="noopener">新建机架 / 电箱等半成品物料 <i class="el-icon-top-right" /></router-link>
+                  <router-link v-if="$can('bom.manage.create')" class="theme-link" to="/bom/create" target="_blank" rel="noopener">维护半成品 BOM <i class="el-icon-top-right" /></router-link>
+                </div>
+              </div>
             </div>
-            <template v-else>
-              <div class="bom-diff-summary">
+            <template v-if="d.base_bom || d.bom_lines.length">
+              <div v-if="d.base_bom" class="bom-diff-summary">
                 <span class="diff-tag diff-changed">变更 {{ d.bom_changes.changed }} 项</span>
                 <span class="diff-tag diff-added">新增 {{ d.bom_changes.added }} 项</span>
                 <span class="diff-tag diff-removed">停用 {{ d.bom_changes.removed }} 项</span>
@@ -144,7 +152,7 @@
                       <th style="width: 80px;">变更状态</th>
                       <th>物料编码与名称</th>
                       <th>规格型号</th>
-                      <th>标准单台定额</th>
+                      <th v-if="d.base_bom">标准单台定额</th>
                       <th>定制单台定额</th>
                       <th>适用工序</th>
                       <th>可用库存</th>
@@ -164,7 +172,7 @@
                         </div>
                       </td>
                       <td class="text-secondary">{{ r.spec || '-' }}</td>
-                      <td class="text-secondary">{{ r.base_qty === null ? '-' : qty(r.base_qty) + ' ' + (r.unit_name || '') }}</td>
+                      <td v-if="d.base_bom" class="text-secondary">{{ r.base_qty === null ? '-' : qty(r.base_qty) + ' ' + (r.unit_name || '') }}</td>
                       <td>
                         <b :class="r.change === 'removed' ? 'text-removed' : 'text-main'">
                           {{ r.change === 'removed' ? '0' : qty(r.qty) + ' ' + (r.unit_name || '') }}
@@ -264,10 +272,26 @@
           </div>
 
           <!-- 卡片 4：制造工艺路线 -->
-          <div class="content-card">
+          <div ref="routingCard" class="content-card">
             <div class="card-title-bar">
-              <h2 class="section-title">制造工艺路线 <small class="text-muted">默认沿用产品标准工艺路线，如需调整请在工单详情中变更</small></h2>
+              <h2 class="section-title">制造工艺路线 <small class="text-muted">{{ editable ? '可选用车间生效路线；变更后须重新确认定制 BOM' : '本工单制造与发货工序' }}</small></h2>
             </div>
+            <div v-if="editable" class="routing-editor">
+              <el-select ref="routingSelect" v-model="selectedRoutingId" filterable placeholder="搜索路线名称、编码或工序" size="small" class="routing-select" popper-class="production-tech-routing-options" :disabled="savingRouting || saving || releasing">
+                <el-option v-for="route in d.routing_options" :key="route.id" :value="route.id" :label="routingLabel(route)" :disabled="isSalesOrder && !route.has_shipment_operation">
+                  <div class="production-tech-routing-option-head">
+                    <span>{{ route.routing_name }} V{{ route.version }}</span>
+                    <el-tag size="mini" :type="route.has_shipment_operation ? 'success' : 'info'" effect="plain">{{ route.has_shipment_operation ? '含发货工序' : '仅车间工序' }}</el-tag>
+                  </div>
+                  <div class="production-tech-routing-option-path">{{ route.routing_no }} · {{ route.path }}</div>
+                  <div v-if="isSalesOrder && !route.has_shipment_operation" class="production-tech-routing-option-reason">销售定制工单须含发货工序，该路线暂不可选</div>
+                </el-option>
+              </el-select>
+              <el-button size="small" type="success" class="btn-theme-create" :loading="savingRouting" :disabled="!selectedRoutingId || saving || releasing" @click="saveRouting">保存工艺路线</el-button>
+            </div>
+            <p v-if="editable && isSalesOrder" class="routing-tip">销售订单须同时包含车间生产与发货工序，完工后才能安排试水、打包或装车。</p>
+            <p v-if="routingDirty" class="routing-tip text-warning">路线选择尚未保存，请先保存工艺路线，再确认定制 BOM。</p>
+            <p v-if="editable && !d.routing_options.length" class="routing-tip text-warning">暂无含车间生产工序的生效路线，请先在工艺路线管理中维护并生效。</p>
             <div v-if="d.routing" class="routing-box">
               <span class="font-medium text-main">{{ d.routing.routing_name }} V{{ d.routing.version }}</span>
               <span class="routing-path">{{ d.routing.path }}</span>
@@ -351,17 +375,23 @@
     </div>
 
     <!-- 编辑定制 BOM 居中弹窗 -->
-    <el-dialog title="编辑定制 BOM" :visible.sync="bomDialog" :width="dialogWidth" :close-on-click-modal="false" append-to-body>
+    <el-dialog title="编辑定制 BOM" :visible.sync="bomDialog" width="980px" custom-class="production-tech-bom-dialog" :close-on-click-modal="false" append-to-body>
       <div class="dialog-notice">
         <i class="el-icon-info" />
         <span>说明：修改仅作用于当前工单的定制BOM结构，不影响标准BOM主档案。单台定额用量请输入单件标准消耗。</span>
       </div>
+      <div class="bom-edit-toolbar">
+        <el-button size="small" type="success" plain icon="el-icon-plus" class="btn-theme-plain" :disabled="!canAddSelf" @click="addSelfItem">加入本品标准件（自用改装）</el-button>
+        <span v-if="selfItemIncluded" class="text-muted">本品标准件已在清单中</span>
+      </div>
+      <p class="bom-edit-tip">板材 / 管材下料件仍通过半成品 BOM 维护尺寸；此处只添加标准件或已建好的自制半成品。</p>
+      <p v-if="!d || !d.routing || routingDirty" class="bom-edit-tip text-warning">尚未保存当前工艺路线，可先暂存草稿；保存路线后再确认定制 BOM。</p>
       <div class="table-shell dialog-table-wrap">
         <table class="bom-table edit-mode">
           <thead>
             <tr>
               <th style="min-width: 220px;">物料编码与名称</th>
-              <th style="width: 100px;">单台用量</th>
+              <th style="width: 165px; min-width: 165px;">单台用量</th>
               <th style="width: 90px;">损耗率%</th>
               <th style="width: 90px;">固定用量</th>
               <th style="width: 130px;">关联工序</th>
@@ -386,7 +416,10 @@
                 <div v-if="r.base_line_id" class="sub-indicator text-muted">基准物料：{{ r.base_name }}</div>
                 <div v-else class="sub-indicator text-success">定制新增物料</div>
               </td>
-              <td><el-input-number v-model="r.qty" size="mini" :min="0" :precision="4" :controls="false" class="num-input" /></td>
+              <td>
+                <el-input-number v-model="r.qty" size="mini" :min="0" :precision="isBaseCuttingLine(r) ? undefined : 4" :disabled="isBaseCuttingLine(r)" :controls="false" class="num-input" />
+                <div v-if="isBaseCuttingLine(r)" class="sub-indicator text-muted">按正式 BOM 几何尺寸冻结</div>
+              </td>
               <td><el-input-number v-model="r.loss_rate" size="mini" :min="0" :max="99.99" :precision="2" :controls="false" class="num-input" /></td>
               <td><el-input-number v-model="r.fixed_qty" size="mini" :min="0" :precision="4" :controls="false" class="num-input" /></td>
               <td>
@@ -403,10 +436,10 @@
         </table>
       </div>
       <el-button size="mini" icon="el-icon-plus" class="btn-theme-plain add-line-btn" @click="addLine">添加物料行</el-button>
-      <span slot="footer" class="dialog-footer">
+      <span slot="footer" class="dialog-footer production-tech-bom-actions">
         <el-button size="small" @click="bomDialog = false">取消</el-button>
         <el-button size="small" :loading="saving" @click="saveBom(false)">暂存草稿</el-button>
-        <el-button size="small" type="success" class="btn-theme-create" :loading="saving" @click="saveBom(true)">保存并确认BOM</el-button>
+        <el-button size="small" type="success" class="btn-theme-create" :loading="saving" :disabled="!d || !d.routing || routingDirty" @click="saveBom(true)">确认定制 BOM</el-button>
       </span>
     </el-dialog>
     <bom-item-picker :picker="itemPicker" :categories="itemCategories" :can-edit="editable && !saving" :current-single-picked-item-id="itemPickerRow && itemPickerRow.component_item_id" @load="loadItemPicker" @select="selectBomItem" />
@@ -424,7 +457,7 @@ import TechnicalDrawingRegisterDialog from '@/components/technical-drawings/Tech
 
 
 import TechnicalDrawingThumbnail from '@/components/technical-drawings/TechnicalDrawingThumbnail.vue'
-import { getProductionTech, saveProductionTechBom, uploadProductionDrawing, deleteProductionDrawing, releaseProductionTech, searchProductionOptions } from '../../../api/erp/production'
+import { getProductionTech, selectTechRouting, saveProductionTechBom, uploadProductionDrawing, deleteProductionDrawing, releaseProductionTech, searchProductionOptions } from '../../../api/erp/production'
 import { qty, shortDate, bomLabel, errorText, isCancel } from './mfg-helpers'
 
 const CHANGE = { changed: '变更', added: '新增', removed: '停用', same: '沿用' }
@@ -441,6 +474,8 @@ export default {
     remark: '',
     releasing: false,
     saving: false,
+    savingRouting: false,
+    selectedRoutingId: null,
     uploading: false,
     showSame: false,
     showHistory: false,
@@ -468,13 +503,24 @@ export default {
         || this.stdPerformanceChanged(r) || (r.customized && r._reverted))
     },
     canUpload() { return !!(this.d && this.d.can_manage && !['completed', 'closed', 'cancelled'].includes(this.wo.status)) },
-    dialogWidth() { return window.innerWidth < 1000 ? '96%' : '980px' },
-    canRelease() { return this.d && this.d.checks.every(c => c.ok !== false) },
-    sameCount() { return this.d ? this.d.bom_lines.filter(r => r.change === 'same').length : 0 },
+    isSalesOrder() { return this.wo.source_type === 'sales_order' },
+    routingDirty() {
+      if (!this.editable) return false
+      const selected = this.d.routing_options.find(r => Number(r.id) === Number(this.selectedRoutingId))
+      return Number(this.selectedRoutingId) !== Number(this.d.routing?.id || 0)
+        || !!(selected && Number(selected.version) !== Number(this.d.routing?.version || 0))
+    },
+    selfItemIncluded() { return !!(this.d && this.d.item_self && this.editRows.some(r => Number(r.component_item_id) === Number(this.d.item_self.id))) },
+    canAddSelf() { return !!(this.editable && !this.saving && this.d.item_self && this.d.item_self.cutting_mode === 'none' && !this.selfItemIncluded) },
+    canRelease() {
+      return !!(this.editable && !this.saving && !this.savingRouting && !this.releasing && !this.routingDirty && this.d.routing && this.tech.bom_confirmed
+        && this.d.bom_lines.some(r => r.change !== 'removed') && this.d.checks.every(c => c.ok !== false))
+    },
+    sameCount() { return this.d && this.d.base_bom ? this.d.bom_lines.filter(r => r.change === 'same').length : 0 },
     visibleLines() {
       if (!this.d) return []
       const order = { changed: 0, added: 1, removed: 2, same: 3 }
-      const rows = this.d.bom_lines.filter(r => this.showSame || r.change !== 'same')
+      const rows = this.d.bom_lines.filter(r => !this.d.base_bom || this.showSame || r.change !== 'same')
       return rows.slice().sort((a, b) => order[a.change] - order[b.change])
     }
   },
@@ -506,8 +552,31 @@ export default {
       if (!data) return this.load()
       const canManage = data.can_manage === undefined && this.d ? this.d.can_manage : data.can_manage
       this.d = { ...data, can_manage: canManage }
+      this.selectedRoutingId = data.routing ? Number(data.routing.id) : null
       if (!this.remark && data.tech && data.tech.remark && data.tech.status === 'pending') this.remark = data.tech.remark
       this.initStandards()
+    },
+    routingLabel(route) { return `${route.routing_name} V${route.version} · ${route.routing_no} · ${route.path}` },
+    focusRouting() {
+      this.$refs.routingCard?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      this.$refs.routingSelect?.focus()
+    },
+    async saveRouting() {
+      if (!this.editable || this.savingRouting || this.saving || this.releasing) return
+      if (!this.selectedRoutingId) return this.$message.warning('请先选择制造工艺路线')
+      const route = this.d.routing_options.find(r => Number(r.id) === Number(this.selectedRoutingId))
+      if (!route || (this.isSalesOrder && !route.has_shipment_operation)) return this.$message.warning('销售定制工单请选择同时含车间生产和发货工序的生效路线')
+      if (this.stdDirty) return this.$message.warning('工时提成尚未保存，请先保存后再切换路线')
+      this.savingRouting = true
+      try {
+        const { data } = await selectTechRouting(this.wo.id, { routing_id: this.selectedRoutingId })
+        this.apply(data.data)
+        this.$message.success(data.message || '工艺路线已保存，请重新确认定制 BOM')
+      } catch (e) {
+        this.$message.error(errorText(e, '工艺路线保存失败'))
+      } finally {
+        this.savingRouting = false
+      }
     },
     initStandards() {
       this.stdRows = this.stdNodes.map(n => ({
@@ -671,8 +740,11 @@ export default {
       this.editRows = this.d.bom_lines.filter(r => r.change !== 'removed').map(r => ({
         uid: ++uid,
         base_line_id: r.base_line_id,
+        base_component_item_id: r.base_component_item_id,
+        base_qty: r.base_qty,
         base_name: r.base_item_name || r.component_item_name,
         component_item_id: r.component_item_id,
+        cutting_mode: r.cutting_mode || 'none',
         qty: r.qty,
         loss_rate: r.loss_rate,
         fixed_qty: r.fixed_qty,
@@ -687,8 +759,11 @@ export default {
       this.editRows.push({
         uid: ++uid,
         base_line_id: null,
+        base_component_item_id: null,
+        base_qty: null,
         base_name: '',
         component_item_id: null,
+        cutting_mode: 'none',
         qty: 1,
         loss_rate: 0,
         fixed_qty: 0,
@@ -698,7 +773,20 @@ export default {
         item_code: ''
       })
     },
+    addSelfItem() {
+      if (!this.canAddSelf) return
+      const item = this.d.item_self
+      this.addLine()
+      Object.assign(this.editRows[this.editRows.length - 1], {
+        component_item_id: item.id, item_name: item.item_name, item_code: item.item_code, cutting_mode: item.cutting_mode,
+        target_routing_operation_id: this.d.operations[0]?.routing_operation_id || null, remark: '本品标准件自用改装'
+      })
+    },
     itemLabel(item) { return [item.item_code, item.item_name].filter(Boolean).join(' / ') },
+    isBaseCuttingLine(row) {
+      return Boolean(row.base_line_id) && Number(row.component_item_id) === Number(row.base_component_item_id)
+        && ['sheet', 'length'].includes(row.cutting_mode)
+    },
     async openItemPicker(row) {
       if (!this.editable || this.saving) return
       this.itemPickerRow = row
@@ -733,10 +821,20 @@ export default {
     selectBomItem(item) {
       const row = this.itemPickerRow
       if (!this.editable || this.saving || !row || !this.editRows.includes(row)) return
-      Object.assign(row, { component_item_id: item.id, item_name: item.item_name, item_code: item.item_code })
+      if (item.manufacturing_strategy === 'phantom' || item.is_phantom) return this.$message.warning('虚拟件不能直接加入定制 BOM，请选择实际标准件或自制半成品')
+      const cuttingMode = item.cutting_mode || (item.is_length_cut_material ? 'length' : 'none')
+      const isCutting = ['sheet', 'length'].includes(cuttingMode)
+      if (isCutting && (!row.base_line_id || Number(item.id) !== Number(row.base_component_item_id))) {
+        this.$message.warning('板材／管材下料物料不能在定制 BOM 中直接新增或替换；请在正式 BOM 中维护下料尺寸与原材规格，再于工单切换 BOM 版本。')
+        return
+      }
+      Object.assign(row, { component_item_id: item.id, item_name: item.item_name, item_code: item.item_code, cutting_mode: cuttingMode })
+      // 回选基准下料物料时恢复冻结用量，不能带入此前普通物料的编辑数量。
+      if (isCutting) row.qty = row.base_qty
       this.itemPicker.visible = false
     },
     async saveBom(confirmed) {
+      if (confirmed && (!this.d.routing || this.routingDirty)) return this.$message.warning('请先暂存草稿，并选择保存工艺路线后再确认定制 BOM')
       const bad = this.editRows.findIndex(r => !r.component_item_id || !(Number(r.qty) > 0))
       if (!this.editRows.length) return this.$message.error('定制 BOM 至少须包含一行有效物料')
       if (bad >= 0) return this.$message.error(`第 ${bad + 1} 行请选择物料并输入大于 0 的定额用量`)
@@ -811,6 +909,7 @@ export default {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
 }
 .head-left {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -837,6 +936,7 @@ export default {
   flex-shrink: 0;
 }
 .head-title-wrap {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -876,6 +976,8 @@ export default {
   font-family: "DejaVu Sans Mono", Menlo, Consolas, monospace;
 }
 .head-actions {
+  min-width: 0;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -918,6 +1020,8 @@ export default {
 
 /* 内容卡片规范 */
 .content-card {
+  min-width: 0;
+  box-sizing: border-box;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -933,6 +1037,8 @@ export default {
   gap: 8px;
 }
 .section-title {
+  min-width: 0;
+  flex-wrap: wrap;
   margin: 0;
   font-size: 15px;
   font-weight: 700;
@@ -949,6 +1055,8 @@ export default {
   font-weight: 400;
 }
 .title-left {
+  min-width: 0;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -976,6 +1084,23 @@ export default {
 .notice-alert i {
   font-size: 15px;
   color: #008b4b;
+}
+.standalone-guide {
+  align-items: flex-start;
+}
+.standalone-guide > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.standalone-guide p {
+  margin: 4px 0;
+  line-height: 1.7;
+}
+.standalone-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
 }
 
 /* 需求卡片 */
@@ -1190,6 +1315,9 @@ export default {
 }
 
 .table-shell {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   overflow-x: auto;
 }
 .bom-table {
@@ -1260,6 +1388,9 @@ export default {
 
 /* 工艺路线 */
 .routing-box {
+  min-width: 0;
+  box-sizing: border-box;
+  flex-wrap: wrap;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
@@ -1270,7 +1401,32 @@ export default {
   font-size: 13px;
 }
 .routing-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: #475569;
+}
+.routing-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.routing-select {
+  flex: 1 1 300px;
+  min-width: 0;
+  max-width: 100%;
+}
+.routing-editor > .el-button {
+  flex: 0 0 auto;
+  margin: 0;
+}
+.routing-tip {
+  margin: 6px 0 10px;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
 }
 
 /* 侧边校验与操作卡片 */
@@ -1335,11 +1491,15 @@ export default {
   line-height: 1.5;
   color: #475569;
   display: grid;
-  grid-template-columns: 55px 55px 1fr;
+  grid-template-columns: 55px 76px minmax(0, 1fr);
   gap: 6px;
 }
 .log-date {
   color: #94a3b8;
+}
+.log-item > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .log-operator {
   color: #334155;
@@ -1364,8 +1524,8 @@ export default {
 
 /* 弹窗样式 */
 .dialog-notice {
+  align-items: flex-start;
   display: flex;
-  align-items: center;
   gap: 6px;
   padding: 8px 12px;
   background: #f0fdf4;
@@ -1374,6 +1534,33 @@ export default {
   color: #00763f;
   font-size: 12px;
   margin-bottom: 12px;
+}
+.bom-edit-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.bom-edit-tip {
+  margin: 8px 0 12px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #64748b;
+  overflow-wrap: anywhere;
+}
+.production-tech-bom-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.production-tech-bom-actions .el-button {
+  margin: 0;
+}
+.edit-mode .el-select {
+  width: 100%;
+  min-width: 0;
 }
 .dialog-table-wrap {
   max-height: 60vh;
@@ -1394,7 +1581,7 @@ export default {
   margin-top: 10px;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1280px) {
   .layout-grid {
     grid-template-columns: 1fr;
   }
@@ -1440,5 +1627,48 @@ export default {
   background-color: #008b4b;
   border-color: #008b4b;
   box-shadow: -1px 0 0 0 #008b4b;
+}
+</style>
+
+<style>
+.production-tech-bom-dialog {
+  max-width: calc(100vw - 32px);
+  min-width: 0;
+  box-sizing: border-box;
+}
+.production-tech-routing-options {
+  width: min(720px, calc(100vw - 48px));
+  min-width: 0 !important;
+  max-width: calc(100vw - 48px);
+  box-sizing: border-box;
+}
+.production-tech-routing-options .el-select-dropdown__item {
+  height: auto;
+  padding: 10px 14px;
+  white-space: normal;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.production-tech-routing-options .el-select-dropdown__item.selected {
+  color: #008b4b;
+  background: #f0fdf4;
+}
+.production-tech-routing-options .production-tech-routing-option-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.production-tech-routing-options .production-tech-routing-option-head > span:first-child {
+  min-width: 0;
+}
+.production-tech-routing-options .production-tech-routing-option-path {
+  margin-top: 3px;
+  color: #64748b;
+  font-size: 12px;
+}
+.production-tech-routing-options .production-tech-routing-option-reason {
+  color: #b45309;
+  font-size: 12px;
 }
 </style>

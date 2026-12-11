@@ -43,7 +43,8 @@ class MfgTaskController extends Controller
             'lane' => 'nullable|in:normal,rework']);
         $action = $input['action'];
         $lane = TaskService::lane($input['lane'] ?? null);
-        [$user, $codes] = $this->user($request, [in_array($action, ['assign', 'stop'], true) ? 'production.task.assign' : 'production.task.execute']);
+        [$user, $codes] = $this->user($request, $action === 'prepare' ? ['production.task.execute', 'production.work_order.edit']
+            : [in_array($action, ['assign', 'stop'], true) ? 'production.task.assign' : 'production.task.execute']);
         $reminders = [];
         $message = match ($action) {
             'claim' => $this->run(fn () => $tasks->claim($id, $user, $lane), $lane === 'rework' ? '已接下返工。' : '接单成功。'),

@@ -44,7 +44,7 @@ final class MfgTaskStateService
         return $workers->isEmpty() || $workers->contains($employeeId);
     }
 
-    /** 自领料认领不启动计时；领料失败时，参与人和审计与库存一起回滚。 */
+    /** 管理人员/超管代领料、代备料不改变接单人归属；员工自领料认领不计时，失败时参与人和审计随库存回滚。 */
     public function claimForMaterial(MfgWorkOrder $wo, MfgWorkOrderOperation $op, object $actor): void
     {
         $me = (int) $this->actorId($actor);
@@ -52,12 +52,13 @@ final class MfgTaskStateService
         $auth = app(AuthContextService::class);
         $codes = $auth->permissionCodes($actor);
         $manager = $auth->isSuperAdmin($actor) || in_array('production.work_order.edit', $codes, true);
-        $executor = $auth->isSuperAdmin($actor) || in_array('production.task.execute', $codes, true);
+        if ($manager) return;
+        $executor = in_array('production.task.execute', $codes, true);
         $owner = $this->owner($op);
         if (! $owner && $executor && $this->canDo($op, $me)) {
             $this->setParticipant($op, $me, $this->actorName($actor), 'owner', $actor);
             $this->audit->log($wo, 'task_claimed', null, null, $this->actorName($actor).' 自领料认领'.$op->operation_name, $actor, ['lane' => 'normal']);
-        } elseif (! $manager && ! $this->participant($op, $me)) {
+        } elseif (! $this->participant($op, $me)) {
             $this->fail('not_participant', '只有本工序接单人、协同人或符合工序资格的未接单员工可以自领料。');
         }
     }

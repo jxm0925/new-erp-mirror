@@ -76,6 +76,7 @@ export const getOperationWorkers = id => api.get(`/v1/erp/production/operations/
 export const saveOperationWorkers = (id, data) => api.put(`/v1/erp/production/operations/${id}/workers`, data)
 export const listProductionTech = params => api.get('/v1/erp/production/tech', { params })
 export const getProductionTech = id => api.get(`/v1/erp/production/tech/${id}`)
+export const selectTechRouting = (id, data) => api.put(`/v1/erp/production/tech/${id}/routing`, data)
 export const saveProductionTechBom = (id, data) => api.put(`/v1/erp/production/tech/${id}/bom`, data)
 export const uploadProductionDrawing = (id, formData) => api.post(`/v1/erp/production/tech/${id}/drawings`, formData, { headers: { 'Content-Type': 'multipart/form-data' } })
 export const deleteProductionDrawing = drawingId => api.delete(`/v1/erp/production/tech/drawings/${drawingId}`)

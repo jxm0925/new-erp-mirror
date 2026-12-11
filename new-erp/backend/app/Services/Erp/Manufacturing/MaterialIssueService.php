@@ -581,8 +581,20 @@ final class MaterialIssueService
     {
         return $this->availability->outboundBalanceQuery([(int) $item->id])
             ->where(fn ($q) => $q->whereNull('erp_warehouses.management_scope')->orWhere('erp_warehouses.management_scope', '!=', 'office'))
+            // 自用改装只领标准原件；批次按 item_id + batch_no 唯一关联，其他定制工单的加工成品也不能回流作原件。
+            ->when((int) $item->id === (int) $wo->item_id, fn ($q) => $q
+                ->where('erp_inventory_balances.batch_no', '!=', $wo->work_order_no)
+                ->where(fn ($batch) => $batch->whereNull('erp_inventory_batches.source_type')->orWhere('erp_inventory_batches.source_type', '!=', 'mfg_receipt')))
             ->orderByRaw('erp_inventory_balances.warehouse_id = ? DESC', [(int) $wo->warehouse_id])->orderBy('erp_inventory_balances.id')
             ->when(DB::transactionLevel() > 0, fn ($q) => $q->lockForUpdate());
+    }
+
+    /** 技术与齐套共用领料批次隔离，数量仍按原可出库口径，避免将本单已配未发的料误报成缺料。 */
+    public function selfComponentAvailable(MfgWorkOrder $wo): float
+    {
+        $item = Item::query()->find($wo->item_id);
+        return $item ? round($this->balanceQuery($item, $wo)->with('item')->get()
+            ->sum(fn (InventoryBalance $balance) => $this->availability->availableForOutbound($balance)), 4) : 0.0;
     }
 
     private function deliveryHolds(?int $exceptDeliveryId, array $planned = []): array

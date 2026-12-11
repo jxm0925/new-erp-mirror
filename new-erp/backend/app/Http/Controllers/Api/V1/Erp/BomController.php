@@ -276,17 +276,43 @@ class BomController extends Controller
         $expanded = $engine->expand($bom, $plannedQty, $businessDate->toDateString());
         $itemIds = collect($expanded['aggregate_lines'])->pluck('component_item_id')->unique()->values();
         $stocks = $this->stockMap($itemIds);
-        $lines = collect($expanded['aggregate_lines'])->map(function (array $line) use ($stocks, $plannedQty) {
-            $stock = $stocks->get($line['component_item_id']);
+        $itemDemandTotals = [];
+        $itemLineCounts = [];
+        foreach ($expanded['aggregate_lines'] as $line) {
+            $itemId = $line['component_item_id'];
+            $itemDemandTotals[$itemId] = round(($itemDemandTotals[$itemId] ?? 0) + round((float) $line['demand_qty'], 4), 4);
+            $itemLineCounts[$itemId] = ($itemLineCounts[$itemId] ?? 0) + 1;
+        }
+        $remainingAvailable = $itemIds->mapWithKeys(fn ($id) => [$id => (float) ($stocks->get($id)->available ?? 0)])->all();
+        $remainingLineCounts = $itemLineCounts;
+        $remainingShortage = [];
+        // 同一原材的不同下料尺寸共用一份库存，不能每行重复抵扣总可用量。
+        $lines = collect($expanded['aggregate_lines'])->map(function (array $line) use ($stocks, $plannedQty, $itemDemandTotals, $itemLineCounts, &$remainingAvailable, &$remainingLineCounts, &$remainingShortage) {
+            $itemId = $line['component_item_id'];
+            $stock = $stocks->get($itemId);
             $available = (float) ($stock->available ?? 0);
+            $demand = round((float) $line['demand_qty'], 4);
+            $allocated = round(min($demand, max(0.0, $remainingAvailable[$itemId])), 4);
+            $remainingAvailable[$itemId] = round(max(0.0, $remainingAvailable[$itemId] - $allocated), 4);
+            $lineShortage = round(max(0.0, $demand - $allocated), 4);
+            $itemShortage = round(max(0.0, $itemDemandTotals[$itemId] - $available), 4);
+            $remainingShortage[$itemId] ??= $itemShortage;
+            // 最后一行承接四位小数余量，保证分行缺口与同料总缺口守恒。
+            if (--$remainingLineCounts[$itemId] === 0) $lineShortage = $remainingShortage[$itemId];
+            $remainingShortage[$itemId] = round($remainingShortage[$itemId] - $lineShortage, 4);
             return $line + [
                 'planned_qty' => $plannedQty,
                 'quantity_on_hand' => (float) ($stock->on_hand ?? 0),
                 'quantity_available' => $available,
                 'quantity_locked' => (float) ($stock->locked ?? 0),
-                'shortage_qty' => max(0, round($line['demand_qty'] - $available, 4)),
+                'shortage_qty' => $lineShortage,
+                'allocated_available_qty' => $allocated,
+                'item_total_demand_qty' => $itemDemandTotals[$itemId],
+                'item_shortage_qty' => $itemShortage,
+                'item_line_count' => $itemLineCounts[$itemId],
             ];
         })->values();
+        $shortageItems = $lines->groupBy('component_item_id')->filter(fn ($itemLines) => $itemLines->first()['item_shortage_qty'] > 0);
 
         return response()->json([
             'bom' => $bom,
@@ -298,14 +324,20 @@ class BomController extends Controller
                 'line_count' => $lines->count(),
                 'tree_line_count' => count($expanded['tree_lines']),
                 'shortage_line_count' => $lines->filter(fn ($line) => $line['shortage_qty'] > 0)->count(),
+                'item_count' => $itemIds->count(),
+                'shortage_item_count' => $shortageItems->count(),
                 'total_demand_qty' => round($lines->sum('demand_qty'), 4),
-                'total_available_qty' => round($lines->sum('quantity_available'), 4),
+                'total_available_qty' => round($itemIds->sum(fn ($id) => (float) ($stocks->get($id)->available ?? 0)), 4),
                 'total_shortage_qty' => round($lines->sum('shortage_qty'), 4),
             ],
-            'suggestions' => $lines->filter(fn ($line) => $line['shortage_qty'] > 0)->map(fn ($line) => [
-                'message' => "建议优先补足 {$line['component_item_name']}，缺口 {$line['shortage_qty']} {$line['unit_name']}" . ($line['replaceable'] ? '，可考虑替代物料' : ''),
-                'paths' => $line['paths'],
-            ])->values(),
+            'suggestions' => $shortageItems->map(function ($itemLines) {
+                $line = $itemLines->first();
+                $replaceable = $itemLines->contains(fn ($row) => ! empty($row['replaceable']));
+                return [
+                    'message' => "建议优先补足 {$line['component_item_name']}，缺口 {$line['item_shortage_qty']} {$line['unit_name']}" . ($replaceable ? '，可考虑替代物料' : ''),
+                    'paths' => $itemLines->flatMap(fn ($row) => $row['paths'] ?? [])->unique()->values()->all(),
+                ];
+            })->values(),
         ]);
     }
 

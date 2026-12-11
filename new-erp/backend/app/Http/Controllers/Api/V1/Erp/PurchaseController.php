@@ -153,12 +153,14 @@ class PurchaseController extends Controller
 
     public function showRequest(Request $request, int $id)
     {
-        $this->authorizePermission($request, 'purchase.request.view');
+        $actor = $this->authorizePermission($request, 'purchase.request.view');
         $request->validate(['deleted' => 'nullable|in:only']);
         $lifecycle = app(PurchaseRequestLifecycleApplicationService::class);
         $query = $lifecycle->query()->with(['items.item.unit.standardUnit', 'items.unit.standardUnit', 'items.warehouse']);
         if ($request->input('deleted') === 'only') $query->onlyTrashed();
-        return response()->json($lifecycle->present($query->findOrFail($id)));
+        $record = $lifecycle->present($query->findOrFail($id));
+        $record->setAttribute('sales_custom_context', app(\App\Services\Erp\PurchaseSalesDemandQueryService::class)->forDocument($record, $actor));
+        return response()->json($record);
     }
 
     public function updateRequest(Request $request, int $id)
@@ -307,12 +309,13 @@ class PurchaseController extends Controller
 
     public function showPlan(Request $request, int $id)
     {
-        $this->erpAuthorize($request, 'purchase.plan.view');
+        $actor = $this->erpAuthorize($request, 'purchase.plan.view');
         $plan = PurchasePlan::with(['items.item.unit', 'items.request', 'items.requestItem', 'items.splits.supplier', 'items.splits.item', 'items.splits.order', 'items.splits.orderItem', 'orders.supplier', 'orders.items'])->findOrFail($id);
         $task = ApprovalTask::query()->select(['id', 'business_id', 'task_status'])->where('business_type', 'PURCHASE_PLAN')->where('business_id', $id)->latest('id')->first();
         $plan->setAttribute('approval_task', $task);
         $plan->setAttribute('approval_task_id', $task?->id);
         $plan->setAttribute('approval_task_status', $task?->task_status);
+        $plan->setAttribute('sales_custom_context', app(\App\Services\Erp\PurchaseSalesDemandQueryService::class)->forDocument($plan, $actor));
         return response()->json($plan);
     }
 
@@ -503,7 +506,7 @@ class PurchaseController extends Controller
         PurchaseOrderFinanceSummaryService $financeSummary,
     )
     {
-        $this->erpAuthorize($request, 'purchase.order.view');
+        $actor = $this->erpAuthorize($request, 'purchase.order.view');
         $order = PurchaseOrder::with([
             'supplier',
             'plan',
@@ -530,6 +533,7 @@ class PurchaseController extends Controller
             ->latest('id')
             ->first();
         $order->setAttribute('approval_task', $approvalTask);
+        $order->setAttribute('sales_custom_context', app(\App\Services\Erp\PurchaseSalesDemandQueryService::class)->forDocument($order, $actor));
 
         return response()->json($order);
     }

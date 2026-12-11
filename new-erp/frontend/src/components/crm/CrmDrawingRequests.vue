@@ -1,17 +1,17 @@
 <template>
-  <section class="crm-drawing-requests">
+  <section class="crm-drawing-requests" :class="{ 'crm-drawing-requests--compact': compact }">
     <template v-if="!dialogOnly">
     <div class="crm-inline crm-opportunity-section">
-      <h3 class="crm-section-title">{{ mine ? '待我绘制' : '图纸需求' }}</h3>
+      <h3 v-if="!compact" class="crm-section-title">{{ mine ? '待我绘制' : '图纸需求' }}</h3>
       <div class="crm-actions crm-inline">
-        <el-select v-if="mine" v-model="status" size="small" @change="query"><el-option value="" label="全部状态" /><el-option v-for="item in metadata.statuses || []" :key="item.value" :value="item.value" :label="item.label" /></el-select>
+        <el-select v-if="mine" v-model="status" size="small" @change="query"><el-option value="" label="全部状态" /><el-option v-for="item in metadata.statuses || [{ value: 'todo', label: '待我处理' }]" :key="item.value" :value="item.value" :label="item.label" /></el-select>
         <el-input v-if="mine" v-model.trim="keyword" size="small" clearable placeholder="需求编号 / 需求名称" @keyup.enter.native="query" @clear="query" />
-        <el-button size="small" icon="el-icon-refresh" :loading="loading" @click="load">刷新</el-button>
+        <el-button v-if="!compact" size="small" icon="el-icon-refresh" :loading="loading" @click="load">刷新</el-button>
         <el-button v-if="!mine && editable && (metadata.abilities || {}).create" size="small" type="success" icon="el-icon-plus" @click="edit()">提图纸需求</el-button>
       </div>
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
-    <el-table v-if="mine" key="groups" v-loading="loading" :data="rows" :row-key="groupKey" :expand-row-keys="expandedGroups" size="small" border @expand-change="expandGroup">
+    <el-table v-if="mine" ref="groupsTable" key="groups" style="width: 100%" v-loading="loading" :data="rows" :row-key="groupKey" :expand-row-keys="expandedGroups" size="small" border @expand-change="expandGroup">
       <el-table-column type="expand" width="48"><template slot-scope="{row: group}">
         <div class="crm-drawing-group">
           <el-alert v-if="group.requests.error" :title="group.requests.error" type="error" :closable="false" show-icon />
@@ -141,7 +141,7 @@ const blank = () => ({ id: null, subject_type: '', subject_id: null, title: '', 
 export default {
   name: 'CrmDrawingRequests',
   components: { PagedRecordSelect, CrmDrawingReferences, TechnicalDrawingRegisterDialog, SalesOrderAttachmentPreviewDialog },
-  props: { subject: { type: Object, default: () => ({}) }, mine: Boolean, editable: Boolean, dialogOnly: Boolean },
+  props: { subject: { type: Object, default: () => ({}) }, mine: Boolean, editable: Boolean, dialogOnly: Boolean, compact: Boolean },
   data: () => ({ rows: [], expandedGroups: [], metadata: {}, page: 1, total: 0, loading: false, error: '', keyword: '', status: '', sequence: 0, formVisible: false, formLoading: false, formSession: 0, formError: '', form: blank(), uploading: false, saving: false, deleting: null, command: null, technicianRows: [], referenceRows: [], detailVisible: false, detailLoading: false, detailError: '', detail: {}, detailSequence: 0, previewVisible: false, previewFile: null, downloadingFile: null, confirming: null, requestingChanges: null, employeeColumns: [{ prop: 'name', label: '技术人员' }, { prop: 'department_name', label: '部门' }] }),
   computed: {
     context() { return JSON.stringify([this.subject.type, this.subject.id, this.mine]) },
@@ -222,7 +222,14 @@ export default {
           await Promise.all(this.rows.filter(group => this.expandedGroups.includes(this.groupKey(group))).map(group => this.loadGroup(group)))
         } else this.rows = result.data || []
       } catch (error) { if (sequence === this.sequence) { this.rows = []; this.total = 0; this.expandedGroups = []; this.error = crmError(error, '图纸需求加载失败') } }
-      finally { if (sequence === this.sequence) this.loading = false }
+      finally {
+        if (sequence === this.sequence) {
+          this.loading = false
+          this.$nextTick(() => {
+            if (this.$refs.groupsTable) this.$refs.groupsTable.doLayout()
+          })
+        }
+      }
     },
     groupKey(group) { return `${group.subject_type}:${group.subject_id}` },
     expandGroup(group, expandedRows) {
@@ -340,6 +347,12 @@ export default {
 .crm-drawing-requests {
   min-width: 0;
   box-sizing: border-box;
+}
+.crm-drawing-requests--compact > .crm-opportunity-section {
+  margin: 0 0 12px;
+}
+.crm-drawing-requests--compact > .crm-inline .crm-actions {
+  margin-left: 0;
 }
 .crm-drawing-requests > .crm-inline {
   flex-wrap: wrap;

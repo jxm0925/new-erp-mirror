@@ -162,44 +162,10 @@
           <div class="card-header">
             <div class="header-title">
               <i class="el-icon-s-claim" />
-              <h2>定制与交付控制门禁</h2>
+              <h2>交付控制</h2>
             </div>
           </div>
           <div class="capabilities-grid">
-            <div class="cap-item">
-              <span class="cap-lbl">普通定制</span>
-              <span :class="['cap-val', sku.allow_customized ? 'yes' : 'no']">
-                <i :class="sku.allow_customized ? 'el-icon-circle-check' : 'el-icon-circle-close'" />
-                {{ sku.allow_customized ? '允许普通定制' : '不允许' }}
-              </span>
-            </div>
-            <div class="cap-item">
-              <span class="cap-lbl">特殊定制</span>
-              <span :class="['cap-val', sku.allow_special_customized ? 'yes' : 'no']">
-                <i :class="sku.allow_special_customized ? 'el-icon-circle-check' : 'el-icon-circle-close'" />
-                {{ sku.allow_special_customized ? '允许特殊定制' : '不允许' }}
-              </span>
-            </div>
-            <template v-if="sku.allow_special_customized">
-              <div class="cap-item">
-                <span class="cap-lbl">设计图纸门禁</span>
-                <span :class="['cap-val', sku.special_custom_drawing_required ? 'warn' : 'neutral']">
-                  {{ sku.special_custom_drawing_required ? '特殊定制必传图纸' : '不强制上传' }}
-                </span>
-              </div>
-              <div class="cap-item">
-                <span class="cap-lbl">技术协议门禁</span>
-                <span :class="['cap-val', sku.special_custom_agreement_required ? 'warn' : 'neutral']">
-                  {{ sku.special_custom_agreement_required ? '特殊定制必传协议' : '不强制上传' }}
-                </span>
-              </div>
-              <div class="cap-item">
-                <span class="cap-lbl">配置说明门禁</span>
-                <span :class="['cap-val', sku.special_custom_description_required ? 'warn' : 'neutral']">
-                  {{ sku.special_custom_description_required ? '特殊定制必填配置' : '不强制填写' }}
-                </span>
-              </div>
-            </template>
             <div class="cap-item">
               <span class="cap-lbl">交付前质检</span>
               <span :class="['cap-val', sku.delivery_inspection_required ? 'warn' : 'neutral']">
@@ -257,28 +223,6 @@
             <span class="lbl">原水泵控制 <em v-if="sku.need_pump_mode === 'required'">*</em></span>
             <span class="val">{{ modeText(sku.need_pump_mode) }}</span>
           </div>
-          <div v-if="sku.allow_customized" class="preview-row">
-            <span class="lbl">普通定制</span>
-            <span class="val text-success">订单行可选择</span>
-          </div>
-          <template v-if="sku.allow_special_customized">
-            <div class="preview-row">
-              <span class="lbl">特殊定制</span>
-              <span class="val text-success">订单行可选择</span>
-            </div>
-            <div v-if="sku.special_custom_drawing_required" class="preview-row">
-              <span class="lbl">设计图纸 <em>*</em></span>
-              <span class="val text-warning">特殊定制时必传</span>
-            </div>
-            <div v-if="sku.special_custom_agreement_required" class="preview-row">
-              <span class="lbl">技术协议 <em>*</em></span>
-              <span class="val text-warning">特殊定制时必传</span>
-            </div>
-            <div v-if="sku.special_custom_description_required" class="preview-row">
-              <span class="lbl">配置说明 <em>*</em></span>
-              <span class="val text-warning">特殊定制时必填</span>
-            </div>
-          </template>
           <div v-if="sku.delivery_inspection_required" class="preview-row">
             <span class="lbl">交付前检验</span>
             <span class="val text-danger">强制终检</span>
