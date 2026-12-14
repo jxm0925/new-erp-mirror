@@ -1,11 +1,52 @@
 <template>
   <div class="form-list-page" v-loading="loading">
-    <main>
-      <header class="page-head"><div class="head-copy"><h1>自定义表单管理</h1><p>先创建并发布表单，再在流程配置中选择“自定义表单”。</p></div><div class="head-actions"><el-button class="validation-button" size="small" :loading="validating" @click="validateAll">校验当前筛选全部表单</el-button><el-button size="small" type="success" icon="el-icon-plus" @click="$router.push('/approvals/forms/create')">新建自定义表单</el-button></div></header>
+    <section>
+      <header class="page-head"><div class="head-copy"><h1>{{ currentMenuTitle() || '表单管理' }}</h1><p>先创建并发布表单，再在流程配置中选择“自定义表单”。</p></div><div class="head-actions"><el-button class="validation-button" size="small" :loading="validating" @click="validateAll">校验当前筛选全部表单</el-button><el-button size="small" type="success" icon="el-icon-plus" @click="$router.push('/approvals/forms/create')">新建自定义表单</el-button></div></header>
       <section class="stats"><article><i class="el-icon-files blue"/><div><span>表单总数</span><b>{{ summary.total||0 }}</b></div></article><article><i class="el-icon-circle-check green"/><div><span>已启用</span><b>{{ summary.enabled||0 }}</b></div></article><article><i class="el-icon-document orange"/><div><span>草稿</span><b>{{ summary.draft||0 }}</b></div></article><article><i class="el-icon-circle-close gray"/><div><span>已停用</span><b>{{ summary.disabled||0 }}</b></div></article></section>
       <section class="filters card"><label>业务模块<el-select v-model="filters.business_module" size="small" clearable placeholder="全部"><el-option v-for="item in modules" :key="item" :label="item" :value="item" /></el-select></label><label>状态<el-select v-model="filters.status" size="small" clearable placeholder="全部"><el-option label="已启用" value="enabled"/><el-option label="草稿" value="draft"/><el-option label="已停用" value="disabled"/></el-select></label><label class="keyword">表单编码/名称<el-input v-model.trim="filters.keyword" size="small" clearable placeholder="请输入表单编码或名称关键词" @keyup.enter.native="search"/></label><div class="filter-actions"><el-button size="small" type="success" @click="search">查询</el-button><el-button size="small" @click="reset">重置</el-button></div></section>
-      <section class="table-card card"><el-table :data="rows" size="mini" border><el-table-column prop="form_code" label="表单编码" min-width="155"/><el-table-column prop="form_name" label="表单名称" min-width="130"/><el-table-column prop="business_module" label="业务模块" width="105"/><el-table-column label="当前版本" width="82"><template slot-scope="{row}">v{{ row.current_version||'-' }}</template></el-table-column><el-table-column prop="field_count" label="字段数" width="70"/><el-table-column prop="linked_flow_count" label="已关联流程" width="92"/><el-table-column prop="submissions_count" label="申请记录" width="82"/><el-table-column label="状态" width="82"><template slot-scope="{row}"><el-tag size="mini" :type="statusTag(row.status)">{{ statusText(row.status) }}</el-tag></template></el-table-column><el-table-column label="更新时间" width="142"><template slot-scope="{row}">{{ time(row.updated_at) }}</template></el-table-column><el-table-column label="操作" width="246" fixed="right"><template slot-scope="{row}"><el-button type="text" size="mini" @click="edit(row)">编辑</el-button><el-button type="text" size="mini" @click="copy(row)">复制</el-button><el-button type="text" size="mini" @click="versions(row)">版本</el-button><el-button v-if="Number(row.current_version||0)>0" type="text" size="mini" @click="toggle(row)">{{ row.status==='enabled'?'停用':'启用' }}</el-button><el-button v-if="canDelete(row)" type="text" size="mini" class="danger" @click="remove(row)">删除</el-button></template></el-table-column></el-table><footer><span>共 {{ total }} 条</span><el-pagination background layout="sizes, prev, pager, next, jumper" :current-page.sync="page" :page-size="perPage" :page-sizes="[10,20,50]" :total="total" @current-change="load" @size-change="sizeChange"/></footer></section>
-    </main>
+      <section class="table-card card">
+        <el-table :data="rows" size="mini" border>
+          <el-table-column label="表单名称 / 编码" min-width="136">
+            <template slot-scope="{ row }">
+              {{ row.form_name }}
+              <small class="subline">{{ row.form_code }}</small>
+            </template>
+          </el-table-column>
+          <el-table-column label="业务模块" min-width="84">
+            <template slot-scope="{ row }">
+              {{ row.business_module }}
+              <small class="subline">{{ row.field_count }} 个字段</small>
+            </template>
+          </el-table-column>
+          <el-table-column label="版本 / 状态" min-width="80">
+            <template slot-scope="{ row }">
+              <div>v{{ row.current_version || '-' }}</div>
+              <el-tag size="mini" :type="statusTag(row.status)">{{ statusText(row.status) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="linked_flow_count" label="已关联流程" min-width="84" align="center" />
+          <el-table-column prop="submissions_count" label="申请记录" min-width="72" align="center" />
+          <el-table-column label="更新时间" min-width="86">
+            <template slot-scope="{ row }">{{ time(row.updated_at) }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="176" fixed="right">
+            <template slot-scope="{ row }">
+              <div class="row-actions">
+                <el-button type="text" size="mini" @click="edit(row)">编辑</el-button>
+                <el-button type="text" size="mini" @click="copy(row)">复制</el-button>
+                <el-button type="text" size="mini" @click="versions(row)">版本</el-button>
+                <el-button v-if="Number(row.current_version || 0) > 0" type="text" size="mini" @click="toggle(row)">{{ row.status === 'enabled' ? '停用' : '启用' }}</el-button>
+                <el-button v-if="canDelete(row)" type="text" size="mini" class="danger" @click="remove(row)">删除</el-button>
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
+        <footer>
+          <span>共 {{ total }} 条</span>
+          <el-pagination background layout="sizes, prev, pager, next, jumper" :current-page.sync="page" :page-size="perPage" :page-sizes="[10, 20, 50]" :total="total" @current-change="load" @size-change="sizeChange" />
+        </footer>
+      </section>
+    </section>
     <aside class="rules card"><h2><i class="el-icon-info blue"/> 自定义表单规则</h2><ul><li>表单发布后版本不可变</li><li>已被流程引用的表单禁止删除</li><li>修改后发布新版本</li><li>历史申请保留原表单快照</li></ul></aside>
   </div>
 </template>
@@ -14,7 +55,7 @@
 import { erpDateTime } from '../../../utils/dateTime'
 import { copyApprovalForm, deleteApprovalForm, getApprovalForm, getApprovalFormSummary, listApprovalForms, toggleApprovalForm, validateApprovalForms } from '@/api/erp/approval'
 const blank=()=>({business_module:'',status:'',keyword:''})
-export default{name:'ApprovalFormList',data:()=>({loading:false,validating:false,rows:[],summary:{},filters:blank(),page:1,perPage:10,total:0,modules:['采购管理','销售管理','库存管理','财务管理','行政管理','其他']}),created(){this.loadAll()},methods:{async loadAll(){this.loading=true;try{await Promise.all([this.load(),this.loadSummary()])}finally{this.loading=false}},async load(){const{data}=await listApprovalForms({...this.filters,page:this.page,per_page:this.perPage});this.rows=data.data||[];this.total=Number(data.total||0)},async loadSummary(){const{data}=await getApprovalFormSummary();this.summary=data.data||{}},search(){this.page=1;this.load()},reset(){this.filters=blank();this.search()},sizeChange(v){this.perPage=v;this.page=1;this.load()},edit(row){this.$router.push(`/approvals/forms/${row.id}/edit`)},async copy(row){await this.$confirm(`复制表单“${row.form_name}”为新草稿？`,'复制表单');await copyApprovalForm(row.id);this.$message.success('已复制为新草稿');await this.loadAll()},async toggle(row){const enabled=row.status!=='enabled';await this.$confirm(`确认${enabled?'启用':'停用'}表单“${row.form_name}”？`,'状态确认',{type:'warning'});await toggleApprovalForm(row.id,enabled);this.$message.success(enabled?'表单已启用':'表单已停用');await this.loadAll()},async remove(row){await this.$confirm(`删除草稿“${row.form_name}”？删除后不可恢复。`,'删除确认',{type:'warning'});await deleteApprovalForm(row.id);this.$message.success('表单草稿已删除');await this.loadAll()},async versions(row){const{data}=await getApprovalForm(row.id);const versions=(data.data&&data.data.versions)||[];this.$alert(versions.map(v=>`v${v.version_no} · ${v.version_status==='published'?'已发布':'草稿'} · ${this.time(v.published_at||v.updated_at)} · ${v.published_by||v.updated_by||'-'}`).join('\n')||'暂无版本','版本记录',{customClass:'approval-version-dialog',confirmButtonText:'关闭'})},async validateAll() {
+export default{name:'ApprovalFormList',inject:['currentMenuTitle'],data:()=>({loading:false,validating:false,rows:[],summary:{},filters:blank(),page:1,perPage:10,total:0,modules:['采购管理','销售管理','库存管理','财务管理','行政管理','其他']}),created(){this.loadAll()},methods:{async loadAll(){this.loading=true;try{await Promise.all([this.load(),this.loadSummary()])}finally{this.loading=false}},async load(){const{data}=await listApprovalForms({...this.filters,page:this.page,per_page:this.perPage});this.rows=data.data||[];this.total=Number(data.total||0)},async loadSummary(){const{data}=await getApprovalFormSummary();this.summary=data.data||{}},search(){this.page=1;this.load()},reset(){this.filters=blank();this.search()},sizeChange(v){this.perPage=v;this.page=1;this.load()},edit(row){this.$router.push(`/approvals/forms/${row.id}/edit`)},async copy(row){await this.$confirm(`复制表单“${row.form_name}”为新草稿？`,'复制表单');await copyApprovalForm(row.id);this.$message.success('已复制为新草稿');await this.loadAll()},async toggle(row){const enabled=row.status!=='enabled';await this.$confirm(`确认${enabled?'启用':'停用'}表单“${row.form_name}”？`,'状态确认',{type:'warning'});await toggleApprovalForm(row.id,enabled);this.$message.success(enabled?'表单已启用':'表单已停用');await this.loadAll()},async remove(row){await this.$confirm(`删除草稿“${row.form_name}”？删除后不可恢复。`,'删除确认',{type:'warning'});await deleteApprovalForm(row.id);this.$message.success('表单草稿已删除');await this.loadAll()},async versions(row){const{data}=await getApprovalForm(row.id);const versions=(data.data&&data.data.versions)||[];this.$alert(versions.map(v=>`v${v.version_no} · ${v.version_status==='published'?'已发布':'草稿'} · ${this.time(v.published_at||v.updated_at)} · ${v.published_by||v.updated_by||'-'}`).join('\n')||'暂无版本','版本记录',{customClass:'approval-version-dialog',confirmButtonText:'关闭'})},async validateAll() {
   if (this.validating) return
   this.validating = true
   try {
@@ -40,7 +81,9 @@ export default{name:'ApprovalFormList',data:()=>({loading:false,validating:false
   background: #f7f8fa;
   color: #172535;
 }
-.form-list-page main {
+.form-list-page > section,
+.filters > *,
+.stats article {
   min-width: 0;
 }
 .page-head {
@@ -70,7 +113,7 @@ export default{name:'ApprovalFormList',data:()=>({loading:false,validating:false
 }
 .filters {
   display: grid;
-  grid-template-columns: 220px 220px minmax(300px,1fr) auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.5fr) max-content;
   gap: 16px;
   align-items: end;
   padding: 18px;
@@ -84,11 +127,15 @@ export default{name:'ApprovalFormList',data:()=>({loading:false,validating:false
 }
 .filter-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+.filter-actions .el-button {
+  margin-left: 0;
 }
 .stats {
   display: grid;
-  grid-template-columns: repeat(4,1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 18px;
   margin-bottom: 18px;
 }
@@ -126,13 +173,40 @@ export default{name:'ApprovalFormList',data:()=>({loading:false,validating:false
 .table-card ::v-deep .el-table td {
   height: 52px;
 }
-.table-card footer {
-  height: 64px;
-  padding: 0 16px;
+.table-card ::v-deep .el-table .cell {
+  padding-inline: 6px;
+  line-height: 20px;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+.subline {
+  display: block;
+  font-size: 12px;
+  color: #64748b;
+}
+.row-actions {
   display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.row-actions .el-button {
+  margin-left: 0;
+  border: 0;
+  font-size: 12px;
+}
+.table-card footer {
+  min-height: 64px;
+  padding: 8px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
   font-size: 12px;
+}
+.table-card .el-pagination {
+  max-width: 100%;
+  overflow-x: auto;
 }
 .rules {
   align-self: start;
@@ -174,7 +248,6 @@ export default{name:'ApprovalFormList',data:()=>({loading:false,validating:false
     padding: 14px;
   }
   .filters {
-    grid-template-columns: 180px 180px minmax(260px,1fr) auto;
     gap: 10px;
   }
   .stats {
@@ -188,21 +261,17 @@ export default{name:'ApprovalFormList',data:()=>({loading:false,validating:false
     padding: 16px;
   }
 }
-@media(max-width:1150px) {
+@media(max-width:1180px) {
   .form-list-page {
-    grid-template-columns: 1fr;
+    padding-inline: 10px;
+    grid-template-columns: minmax(0, 1fr);
   }
   .rules {
     margin-top: 0;
   }
-  .filters {
-    grid-template-columns: repeat(2,minmax(180px,1fr));
-  }
-  .filter-actions {
-    align-self: end;
-  }
+  .filters,
   .stats {
-    grid-template-columns: repeat(2,1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media(max-width:720px) {
@@ -214,13 +283,7 @@ export default{name:'ApprovalFormList',data:()=>({loading:false,validating:false
     flex-basis: auto;
   }
   .filters,.stats {
-    grid-template-columns: 1fr;
-  }
-  .table-card {
-    overflow-x: auto;
-  }
-  .table-card .el-table {
-    min-width: 1200px;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 .head-copy {

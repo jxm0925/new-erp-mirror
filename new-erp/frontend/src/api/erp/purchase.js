@@ -33,7 +33,7 @@ export const rejectPlan = (id, data) => api.post(`/v1/erp/purchase/plans/${id}/r
 export const previewPlanOrders = id => api.get(`/v1/erp/purchase/plans/${id}/orders-preview`)
 export const generatePlanOrders = id => api.post(`/v1/erp/purchase/plans/${id}/generate-orders`)
 
-export const submitOrder = id => api.post(`/v1/erp/purchase/orders/${id}/submit`)
+export const submitOrder = (id, expectedVersion) => api.post(`/v1/erp/purchase/orders/${id}/submit`, { expected_version: expectedVersion })
 export const approveOrder = id => api.post(`/v1/erp/purchase/orders/${id}/approve`)
 export const rejectOrder = id => api.post(`/v1/erp/purchase/orders/${id}/reject`)
 export const cancelOrder = id => api.post(`/v1/erp/purchase/orders/${id}/cancel`)
@@ -53,6 +53,7 @@ export const getSupplierRecommendations = (itemId, params) => api.get(`/v1/erp/p
 export const listPurchaseReturns = params => api.get('/v1/erp/purchase/returns', { params })
 export const listPurchaseReturnSources = params => api.get('/v1/erp/purchase/returns/sources', { params })
 export const listPurchaseReturnSourceSerials = (transactionItemId, params) => api.get(`/v1/erp/purchase/returns/sources/${transactionItemId}/serials`, { params })
+export const listPurchaseReturnSourcePhysicals = (transactionItemId, params) => api.get(`/v1/erp/purchase/returns/sources/${transactionItemId}/physicals`, { params })
 export const getPurchaseReturn = id => api.get(`/v1/erp/purchase/returns/${id}`)
 export const createPurchaseReturn = data => api.post('/v1/erp/purchase/returns', data)
 export const submitPurchaseReturn = id => api.post(`/v1/erp/purchase/returns/${id}/submit`)

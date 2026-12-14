@@ -78,7 +78,7 @@ export default {
   },
   data: () => ({
     loading: false, saving: false, types: [], materials: [], canApprove: false, pendingRequest: false, checkedSerials: {}, serialCode: '', loadError: '', returnUnitText: '',
-    form: { return_type: 'surplus', qty: {}, serials: {}, reason: '', direct: false, original: true, warehouse_id: null, warehouse_name: '', location_id: null, location_name: '' },
+    form: { return_type: 'surplus', qty: {}, serials: {}, reason: '', direct: false, warehouse_id: null, warehouse_name: '', location_id: null, location_name: '' },
     picker: { visible: false, type: 'warehouses' }
   }),
   computed: {
@@ -107,7 +107,7 @@ export default {
       this.loading = true
       this.materials = []; this.types = []; this.loadError = ''; this.pendingRequest = false; this.returnUnitText = ''
       this.checkedSerials = {}; this.serialCode = ''
-      this.form = { return_type: 'surplus', qty: {}, serials: {}, reason: '', direct: false, original: true, warehouse_id: null, warehouse_name: '', location_id: null, location_name: '' }
+      this.form = { return_type: 'surplus', qty: {}, serials: {}, reason: '', direct: false, warehouse_id: null, warehouse_name: '', location_id: null, location_name: '' }
       try {
         const pending = pendingWarehouseCommand('material_return.request', this.operationId)
         if (pending && Number(pending.payload.disposition_id || 0) !== this.dispositionId) throw new Error('本道工序另有其他编号的退料结果待核对，请先回到原申请核对，再办理本次退料')
@@ -162,7 +162,7 @@ export default {
     async submit() {
       if (!this.canSubmit || this.saving) return
       const f = this.form
-      const payload = { return_type: f.return_type, reason: f.reason.trim(), lines: this.lines, with_detail: true }
+      const payload = { return_type: f.return_type, reason: f.reason.trim(), lines: this.lines }
       if (this.dispositionId) payload.disposition_id = this.dispositionId
       if (f.direct) {
         payload.direct = true
@@ -172,7 +172,16 @@ export default {
       this.saving = true
       try {
         const { data } = await createMaterialReturn(this.workOrderId, this.operationId, payload)
-        this.$message.success(data.message || '已提交')
+        // 恢复时当前表单可能已重置，是否直接入库只看仓库命令实际回执。
+        const row = data.data
+        if (row?.return_no && row.status) {
+          let status = row.status_label || row.status
+          if (row.status === 'approved') status = '已直接入库'
+          else if (row.status === 'pending' && row.receipt_ready) status = '待仓库接收'
+          this.$message.success(`退料单 ${row.return_no}，${status}`)
+        } else {
+          this.$message.warning('退料命令已完成，回执信息不完整，请核对工单退料记录')
+        }
         this.$emit('update:visible', false)
         this.$emit('done')
       } catch (e) {

@@ -828,6 +828,121 @@ select {
 
 .el-button--text {
   padding: 2px 0;
+  color: var(--green);
+}
+
+/* Element 的弹出选项会挂到 body，与外壳内的控件共用品牌色。 */
+.el-button--default:not(.is-disabled):hover,
+.el-button--default:not(.is-disabled):focus,
+.el-dropdown-menu__item:not(.is-disabled):hover,
+.el-dropdown-menu__item:not(.is-disabled):focus {
+  background-color: #f0fdf4;
+  border-color: #bbf7d0;
+  color: #00763f;
+}
+
+.el-button--text:hover,
+.el-button--text:focus,
+.el-link.el-link--primary:hover,
+.el-link.el-link--default:hover,
+.el-dialog__headerbtn:hover .el-dialog__close,
+.el-dialog__headerbtn:focus .el-dialog__close,
+.el-message-box__headerbtn:hover .el-message-box__close,
+.el-message-box__headerbtn:focus .el-message-box__close {
+  color: #00763f;
+}
+
+.el-link.el-link--primary,
+.el-tabs__item.is-active,
+.el-tabs__item:hover,
+.el-select-dropdown__item.selected,
+.el-select-dropdown.is-multiple .el-select-dropdown__item.selected,
+.el-checkbox__input.is-checked + .el-checkbox__label,
+.el-radio__input.is-checked + .el-radio__label,
+.el-switch__label.is-active {
+  color: var(--green);
+}
+
+.el-tabs__active-bar {
+  background-color: var(--green);
+}
+
+.el-tabs__item:focus.is-active.is-focus:not(:active) {
+  box-shadow: inset 0 0 2px 2px var(--green);
+}
+
+.el-link.el-link--primary.is-underline:hover::after,
+.el-link.el-link--default.is-underline:hover::after,
+.el-checkbox__inner:hover,
+.el-checkbox__input.is-focus .el-checkbox__inner,
+.el-radio__inner:hover,
+.el-radio__input.is-focus .el-radio__inner,
+.el-input.is-active .el-input__inner,
+.el-input__inner:focus,
+.el-textarea__inner:focus,
+.el-select .el-input__inner:focus,
+.el-select .el-input.is-focus .el-input__inner,
+.el-range-editor.is-active,
+.el-range-editor.is-active:hover,
+.el-pagination__sizes .el-input .el-input__inner:hover {
+  border-color: var(--green);
+}
+
+.el-checkbox__input.is-checked .el-checkbox__inner,
+.el-checkbox__input.is-indeterminate .el-checkbox__inner,
+.el-radio__input.is-checked .el-radio__inner,
+.el-switch.is-checked .el-switch__core {
+  background-color: var(--green);
+  border-color: var(--green);
+}
+
+.el-tag,
+.el-tag--plain {
+  color: var(--green);
+  background-color: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.el-tag--plain {
+  background-color: #fff;
+}
+
+.el-tag--dark {
+  color: #fff;
+  background-color: var(--green);
+  border-color: var(--green);
+}
+
+.el-tag .el-tag__close {
+  color: inherit;
+}
+
+.el-tag .el-tag__close:hover {
+  color: #fff;
+  background-color: #00763f;
+}
+
+.el-table__body tr.current-row > td.el-table__cell,
+.el-table__body tr.selection-row > td.el-table__cell {
+  background-color: #f0fdf4;
+}
+
+.el-date-table td.today span,
+.el-date-table td.available:hover,
+.el-date-picker__header-label.active,
+.el-date-picker__header-label:hover,
+.el-picker-panel__shortcut:hover,
+.el-picker-panel__icon-btn:hover,
+.el-time-panel__btn.confirm {
+  color: var(--green);
+}
+
+.el-date-table td.current:not(.disabled) span,
+.el-date-table td.start-date span,
+.el-date-table td.end-date span,
+.el-date-table td.selected span {
+  color: #fff;
+  background-color: var(--green);
 }
 
 .danger-link {
@@ -872,7 +987,7 @@ select {
 }
 
 #app.erp-layout .erp-brand {
-  order: 0;
+  flex-shrink: 0;
   height: 57px;
   padding: 0 16px;
   gap: 12px;
@@ -885,7 +1000,7 @@ select {
 }
 
 #app.erp-layout .console-link {
-  order: 1;
+  flex-shrink: 0;
   height: 57px;
   padding: 0 18px;
   gap: 12px;
@@ -901,52 +1016,12 @@ select {
 
 #app.erp-layout .menu-section {
   flex: 0 0 auto;
-}
-
-#app.erp-layout .menu-section {
   border-bottom: 0;
-}
-
-#app.erp-layout .menu-section[data-section-key="production"] {
-  order: 2;
-}
-
-#app.erp-layout .menu-section[data-section-key="master"] {
-  order: 3;
-}
-
-#app.erp-layout .menu-section[data-section-key="purchase"] {
-  order: 4;
-}
-
-#app.erp-layout .menu-section[data-section-key="inventory"] {
-  order: 5;
-}
-
-#app.erp-layout .menu-section[data-section-key="bom"] {
-  order: 6;
-}
-
-#app.erp-layout .menu-section[data-section-key="sales"] {
-  order: 7;
-}
-
-#app.erp-layout .menu-section[data-section-key="approval"] {
-  order: 8;
-}
-
-#app.erp-layout .menu-section[data-section-key="finance"] {
-  order: 9;
-}
-
-#app.erp-layout .menu-section[data-section-key="system"] {
-  order: 10;
 }
 
 #app.erp-layout .collapse {
   position: static;
   flex: 0 0 54px;
-  order: 11;
   margin-top: auto;
   height: 54px;
   padding: 0 18px;

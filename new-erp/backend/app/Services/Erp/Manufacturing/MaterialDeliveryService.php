@@ -255,32 +255,36 @@ final class MaterialDeliveryService
         return $this->issues->deliveryCandidates($material, $wo, $filters);
     }
 
-    /** Only immutable picking identities and quantities participate; display names and array order do not. */
+    /** 版本只含拣货身份与分配事实，排除库位名称、可用量等随查询时点变化的展示字段。 */
     public static function sourceRevision(array $lines): string
     {
         $sources = array_map(function ($line) {
             $picks = array_map(function ($pick) {
                 $serials = array_map('intval', (array) ($pick['serial_ids'] ?? []));
                 sort($serials, SORT_NUMERIC);
-                return ['balance_id' => (int) $pick['balance_id'], 'qty' => number_format((float) $pick['qty'], 4, '.', ''), 'serial_ids' => $serials];
+                return ['balance_id' => (int) $pick['balance_id'], 'warehouse_id' => $pick['warehouse_id'] ?? null,
+                    'location_id' => $pick['location_id'] ?? null, 'batch_no' => $pick['batch_no'] ?? null,
+                    'qty' => number_format((float) $pick['qty'], 4, '.', ''), 'serial_ids' => $serials];
             }, (array) ($line['picks'] ?? []));
             usort($picks, fn ($a, $b) => [$a['balance_id'], $a['qty'], $a['serial_ids']] <=> [$b['balance_id'], $b['qty'], $b['serial_ids']]);
+            // MySQL JSON 可能重排对象字段，预览与落库后按同一键序和精度计算。
+            $allocations = array_map(fn ($a) => ['unit_id' => (int) ($a['unit_id'] ?? 0),
+                'qty' => number_format((float) ($a['qty'] ?? 0), 4, '.', '')], (array) ($line['unit_allocations'] ?? []));
             return ['material_id' => (int) $line['material_id'], 'qty' => number_format((float) $line['qty'], 4, '.', ''),
-                'unit_ids' => $line['unit_ids'] ?? null, 'unit_allocations' => $line['unit_allocations'] ?? null, 'picks' => $picks];
+                'unit_ids' => $line['unit_ids'] ?? null, 'unit_allocations' => $allocations, 'picks' => $picks];
         }, $lines);
         usort($sources, fn ($a, $b) => $a['material_id'] <=> $b['material_id']);
         return hash('sha256', json_encode($sources, JSON_THROW_ON_ERROR));
     }
 
-    /** 生成配料单（待发出）。库存不够就整单不配，提示缺多少。 */
-    public function prepare(int $workOrderId, int $operationId, ?int $units, ?string $remark, object $actor, ?string $expectedSourceRevision = null, array $selections = [], ?array $unitIds = null): MfgMaterialDelivery
+    /** 仅生成或直接发出共用一个事务。直发的扣库、编号绑定等任一步失败时，待发单和配料日志一起回滚。 */
+    public function prepare(int $workOrderId, int $operationId, ?int $units, ?string $remark, object $actor, ?string $expectedSourceRevision = null, array $selections = [], ?array $unitIds = null, bool $dispatch = false): MfgMaterialDelivery
     {
-        return DB::transaction(function () use ($workOrderId, $operationId, $units, $remark, $actor, $expectedSourceRevision, $selections, $unitIds) {
+        return DB::transaction(function () use ($workOrderId, $operationId, $units, $remark, $actor, $expectedSourceRevision, $selections, $unitIds, $dispatch) {
             [$wo, $op] = $this->context($workOrderId, $operationId, true);
             CancellationProductionService::assertProductionAllowed((int) $wo->id);
             [$lines, $short, $done, $target, $scope] = $this->buildPlan($wo, $op, $units, true, $selections, $unitIds);
-            if ($expectedSourceRevision !== null && ! hash_equals($expectedSourceRevision, self::sourceRevision($lines)))
-                $this->fail('delivery_source_changed', '配料来源已变化，请重新加载并核对库位、数量和序列号。', 409);
+            if ($dispatch || $expectedSourceRevision !== null) $this->assertSourceRevision($lines, $expectedSourceRevision);
             if ($short) $this->fail('stock_short', '库存不够，这次配不了：'.implode('、', $short).'。可以少配几台，或找采购。');
             if (! $lines) $this->fail('nothing_to_deliver', $op->operation_name.'这些设备的料已经收齐或正在配送。');
             $delivery = MfgMaterialDelivery::create([
@@ -290,8 +294,41 @@ final class MaterialDeliveryService
             ]);
             $this->workOrders->log($wo, 'material_delivery_prepared', $wo->status, $wo->status,
                 "{$op->operation_name}仓库配料（{$delivery->delivery_no}，第 ".$this->num($done + 1).'–'.$this->num($target).' 台）：'.$this->summary($lines), $actor, ['delivery_id' => $delivery->id]);
-            return $delivery;
+            return $dispatch ? $this->postPrepared($delivery, $wo, $op, $actor) : $delivery;
         }, 5);
+    }
+
+    private function assertSourceRevision(array $lines, ?string $expected): void
+    {
+        if ($expected === null || ! hash_equals(self::sourceRevision($lines), $expected)) {
+            $this->fail('delivery_source_changed', '缺少拣货版本或来源已变化，请刷新后核对库位、批次、数量和序列号再操作。', 409);
+        }
+    }
+
+    /** 重拣和发出均只认锁定单据上的原分配。旧数据缺台号时无法推断原去向，禁止按整单均摊。 */
+    private function lockedAllocation(MfgMaterialDelivery $delivery, MfgWorkOrder $wo, MfgWorkOrderOperation $op): array
+    {
+        $lines = (array) $delivery->lines;
+        $materials = MfgWorkOrderMaterial::query()->where('work_order_id', $wo->id)->where('work_order_operation_id', $op->id)
+            ->whereIn('id', array_column($lines, 'material_id'))->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $scope = $this->issues->allocationUnitIds($lines);
+        $eligible = MfgWorkOrderUnit::where('work_order_id', $wo->id)->whereIn('id', $scope)
+            ->whereNotIn('status', ['stored', 'pending_receipt', 'completed', 'scrapped', 'cancelled'])
+            ->orderBy('id')->lockForUpdate()->pluck('id');
+        if ($eligible->count() !== count($scope) || (float) $delivery->unit_qty !== (float) count($scope)
+            || $materials->count() !== count($lines)) {
+            $this->fail('delivery_stale', '配料单的用料或设备范围已变化，请刷新后核对，必要时取消后重新配料。', 409);
+        }
+        CancellationProductionService::assertProductionAllowed((int) $wo->id, $scope);
+        foreach ($lines as $line) {
+            $m = $materials->get((int) $line['material_id']);
+            if ((int) ($line['component_item_id'] ?? 0) !== (int) $m->component_item_id
+                || (float) $line['qty'] > (float) $m->required_qty - (float) $m->issued_qty + self::EPS) {
+                $this->fail('delivery_stale', $m->component_item_name.' 物料或待领数量已变化，请取消后重配。', 409);
+            }
+        }
+        $this->issues->lockItems($materials->pluck('component_item_id'));
+        return [$materials, $scope];
     }
 
     /**
@@ -301,9 +338,8 @@ final class MaterialDeliveryService
     {
         return DB::transaction(function () use ($id, $actor) {
             $delivery = $this->locked($id, ['prepared']);
-            [$wo] = $this->context((int) $delivery->work_order_id, (int) $delivery->work_order_operation_id, true);
-            $materials = MfgWorkOrderMaterial::query()->whereIn('id', collect($delivery->lines)->pluck('material_id')->all() ?: [0])->orderBy('id')->lockForUpdate()->get()->keyBy('id');
-            $this->issues->lockItems($materials->pluck('component_item_id'));
+            [$wo, $op] = $this->context((int) $delivery->work_order_id, (int) $delivery->work_order_operation_id, true);
+            [$materials] = $this->lockedAllocation($delivery, $wo, $op);
             $lines = [];
             $short = [];
             $changes = [];
@@ -311,12 +347,11 @@ final class MaterialDeliveryService
             foreach ((array) $delivery->lines as $line) {
                 $m = $materials->get((int) $line['material_id']);
                 $qty = round((float) $line['qty'], 4);
-                if (! $m || $qty > (float) $m->required_qty - (float) $m->issued_qty + self::EPS)
-                    $this->fail('delivery_stale', ($line['component_item_name'] ?? '物料').' 车间已经自己收过料，这张配料单多了，请取消后重配。');
                 $available = $this->issues->deliveryAvailability($m, $wo, $allocated, (int) $delivery->id);
                 [$picks, $left] = $this->issues->allocate($m, $qty, $wo, (int) $delivery->id, $allocated);
                 if ($left > self::EPS) { $short[] = $m->component_item_name.' 要 '.$this->num($qty).'，可用 '.$this->num($qty - $left); continue; }
-                $new = $this->lineOf($m, $qty, $picks, $available);
+                $new = $line;
+                $new['picks'] = $this->lineOf($m, $qty, $picks, $available)['picks'];
                 $this->holdPlan($allocated, $picks);
                 $place = fn ($l) => collect($l['picks'] ?? [])->map(fn ($p) => ($p['location_code'] ?? '').($p['batch_no'] ? '/'.$p['batch_no'] : '').' '.$this->num((float) $p['qty']))->implode('，');
                 if ($place($line) !== $place($new)) $changes[] = $m->component_item_name.'：'.($place($line) ?: '无').' → '.$place($new);
@@ -334,39 +369,38 @@ final class MaterialDeliveryService
     {
         return DB::transaction(function () use ($id, $actor, $expectedSourceRevision) {
             $delivery = $this->locked($id, ['prepared']);
-            if ($expectedSourceRevision !== null && ! hash_equals($expectedSourceRevision, self::sourceRevision((array) $delivery->lines)))
-                $this->fail('delivery_source_changed', '拣货来源已变化，请重新加载并核对库位、数量和序列号后发出。', 409);
+            $this->assertSourceRevision((array) $delivery->lines, $expectedSourceRevision);
             [$wo, $op] = $this->context((int) $delivery->work_order_id, (int) $delivery->work_order_operation_id, true);
-            CancellationProductionService::assertProductionAllowed((int) $wo->id);
-            $materials = MfgWorkOrderMaterial::query()->whereIn('id', collect($delivery->lines)->pluck('material_id')->all() ?: [0])->orderBy('id')->lockForUpdate()->get()->keyBy('id');
-            $this->issues->lockItems($materials->pluck('component_item_id'));
-            $plan = [];
-            $problems = [];
-            $planned = ['balances' => [], 'serials' => []];
-            foreach ((array) $delivery->lines as $line) {
-                $m = $materials->get((int) $line['material_id']);
-                $qty = round((float) $line['qty'], 4);
-                if (! $m || $qty > (float) $m->required_qty - (float) $m->issued_qty + self::EPS)
-                    $this->fail('delivery_stale', ($line['component_item_name'] ?? '物料').' 车间已经自己收过料，这张配料单多了，请取消后重配。');
-                $picks = array_map(fn ($p) => ['balance_id' => (int) $p['balance_id'], 'qty' => round((float) $p['qty'], 4),
-                    'serial_ids' => array_map('intval', (array) ($p['serial_ids'] ?? []))], (array) ($line['picks'] ?? []));
-                if (abs(array_sum(array_column($picks, 'qty')) - $qty) > self::EPS) $this->fail('delivery_source_invalid', ($line['component_item_name'] ?? '物料').' 拣货明细与配料数量不一致，请点“重新拣货”。');
-                $problems = array_merge($problems, $this->issues->verifyPicks($m, $wo, $picks, (int) $delivery->id, true, $planned));
-                $this->holdPlan($planned, $picks);
-            $plan[] = ['material' => $m, 'qty' => $qty, 'picks' => $picks, 'unit_ids' => $line['unit_ids'] ?? CancellationProductionService::productionUnitIds((int) $wo->id),
-                'unit_allocations' => $line['unit_allocations'] ?? null];
-            }
-            // 照单过账：实物从哪个库位、批次拿的，库存和成本就扣哪里；来源失效不自动换，避免账实不符。
-            if (! empty($problems)) $this->fail('delivery_source_invalid', '拣货来源已变化，不能照单发出：'.implode('；', $problems).'。请点“重新拣货”按新库位拣货后再发出。');
-            $scope = collect($delivery->lines)->flatMap(fn ($line) => $line['unit_ids'] ?? [])->map(fn ($id) => (int) $id)->unique()->values()->all();
-            $issue = $this->issues->post($wo, $op, $plan, (float) $delivery->unit_qty, '仓库配送 '.$delivery->delivery_no, $actor, [], $scope ?: null);
-            $delivery->update(['status' => 'dispatched', 'material_issue_id' => $issue->id,
-                'dispatched_by_legacy_id' => $this->actorId($actor), 'dispatched_by_name' => $this->actorName($actor), 'dispatched_at' => now()]);
-            $this->workOrders->log($wo, 'material_delivery_dispatched', $wo->status, $wo->status,
-                "配料单 {$delivery->delivery_no} 已发出（领料单 {$issue->issue_no}，按拣货单扣库存），等{$op->operation_name}签收：".$this->summary((array) $delivery->lines), $actor,
-                ['delivery_id' => $delivery->id, 'issue_id' => $issue->id]);
-            return $delivery->fresh();
+            return $this->postPrepared($delivery, $wo, $op, $actor);
         }, 5);
+    }
+
+    /** 仅接收本事务新建或已锁定并核对来源版本的待发单，发出时不再自动换批。 */
+    private function postPrepared(MfgMaterialDelivery $delivery, MfgWorkOrder $wo, MfgWorkOrderOperation $op, object $actor): MfgMaterialDelivery
+    {
+        [$materials, $scope] = $this->lockedAllocation($delivery, $wo, $op);
+        $plan = [];
+        $problems = [];
+        $planned = ['balances' => [], 'serials' => []];
+        foreach ((array) $delivery->lines as $line) {
+            $m = $materials->get((int) $line['material_id']);
+            $qty = round((float) $line['qty'], 4);
+            $picks = array_map(fn ($p) => ['balance_id' => (int) $p['balance_id'], 'qty' => round((float) $p['qty'], 4),
+                'serial_ids' => array_map('intval', (array) ($p['serial_ids'] ?? []))], (array) ($line['picks'] ?? []));
+            if (abs(array_sum(array_column($picks, 'qty')) - $qty) > self::EPS) $this->fail('delivery_source_invalid', ($line['component_item_name'] ?? '物料').' 拣货明细与配料数量不一致，请点“重新拣货”。');
+            $problems = array_merge($problems, $this->issues->verifyPicks($m, $wo, $picks, (int) $delivery->id, true, $planned));
+            $this->holdPlan($planned, $picks);
+            $plan[] = ['material' => $m, 'qty' => $qty, 'picks' => $picks, 'unit_ids' => $line['unit_ids'],
+                'unit_allocations' => $line['unit_allocations']];
+        }
+        if ($problems) $this->fail('delivery_source_invalid', '拣货来源已变化，不能照单发出：'.implode('；', $problems).'。请点“重新拣货”按新库位拣货后再发出。');
+        $issue = $this->issues->post($wo, $op, $plan, (float) $delivery->unit_qty, '仓库配送 '.$delivery->delivery_no, $actor, [], $scope);
+        $delivery->update(['status' => 'dispatched', 'material_issue_id' => $issue->id,
+            'dispatched_by_legacy_id' => $this->actorId($actor), 'dispatched_by_name' => $this->actorName($actor), 'dispatched_at' => now()]);
+        $this->workOrders->log($wo, 'material_delivery_dispatched', $wo->status, $wo->status,
+            "配料单 {$delivery->delivery_no} 已发出（领料单 {$issue->issue_no}，按拣货单扣库存），等{$op->operation_name}签收：".$this->summary((array) $delivery->lines), $actor,
+            ['delivery_id' => $delivery->id, 'issue_id' => $issue->id]);
+        return $delivery->fresh();
     }
 
     /** 车间签收：核对实物无误。 */
@@ -482,6 +516,7 @@ final class MaterialDeliveryService
             'issue_no' => $issueNo, 'return_no' => $materialReturn?->return_no,
             'material_return_id' => $materialReturn?->id, 'return_status' => $materialReturn?->status,
             'return_business_version' => $materialReturn ? (int) $materialReturn->business_version : null,
+            'source_revision' => self::sourceRevision((array) $d->lines),
             'source_problems' => $d->status === 'prepared' ? $this->sourceProblems($d) : [],
         ];
     }
@@ -544,7 +579,9 @@ final class MaterialDeliveryService
                 'serial_tracking_mode' => $item->serialTrackingMode(), 'spec' => $item->spec];
             $this->holdPlan($allocated, $picks);
         }
-        $scope = collect($lines)->flatMap(fn ($line) => $line['unit_ids'])->map(fn ($id) => (int) $id)->unique()->values()->all();
+        // 首种料可能只缺第 2 台。预览带回的编号仍按原选台顺序，否则直发重算时其他行会被换序，误报来源变化。
+        $allocatedIds = collect($lines)->flatMap(fn ($line) => $line['unit_ids'])->all();
+        $scope = array_values(array_intersect(array_map('intval', $unitIds), $allocatedIds));
         return [collect($lines)->sortBy('material_id')->values()->all(), $short, (float) $done, (float) min($planned, $done + count($scope)), $scope];
     }
 

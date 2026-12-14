@@ -25,15 +25,8 @@
             新建{{ title }}单
           </el-button>
           <template v-if="kind === 'sales'">
-            <el-button size="small" icon="el-icon-download" @click="exportCurrent">导出</el-button>
-            <el-button size="small" icon="el-icon-printer" @click="printPage">打印</el-button>
-            <el-dropdown trigger="click" @command="batchCommand">
-              <el-button size="small">批量操作 <i class="el-icon-arrow-down el-icon--right" /></el-button>
-              <el-dropdown-menu slot="dropdown">
-                <el-dropdown-item command="export">批量导出当前查询结果</el-dropdown-item>
-                <el-dropdown-item command="print">批量打印当前查询结果</el-dropdown-item>
-              </el-dropdown-menu>
-            </el-dropdown>
+            <el-button size="small" icon="el-icon-download" @click="exportCurrent">导出当前页</el-button>
+            <el-button size="small" icon="el-icon-printer" @click="printPage">打印当前页</el-button>
           </template>
         </div>
       </div>
@@ -152,35 +145,27 @@
       <!-- 主表格面板 -->
       <div class="table-panel">
         <el-table v-loading="loading" :data="rows" border stripe size="mini" empty-text="当前筛选条件下暂无退货记录">
-          <el-table-column v-if="kind === 'purchase'" label="管理类型" width="110" align="center">
-            <template slot-scope="{row}">
-              <el-tag size="mini" :type="row.management_scope === 'office' ? 'info' : 'success'">{{ scopeLabel(row.management_scope) }}</el-tag>
-            </template>
-          </el-table-column>
-
-          <el-table-column prop="return_no" label="退货单号" min-width="165" fixed>
+          <el-table-column prop="return_no" label="退货单号 / 更新时间" min-width="158">
             <template slot-scope="{row}">
               <span class="code-link mono" @click="$router.push(`${basePath}/${row.id}/detail`)">{{ row.return_no }}</span>
+              <small class="time-text">{{ fmt(row.updated_at) }}</small>
             </template>
           </el-table-column>
 
           <template v-if="kind === 'purchase'">
-            <el-table-column label="来源到货单" min-width="150">
+            <el-table-column label="来源到货单 / 采购订单" min-width="164">
               <template slot-scope="{row}">
                 <span class="mono-text">{{ row.receipt && row.receipt.receipt_no || '-' }}</span>
+                <small class="mono-text">{{ row.receipt && row.receipt.order && row.receipt.order.purchase_order_no || '-' }}</small>
               </template>
             </el-table-column>
-            <el-table-column label="采购订单" min-width="150">
+            <el-table-column label="供应商 / 管理类型" min-width="138">
               <template slot-scope="{row}">
-                <span class="mono-text">{{ row.receipt && row.receipt.order && row.receipt.order.purchase_order_no || '-' }}</span>
+                <div class="supplier-name">{{ row.supplier && row.supplier.supplier_name || '-' }}</div>
+                <el-tag size="mini" :type="row.management_scope === 'office' ? 'info' : 'success'">{{ scopeLabel(row.management_scope) }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="供应商" min-width="180" show-overflow-tooltip>
-              <template slot-scope="{row}">
-                <span class="supplier-name">{{ row.supplier && row.supplier.supplier_name || '-' }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="退货范围" width="150" align="center">
+            <el-table-column label="退货范围" width="134" align="center">
               <template slot-scope="{row}">
                 <span :class="['scope-pill', row.return_scope === 'rejected_before_posting' ? 'is-reject' : 'is-posted']">
                   {{ scopeText(row.return_scope) }}
@@ -190,58 +175,49 @@
           </template>
 
           <template v-else>
-            <el-table-column label="销售订单" width="150">
-              <template slot-scope="{row}">{{ row.order && row.order.sales_order_no || '-' }}</template>
+            <el-table-column label="销售订单 / 平台原始单号" min-width="168">
+              <template slot-scope="{row}">
+                <span class="mono-text">{{ row.order && row.order.sales_order_no || '-' }}</span>
+                <small class="mono-text">{{ row.order && row.order.origin_order_no || '-' }}</small>
+              </template>
             </el-table-column>
-            <el-table-column label="平台原始单号" width="140">
-              <template slot-scope="{row}">{{ row.order && row.order.origin_order_no || '-' }}</template>
-            </el-table-column>
-            <el-table-column label="客户" min-width="170">
+            <el-table-column label="客户" min-width="135">
               <template slot-scope="{row}">{{ row.customer_name_snapshot || row.order && row.order.customer_name || '-' }}</template>
             </el-table-column>
           </template>
 
-          <el-table-column label="退货数量" width="102" align="right">
+          <el-table-column label="退货数量" min-width="94" align="right">
             <template slot-scope="{row}">
               <span class="qty-num">{{ totalQty(row) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column v-if="kind === 'sales'" label="已收数量" width="95" align="right">
-            <template slot-scope="{row}">{{ receivedQty(row) }}</template>
-          </el-table-column>
-          <el-table-column v-if="kind === 'sales'" label="可重新入库" width="100" align="right">
-            <template slot-scope="{row}">{{ restockQty(row) }}</template>
+          <el-table-column v-if="kind === 'sales'" label="已收数量" min-width="108" align="right">
+            <template slot="header">已收数量<br>可重新入库</template>
+            <template slot-scope="{row}">
+              {{ receivedQty(row) }}
+              <small class="restock-qty">{{ restockQty(row) }}</small>
+            </template>
           </el-table-column>
 
-          <el-table-column prop="return_reason" label="退货原因" min-width="135" show-overflow-tooltip />
-
-          <el-table-column label="状态" width="120" align="center">
+          <el-table-column prop="return_reason" label="退货原因" min-width="132" />
+          <el-table-column :label="kind === 'purchase' ? '状态 / 过账' : '状态'" width="108" align="center">
             <template slot-scope="{row}">
               <el-tag size="mini" :type="statusType(row.return_status)">{{ rowStatusText(row) }}</el-tag>
+              <div v-if="kind === 'purchase'">
+                <el-tag size="mini" :type="row.stock_post_status === 'posted' ? 'success' : 'info'" effect="plain">
+                  {{ row.stock_post_status === 'posted' ? '已过账' : row.stock_post_status === 'not_required' ? '无需过账' : '未过账' }}
+                </el-tag>
+              </div>
             </template>
           </el-table-column>
 
-          <el-table-column v-if="kind === 'purchase'" label="库存过账" width="102" align="center">
-            <template slot-scope="{row}">
-              <el-tag size="mini" :type="row.stock_post_status === 'posted' ? 'success' : 'info'" effect="plain">
-                {{ row.stock_post_status === 'posted' ? '已过账' : row.stock_post_status === 'not_required' ? '无需过账' : '未过账' }}
-              </el-tag>
-            </template>
-          </el-table-column>
-
-          <el-table-column label="更新时间" width="145">
-            <template slot-scope="{row}">
-              <span class="time-text">{{ fmt(row.updated_at) }}</span>
-            </template>
-          </el-table-column>
-
-          <el-table-column label="操作" class-name="operation-column" :width="kind === 'purchase' ? 186 : 138" fixed="right">
+          <el-table-column label="操作" class-name="operation-column" width="144" align="center" fixed="right">
             <template slot-scope="{row}">
               <div class="row-op-group">
                 <el-button class="action-link-theme" type="text" size="mini" icon="el-icon-view" @click="$router.push(`${basePath}/${row.id}/detail`)">查看</el-button>
                 <el-button
-                  v-if="row.return_status === 'draft' && !scopeIssue(row) && $can(kind === 'purchase' ? 'purchase_return.submit' : 'sales_return.confirm')"
+                  v-if="canAdvance(row)"
                   class="action-link-theme is-strong"
                   type="text"
                   size="mini"
@@ -269,7 +245,7 @@
                   {{ row.return_scope === 'rejected_before_posting' ? '确认退回' : '出库过账' }}
                 </el-button>
                 <el-button
-                  v-if="kind === 'sales' && ['pending_receipt','partial_received'].includes(row.return_status) && $can('sales_return.receive')"
+                  v-if="kind === 'sales' && row.can_receive && $can('sales_return.receive')"
                   class="action-link-theme is-strong"
                   type="text"
                   size="mini"
@@ -335,13 +311,13 @@ export default {
             { key: 'completed', label: '已完成退货', icon: 'el-icon-circle-check', color: 'brand' }
           ]
         : [
-            { key: 'draft', label: '草稿', icon: 'el-icon-document', color: 'neutral' },
-            { key: 'pending_receipt', label: '待确认', icon: 'el-icon-tickets', color: 'orange' },
-            { key: 'received', label: '待收货', icon: 'el-icon-box', color: 'amber' },
-            { key: 'partial_received', label: '部分收货', icon: 'el-icon-refresh', color: 'purple' },
-            { key: 'completed', label: '已完成', icon: 'el-icon-circle-check', color: 'brand' }
+            { key: 'draft', icon: 'el-icon-document', color: 'neutral' },
+            { key: 'pending_receipt', icon: 'el-icon-tickets', color: 'orange' },
+            { key: 'received', icon: 'el-icon-box', color: 'amber' },
+            { key: 'partial_received', icon: 'el-icon-refresh', color: 'purple' },
+            { key: 'completed', icon: 'el-icon-circle-check', color: 'brand' }
           ]
-      return cards.map(card => ({ ...card, value: this.rows.filter(row => row.return_status === card.key).length }))
+      return cards.map(card => ({ ...card, label: card.label || this.statusText(card.key), value: this.rows.filter(row => row.return_status === card.key).length }))
     },
     rules() {
       return this.kind === 'purchase'
@@ -388,8 +364,13 @@ export default {
     statusText(value) { return ({ draft: '草稿', submitted: '待审核', approved: '已审核', pending_outbound: '待执行', pending_receipt: '待收货', partial_received: '部分收货', received: '已收货', completed: '已完成', cancelled: '已取消', closed: '已关闭' })[value] || value || '-' },
     statusType(value) { return ({ completed: 'success', approved: 'success', received: 'success', cancelled: 'danger', closed: 'info', submitted: 'warning', pending_outbound: 'warning', pending_receipt: 'warning', partial_received: 'warning' })[value] || 'info' },
     fmt(value) { return value ? erpDateTime(value, 16) : '-' },
+    canAdvance(row) {
+      return this.kind === 'purchase'
+        ? row.return_status === 'draft' && !this.scopeIssue(row) && this.$can('purchase_return.submit')
+        : row.can_confirm && this.$can('sales_return.confirm')
+    },
     async advance(row) {
-      if (this.scopeIssue(row)) return this.$message.warning(this.scopeIssue(row))
+      if (!this.canAdvance(row)) return
       await this.$confirm(this.kind === 'purchase' ? '确认提交退货？匹配已发布审核流程时进入审核，否则直接通过，进入待执行。' : '确认提交确认？', '操作确认')
       const { data } = await (this.kind === 'purchase' ? submitPurchaseReturn(row.id) : confirmSalesReturn(row.id))
       this.$message.success(data.message || '操作成功')
@@ -409,14 +390,14 @@ export default {
       const csv = '\ufeff' + [header, ...lines].map(line => line.map(value => `"${String(value || '').replace(/"/g, '""')}"`).join(',')).join('\n')
       const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); link.download = `销售退货-${Date.now()}.csv`; link.click(); URL.revokeObjectURL(link.href)
     },
-    printPage() { window.print() },
-    batchCommand(command) { if (command === 'export') this.exportCurrent(); if (command === 'print') this.printPage() }
+    printPage() { window.print() }
   }
 }
 </script>
 
 <style scoped>
 .return-page {
+  min-width: 0;
   padding: 16px 20px 24px;
   min-height: calc(100vh - 52px);
   background: #f5f7f9;
@@ -434,6 +415,7 @@ export default {
 
 /* 顶部页头卡片 */
 .page-head {
+  min-width: 0;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -449,6 +431,7 @@ export default {
 
 .head-left {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 4px;
 }
@@ -488,6 +471,7 @@ export default {
 
 .head-actions {
   display: flex;
+  min-width: 0;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
@@ -708,16 +692,24 @@ export default {
   font-variant-numeric: tabular-nums;
 }
 
-.time-text {
-  color: #64748b;
+.table-panel small {
+  display: block;
   font-size: 12px;
+  color: #64748b;
+}
+.restock-qty {
+  font-variant-numeric: tabular-nums;
 }
 
 .row-op-group {
   display: flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
   gap: 8px;
-  white-space: nowrap;
+}
+.row-op-group .el-button {
+  margin: 0;
 }
 
 .action-link-theme {
@@ -752,6 +744,13 @@ export default {
   color: #64748b;
 }
 
+.pager-bar ::v-deep .el-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  row-gap: 6px;
+}
+
 /* 主题绿控件统一覆盖 */
 .return-page ::v-deep .el-table th {
   background: #f8fafc !important;
@@ -761,13 +760,20 @@ export default {
 }
 
 .return-page ::v-deep .el-table .cell {
+  padding-inline: 7px;
+  overflow-wrap: anywhere;
   white-space: normal;
   word-break: break-word;
   line-height: 1.5;
 }
 
-.return-page ::v-deep .operation-column .cell {
-  white-space: nowrap;
+.return-page ::v-deep .el-table__fixed-right {
+  background: #fff;
+}
+.return-page ::v-deep .el-table__empty-block {
+  position: sticky;
+  left: 0;
+  max-width: 100%;
 }
 
 .return-page ::v-deep .el-button--success {

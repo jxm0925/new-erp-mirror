@@ -161,15 +161,15 @@ final class WarehouseActionService
             'sales_shipment.post' => ['expected_version' => 'required|integer|min:1', 'staging_location_id' => 'required|integer|min:1'],
             'purchase.allocate' => [
                 'items' => 'required|array|min:1|max:100', 'items.*.receipt_item_id' => 'required|integer|min:1|distinct',
-                'items.*.expected_revision' => 'required|string|size:64',
+                'items.*.expected_revision' => 'nullable|string|max:64',
                 'items.*.allocations' => 'required|array|min:1|max:100', 'items.*.allocations.*.warehouse_id' => 'required|integer|min:1',
                 'items.*.allocations.*.location_id' => 'required|integer|min:1', 'items.*.allocations.*.base_qty' => 'required|numeric|gt:0',
                 'items.*.allocations.*.serial_nos' => 'nullable|array|max:1000', 'items.*.allocations.*.serial_nos.*' => 'string|max:100',
                 'items.*.allocations.*.physical_entries' => 'nullable|array|max:500',
                 'items.*.allocations.*.physical_entries.*.dimensions' => 'required|array',
                 'items.*.allocations.*.physical_entries.*.dimensions.length_mm' => 'required|numeric|gt:0',
-                'items.*.allocations.*.physical_entries.*.dimensions.width_mm' => 'required|numeric|gt:0',
-                'items.*.allocations.*.physical_entries.*.dimensions.thickness_mm' => 'required|numeric|gt:0',
+                'items.*.allocations.*.physical_entries.*.dimensions.width_mm' => 'nullable|numeric|gt:0',
+                'items.*.allocations.*.physical_entries.*.dimensions.thickness_mm' => 'nullable|numeric|gt:0',
                 'items.*.allocations.*.physical_entries.*.dimensions.nominal_thickness_mm' => 'nullable|numeric|gt:0',
             ],
             'sales_return.receive' => ['receipt_date' => 'nullable|date', 'remark' => 'nullable|string|max:2000', 'items' => 'required|array|min:1|max:100',
@@ -183,8 +183,9 @@ final class WarehouseActionService
             'material_delivery.prepare' => ['work_order_id' => 'required|integer|min:1', 'units' => 'nullable|integer|min:1|max:100000',
                 'unit_ids' => 'nullable|array|min:1|max:1000', 'unit_ids.*' => 'integer|min:1|distinct',
                 'remark' => 'nullable|string|max:500', 'dispatch' => 'nullable|boolean', 'expected_source_revision' => 'nullable|string|regex:/^[a-f0-9]{64}$/'] + MaterialDeliveryService::selectionRules(),
-            'material_delivery.dispatch' => ['expected_source_revision' => 'nullable|string|regex:/^[a-f0-9]{64}$/'],
-            'material_delivery.repick', 'stocktake.complete' => [],
+            // 缺失或过期的来源版本统一由配料单锁内判冲突，命令账本保留同一份 409 结果。
+            'material_delivery.dispatch' => ['expected_source_revision' => 'nullable|string'],
+            'material_delivery.repick' => [],
             'material_delivery.cancel', 'material_delivery.redeliver' => ['remark' => 'nullable|string|max:500'],
             'material_delivery.recall' => ['reason' => 'required|string|max:300', 'confirm_inbound' => 'nullable|boolean',
                 'location_id' => 'nullable|integer|min:1', 'serial_nos' => 'sometimes|array|max:1000', 'serial_nos.*' => 'required|string|max:120|distinct'],
@@ -208,6 +209,7 @@ final class WarehouseActionService
             'stocktake.create' => InventoryStocktakeService::CREATE_RULES,
             'stocktake.counts' => InventoryStocktakeService::COUNT_RULES,
             'stocktake.add_line' => InventoryStocktakeService::ADD_LINE_RULES,
+            'stocktake.complete' => InventoryStocktakeService::VERSION_RULES,
             default => throw new WorkOrderDomainException('warehouse_action_invalid', '不支持的仓库操作。', 422),
         };
         return Validator::make($payload, $rules + $confirmationRemark)->validate();
@@ -277,15 +279,13 @@ final class WarehouseActionService
             $delivery = match ($action) {
                 'material_delivery.prepare' => $deliveries->prepare((int) $payload['work_order_id'], $id,
                     isset($payload['units']) ? (int) $payload['units'] : null, $payload['remark'] ?? null, $user,
-                    $payload['expected_source_revision'] ?? null, $payload['selections'] ?? [], $payload['unit_ids'] ?? null),
+                    $payload['expected_source_revision'] ?? null, $payload['selections'] ?? [], $payload['unit_ids'] ?? null, ! empty($payload['dispatch'])),
                 'material_delivery.dispatch' => $deliveries->dispatch($id, $user, $payload['expected_source_revision'] ?? null),
                 'material_delivery.repick' => $deliveries->repick($id, $user),
                 'material_delivery.cancel' => $deliveries->cancel($id, $payload['remark'] ?? null, $user),
                 'material_delivery.redeliver' => $deliveries->redeliver($id, $payload['remark'] ?? null, $user),
                 'material_delivery.recall' => $deliveries->recall($id, $payload['reason'], $user, $payload),
             };
-            if ($action === 'material_delivery.prepare' && ! empty($payload['dispatch']))
-                $delivery = $deliveries->dispatch((int) $delivery->id, $user, $payload['expected_source_revision'] ?? null);
             return $deliveries->row($delivery);
         }
         if (str_starts_with($action, 'material_return.')) {
@@ -306,7 +306,7 @@ final class WarehouseActionService
                 ->only(['id', 'stocktake_no', 'stocktake_status', 'business_version', 'line_count']);
             if ($action === 'stocktake.add_line') return $stocktakes->addLine($id, $payload, $user);
             $stocktake = $action === 'stocktake.counts' ? $stocktakes->saveCounts($id, $payload['lines'], $actor, (int) $payload['expected_version'])
-                : $stocktakes->complete($id, $actor);
+                : $stocktakes->complete($id, $actor, (int) $payload['expected_version']);
             return $stocktake->only(['id', 'stocktake_no', 'stocktake_status', 'business_version', 'completed_at']);
         }
         return match ($action) {

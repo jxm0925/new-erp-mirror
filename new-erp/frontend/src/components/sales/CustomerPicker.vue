@@ -16,6 +16,7 @@
       <el-select v-model="query.status" size="small" clearable placeholder="客户状态" class="status-select" @change="search">
         <el-option label="全部状态" value="" />
         <el-option label="启用" value="enabled" />
+        <el-option v-if="opportunityPicker" label="潜在" value="potential" />
         <el-option label="停用" value="disabled" />
       </el-select>
       <div class="filter-actions">
@@ -40,7 +41,7 @@
       size="mini"
       height="420"
       highlight-current-row
-      @row-click="current = $event"
+      @row-click="selectRow"
       @row-dblclick="confirm"
     >
       <el-table-column width="48" align="center">
@@ -71,12 +72,13 @@
           <el-tag size="mini" :type="row.status === 'enabled' ? 'success' : 'info'">{{ statusText(row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="100">
+      <el-table-column v-if="!opportunityPicker" label="操作" width="100">
         <template slot-scope="{row}"><el-button v-if="row.visible === false && ['enabled', 'potential'].includes(row.status)" type="text" size="mini" @click.stop="requestCollaboration(row)">申请协作</el-button></template>
       </el-table-column>
     </el-table>
 
-    <div class="picker-hint">搜索范围为全公司客户；其他部门负责的客户只显示名称、部门和负责销售，可申请协作后选用。停用客户不可选。</div>
+    <div v-if="opportunityPicker" class="picker-hint">仅有协作权限的客户不能直接新建商机。可选择有权办理的启用或潜在客户。</div>
+    <div v-else class="picker-hint">搜索范围为全公司客户；其他部门负责的客户只显示名称、部门和负责销售，可申请协作后选用。停用客户不可选。</div>
     <div class="picker-footer">
       <el-pagination
         layout="total, sizes, prev, pager, next"
@@ -89,7 +91,7 @@
       />
       <div class="footer-buttons">
         <el-button size="small" @click="visible = false">取消</el-button>
-        <el-button size="small" type="success" :disabled="!isSelectable(current)" @click="confirm">确定选择</el-button>
+        <el-button size="small" type="success" :disabled="loading || !isSelectable(current)" @click="confirm">确定选择</el-button>
       </div>
     </div>
 
@@ -108,6 +110,7 @@ import CrmIdentityReviewDialog from '@/components/crm/CrmIdentityReviewDialog.vu
 export default {
   name: 'CustomerPicker',
   components: { CustomerDrawer, CrmIdentityReviewDialog },
+  props: { scene: { type: String, default: '' } },
   data: () => ({
     visible: false,
     loading: false,
@@ -119,6 +122,7 @@ export default {
     page: { total: 0 }
   }),
   computed: {
+    opportunityPicker() { return this.scene === 'opportunity_create' },
     currentId: {
       get() { return this.current && this.current.id },
       set(id) { this.current = this.rows.find(row => row.id === id) || null }
@@ -127,6 +131,9 @@ export default {
   watch: { visible(value) { if (!value) this.openSession += 1 } },
   methods: {
     statusText,
+    selectRow(row) {
+      this.current = this.isSelectable(row) ? row : null
+    },
     async open() {
       this.openSession += 1
       this.visible = true
@@ -140,19 +147,26 @@ export default {
     async load() {
       const session = this.openSession
       const sequence = ++this.requestSequence
+      if (this.opportunityPicker) this.current = null
       this.loading = true
       try {
-        const { data } = await listSalesCustomers(this.query)
+        const { data } = await listSalesCustomers(this.opportunityPicker ? { ...this.query, scene: this.scene } : this.query)
         if (!this.visible || session !== this.openSession || sequence !== this.requestSequence) return
         this.rows = data.data || []
         this.page = { total: data.total || 0 }
       } catch (err) {
-        if (this.visible && session === this.openSession && sequence === this.requestSequence) this.$message.error('客户列表加载失败')
+        if (!this.visible || session !== this.openSession || sequence !== this.requestSequence) return
+        if (this.opportunityPicker) {
+          this.rows = []
+          this.page = { total: 0 }
+        }
+        this.$message.error('客户列表加载失败')
       } finally {
         if (session === this.openSession && sequence === this.requestSequence) this.loading = false
       }
     },
     isSelectable(customer) {
+      if (this.opportunityPicker && (!customer || customer.selectable !== true || !(customer.abilities || {}).opportunity_create_relation)) return false
       return !!customer && customer.visible !== false && customer.selectable !== false && !(customer.abilities && customer.abilities.select === false) && ['enabled', 'potential'].includes(customer.status)
     },
     requestCollaboration(row) {
@@ -160,7 +174,7 @@ export default {
         target_customer_id: row.id, input_snapshot: { customer_name: row.customer_name, customer_kind: row.customer_kind }, matches: [row] })
     },
     confirm() {
-      if (!this.current) return
+      if (!this.current || this.loading) return
       if (!this.isSelectable(this.current)) return this.$message.warning(this.current.visible === false ? '该客户不在可选范围，请申请协作后再选用' : (['enabled', 'potential'].includes(this.current.status) ? '该客户正在分配，请先通过所属线索接收或领取' : '仅可选择启用或潜在客户'))
       this.$emit('select', this.current)
       this.visible = false
@@ -168,7 +182,23 @@ export default {
     openCreateCustomer() {
       this.$refs.customerDrawer.openCreate('individual')
     },
-    handleCustomerCreated(customer) {
+    async handleCustomerCreated(customer) {
+      if (this.opportunityPicker) {
+        // 新增客户响应不带选客场景资格，按 ID 回读，不能借创建回调绕过关系判断。
+        const session = this.openSession
+        const sequence = ++this.requestSequence
+        this.loading = true
+        try {
+          const { data } = await listSalesCustomers({ picker: 1, scene: this.scene, ids: [customer.id] })
+          if (!this.visible || session !== this.openSession || sequence !== this.requestSequence) return
+          customer = (data.data || []).find(row => String(row.id) === String(customer.id))
+        } catch (error) {
+          if (this.visible && session === this.openSession && sequence === this.requestSequence) this.$message.error('客户已创建，选客资格加载失败，请重新查询')
+          return
+        } finally {
+          if (session === this.openSession && sequence === this.requestSequence) this.loading = false
+        }
+      }
       if (!this.isSelectable(customer)) {
         this.current = null
         this.$message.warning('客户已创建，当前状态不可选择')
@@ -207,13 +237,13 @@ export default {
   margin-left: auto;
 }
 .btn-emerald-primary {
-  background-color: #00984f;
-  border-color: #00984f;
+  background-color: #008b4b;
+  border-color: #008b4b;
   color: #fff;
 }
 .btn-emerald-primary:hover {
-  background-color: #008042;
-  border-color: #008042;
+  background-color: #00763f;
+  border-color: #00763f;
   color: #fff;
 }
 .picker-hint {
@@ -236,25 +266,28 @@ export default {
   display: flex;
   gap: 8px;
 }
-.customer-picker-dialog :deep(.el-dialog__header) {
+.customer-picker-dialog ::v-deep .el-dialog {
+  max-width: calc(100vw - 48px);
+}
+.customer-picker-dialog ::v-deep .el-dialog__header {
   border-bottom: 1px solid #edf0f4;
   padding: 16px 20px;
 }
-.customer-picker-dialog :deep(.el-dialog__body) {
+.customer-picker-dialog ::v-deep .el-dialog__body {
   padding: 16px 20px 20px;
 }
-.customer-picker-dialog :deep(.el-table th) {
+.customer-picker-dialog ::v-deep .el-table th {
   background: #f8fafc;
   color: #334155;
   font-weight: 600;
 }
-.customer-picker-dialog :deep(.el-button--success) {
-  background: #00984f;
-  border-color: #00984f;
+.customer-picker-dialog ::v-deep .el-button--success {
+  background: #008b4b;
+  border-color: #008b4b;
 }
-.customer-picker-dialog :deep(.el-button--success:hover) {
-  background: #008042;
-  border-color: #008042;
+.customer-picker-dialog ::v-deep .el-button--success:hover {
+  background: #00763f;
+  border-color: #00763f;
 }
 
 .kind-badge {
@@ -271,13 +304,13 @@ export default {
   border: 1px solid #fde68a;
 }
 .kind-individual {
-  color: #2563eb;
-  background-color: #eff6ff;
-  border: 1px solid #dbeafe;
+  color: #008b4b;
+  background-color: #f0fdf4;
+  border: 1px solid #bbf7d0;
 }
 
 @media (max-width: 768px) {
-  .customer-picker-dialog :deep(.el-dialog) {
+  .customer-picker-dialog ::v-deep .el-dialog {
     width: 95% !important;
     margin-top: 5vh !important;
   }

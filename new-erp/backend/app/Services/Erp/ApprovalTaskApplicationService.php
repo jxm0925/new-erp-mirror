@@ -13,8 +13,11 @@ use App\Models\Erp\ApprovalNodeDecision;
 use App\Models\Erp\ApprovalTask;
 use App\Models\Erp\ApprovalTaskLog;
 use App\Models\Erp\ApprovalTaskNode;
+use App\Services\Erp\ApprovalProviders\CustomFormSubmissionProvider;
 use Illuminate\Auth\Access\AuthorizationException;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\QueryException;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -74,8 +77,15 @@ class ApprovalTaskApplicationService
                 throw ValidationException::withMessages(['source_table' => '流程没有配置有效的业务数据表。']);
             }
             $primaryKey = (string) $registeredObject->primary_key;
-            $sourceRow = DB::table($sourceTable)->where($primaryKey, (int) $payload['business_id'])->first();
+            // 停用工序撤回 BOM 与通用事件提交可能并发。锁后核对同一提交事实，不能让迟到请求再挂出已撤回的待办。
+            $bomSubmission = $objectCode === 'BOM' && $sourceTable === 'erp_boms'
+                && ($requestedEvent ?: ($flow->event_code ?: ($definition['event_code'] ?? ''))) === 'submit_approval';
+            $sourceRow = DB::table($sourceTable)->where($primaryKey, (int) $payload['business_id'])
+                ->when($bomSubmission, fn ($q) => $q->lockForUpdate())->first();
             if (!$sourceRow) throw ValidationException::withMessages(['business_id' => '在流程配置的业务数据表中找不到该业务记录。']);
+            if ($bomSubmission && ($sourceRow->deleted_at || $sourceRow->status !== 'draft' || $sourceRow->audit_status !== 'pending' || !$sourceRow->submitted_at)) {
+                throw ValidationException::withMessages(['business_id' => 'BOM 当前没有有效的审核提交，本次未创建审批任务。']);
+            }
             if ($isCustomForm && (int) ($sourceRow->form_template_id ?? 0) !== (int) ($definition['form_template_id'] ?? 0)) {
                 throw ValidationException::withMessages(['business_id' => '申请记录与流程绑定的自定义表单不一致。']);
             }
@@ -118,7 +128,7 @@ class ApprovalTaskApplicationService
                     : null), 'risk_level' => $payload['risk_level'] ?? 'medium',
                 'task_status' => 'PENDING', 'active_business_key' => $activeKey,
                 // 活动业务键复用未结束任务，新一轮提交使用独立幂等键，避免与历史驳回任务冲突。
-                'idempotency_key' => (string) Str::uuid(), 'launch_result' => 'STARTED', 'action_status' => 'PENDING',
+                'idempotency_key' => $payload['idempotency_key'] ?? (string) Str::uuid(), 'launch_result' => 'STARTED', 'action_status' => 'PENDING',
                 'current_node_order' => (int) $eligible->keys()->first() + 1,
                 'initiator_id' => $user->legacy_id, 'initiator_name' => $operator,
                 'department_id' => $department?->legacy_id, 'department_name' => $department?->name,
@@ -283,37 +293,67 @@ class ApprovalTaskApplicationService
             $initiated = (int) $task->initiator_id === (int) $user->legacy_id;
             if (!$task->can_decide && !$participated && !$initiated) throw new AuthorizationException('无权查看该审核任务。');
         }
+        // 老任务只有答案。仅按原申请绑定的版本补字段名，绝不从最新版表单或原单重取答案。
+        $snapshot = (array) $task->business_snapshot;
+        if ($task->business_object_code === 'CUSTOM_FORM_SUBMISSION' && !isset($snapshot['form_fields']) && !empty($snapshot['form_data'])) {
+            $versionId = ApprovalFormSubmission::query()->whereKey($task->business_id)->value('form_version_id');
+            if ($versionId) {
+                $snapshot['form_fields'] = app(CustomFormSubmissionProvider::class)->formFields((int) $versionId, (array) $snapshot['form_data']);
+                $task->business_snapshot = $snapshot;
+            }
+        }
         return $task;
     }
 
-    public function decide(int $taskId, string $decision, ?string $comment, object $user, array $permissionCodes, bool $isSuperAdmin): ApprovalTask
+    /** 仅供已校验权限、锁住原单的业务服务调用。原单变更使审批快照失效，不能触发通过或驳回回调。 */
+    public function cancelPendingForSourceChange(string $objectCode, int $businessId, string $reason, array $context): bool
+    {
+        if (!DB::transactionLevel()) throw new \LogicException('撤回审批必须与原单变更在同一事务内执行。');
+        try {
+            // 审批回写先锁任务再锁原单，原单侧反向取锁时不能等待，否则可能与审核请求互锁。
+            $tasks = ApprovalTask::query()->where('business_object_code', $objectCode)->where('business_id', $businessId)
+                ->where('task_status', 'PENDING')->orderBy('id')->lock('FOR UPDATE NOWAIT')->get();
+        } catch (QueryException $exception) {
+            if ((int) ($exception->errorInfo[1] ?? 0) !== 3572) throw $exception;
+            throw ValidationException::withMessages(['approval_task' => '关联审批正在处理，本次变更未生效，请稍后重试。']);
+        }
+        foreach ($tasks as $task) {
+            $endedAt = now();
+            // 已作出的会签意见、已完成节点和抄送记录留作历史，只关闭尚未处理的工作。
+            $task->nodes()->whereIn('node_status', ['PENDING', 'WAITING'])->update(['node_status' => 'SKIPPED', 'due_at' => null]);
+            $task->assignees()->where('status', 'PENDING')->update(['status' => 'CANCELLED', 'completed_at' => $endedAt]);
+            $this->notifications->closePending($task);
+            $result = ['candidate_status' => 'CANCELLED', 'cancel_reason' => $reason, 'source_change' => $context];
+            $task->update([
+                'task_status' => 'CANCELLED', 'active_business_key' => null, 'current_node_order' => null,
+                'action_status' => 'CANCELLED', 'action_error' => null, 'completed_at' => $endedAt,
+                'result_snapshot' => array_merge((array) $task->result_snapshot, $result),
+            ]);
+            $this->log($task, null, 'task_cancelled', 'PENDING', 'CANCELLED', null, '系统', $reason, $result);
+            event(new ApprovalTaskChanged($task));
+        }
+        return $tasks->isNotEmpty();
+    }
+
+    public function decide(int $taskId, array $command, object $user, array $permissionCodes, bool $isSuperAdmin): ApprovalTask
     {
         try {
-            return $this->decideWithinTransaction($taskId, $decision, $comment, $user, $permissionCodes, $isSuperAdmin);
+            return $this->decideWithinTransaction($taskId, $command, $user, $permissionCodes, $isSuperAdmin);
         } catch (ApprovalActionExecutionException $exception) {
             $this->recordActionFailure($taskId, null, $exception->actionCode, $exception->getMessage(), (string) ($user->nickname ?: $user->username ?: '系统'));
             throw ValidationException::withMessages(['business_action' => '业务动作执行失败，审批未完成，可修复业务条件后重新提交：'.$exception->getMessage()]);
         }
     }
 
-    public function batchDecide(array $taskIds, string $comment, object $user, array $permissionCodes, bool $isSuperAdmin): array
+    public function batchDecide(array $commands, string $comment, object $user, array $permissionCodes, bool $isSuperAdmin): array
     {
-        $preflight = [];
-        foreach (array_values(array_unique(array_map('intval', $taskIds))) as $taskId) {
-            try {
-                $this->preflightDecision($taskId, 'approve', $comment, $user, $permissionCodes, $isSuperAdmin);
-                $preflight[$taskId] = null;
-            } catch (\Throwable $exception) {
-                $preflight[$taskId] = $this->decisionFailure($taskId, $exception);
-            }
-        }
-
+        // 逐项走单笔事务。锁外预检会把已成功请求的重试挡在幂等回放之前。
         $results = [];
-        foreach ($preflight as $taskId => $failure) {
-            if ($failure) { $results[] = $failure; continue; }
+        foreach ($commands as $command) {
+            $taskId = (int) $command['task_id'];
             try {
-                $task = $this->decide($taskId, 'approve', $comment, $user, $permissionCodes, $isSuperAdmin);
-                $results[] = ['task_id' => $taskId, 'task_no' => $task->task_no, 'success' => true, 'status' => $task->task_status, 'error_code' => null, 'message' => '当前节点已通过。'];
+                $task = $this->decide($taskId, [...$command, 'decision' => 'approve', 'comment' => $comment], $user, $permissionCodes, $isSuperAdmin);
+                $results[] = ['task_id' => $taskId, 'task_no' => $task->task_no, 'success' => true, 'status' => $task->task_status, 'error_code' => null, 'message' => '当前节点已记录同意意见。'];
             } catch (\Throwable $exception) {
                 $results[] = $this->decisionFailure($taskId, $exception);
             }
@@ -328,38 +368,43 @@ class ApprovalTaskApplicationService
         ];
     }
 
-    public function preflightDecision(int $taskId, string $decision, ?string $comment, object $user, array $permissionCodes, bool $isSuperAdmin): void
+    private function assertExpectedNode(ApprovalTask $task, ?ApprovalTaskNode $node, array $command): void
     {
-        $task = ApprovalTask::query()->findOrFail($taskId);
-        if ($task->task_status !== 'PENDING') throw ValidationException::withMessages(['task' => '审核任务已结束，不能重复处理。']);
-        $node = ApprovalTaskNode::query()->where('approval_task_id', $task->id)->where('node_status', 'PENDING')->orderBy('node_order')->first();
-        if (!$node) throw ValidationException::withMessages(['node' => '当前没有可处理的审核节点。']);
-        if (!$isSuperAdmin && (!$node->permission_code || !in_array($node->permission_code, $permissionCodes, true))) {
-            throw ValidationException::withMessages(['permission' => '无权处理当前审核节点：'.$node->node_name]);
-        }
-        if (!$this->assignees->canAct($node, (int) $user->legacy_id, $isSuperAdmin)) {
-            throw ValidationException::withMessages(['approver' => '当前账号不符合该节点配置的处理人规则。']);
-        }
-        if (!$isSuperAdmin && !data_get($task->flow_snapshot, 'definition.allow_self_approval', false)
-            && $task->initiator_id && (int) $task->initiator_id === (int) $user->legacy_id) {
-            throw ValidationException::withMessages(['approver' => '发起人不能审核自己提交的任务。']);
-        }
-        $definition = collect(data_get($task->flow_snapshot, 'definition.nodes', []))->firstWhere('key', $node->node_key) ?: [];
-        if ($decision === 'reject' && ($definition['allow_reject'] ?? true) === false) throw ValidationException::withMessages(['decision' => '当前节点配置为不允许驳回。']);
-        if (($definition['comment_required'] ?? true) && trim((string) $comment) === '') throw ValidationException::withMessages(['comment' => '请填写审核意见。']);
-        if (ApprovalNodeDecision::query()->where('approval_task_node_id', $node->id)->where('approver_id', $user->legacy_id)->where('round_no', max(1, (int) $node->current_round))->exists()) {
-            throw ValidationException::withMessages(['decision' => '您已经处理过当前会签节点的本轮审核，不能重复提交意见。']);
+        if ($task->task_status !== 'PENDING' || !$node || $node->node_type !== 'APPROVAL'
+            || (int) $node->id !== (int) $command['expected_node_id']
+            || max(1, (int) $node->current_round) !== (int) $command['expected_round_no']) {
+            throw new ConflictHttpException('当前审批节点已流转或已变更，请刷新查看最新状态');
         }
     }
 
-    private function decideWithinTransaction(int $taskId, string $decision, ?string $comment, object $user, array $permissionCodes, bool $isSuperAdmin): ApprovalTask
+    private function decideWithinTransaction(int $taskId, array $command, object $user, array $permissionCodes, bool $isSuperAdmin): ApprovalTask
     {
-        return DB::transaction(function () use ($taskId, $decision, $comment, $user, $permissionCodes, $isSuperAdmin) {
+        return DB::transaction(function () use ($taskId, $command, $user, $permissionCodes, $isSuperAdmin) {
             $task = ApprovalTask::query()->lockForUpdate()->findOrFail($taskId);
-            if ($task->task_status !== 'PENDING') throw ValidationException::withMessages(['task' => '审核任务已结束，不能重复处理。']);
+            $decision = $command['decision'];
+            $comment = trim($command['comment']);
+            $commandData = [
+                'client_command_id' => $command['client_command_id'],
+                'expected_node_id' => (int) $command['expected_node_id'],
+                'expected_round_no' => (int) $command['expected_round_no'],
+                'decision' => $decision, 'comment' => $comment,
+            ];
+            // 同任务的请求由任务行锁串行化。命令随决定日志同事务提交，回滚不占号。
+            // 重试应先回放成功结果，即便该任务已结束，也不能把命令用于下一节点。
+            $recorded = ApprovalTaskLog::query()->where('approval_task_id', $taskId)
+                ->where('operator_id', $user->legacy_id)->where('payload->client_command_id', $commandData['client_command_id'])
+                ->lockForUpdate()->first();
+            if ($recorded) {
+                foreach ($commandData as $key => $value) {
+                    if (($recorded->payload[$key] ?? null) !== $value) {
+                        throw new ConflictHttpException('审批命令号已用于其他操作，请刷新查看最新状态');
+                    }
+                }
+                return $this->show($taskId, $user, $permissionCodes, $isSuperAdmin);
+            }
             $nodes = ApprovalTaskNode::query()->where('approval_task_id', $task->id)->orderBy('node_order')->lockForUpdate()->get();
             $node = $nodes->firstWhere('node_status', 'PENDING');
-            if (!$node) throw ValidationException::withMessages(['node' => '当前没有可处理的审核节点。']);
+            $this->assertExpectedNode($task, $node, $command);
             if (!$isSuperAdmin && (!$node->permission_code || !in_array($node->permission_code, $permissionCodes, true))) {
                 throw ValidationException::withMessages(['permission' => '无权处理当前审核节点：'.$node->node_name]);
             }
@@ -370,7 +415,9 @@ class ApprovalTaskApplicationService
             if (!$isSuperAdmin && !$allowSelfApproval && $task->initiator_id && (int) $task->initiator_id === (int) $user->legacy_id) {
                 throw ValidationException::withMessages(['approver' => '发起人不能审核自己提交的任务。']);
             }
-            $comment = trim((string) $comment);
+            if ($this->missingFormBody($task)) {
+                throw ValidationException::withMessages(['form_data' => '申请正文缺失，无法审核，请联系管理员核对申请快照。']);
+            }
             $nodeDefinition = collect(data_get($task->flow_snapshot, 'definition.nodes', []))->firstWhere('key', $node->node_key) ?: [];
             if ($decision === 'reject' && ($nodeDefinition['allow_reject'] ?? true) === false) {
                 throw ValidationException::withMessages(['decision' => '当前节点配置为不允许驳回。']);
@@ -389,7 +436,8 @@ class ApprovalTaskApplicationService
                 'approver_id' => $user->legacy_id, 'approver_name' => $operator,
                 'decision' => strtoupper($decision), 'comment' => $comment, 'decided_at' => now(),
             ]);
-            $node->assignees()->where('user_id', $user->legacy_id)->update(['status' => strtoupper($decision), 'completed_at' => now()]);
+            $node->assignees()->where('user_id', $user->legacy_id)->where('status', 'PENDING')
+                ->update(['status' => strtoupper($decision), 'completed_at' => now()]);
 
             $requiredApproverIds = $node->assignees()->where('status', '!=', 'TRANSFERRED')->pluck('user_id')->map(fn ($id) => (int) $id)->unique()->all();
             $completionStrategy = strtoupper((string) ($node->completion_strategy ?: ($node->processing_strategy === 'parallel' ? 'ALL' : 'ANY')));
@@ -405,7 +453,7 @@ class ApprovalTaskApplicationService
                 if (count($approvedIds) < $requiredApprovalCount) {
                     $this->log($task, $node, 'node_approval_recorded', 'PENDING', 'PENDING', $user->legacy_id, $operator,
                         $node->node_name.'已记录会签意见，等待其余指定人员。', [
-                            'comment' => $comment, 'approved_count' => count($approvedIds),
+                            ...$commandData, 'approved_count' => count($approvedIds),
                             'required_count' => $requiredApprovalCount, 'completion_strategy' => $completionStrategy,
                             'remaining_approver_ids' => $remainingIds,
                         ]);
@@ -424,18 +472,25 @@ class ApprovalTaskApplicationService
                 'decision_comment' => $comment, 'decided_by' => $user->legacy_id, 'decided_by_name' => $operator, 'decided_at' => now(),
             ]);
             $this->log($task, $node, $decision === 'approve' ? 'node_approved' : 'node_rejected', $before, $node->node_status, $user->legacy_id, $operator,
-                $decision === 'approve' ? $node->node_name.'已通过。' : $node->node_name.'已驳回，流程结束。', ['business_result' => $businessResult, 'comment' => $comment]);
+                $node->node_name.($decision === 'approve' ? '已通过。' : ($returnPrevious ? '已退回上一审批节点。' : '已驳回，流程结束。')),
+                [...$commandData, 'business_result' => $businessResult]);
 
             if ($returnPrevious) {
-                $previous = $nodes->filter(fn ($item) => $item->node_order < $node->node_order && $item->node_status !== 'SKIPPED')->sortByDesc('node_order')->first();
-                if (!$previous) throw ValidationException::withMessages(['reject_strategy' => '当前节点没有可退回的上一审批节点。']);
-                $previous->assignees()->update(['status' => 'PENDING', 'completed_at' => null]);
+                $previous = $nodes->last(fn ($item) => $item->node_order < $node->node_order
+                    && $item->node_type === 'APPROVAL' && $item->node_status === 'APPROVED'
+                    && $item->assignees()->where('status', '!=', 'TRANSFERRED')->exists());
+                if (!$previous) throw ValidationException::withMessages(['reject_strategy' => '当前节点没有可退回的上一人工审批节点。']);
+                if ($task->business_object_code === 'SALES_ORDER_CHANGE') {
+                    app(SalesOrderEditImpactService::class)->reopenApproval((int) $task->business_id, (string) $previous->approval_type, $operator);
+                }
                 $previousRound = max(1, (int) $previous->current_round);
-                $previous->update(['current_round' => $previousRound + 1, 'node_status' => 'PENDING', 'decision' => null, 'decision_comment' => null, 'decided_by' => null, 'decided_by_name' => null, 'decided_at' => null, 'started_at' => now(), 'due_at' => $previous->sla_hours ? now()->addHours($previous->sla_hours) : null]);
+                // 两端同时开启新轮次。旧意见保留，已完成的抄送和动作不重复执行。
+                $this->reopenNode($node, false);
+                $this->reopenNode($previous, true);
                 $task->update(['current_node_order' => $previous->node_order, 'result_snapshot' => $businessResult]);
                 $this->log($task, $previous, 'returned_previous', $node->node_name, $previous->node_name, $user->legacy_id, $operator, '审核已退回上一节点重新处理。', [
                     'comment' => $comment, 'from_node_id' => $node->id, 'to_node_id' => $previous->id,
-                    'closed_round' => $previousRound, 'reopened_round' => $previousRound + 1,
+                    'closed_round' => $previousRound, 'reopened_round' => $previousRound + 1, 'source_next_round' => $node->current_round,
                     'preserved_decision_ids' => $previous->decisions()->where('round_no', $previousRound)->pluck('id')->all(),
                 ]);
                 $this->notifications->notifyNode($task, $previous, 'RETURNED');
@@ -459,9 +514,24 @@ class ApprovalTaskApplicationService
                     $this->log($task, null, 'task_completed', 'PENDING', 'APPROVED', $user->legacy_id, $operator, '全部必需节点已通过，业务候选版本已原子生效。', $businessResult);
                 }
             }
-            event(new ApprovalTaskChanged($task));
+            // 退回时 notifyNode 已发布变更事件。
+            if (!$returnPrevious) event(new ApprovalTaskChanged($task));
             return $this->show($task->id, $user, $permissionCodes, $isSuperAdmin);
         });
+    }
+
+    private function reopenNode(ApprovalTaskNode $node, bool $start): void
+    {
+        // 转交后由接手者占用原名额，恢复转出人会改变会签人数。
+        $node->assignees()->where('status', '!=', 'TRANSFERRED')->update(['status' => 'PENDING', 'completed_at' => null]);
+        $node->update([
+            'current_round' => max(1, (int) $node->current_round) + 1,
+            'node_status' => $start ? 'PENDING' : 'WAITING',
+            'decision' => null, 'decision_comment' => null, 'decided_by' => null,
+            'decided_by_name' => null, 'decided_at' => null,
+            'started_at' => $start ? now() : null,
+            'due_at' => $start && $node->sla_hours ? now()->addHours((int) $node->sla_hours) : null,
+        ]);
     }
 
     public function progress(string $businessType, int $businessId): ?ApprovalTask
@@ -469,13 +539,43 @@ class ApprovalTaskApplicationService
         return ApprovalTask::query()->with('nodes')->where('business_type', $businessType)->where('business_id', $businessId)->latest('id')->first();
     }
 
-    public function transfer(int $taskId, int $targetUserId, string $reason, object $user, array $permissionCodes, bool $isSuperAdmin, ?int $sourceAssigneeId = null): ApprovalTask
+    public function transferCandidates(int $taskId, array $filters, object $user, array $permissionCodes, bool $isSuperAdmin): LengthAwarePaginator
     {
-        return DB::transaction(function () use ($taskId, $targetUserId, $reason, $user, $permissionCodes, $isSuperAdmin, $sourceAssigneeId) {
+        $task = ApprovalTask::query()->with(['nodes.decisions', 'nodes.assignees'])->findOrFail($taskId);
+        $this->decorate($task, $user, $permissionCodes, $isSuperAdmin);
+        if (!$task->can_transfer) throw new AuthorizationException('当前账号不可转交此审批节点。');
+        $node = $task->current_node;
+        $excluded = $node->assignees->where('status', 'PENDING')->pluck('user_id')
+            ->merge($node->decisions->where('round_no', max(1, (int) $node->current_round))->pluck('approver_id'))
+            ->push($user->legacy_id);
+        if (!data_get($task->flow_snapshot, 'definition.allow_self_approval', false)) $excluded->push($task->initiator_id);
+
+        return app(ErpUserDirectoryService::class)->approvalHandlers((string) $node->permission_code, (string) ($filters['keyword'] ?? ''))
+            ->whereNotIn('legacy_id', $excluded->filter()->unique()->values())
+            ->paginate((int) ($filters['per_page'] ?? 10));
+    }
+
+    public function transfer(int $taskId, array $payload, object $user, array $permissionCodes, bool $isSuperAdmin): ApprovalTask
+    {
+        return DB::transaction(function () use ($taskId, $payload, $user, $permissionCodes, $isSuperAdmin) {
             $task = ApprovalTask::query()->lockForUpdate()->findOrFail($taskId);
-            $node = ApprovalTaskNode::query()->where('approval_task_id', $task->id)->where('node_status', 'PENDING')->lockForUpdate()->firstOrFail();
+            $node = $task->nodes()->where('node_status', 'PENDING')->lockForUpdate()->first();
+            // 旧转交客户端未发送节点信息，仍校验当前在办身份；新版同时校验打开弹窗时的节点和轮次。
+            if (isset($payload['expected_node_id'])) {
+                $this->assertExpectedNode($task, $node, $payload);
+            } elseif ($task->task_status !== 'PENDING' || !$node || $node->node_type !== 'APPROVAL') {
+                throw new ConflictHttpException('当前审批节点已流转或已变更，请刷新查看最新状态');
+            }
+            $targetUserId = (int) $payload['target_user_id'];
+            $sourceAssigneeId = $payload['source_assignee_id'] ?? null;
+            $reason = $payload['reason'];
             $definition = collect(data_get($task->flow_snapshot, 'definition.nodes', []))->firstWhere('key', $node->node_key) ?: [];
             if (($definition['allow_transfer'] ?? false) !== true) throw ValidationException::withMessages(['transfer' => '当前节点不允许转交。']);
+            $allowSelf = (bool) data_get($task->flow_snapshot, 'definition.allow_self_approval', false);
+            if (!$isSuperAdmin && (!in_array($node->permission_code, $permissionCodes, true)
+                || (!$allowSelf && (int) $task->initiator_id === (int) $user->legacy_id))) {
+                throw new AuthorizationException('当前账号无权处理该节点。');
+            }
             $sourceQuery = $node->assignees()->where('status', 'PENDING')->lockForUpdate();
             if ($isSuperAdmin) {
                 if (!$sourceAssigneeId) throw ValidationException::withMessages(['source_assignee_id' => '管理员转交必须明确选择一个真实的当前待处理人。']);
@@ -486,13 +586,22 @@ class ApprovalTaskApplicationService
             $source = $sourceQuery->first();
             if (!$isSuperAdmin && !$source) throw ValidationException::withMessages(['transfer' => '您不是当前节点待处理人，不能转交。']);
             if ($isSuperAdmin && !$source) throw ValidationException::withMessages(['source_assignee_id' => '所选来源处理人不是当前节点的待处理人。']);
-            $target = DB::table('erp_legacy_admin_users')->where('legacy_id', $targetUserId)
-                ->where('status', 'normal')->first();
-            if (!$target) throw ValidationException::withMessages(['target_user_id' => '目标处理人不存在或已停用。']);
-            if ((int) $targetUserId === (int) $source->user_id) throw ValidationException::withMessages(['target_user_id' => '不能转交给原处理人本人。']);
-            if ($node->assignees()->where('user_id', $targetUserId)->where('status', 'PENDING')->exists()) {
+            if (in_array($targetUserId, [(int) $source->user_id, (int) $user->legacy_id], true)) {
+                throw ValidationException::withMessages(['target_user_id' => '不能转交给本人或原处理人。']);
+            }
+            if (!$allowSelf && $targetUserId === (int) $task->initiator_id) {
+                throw ValidationException::withMessages(['target_user_id' => '当前流程禁止自审，不能转交给发起人。']);
+            }
+            if ($node->decisions()->where('round_no', max(1, (int) $node->current_round))
+                ->where('approver_id', $targetUserId)->lockForUpdate()->first()) {
+                throw ValidationException::withMessages(['target_user_id' => '目标人员已在本轮发表审核意见，不能重复参与会签。']);
+            }
+            if ($node->assignees()->where('user_id', $targetUserId)->where('status', 'PENDING')->lockForUpdate()->first()) {
                 throw ValidationException::withMessages(['target_user_id' => '目标人员已是当前节点待处理人，转交会改变会签分母。']);
             }
+            $target = app(ErpUserDirectoryService::class)->approvalHandlers((string) $node->permission_code)
+                ->where('legacy_id', $targetUserId)->lockForUpdate()->first();
+            if (!$target) throw ValidationException::withMessages(['target_user_id' => '目标处理人不存在、已停用或无权处理该审批节点。']);
             $source->update(['status' => 'TRANSFERRED', 'completed_at' => now()]);
             \App\Models\Erp\ApprovalNodeAssignee::query()->updateOrCreate([
                 'approval_task_node_id' => $node->id, 'user_id' => $targetUserId,
@@ -638,6 +747,17 @@ class ApprovalTaskApplicationService
         event(new ApprovalTaskChanged($task));
     }
 
+    private function missingFormBody(ApprovalTask $task): bool
+    {
+        $snapshot = (array) $task->business_snapshot;
+        $custom = in_array($task->business_object_code, ['CUSTOM_FORM_SUBMISSION', 'custom_form'], true)
+            || in_array($task->business_type, ['CUSTOM_FORM_SUBMISSION', 'custom_form'], true)
+            || data_get($task->metadata, 'source_mode') === 'custom_form'
+            || data_get($task->flow_snapshot, 'definition.source_mode') === 'custom_form'
+            || array_key_exists('form_data', $snapshot);
+        return $custom && !CustomFormSubmissionProvider::hasFormData($snapshot['form_data'] ?? null);
+    }
+
     private function decorate(ApprovalTask $task, object $user, array $permissionCodes, bool $isSuperAdmin): ApprovalTask
     {
         $current = $task->nodes->firstWhere('node_status', 'PENDING');
@@ -650,6 +770,7 @@ class ApprovalTaskApplicationService
                 ? $decided.'/'.$required.' 人已通过' : '任一符合规则的处理人通过');
         }
         $task->setAttribute('current_node', $current);
+        $task->setAttribute('missing_form_body', $this->missingFormBody($task));
         $task->setAttribute('waiting_minutes', $task->submitted_at ? (int) floor($task->submitted_at->diffInMinutes(now())) : 0);
         $alreadyDecided = $current && $current->relationLoaded('decisions')
             && $current->decisions->contains(fn ($row) => (int) $row->round_no === max(1, (int) $current->current_round) && (int) $row->approver_id === (int) $user->legacy_id);
@@ -661,7 +782,9 @@ class ApprovalTaskApplicationService
                 || (bool) data_get($task->flow_snapshot, 'definition.allow_self_approval', false)));
         $nodeDefinition = $current ? collect(data_get($task->flow_snapshot, 'definition.nodes', []))->firstWhere('key', $current->node_key) : [];
         $task->setAttribute('can_reject', (bool) $task->can_decide && (($nodeDefinition['allow_reject'] ?? true) !== false));
-        $task->setAttribute('can_transfer', (bool) $task->can_decide && (($nodeDefinition['allow_transfer'] ?? true) !== false));
+        $task->setAttribute('can_transfer', (bool) $task->can_decide && (($nodeDefinition['allow_transfer'] ?? false) === true)
+            && ($isSuperAdmin || in_array('approval.task.decide', $permissionCodes, true)));
+        $task->setAttribute('transfer_requires_source', $isSuperAdmin);
         $task->setAttribute('can_retry_action', $this->canRetryAction($task, $user, $permissionCodes, $isSuperAdmin));
         return $task;
     }
@@ -721,6 +844,8 @@ class ApprovalTaskApplicationService
             $errors = collect($exception->errors())->flatten()->filter()->values();
             $message = (string) ($errors->first() ?: $message);
             $code = strtoupper((string) collect(array_keys($exception->errors()))->first() ?: 'VALIDATION_FAILED');
+        } elseif ($exception instanceof ConflictHttpException) {
+            $code = 'DECISION_CONFLICT';
         } elseif ($exception instanceof AuthorizationException) {
             $code = 'FORBIDDEN';
         } elseif ($exception instanceof \Illuminate\Database\Eloquent\ModelNotFoundException) {
@@ -733,7 +858,8 @@ class ApprovalTaskApplicationService
     {
         DB::transaction(function () use ($taskId, $nodeId, $actionCode, $error, $operator) {
             $task = ApprovalTask::query()->lockForUpdate()->find($taskId);
-            if (!$task) return;
+            // 原审批事务回滚到记录失败之间，原单可能已变更并撤回任务。
+            if (!$task || $task->task_status === 'CANCELLED') return;
             $attempt = ApprovalActionExecution::query()->where('approval_task_id', $taskId)->where('action_code', $actionCode)->count() + 1;
             ApprovalActionExecution::create([
                 'approval_task_id' => $taskId, 'approval_task_node_id' => $nodeId,

@@ -16,7 +16,7 @@
 
         </div>
         <div class="head-actions">
-          <el-button size="small" icon="el-icon-refresh" class="btn-refresh" @click="resetPostingRows">刷新</el-button>
+          <el-button size="small" icon="el-icon-refresh" class="btn-refresh" :loading="postingLoading" @click="resetPostingRows">刷新</el-button>
         </div>
       </div>
 
@@ -25,11 +25,10 @@
         <span>承接采购到货的待库存过账，按到货确认的库存管理要求核对库位、批次及设备编号后写入正常库存；未完成库位分配的单据可直接点击“补充分配”在当前页弹窗补齐。</span>
       </div>
 
-      <div class="metric-grid four">
-        <article><i class="el-icon-document-checked green" /><span>待过账到货单</span><strong>{{ pendingPostingCount }}</strong></article>
-        <article><i class="el-icon-circle-check blue" /><span>今日已过账</span><strong>{{ postedTodayCount }}</strong></article>
-        <article><i class="el-icon-warning-outline orange" /><span>不合格待处理行</span><strong>{{ totalDefectiveQty }}</strong></article>
-        <article><i class="el-icon-circle-close red" /><span>过账异常</span><strong>{{ failedPostingCount }}</strong></article>
+      <div class="metric-grid posting-metrics">
+        <article><i class="el-icon-document-checked green" /><span>待过账到货单</span><strong>{{ postingPagination.total }}</strong></article>
+        <article><i class="el-icon-circle-check green" /><span>今日已过账</span><strong>{{ postedTodayCount }}</strong></article>
+        <article><i class="el-icon-warning-outline orange" /><span>本页不合格行</span><strong>{{ totalDefectiveQty }}</strong></article>
       </div>
 
       <section class="filter-panel posting-filter">
@@ -43,7 +42,7 @@
 
       <section class="posting-layout">
         <div class="table-card">
-          <el-table :data="filteredPostingRows" size="mini" border highlight-current-row @current-change="selectReceipt">
+          <el-table :data="filteredPostingRows" size="mini" border highlight-current-row empty-text="暂无待过账到货单" @current-change="selectReceipt">
             <el-table-column width="42">
               <template slot-scope="{ row }"><span class="row-radio" :class="{ active: selectedReceipt && selectedReceipt.id === row.id }" /></template>
             </el-table-column>
@@ -77,11 +76,13 @@
                   <el-button size="mini" plain @click.stop="selectReceipt(row)">查看来源</el-button>
                   <!-- 被不合格品处理卡住时，补充库位分配解决不了问题，引导到不合格品处理或提示等待采购。 -->
                   <template v-if="postingBlockedByDefect(row)">
-                    <el-button v-if="$can('purchase.quality.handle')" size="mini" type="warning" plain @click.stop="$router.push({ path: '/purchase/defects', query: { receipt_no: row.receipt_no } })">处理不合格品</el-button>
-                    <el-tag v-else size="mini" type="warning">等待采购处理不合格品</el-tag>
+                    <el-button v-if="$can('purchase.quality.view')" size="mini" type="warning" plain @click.stop="$router.push({ path: '/purchase/defects', query: { receipt_no: row.receipt_no } })">
+                      {{ $can('purchase.quality.handle') ? '处理不合格品' : '查看不合格品' }}
+                    </el-button>
+                    <el-tag v-else size="mini" type="warning">等待采购处理</el-tag>
                   </template>
                   <el-button v-else-if="postingBlockedReason(row) && $can('inventory.post.repair')" size="mini" type="warning" plain @click.stop="openPostingRepair(row)">补充分配</el-button>
-                  <el-button v-else-if="!postingBlockedReason(row) && $can('inventory.post.execute')" size="mini" type="success" @click.stop="openPostingConfirm(row)">确认入库过账</el-button>
+                  <el-button v-else-if="!postingBlockedReason(row) && $can('inventory.post.execute')" size="mini" type="success" :disabled="postingSubmitting" @click.stop="openPostingConfirm(row)">确认入库过账</el-button>
                 </div>
               </template>
             </el-table-column>
@@ -109,7 +110,7 @@
           </dl>
           <h4>到货明细</h4>
           <el-alert v-if="selectedReceipt && postingBlockedReason(selectedReceipt)" class="posting-blocked-alert" :title="postingBlockedReason(selectedReceipt)" type="error" :closable="false" show-icon>
-            <template slot="default"><el-button v-if="$can('inventory.post.repair')" size="mini" type="warning" plain @click="openPostingRepair(selectedReceipt)">补充仓库/库位分配</el-button></template>
+            <template slot="default"><el-button v-if="!postingBlockedByDefect(selectedReceipt) && $can('inventory.post.repair')" size="mini" type="warning" plain @click="openPostingRepair(selectedReceipt)">补充仓库/库位分配</el-button></template>
           </el-alert>
           <el-table v-if="selectedReceipt" :data="selectedReceipt.items" size="mini" border>
             <el-table-column label="物料编码/名称" min-width="140">
@@ -133,7 +134,15 @@
         </aside>
       </section>
     </section>
-    <el-dialog title="确认入库过账" :visible.sync="postingDialogVisible" width="760px" class="posting-dialog">
+    <el-dialog
+      title="确认入库过账"
+      :visible.sync="postingDialogVisible"
+      width="760px"
+      class="posting-dialog"
+      :show-close="!postingSubmitting"
+      :close-on-click-modal="!postingSubmitting"
+      :close-on-press-escape="!postingSubmitting"
+    >
       <div v-if="postingCandidate">
         <el-alert title="本次按到货确认的库存管理要求入库。非库存物料、不合格和待处理数量不会进入正常库存。过账后会生成库存流水，并更新库存余额。同一到货单不能重复过账。" type="warning" :closable="false" show-icon />
         <el-alert v-if="postingNotice(postingCandidate)" class="posting-notice-alert" :title="postingNotice(postingCandidate)" type="info" :closable="false" show-icon />
@@ -175,14 +184,15 @@
         </div>
       </div>
       <span slot="footer">
-        <el-button size="small" @click="postingDialogVisible = false">取消</el-button>
-        <el-button size="small" type="success" @click="confirmPosting">确认过账</el-button>
+        <el-button size="small" :disabled="postingSubmitting" @click="postingDialogVisible = false">取消</el-button>
+        <el-button size="small" type="success" :loading="postingSubmitting" :disabled="!postingCandidate" @click="confirmPosting">确认过账</el-button>
       </span>
     </el-dialog>
 
     <el-dialog title="补充入库分配" :visible.sync="postingRepairVisible" width="860px" class="posting-repair-dialog" :close-on-click-modal="false">
       <div v-if="postingRepairCandidate" v-loading="postingRepairSaving">
-        <el-alert title="该操作只补充仓库、库位及设备编号的库位归属，不修改原到货数量、质量结果、采购金额和确认记录。" type="warning" :closable="false" show-icon />
+        <el-alert v-if="postingRepairConflict" class="posting-repair-conflict" :title="postingRepairConflict" type="error" :closable="false" show-icon />
+        <el-alert v-else title="补充分配只调整仓库、库位及对应的设备编号和实物明细，不修改原到货数量、质量结果、采购金额和确认记录。" type="warning" :closable="false" show-icon />
         <div class="posting-repair-summary">
           <span>到货单号<strong>{{ postingRepairCandidate.receipt_no }}</strong></span>
           <span>当前阻断原因<strong class="red-text">{{ postingBlockedReason(postingRepairCandidate) }}</strong></span>
@@ -192,12 +202,21 @@
             <div><strong>{{ line.item_code }} / {{ line.item_name }}</strong><span>实际入库 {{ line.stockable_display }}　批次 {{ line.batch_no || '-' }}<b v-if="line.stock_length_mm" class="measure-strong">　每根 {{ Number(line.stock_length_mm) }} mm</b></span></div>
             <el-button size="mini" type="success" plain @click="addPostingRepairAllocation(line)">添加库位</el-button>
           </header>
-          <div v-for="(allocation,index) in line.allocations" :key="index" class="posting-repair-allocation">
+          <div v-for="(allocation,index) in line.allocations" :key="allocation.id || allocation.localKey" class="posting-repair-allocation">
             <label>仓库<paged-record-select v-model="allocation.warehouse_id" entity="warehouses" :selected-rows="allocation.warehouse ? [allocation.warehouse] : []" title="选择仓库" placeholder="请选择仓库" :clearable="false" @change="allocation.location_id = null" /></label>
             <label>库位<paged-record-select v-model="allocation.location_id" entity="locations" :params="{ warehouse_id: allocation.warehouse_id, statuses: ['active', 'enabled'] }" :selected-rows="allocation.location ? [allocation.location] : []" :disabled="!allocation.warehouse_id" title="选择库位" placeholder="请选择库位" :clearable="false" /></label>
-            <label>分配基本数量<el-input-number v-model="allocation.base_qty" size="small" :min="0.00000001" :max="line.stockable_qty" :precision="4" controls-position="right" /></label>
+            <label>分配基本数量<el-input-number :value="allocation.base_qty" size="small" :min="0.00000001" :max="line.stockable_qty" :precision="8" controls-position="right" @change="allocation.base_qty = $event" /></label>
             <label v-if="line.serial_tracking_mode !== 'none'" class="posting-repair-serials">设备编号<el-select v-model="allocation.serial_nos" size="small" multiple filterable placeholder="选择分配到该库位的编号"><el-option v-for="serial in serialNumberList(line.serial_text)" :key="serial" :label="serial" :value="serial" :disabled="postingSerialAssignedElsewhere(line, allocation, serial)" /></el-select></label>
             <el-button size="mini" type="text" class="posting-repair-remove" :disabled="line.allocations.length === 1" @click="removePostingRepairAllocation(line,index)">删除</el-button>
+            <details v-if="line.physical_profile" class="posting-repair-physicals" :open="allocation.showEntries" @toggle="allocation.showEntries = $event.target.open">
+              <summary>实物明细 · {{ allocation.physical_entries.length }} {{ line.physical_profile.mode === 'length' ? '根' : '张' }}</summary>
+              <receipt-physical-entries
+                v-if="allocation.showEntries"
+                :entries="allocation.physical_entries" :quantity="Number(allocation.base_qty || 0)"
+                :mode="line.physical_profile.mode" :measure-unit="physicalMeasureUnit(line)"
+                @change="allocation.physical_entries = $event"
+              />
+            </details>
           </div>
           <div class="posting-repair-progress" :class="{ danger: !postingRepairLineComplete(line) }">
             已分配 {{ quantityNumber((line.allocations || []).reduce((sum,row) => sum + Number(row.base_qty || 0), 0)) }} / {{ line.stockable_display }}
@@ -206,7 +225,7 @@
       </div>
       <span slot="footer">
         <el-button size="small" @click="postingRepairVisible = false">取消</el-button>
-        <el-button size="small" type="success" :loading="postingRepairSaving" @click="savePostingRepair">保存分配并重新检查</el-button>
+        <el-button size="small" type="success" :disabled="!!postingRepairConflict" :loading="postingRepairSaving" @click="savePostingRepair">保存分配并重新检查</el-button>
       </span>
     </el-dialog>
   </div>
@@ -215,12 +234,13 @@
 <script>
 import inventoryViewHelpers from './inventoryViewHelpers'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
+import ReceiptPhysicalEntries from '@/components/purchase/ReceiptPhysicalEntries.vue'
 import StocktakeFreezeAlert from '@/components/common/StocktakeFreezeAlert.vue'
 import { listPendingReceipts, repairPostingReceiptAllocations, postPostingReceipt } from '@/api/erp/inventory'
 
 export default {
   name: 'InventoryPostingView',
-  components: { PagedRecordSelect, StocktakeFreezeAlert },
+  components: { PagedRecordSelect, StocktakeFreezeAlert, ReceiptPhysicalEntries },
   props: {
     pageRoute: { type: Object, required: true },
     refreshInventory: { type: Function, required: true }
@@ -234,10 +254,13 @@ export default {
       postingPagination: { page: 1, per_page: 10, total: 0 },
       selectedReceipt: null,
       postingDialogVisible: false,
+      postingSubmitting: false,
       postingCandidate: null,
       postingRepairVisible: false,
       postingRepairCandidate: null,
       postingRepairSaving: false,
+      postingRepairConflict: '',
+      allocationKey: 0,
       postingLoading: false
     }
   },
@@ -245,9 +268,7 @@ export default {
     filteredPostingRows() {
       return this.postingRows
     },
-    pendingPostingCount() { return this.postingRows.filter(row => row.posting_status === 'pending').length },
     postedTodayCount() { return Number(this.postingStats.posted_today || 0) },
-    failedPostingCount() { return this.postingRows.filter(row => row.posting_status === 'failed').length },
     totalDefectiveQty() { return this.postingRows.reduce((sum, row) => sum + row.items.filter(item => Number(item.defective_qty || 0) > 0).length, 0) }
   },
   watch: {
@@ -287,8 +308,10 @@ export default {
         this.applyPagination(this.postingPagination, res.data)
         const targetId = Number(this.pageRoute.query?.receipt_id || this.selectedReceipt?.id || 0)
         this.selectedReceipt = this.postingRows.find(r => r.id === targetId) || null
+        return true
       } catch (error) {
-        if (seq === this.postingReqSeq) this.$message.error(error.userMessage || '列表加载失败，请重试。')
+        if (seq === this.postingReqSeq) this.$message.error(error.userMessage || error.response?.data?.message || error.message || '列表加载失败，请重试。')
+        return false
       } finally {
         if (seq === this.postingReqSeq) this.postingLoading = false
       }
@@ -298,7 +321,7 @@ export default {
       this.loadPostingRows()
     },
     resetPostingQuery() {
-      this.postingQuery = { dateRange: [], supplier: '', warehouse: '', keyword: '' }
+      this.postingQuery = { dateRange: [], supplier_id: '', warehouse: '', keyword: '' }
       this.searchPostingRows()
     },
     handlePostingSizeChange(size) {
@@ -332,6 +355,8 @@ export default {
           is_serial_managed: Boolean(line.item?.is_serial_managed),
           serial_tracking_mode: line.item?.serial_tracking_mode || (line.item?.is_serial_managed ? 'required' : 'none'),
           serial_text: line.serial_text || '',
+          allocation_revision: line.allocation_revision,
+          physical_profile: line.physical_profile || null,
           allocations: (line.allocations || []).map(allocation => ({ ...allocation })),
           warehouse_id: line.warehouse_id,
           warehouse_name: line.warehouse?.warehouse_name || '',
@@ -379,14 +404,14 @@ export default {
       }
     },
     selectReceipt(row) { if (row) this.selectedReceipt = row },
-    resetPostingRows() {
-      this.loadPostingRows()
-      this.$message.success('待过账列表已刷新')
+    async resetPostingRows() {
+      if (await this.loadPostingRows()) this.$message.success('待过账列表已刷新')
     },
     postingStatusType(status) {
       return ({ pending: 'warning', posted: 'success', failed: 'danger', cancelled: 'info' })[status] || 'info'
     },
     openPostingConfirm(row) {
+      if (this.postingSubmitting) return
       this.selectReceipt(row)
       if (row.posting_status !== 'pending') return this.$message.warning('该到货单已过账，不能重复过账。')
       const blocked = this.postingBlockedReason(row)
@@ -423,7 +448,10 @@ export default {
       const notices = (row && row.posting_eligibility && row.posting_eligibility.notices) || []
       return notices.map(notice => notice.message).filter(Boolean).join('；')
     },
-    postingBlockedByDefect(row) { return /不合格品处理/.test(this.postingBlockedReason(row) || '') },
+    postingBlockedByDefect(row) {
+      const code = row?.posting_eligibility?.reason_code
+      return code ? code.startsWith('quality_pending_') : /不合格品处理/.test(this.postingBlockedReason(row) || '')
+    },
     postingBlockedReason(row) {
       if (!row || row.posting_status !== 'pending') return row && row.posting_status !== 'pending' ? (row.posting_status === 'not_required' ? '该到货单无需库存过账' : '该到货单已过账') : ''
       if (row.posting_eligibility && row.posting_eligibility.can_post === false) return row.posting_eligibility.reason_text || '到货入库资料不完整'
@@ -431,7 +459,10 @@ export default {
       if (unknown) return this.postingPolicyIssue(unknown)
       if (!(row.items || []).some(line => this.postingLineNeedsAllocation(line))) return '本次没有需要进入正常库存的数量，无需库存过账'
       const missing = (row.items || []).find(item => this.postingLineNeedsAllocation(item) && !(item.allocations || []).length)
-      return missing ? `${missing.item_code || '该物料'} 尚未完成入库库位分配` : ''
+      if (missing) return `${missing.item_code || '该物料'} 尚未完成入库库位分配`
+      const incomplete = row.items.find(line => this.postingLineNeedsAllocation(line) && line.physical_profile &&
+        line.allocations.some(allocation => !allocation.physical_entries?.length))
+      return incomplete ? `${incomplete.item_code || '该物料'} 尚未登记分配库位的实物明细` : ''
     },
     openPostingRepair(row) {
       this.selectReceipt(row)
@@ -440,14 +471,26 @@ export default {
       const candidate = JSON.parse(JSON.stringify(row))
       candidate.items = (candidate.items || []).filter(line => this.postingLineNeedsAllocation(line)).map(line => ({
         ...line,
-        allocations: (line.allocations || []).length ? line.allocations.map(allocation => ({ ...allocation, serial_nos: [...(allocation.serial_nos || [])] })) : [{ warehouse_id: null, location_id: null, base_qty: line.stockable_qty, serial_nos: [] }]
+        allocations: (line.allocations || []).length ? line.allocations.map(allocation => ({
+          ...allocation,
+          serial_nos: allocation.serial_nos || [],
+          showEntries: !allocation.physical_entries?.length,
+          physical_entries: allocation.physical_entries || []
+        })) : [this.newPostingAllocation(line.stockable_qty)]
       }))
       if (!candidate.items.length) return this.$message.warning('该到货单没有需要补充分配的库存物料。')
       this.postingRepairCandidate = candidate
+      this.postingRepairConflict = ''
       this.postingRepairVisible = true
     },
+    physicalMeasureUnit(line) {
+      return ({ m: 'm', m2: 'm²' })[line.physical_profile.kind] || ''
+    },
+    newPostingAllocation(quantity) {
+      return { localKey: 'new-' + (++this.allocationKey), warehouse_id: null, location_id: null, base_qty: quantity, serial_nos: [], physical_entries: [], showEntries: true }
+    },
     addPostingRepairAllocation(line) {
-      line.allocations.push({ warehouse_id: null, location_id: null, base_qty: 0, serial_nos: [] })
+      line.allocations.push(this.newPostingAllocation())
     },
     removePostingRepairAllocation(line, index) {
       if (line.allocations.length > 1) line.allocations.splice(index, 1)
@@ -470,13 +513,25 @@ export default {
     },
     async savePostingRepair() {
       const row = this.postingRepairCandidate
-      if (!row || !(row.items || []).length) return
+      if (!row || !(row.items || []).length || this.postingRepairSaving || this.postingRepairConflict) return
+      const missingEntries = row.items.find(line => line.physical_profile && line.allocations.some(allocation => !allocation.physical_entries.length))
+      if (missingEntries) return this.$message.warning((missingEntries.item_code || '该物料') + ' 请补齐每个分配库位的实物尺寸。')
       const invalid = row.items.find(line => !this.postingRepairLineComplete(line))
       if (invalid) return this.$message.warning(`请完整分配 ${invalid.item_code || '物料'} 的仓库、库位和数量。`)
       this.postingRepairSaving = true
       try {
         await repairPostingReceiptAllocations(row.id, {
-          items: row.items.map(line => ({ receipt_item_id: line.id, allocations: line.allocations.map(allocation => ({ warehouse_id: allocation.warehouse_id, location_id: allocation.location_id, base_qty: allocation.base_qty, serial_nos: allocation.serial_nos || [] })) }))
+          items: row.items.map(line => ({
+            receipt_item_id: line.id,
+            expected_revision: line.allocation_revision,
+            allocations: line.allocations.map(allocation => ({
+              warehouse_id: allocation.warehouse_id,
+              location_id: allocation.location_id,
+              base_qty: allocation.base_qty,
+              serial_nos: allocation.serial_nos || [],
+              physical_entries: allocation.physical_entries.map(entry => ({ dimensions: { ...entry.dimensions } }))
+            }))
+          }))
         })
         this.postingRepairVisible = false
         this.$message.success('入库分配已补充，正在重新检查过账条件。')
@@ -484,6 +539,13 @@ export default {
         const refreshed = this.postingRows.find(item => Number(item.id) === Number(row.id))
         if (refreshed) this.selectedReceipt = refreshed
       } catch (error) {
+        if (error.response?.status === 409 && row === this.postingRepairCandidate) {
+          // 保留弹窗里的原版本及本地输入，只更新背后的列表，避免以新版本重放旧内容。
+          this.postingRepairConflict = (error.userMessage || '入库分配已变化。') + '本次未保存，填写内容已保留。请核对后关闭弹窗，从最新列表重新打开。'
+          this.$message.error(this.postingRepairConflict)
+          await this.loadPostingRows()
+          return
+        }
         this.$message.error(error.userMessage || '入库分配保存失败')
       } finally {
         this.postingRepairSaving = false
@@ -510,7 +572,7 @@ export default {
     },
     async confirmPosting() {
       const row = this.postingCandidate
-      if (!row) return
+      if (!row || !this.postingDialogVisible || this.postingSubmitting) return
       if (row.posting_status !== 'pending') {
         this.postingDialogVisible = false
         return this.$message.warning('该到货单已过账，不能重复过账。')
@@ -518,9 +580,12 @@ export default {
       const blocked = this.postingBlockedReason(row)
       if (blocked) return this.$message.warning(blocked)
       if (row.items.some(item => this.postingLineNeedsAllocation(item) && !String(item.batch_no || '').trim())) return this.$message.warning('库存物料缺少批次号，不能过账。')
+      // 锁住请求和列表回刷之间的旧入口，跨页面的重复过账仍由服务端锁内校验拦截。
+      this.postingSubmitting = true
       try {
         await postPostingReceipt(row.id)
         this.postingDialogVisible = false
+        this.postingCandidate = null
         this.$message.success('库存过账完成：已生成库存流水并更新库存余额。')
         await this.loadPostingRows()
         await this.refreshInventory(true)
@@ -531,6 +596,8 @@ export default {
           await this.loadPostingRows()
         }
         this.$message.error(error.userMessage || '库存过账失败')
+      } finally {
+        this.postingSubmitting = false
       }
     }
   }
@@ -538,3 +605,27 @@ export default {
 </script>
 
 <style scoped src="./inventory-board.css"></style>
+<style scoped>
+.posting-metrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.posting-metrics article {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* Element 以全部列宽定位空态，侧栏占宽后文案可能落到固定操作列下方。 */
+.posting-layout ::v-deep .el-table__empty-block {
+  position: sticky;
+  left: 0;
+  max-width: 100%;
+}
+.posting-layout ::v-deep .el-table__empty-text {
+  width: auto;
+  line-height: 1.6;
+}
+@media (max-width: 660px) {
+  .posting-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>

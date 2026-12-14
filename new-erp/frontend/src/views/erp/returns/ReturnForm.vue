@@ -16,8 +16,8 @@
         </div>
         <div class="head-actions">
           <el-button size="small" icon="el-icon-back" @click="$router.push(basePath)">返回列表</el-button>
-          <el-button size="small" class="draft-button" :loading="saving" :disabled="!reservation" @click="save(false)">保存草稿</el-button>
-          <el-button size="small" type="success" icon="el-icon-check" :loading="saving" :disabled="!reservation" @click="save(true)">保存并提交</el-button>
+          <el-button v-if="canCreate" size="small" class="draft-button" :loading="saving" :disabled="!reservation" @click="save(false)">保存草稿</el-button>
+          <el-button v-if="canAdvance" size="small" type="success" icon="el-icon-check" :loading="saving" :disabled="!reservation" @click="save(true)">保存并提交</el-button>
         </div>
       </div>
 
@@ -135,6 +135,7 @@
                   <span class="code-badge mono">{{ row.item_code }}</span>
                   <span class="item-name-bold">{{ row.item_name }}</span>
                 </div>
+                <div v-if="isPhysical(row)" class="source-serial-hint">{{ row.cutting_mode === 'sheet' ? '逐张选择板材' : '逐根选择管材' }}</div>
                 <div v-if="row.serial_tracking_mode === 'required'" :class="['source-serial-hint', { blocked: purchaseSourceSerialBlocked(row) }]">
                   可用设备编号 {{ row.available_serial_count }} 个
                 </div>
@@ -222,14 +223,16 @@
             </el-table-column>
             <el-table-column label="退货单位" width="112">
               <template slot-scope="{row}">
-                <el-select v-model="row.return_unit_id" size="mini" @change="changePurchaseReturnUnit(row, $event)">
+                <span v-if="isPhysical(row)">{{ row.base_unit_name }}</span>
+                <el-select v-else v-model="row.return_unit_id" size="mini" @change="changePurchaseReturnUnit(row, $event)">
                   <el-option v-for="unit in row.return_units" :key="unit.unit_id" :label="unit.unit_name" :value="unit.unit_id" />
                 </el-select>
               </template>
             </el-table-column>
             <el-table-column label="本次退货数量" width="132">
               <template slot-scope="{row}">
-                <el-input :value="row.requested_qty_input" size="mini" inputmode="decimal" placeholder="请输入" @input="handlePurchaseQtyInput(row, $event)" @blur="normalizePurchaseQty(row)" />
+                <span v-if="isPhysical(row)" class="qty-main">{{ row.requested_qty || '按实物汇总' }}</span>
+                <el-input v-else :value="row.requested_qty_input" size="mini" inputmode="decimal" placeholder="请输入" @input="handlePurchaseQtyInput(row, $event)" @blur="normalizePurchaseQty(row)" />
               </template>
             </el-table-column>
             <el-table-column label="折合基本数量" width="145" align="right">
@@ -237,11 +240,14 @@
                 <span class="qty-main is-brand">{{ formatQty(purchaseRequestedBaseQty(row), baseUnitPrecision(row)) }} {{ row.base_unit_name }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="设备编号" width="154" align="center">
+            <el-table-column label="实物 / 设备编号" width="164" align="center">
               <template slot-scope="{row}">
-                <span v-if="row.serial_tracking_mode === 'none'" class="muted-dash">-</span>
+                <el-button v-if="isPhysical(row)" type="text" size="mini" class="physical-select" @click="physicalLine = row">
+                  {{ row.physical_entries.length ? '已选实物 ' + row.physical_entries.length + ' 件' : '选择退货实物' }}
+                </el-button>
+                <span v-if="!isPhysical(row) && row.serial_tracking_mode === 'none'" class="muted-dash">-</span>
                 <el-button
-                  v-else
+                  v-if="row.serial_tracking_mode !== 'none'"
                   :type="row.serial_tracking_mode === 'required' && (row.serial_entries || []).length !== serialRequiredCount(row) ? 'danger' : 'text'"
                   size="mini"
                   class="serial-select-button"
@@ -279,15 +285,23 @@
           <span>本次退货基本数量：<b class="brand-strong">{{ purchaseRequestedTotal }}</b></span>
           <span class="sep">·</span>
           <span :class="purchaseAllChecksOk ? 'ok-text' : 'warn-text'">
-            {{ purchaseAllChecksOk ? '保存前校验已全部通过，可提交' : `尚有 ${purchaseChecksWithReason.length - purchasePassedCheckCount} 项待补全` }}
+            {{ purchaseAllChecksOk ? '保存前校验已全部通过' : `尚有 ${purchaseChecksWithReason.length - purchasePassedCheckCount} 项待补全` }}
           </span>
         </div>
         <div class="sticky-right">
           <el-button size="small" @click="$router.push(basePath)">返回列表</el-button>
-          <el-button size="small" class="draft-button" :loading="saving" :disabled="!reservation" @click="save(false)">保存草稿</el-button>
-          <el-button size="small" type="success" icon="el-icon-check" :loading="saving" :disabled="!reservation" @click="save(true)">保存并提交</el-button>
+          <el-button v-if="canCreate" size="small" class="draft-button" :loading="saving" :disabled="!reservation" @click="save(false)">保存草稿</el-button>
+          <el-button v-if="canAdvance" size="small" type="success" icon="el-icon-check" :loading="saving" :disabled="!reservation" @click="save(true)">保存并提交</el-button>
         </div>
       </div>
+
+      <purchase-return-physical-picker
+        v-if="physicalLine"
+        :key="physicalLine.inventory_transaction_item_id"
+        :line="physicalLine"
+        @select="selectPhysicals"
+        @close="physicalLine = null"
+      />
 
       <!-- 设备编号选择弹窗 -->
       <el-dialog title="选择退货设备编号" :visible.sync="serialDialog.visible" width="760px" custom-class="master-style-dialog" append-to-body>
@@ -341,19 +355,19 @@
         </div>
         <div class="head-actions">
           <el-button size="small" icon="el-icon-back" @click="$router.push(basePath)">返回列表</el-button>
-          <el-button size="small" class="draft-button" :loading="saving" :disabled="!reservation" @click="save(false)">保存草稿</el-button>
-          <el-button size="small" type="success" :loading="saving" :disabled="!reservation" @click="save(true)">保存并提交确认</el-button>
+          <el-button v-if="canCreate" size="small" class="draft-button" :loading="saving" :disabled="!reservation" @click="save(false)">保存草稿</el-button>
+          <el-button v-if="canAdvance" size="small" type="success" :loading="saving" :disabled="!reservation" @click="save(true)">保存并确认</el-button>
         </div>
       </div>
 
       <div class="sales-layout">
-        <main class="sales-main">
+        <section class="sales-main">
           <div class="card sales-header-card">
             <div class="sales-header-col">
               <span class="field-lbl">退货单号</span>
               <el-input :value="reservation && reservation.document_no" size="small" disabled class="erp-system-number" />
               <span class="field-lbl">退货日期 <b>*</b></span>
-              <el-date-picker v-model="form.return_date" size="small" value-format="yyyy-MM-dd" style="width: 100%" />
+              <el-date-picker v-model="form.return_date" class="sales-return-date" size="small" value-format="yyyy-MM-dd" />
             </div>
             <div class="sales-header-col">
               <span class="field-lbl">退货原因 <b>*</b></span>
@@ -370,13 +384,13 @@
             </div>
             <div class="order-snapshot">
               <h3>原销售订单信息（快照）</h3>
-              <dl>
+              <dl :class="{ 'without-amounts': !canViewAmounts }">
                 <dt>订单号</dt><dd>{{ selectedSource && selectedSource.sales_order_no || '-' }}</dd>
-                <dt>订单金额</dt><dd>{{ money(selectedSource && selectedSource.order_amount) }}</dd>
+                <template v-if="canViewAmounts"><dt>订单金额</dt><dd>{{ money(selectedSource && selectedSource.order_amount) }}</dd></template>
                 <dt>客户名称</dt><dd>{{ selectedSource && selectedSource.customer_name || '-' }}</dd>
-                <dt>已发货金额</dt><dd>{{ money(selectedSource && selectedSource.shipped_amount) }}</dd>
+                <template v-if="canViewAmounts"><dt>已发货金额</dt><dd>{{ money(selectedSource && selectedSource.shipped_amount) }}</dd></template>
                 <dt>下单日期</dt><dd>{{ selectedSource && selectedSource.order_date || '-' }}</dd>
-                <dt>已申请退货金额</dt><dd>{{ money(selectedSource && selectedSource.returned_amount) }}</dd>
+                <template v-if="canViewAmounts"><dt>已申请退货金额</dt><dd>{{ money(selectedSource && selectedSource.returned_amount) }}</dd></template>
               </dl>
             </div>
           </div>
@@ -387,19 +401,28 @@
               <el-input v-model="sourceQuery.order_no" size="small" clearable placeholder="请输入订单号" @keyup.enter.native="reloadSources"><template slot="prepend">订单号</template></el-input>
               <el-input v-model="sourceQuery.customer_keyword" size="small" clearable placeholder="请输入客户名称" @keyup.enter.native="reloadSources"><template slot="prepend">客户名称</template></el-input>
               <el-date-picker v-model="sourceDateRange" size="small" type="daterange" value-format="yyyy-MM-dd" range-separator="~" start-placeholder="开始日期" end-placeholder="结束日期" />
-              <el-select v-model="sourceQuery.shipment_status" clearable size="small" placeholder="订单状态"><el-option label="已发货" value="shipped" /><el-option label="部分发货" value="partial_shipped" /></el-select>
-              <el-button size="small" type="success" @click="reloadSources">查询</el-button>
-              <el-button size="small" @click="resetSourceFilters">重置</el-button>
+              <div class="sales-source-actions">
+                <el-select v-model="sourceQuery.shipment_status" :popper-append-to-body="true" clearable size="small" placeholder="发货状态">
+                  <el-option label="已发货" value="shipped" />
+                  <el-option label="部分发货" value="partially_shipped" />
+                </el-select>
+                <el-button size="small" type="success" @click="reloadSources">查询</el-button>
+                <el-button size="small" @click="resetSourceFilters">重置</el-button>
+              </div>
             </div>
             <el-table v-loading="loading" :data="sources" border size="mini" highlight-current-row @current-change="chooseSource">
               <el-table-column label="" width="48"><template slot-scope="{row}"><el-radio v-model="selectedSourceId" :label="row.id" @change="chooseSource(row)"><span /></el-radio></template></el-table-column>
               <el-table-column prop="sales_order_no" label="订单号" min-width="160" />
               <el-table-column prop="customer_name" label="客户名称" min-width="180" />
               <el-table-column prop="order_date" label="下单日期" width="110" />
-              <el-table-column label="订单金额" width="120" align="right"><template slot-scope="{row}">{{ money(row.order_amount) }}</template></el-table-column>
-              <el-table-column label="已发货金额" width="120" align="right"><template slot-scope="{row}">{{ money(row.shipped_amount) }}</template></el-table-column>
-              <el-table-column label="已申请退货金额" width="130" align="right"><template slot-scope="{row}">{{ money(row.returned_amount) }}</template></el-table-column>
-              <el-table-column prop="shipment_status" label="订单状态" width="100"><template><el-tag size="mini" type="success">已发货</el-tag></template></el-table-column>
+              <template v-if="canViewAmounts">
+                <el-table-column label="订单金额" width="120" align="right"><template slot-scope="{row}">{{ money(row.order_amount) }}</template></el-table-column>
+                <el-table-column label="已发货金额" width="120" align="right"><template slot-scope="{row}">{{ money(row.shipped_amount) }}</template></el-table-column>
+                <el-table-column label="已申请退货金额" width="130" align="right"><template slot-scope="{row}">{{ money(row.returned_amount) }}</template></el-table-column>
+              </template>
+              <el-table-column prop="shipment_status" label="发货状态" width="100">
+                <template slot-scope="{row}"><el-tag size="mini" :type="statusTag(row.shipment_status)">{{ shipmentStatusText(row.shipment_status) }}</el-tag></template>
+              </el-table-column>
             </el-table>
             <el-pagination background layout="total, sizes, prev, pager, next, jumper" :current-page.sync="sourceQuery.page" :page-size.sync="sourceQuery.per_page" :page-sizes="[10, 20, 50]" :total="sourceTotal" @current-change="loadSources" @size-change="reloadSources" />
           </div>
@@ -416,19 +439,23 @@
               <el-table-column prop="reserved_return_qty" label="已申请退货" width="95" align="right" />
               <el-table-column prop="available_return_qty" label="可退" width="80" align="right" />
               <el-table-column label="本次退货数量 *" width="130"><template slot-scope="{row}"><el-input-number v-model="row.requested_qty" size="mini" :min="0" :max="Number(row.available_return_qty)" :precision="2" :controls="false" :disabled="!row.selected" /></template></el-table-column>
-              <el-table-column v-if="form.return_type === 'refund'" label="退货单价" width="120"><template slot-scope="{row}"><erp-money-input number-control v-if="row.default_refund_unit_price != null" v-model="row.refund_unit_price" size="mini" :min="0" :max="Number(row.default_refund_unit_price || 0)" :precision="4" :controls="false" :disabled="!row.selected" /></template></el-table-column>
+              <el-table-column v-if="canViewAmounts && form.return_type === 'refund'" label="退货单价" width="120">
+                <template slot-scope="{row}">
+                  <erp-money-input v-if="row.default_refund_unit_price != null" v-model="row.refund_unit_price" number-control size="mini" :min="0" :max="Number(row.default_refund_unit_price)" :precision="4" :controls="false" :disabled="!row.selected" />
+                  <span v-else>无权查看</span>
+                </template>
+              </el-table-column>
               <el-table-column label="换算后基本数量" width="125" align="right"><template slot-scope="{row}">{{ (Number(row.requested_qty || 0) * Number(row.fulfillment_factor_snapshot || 1)).toFixed(2) }}</template></el-table-column>
               <el-table-column label="备注" min-width="150"><template slot-scope="{row}"><el-input v-model.trim="row.remark" size="mini" maxlength="100" placeholder="请输入（选填）" :disabled="!row.selected" /></template></el-table-column>
               <el-table-column label="删除" width="55" align="center"><template slot-scope="{$index}"><el-button type="text" icon="el-icon-delete" class="danger" @click="selectedLines.splice($index, 1)" /></template></el-table-column>
             </el-table>
-            <el-pagination background layout="total, sizes, prev, pager, next, jumper" :current-page="1" :page-size="10" :total="selectedLines.length" />
           </div>
 
           <div class="erp-page-tip">
             <i class="el-icon-info" />
             <span>说明：调整本次退货数量或当前商品 SKU 默认物料，不会改变退货物料。退货物料始终以原履约物料快照为准。</span>
           </div>
-        </main>
+        </section>
         <aside class="card check-card sales-check-card">
           <h3>退货校验结果</h3>
           <p v-for="item in checks" :key="item.text" :class="{ ok: item.ok }">
@@ -447,8 +474,11 @@ import { purchaseScopes, purchaseScopeLabel, purchaseScopeMatches, validPurchase
 import { createPurchaseReturn, listPurchaseReturnSources, listPurchaseReturnSourceSerials, submitPurchaseReturn } from '@/api/erp/purchase'
 import { confirmSalesReturn, createSalesReturn, listSalesReturnSources } from '@/api/erp/sales'
 import { clearCreatePageReservation, reserveForCreatePage } from '@/utils/documentNumberReservation'
+import { shipmentStatusText, statusTag } from '@/utils/erpStatus'
+import PurchaseReturnPhysicalPicker from './PurchaseReturnPhysicalPicker.vue'
 
 export default {
+  components: { PurchaseReturnPhysicalPicker },
   props: { kind: { type: String, required: true } },
   data: () => ({
     saving: false,
@@ -461,6 +491,7 @@ export default {
     selectedSource: null,
     selectedSourceId: null,
     selectedLines: [],
+    physicalLine: null,
     sourceDateRange: [],
     sourceQuery: { keyword: '', order_no: '', customer_keyword: '', shipment_status: '', page: 1, per_page: 10 },
     serialDialog: { visible: false, loading: false, line: null, rows: [], total: 0, keyword: '', page: 1, per_page: 10, draftEntries: [] },
@@ -479,13 +510,16 @@ export default {
     }
   }),
   computed: {
+    canCreate() { return this.$can(`${this.kind}_return.create`) },
+    canAdvance() { return this.canCreate && this.$can(this.kind === 'purchase' ? 'purchase_return.submit' : 'sales_return.confirm') },
+    canViewAmounts() { return this.$can('sales_order.amount.view') || this.$can('finance.view') },
     scopeOptions() { return purchaseScopes },
     title() { return this.kind === 'purchase' ? '采购退货' : '销售退货' },
     basePath() { return this.kind === 'purchase' ? '/purchase/returns' : '/sales/returns' },
     activeLines() { return this.kind === 'sales' ? this.selectedLines.filter(r => r.selected) : this.selectedLines },
     checks() {
       return [
-        { text: this.kind === 'purchase' ? '已选择同一供应商的原采购批次' : '原订单已发货', hint: this.kind === 'sales' ? '订单已完成发货，可发起退货。' : '', ok: !!this.selectedSource },
+        { text: this.kind === 'purchase' ? '已选择同一供应商的原采购批次' : '原订单有已发货商品', hint: this.kind === 'sales' ? '可对已发货部分申请退货。' : '', ok: !!this.selectedSource },
         { text: this.kind === 'purchase' ? '已选择至少一条退货明细' : '使用原履约物料 快照', hint: this.kind === 'sales' ? '基于原履约物料 信息进行退货。' : '', ok: this.activeLines.length > 0 && this.activeLines.every(r => this.kind === 'purchase' || r.item_id) },
         { text: '退货数量为正数', hint: this.kind === 'sales' ? '本次退货数量均大于 0。' : '', ok: this.activeLines.length > 0 && this.activeLines.every(r => Number(r.requested_qty) > 0) },
         { text: '累计退货数量未超出已发货', hint: this.kind === 'sales' ? '所选商品累计退货数量未超出已发货数量。' : '', ok: this.activeLines.length > 0 && this.activeLines.every(r => this.kind === 'purchase' ? this.purchaseRequestedBaseQty(r) <= Number(r.available_return_base_qty) : Number(r.requested_qty) <= Number(r.available_return_qty)) },
@@ -497,6 +531,7 @@ export default {
       const within = this.selectedLines.length > 0 && this.selectedLines.every(r => this.purchaseRequestedBaseQty(r) <= Number(r.available_return_base_qty))
       const oneReceipt = this.selectedLines.length > 0 && new Set(this.selectedLines.map(r => r.source_receipt_id)).size === 1
       const serialsOk = this.selectedLines.length > 0 && this.selectedLines.every(r => r.serial_tracking_mode !== 'required' || ((r.serial_entries || []).length === this.serialRequiredCount(r)))
+      const physicalLines = this.selectedLines.filter(this.isPhysical)
       return [
         { text: '供应商一致性校验通过', ok: !!this.selectedSource && oneReceipt },
         { text: '同一到货单多明细校验通过', ok: oneReceipt },
@@ -504,6 +539,7 @@ export default {
         { text: '退货数量和单位完整', ok: validQty },
         { text: '本次折合基本数量不超过实际可退数量', ok: within },
         { text: '必需设备编号的明细已逐件选择', ok: serialsOk },
+        ...(physicalLines.length ? [{ text: '退货实物已逐件选择', ok: physicalLines.every(row => row.physical_entries.length > 0) }] : []),
         { text: '未选择重复的原始到货批次', ok: new Set(this.selectedLines.map(r => r.inventory_transaction_item_id)).size === this.selectedLines.length }
       ]
     },
@@ -519,10 +555,11 @@ export default {
     purchaseAllChecksOk() {
       return this.purchasePassedCheckCount === this.purchaseChecksWithReason.length
     },
-    purchaseAvailableTotal() { return this.selectedLines.reduce((sum, row) => sum + Number(row.available_return_base_qty || 0), 0).toFixed(2) },
-    purchaseRequestedTotal() { return this.selectedLines.reduce((sum, row) => sum + this.purchaseRequestedBaseQty(row), 0).toFixed(2) }
+    purchaseAvailableTotal() { return this.selectedLines.reduce((sum, row) => sum + Number(row.available_return_base_qty || 0), 0).toFixed(this.selectedLines.some(this.isPhysical) ? 4 : 2) },
+    purchaseRequestedTotal() { return this.selectedLines.reduce((sum, row) => sum + this.purchaseRequestedBaseQty(row), 0).toFixed(this.selectedLines.some(this.isPhysical) ? 4 : 2) }
   },
   created() {
+    if (!this.canCreate) return
     if (this.kind === 'purchase' && validPurchaseScope(this.$route.query.management_scope)) {
       this.form.management_scope = this.$route.query.management_scope
     }
@@ -530,6 +567,8 @@ export default {
     this.loadSources()
   },
   methods: {
+    statusTag,
+    shipmentStatusText,
     async reserveNumber() {
       try {
         this.reservation = await reserveForCreatePage(`${this.kind}_return`, `${this.basePath}/create`)
@@ -541,11 +580,12 @@ export default {
       if (this.kind !== 'purchase' || scope === this.form.management_scope || this.saving || this.scopeChanging) return
       this.scopeChanging = true
       try {
-        if (this.selectedLines.length) await this.$confirm('切换管理类型将清空已选择的退货批次及设备编号，是否继续？', '切换管理类型', { type: 'warning', confirmButtonText: '清空并切换' })
+        if (this.selectedLines.length) await this.$confirm('切换管理类型将清空已选择的退货批次、实物及设备编号，是否继续？', '切换管理类型', { type: 'warning', confirmButtonText: '清空并切换' })
         this.sourceRevision++
         this.form.management_scope = scope
         this.selectedSource = null
         this.selectedLines = []
+        this.physicalLine = null
         this.serialDialog.visible = false
         this.serialDialog.line = null
         this.sources = []
@@ -594,9 +634,16 @@ export default {
       }
       const units = row.return_units || []
       const base = units.find(unit => unit.unit_type === 'base') || units[0]
-      const line = { ...row, return_unit_id: base && base.unit_id, return_conversion_factor: Number(base && base.conversion_factor || 1), requested_qty: null, requested_qty_input: '', serial_entries: [], remark: '' }
+      const line = { ...row, return_unit_id: base && base.unit_id, return_conversion_factor: Number(base && base.conversion_factor || 1), requested_qty: null, requested_qty_input: '', serial_entries: [], physical_entries: [], remark: '' }
       this.selectedLines.push(line)
       this.selectedSource = this.selectedLines[0]
+    },
+    isPhysical(row) { return row.material_management_mode === 'physical' },
+    selectPhysicals(line, entries, quantity) {
+      if (line !== this.physicalLine || !this.selectedLines.includes(line)) return
+      line.physical_entries = entries
+      line.requested_qty = quantity
+      this.handlePurchaseQtyChange(line)
     },
     purchaseSourceSerialBlocked(row) { return !!row && row.serial_tracking_mode === 'required' && Number(row.available_serial_count || 0) <= 0 },
     purchaseSourceBlocked(row) { return !purchaseScopeMatches(row, this.form.management_scope) || Number(row && row.available_return_base_qty || 0) <= 0 || this.purchaseSourceSerialBlocked(row) },
@@ -624,9 +671,20 @@ export default {
       this.$set(row, 'requested_qty_input', String(next))
     },
     purchaseRequestedBaseQty(row) { return this.roundToPrecision(Number(row.requested_qty || 0) * Number(row.return_conversion_factor || 1), this.baseUnitPrecision(row)) },
-    purchaseReturnMax(row) { return this.floorToPrecision(Number(row.available_return_base_qty || 0) / Number(row.return_conversion_factor || 1), this.returnUnitPrecision(row)) },
-    returnUnitPrecision(row) { const unit = (row.return_units || []).find(item => Number(item.unit_id) === Number(row.return_unit_id)); return Math.min(8, Math.max(0, Number(unit && unit.decimal_places != null ? unit.decimal_places : 4))) },
-    baseUnitPrecision(row) { const unit = (row.return_units || []).find(item => item.unit_type === 'base'); return Math.min(8, Math.max(0, Number(unit && unit.decimal_places != null ? unit.decimal_places : 4))) },
+    purchaseReturnMax(row) {
+      if (this.isPhysical(row)) return Number(row.available_return_base_qty || 0)
+      return this.floorToPrecision(Number(row.available_return_base_qty || 0) / Number(row.return_conversion_factor || 1), this.returnUnitPrecision(row))
+    },
+    returnUnitPrecision(row) {
+      if (this.isPhysical(row)) return 4
+      const unit = (row.return_units || []).find(item => Number(item.unit_id) === Number(row.return_unit_id))
+      return Math.min(8, Math.max(0, Number(unit && unit.decimal_places != null ? unit.decimal_places : 4)))
+    },
+    baseUnitPrecision(row) {
+      if (this.isPhysical(row)) return 4
+      const unit = (row.return_units || []).find(item => item.unit_type === 'base')
+      return Math.min(8, Math.max(0, Number(unit && unit.decimal_places != null ? unit.decimal_places : 4)))
+    },
     returnUnitName(row) { const unit = (row.return_units || []).find(item => Number(item.unit_id) === Number(row.return_unit_id)); return unit && unit.unit_name || row.base_unit_name || '' },
     purchaseReturnRemainder(row) { const represented = this.purchaseReturnMax(row) * Number(row.return_conversion_factor || 1); return Math.max(0, this.roundToPrecision(Number(row.available_return_base_qty || 0) - represented, this.baseUnitPrecision(row))) },
     floorToPrecision(value, precision) { const scale = Math.pow(10, precision); return Math.floor((Number(value || 0) + Number.EPSILON) * scale) / scale },
@@ -737,6 +795,7 @@ export default {
             batch_no: row.batch_no,
             requested_return_qty: row.requested_qty,
             return_unit_id: row.return_unit_id,
+            ...(this.isPhysical(row) ? { physical_material_ids: row.physical_entries.map(entry => entry.id) } : {}),
             serial_ids: (row.serial_entries || []).map(entry => entry.id),
             remark: row.remark || null
           }))
@@ -748,19 +807,19 @@ export default {
         items: this.activeLines.map(row => ({
           sales_order_line_id: row.sales_order_line_id,
           requested_sales_qty: row.requested_qty,
-          ...(row.refund_unit_price == null ? {} : { refund_unit_price: this.form.return_type === 'refund' ? row.refund_unit_price : null }),
+          ...(this.canViewAmounts && this.form.return_type === 'refund' && row.refund_unit_price != null ? { refund_unit_price: row.refund_unit_price } : {}),
           remark: row.remark || null
         }))
       }
     },
-    money(value) { return `¥ ${displayMoney(value || 0)}` },
+    money(value) { return value == null ? '—' : `¥ ${displayMoney(value)}` },
     async save(advance) {
-      if (this.saving || this.scopeChanging || !this.reservation) return
+      if (!this.canCreate || (advance && !this.canAdvance) || this.saving || this.scopeChanging || !this.reservation) return
       if (this.kind === 'purchase' && (!validPurchaseScope(this.form.management_scope) || this.selectedLines.some(row => !purchaseScopeMatches(row, this.form.management_scope)))) {
         return this.$message.error('采购退货明细必须与单据管理类型一致')
       }
       const validations = this.kind === 'purchase' ? this.purchaseChecks : this.checks
-      if (!this.form.return_reason || !validations.every(item => item.ok)) return this.$message.error('请先补全退货原因、业务来源、合法数量和设备编号')
+      if (!this.form.return_reason || !validations.every(item => item.ok)) return this.$message.error('请先补全退货原因、业务来源、合法数量及所需的实物或设备编号')
       this.saving = true
       let draftSaved = false
       try {
@@ -771,8 +830,12 @@ export default {
         let advanceResponse
         try {
           if (advance) advanceResponse = await (this.kind === 'purchase' ? submitPurchaseReturn(row.id) : confirmSalesReturn(row.id))
-        } finally { this.$router.replace(`${this.basePath}/${row.id}/detail`) }
-        this.$message.success(advance ? advanceResponse.data.message || '已保存并进入下一状态' : '草稿已保存')
+        } finally {
+          this.$router.replace(this.$can(`${this.kind}_return.view`) ? `${this.basePath}/${row.id}/detail` : '/console')
+        }
+        const action = this.kind === 'purchase' ? '提交' : '确认'
+        const savedMessage = this.canAdvance ? '草稿已保存' : `草稿已保存，请由具备${this.title}${action}权限的岗位继续${action}。`
+        this.$message.success(advance ? advanceResponse.data.message || '已保存并进入下一状态' : savedMessage)
       } catch (error) { this.$message.error((draftSaved ? '草稿已保存，提交失败：' : '') + (error.userMessage || '退货单保存失败')) }
       finally { this.saving = false }
     }
@@ -783,11 +846,51 @@ export default {
 <style scoped>
 .return-form-page {
   padding: 16px 20px 82px;
+  min-width: 0;
   min-height: calc(100vh - 52px);
   background: #f5f7f9;
   color: #0f172a;
   box-sizing: border-box;
-  overflow-x: clip;
+}
+
+.return-form-page ::v-deep .el-table {
+  width: 100%;
+  max-width: 100%;
+}
+
+.return-form-page ::v-deep .el-table__body-wrapper {
+  overflow-x: auto;
+}
+
+.return-form-page ::v-deep .el-pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+  row-gap: 6px;
+}
+
+.head-left,
+.head-titles,
+.source-toolbar,
+.purchase-main-full,
+.purchase-header-form > *,
+.sales-header-col,
+.order-snapshot,
+.section-card,
+.card {
+  min-width: 0;
+}
+
+.physical-select {
+  display: block;
+  margin: 0 auto;
+  color: #008b4b;
+}
+
+.physical-select + .serial-select-button {
+  margin-left: 0;
 }
 
 .mono {
@@ -1033,6 +1136,9 @@ export default {
 .source-locked-tag {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
   gap: 6px;
   padding: 4px 10px;
   border-radius: 6px;
@@ -1237,6 +1343,7 @@ export default {
 /* 弹窗内部样式 */
 .serial-dialog-summary {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 16px;
   padding: 10px 12px;
@@ -1252,6 +1359,7 @@ export default {
 
 .serial-dialog-toolbar {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 10px;
 }
@@ -1302,15 +1410,29 @@ export default {
 
 .sales-header-card {
   display: grid;
-  grid-template-columns: 0.9fr 1fr 1.55fr;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1fr) minmax(0, 1.75fr);
   gap: 20px;
   padding: 18px;
 }
 
 .sales-header-col {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  align-items: start;
   gap: 8px;
+}
+
+.sales-header-col .sales-return-date {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+}
+
+.sales-return-date ::v-deep .el-input__inner,
+.sales-return-date ::v-deep .el-input__icon {
+  height: 32px;
+  line-height: 32px;
 }
 
 .field-lbl {
@@ -1339,10 +1461,14 @@ export default {
 
 .order-snapshot dl {
   display: grid;
-  grid-template-columns: 80px 1fr 100px 1fr;
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr);
   gap: 12px 10px;
   margin: 0;
   font-size: 12px;
+}
+
+.order-snapshot dl.without-amounts {
+  grid-template-columns: auto minmax(0, 1fr);
 }
 
 .order-snapshot dt {
@@ -1352,17 +1478,50 @@ export default {
 .order-snapshot dd {
   margin: 0;
   font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.sales-source-filter,
+.sales-source-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
 }
 
 .sales-source-filter {
-  display: grid;
-  grid-template-columns: 1.15fr 1.15fr 1.05fr 0.8fr auto auto;
-  gap: 10px;
+  position: relative;
+  z-index: 1;
   margin-bottom: 14px;
 }
 
-.sales-source-card > .el-pagination,
-.sales-lines-card > .el-pagination {
+/* 把表头、固定列和加载遮罩的层级限定在来源表内，下拉层由 Element 挂载到 body。 */
+.sales-source-card > .el-table {
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
+}
+
+.sales-source-filter > .el-input {
+  flex: 1 1 206px;
+  min-width: 0;
+}
+
+.sales-source-filter > .el-date-editor {
+  width: 260px;
+  max-width: 100%;
+}
+
+.sales-source-actions .el-select {
+  width: 128px;
+}
+
+.sales-source-filter .el-button + .el-button {
+  margin-left: 0;
+}
+
+.sales-source-card > .el-pagination {
   padding: 14px 0 0;
   text-align: center;
 }
@@ -1500,20 +1659,17 @@ export default {
   .order-snapshot {
     padding-left: 14px;
   }
-  .sales-source-filter {
-    grid-template-columns: 1fr 1fr 1fr;
-  }
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1180px) {
   .purchase-header-form {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .sales-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .sales-header-card {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .order-snapshot {
     grid-column: span 2;
@@ -1522,9 +1678,6 @@ export default {
     padding-left: 0;
     padding-top: 14px;
   }
-  .sales-source-filter {
-    grid-template-columns: 1fr 1fr;
-  }
 }
 
 @media (max-width: 780px) {
@@ -1532,9 +1685,12 @@ export default {
     padding: 12px 10px 84px;
   }
   .purchase-header-form,
-  .sales-header-card,
-  .sales-source-filter {
+  .sales-header-card {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .sales-source-filter > .el-input,
+  .sales-source-filter > .el-date-editor {
+    flex-basis: 100%;
   }
   .order-snapshot {
     grid-column: auto;

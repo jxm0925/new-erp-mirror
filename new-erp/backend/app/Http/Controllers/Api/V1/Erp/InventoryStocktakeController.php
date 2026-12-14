@@ -186,13 +186,15 @@ class InventoryStocktakeController extends Controller
     {
         // 完成即按差异过账库存，与调整过账同等级授权。
         $user = $this->authorizeInWarehouse($request, $id, 'inventory.stocktake.complete');
-        return response()->json(['message' => '盘点已完成', 'data' => $service->complete($id, (int) $user->legacy_id)]);
+        $data = $request->validate(InventoryStocktakeService::VERSION_RULES);
+        return response()->json(['message' => '盘点已完成', 'data' => $service->complete($id, (int) $user->legacy_id, (int) $data['expected_version'])]);
     }
 
     public function cancel(Request $request, int $id, InventoryStocktakeService $service)
     {
         $user = $this->authorizeInWarehouse($request, $id, 'inventory.stocktake.cancel');
-        return response()->json(['message' => '盘点已取消，库存解除冻结', 'data' => $service->cancel($id, (int) $user->legacy_id)]);
+        $data = $request->validate(InventoryStocktakeService::VERSION_RULES);
+        return response()->json(['message' => '盘点已取消，库存解除冻结', 'data' => $service->cancel($id, (int) $user->legacy_id, (int) $data['expected_version'])]);
     }
 
     /** 启用仓库及其启用库位，供盘点/调拨表单选择。 */

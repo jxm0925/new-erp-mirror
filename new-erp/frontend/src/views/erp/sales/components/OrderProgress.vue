@@ -75,7 +75,7 @@
         </div>
       </aside>
 
-      <main v-loading="detailLoading" class="progress-detail progress-card">
+      <section v-loading="detailLoading" class="progress-detail progress-card">
         <div v-if="detailError" class="progress-empty">
           <p>{{ detailError }}</p>
           <el-button size="mini" @click="selectNode(selectedNode)"
@@ -600,7 +600,7 @@
         <div v-else-if="!detailLoading" class="progress-empty">
           选择左侧产品查看进度
         </div>
-      </main>
+      </section>
     </div>
     <el-dialog
       title="完工视频"

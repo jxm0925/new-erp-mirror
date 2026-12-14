@@ -407,7 +407,7 @@ export default {
         const response = await listFinanceCurrencies({ keyword: (query || '').trim(), per_page: 10 })
         if (seq !== this.currencySequence) return
         this.currencies = response.data?.data || []
-      } catch (e) {
+      } catch {
         if (seq === this.currencySequence) this.currencies = []
       } finally {
         if (seq === this.currencySequence) this.currencyLoading = false
@@ -722,9 +722,13 @@ export default {
   width: 130px;
 }
 
-.period-radio-group >>> .el-radio-button__inner {
+.period-radio-group ::v-deep .el-radio-button__inner {
   padding: 8px 12px;
   font-size: 12px;
+}
+
+.finance-page-container ::v-deep .el-radio-button:focus:not(.is-focus):not(:active):not(.is-disabled) {
+  box-shadow: 0 0 0 2px #008b4b;
 }
 
 .filter-actions {
@@ -835,12 +839,23 @@ export default {
   flex-shrink: 0;
 }
 
-.metric-icon-box.green { background: #eaf7ef; color: #008b4b; }
-.metric-icon-box.orange { background: #fff7ed; color: #d97706; }
-.metric-icon-box.slate { background: #eff6ff; color: #2563eb; }
-.metric-icon-box.unpaid_amount { background: #fef2f2; color: #dc2626; }
-.metric-icon-box.prepayment_balance_amount { background: #f0fdfa; color: #0d9488; }
-.metric-icon-box.pending_refund_amount { background: #faf5ff; color: #7c3aed; }
+.metric-icon-box.green,
+.metric-icon-box.slate,
+.metric-icon-box.prepayment_balance_amount {
+  background: #f0fdf4;
+  color: #008b4b;
+}
+
+.metric-icon-box.orange,
+.metric-icon-box.pending_refund_amount {
+  background: #fff7ed;
+  color: #d97706;
+}
+
+.metric-icon-box.unpaid_amount {
+  background: #fef2f2;
+  color: #dc2626;
+}
 
 .metric-info {
   display: flex;
@@ -853,9 +868,7 @@ export default {
   font-size: 12px;
   color: #64748b;
   margin-bottom: 3px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .metric-val {
@@ -863,9 +876,7 @@ export default {
   font-weight: 700;
   color: #0f172a;
   line-height: 1.2;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .metric-val.negative {
@@ -886,7 +897,9 @@ export default {
   white-space: nowrap;
 }
 
-.metric-sub.up { color: #059669; }
+.metric-sub.up {
+  color: #008b4b;
+}
 .metric-sub.down { color: #dc2626; }
 .metric-sub.neutral { color: #94a3b8; }
 .metric-sub-asof,
@@ -905,7 +918,7 @@ export default {
 }
 
 .primary-charts {
-  grid-template-columns: 1.55fr 1fr;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
 }
 
 .balance-charts.cards-count-3 {
@@ -980,7 +993,7 @@ export default {
   color: #00763f !important;
 }
 
-.composition-radio-toggle >>> .el-radio-button__inner {
+.composition-radio-toggle ::v-deep .el-radio-button__inner {
   padding: 4px 8px;
   font-size: 11px;
 }
@@ -1078,14 +1091,14 @@ export default {
 /* 响应式自适应断点（遵照 2026-09-08 规则） */
 @media (max-width: 1200px) {
   .primary-charts {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .balance-charts.cards-count-3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1180px) {
   .metric-overview-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1136,11 +1149,11 @@ export default {
     display: flex;
     width: 100%;
   }
-  .period-radio-group >>> .el-radio-button {
+  .period-radio-group ::v-deep .el-radio-button {
     flex: 1;
     min-width: 0;
   }
-  .period-radio-group >>> .el-radio-button__inner {
+  .period-radio-group ::v-deep .el-radio-button__inner {
     width: 100%;
     padding: 7px 2px;
     font-size: 11px;

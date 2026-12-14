@@ -1,5 +1,5 @@
 <template>
-  <div class="cash-form-page" v-loading="loading">
+  <div class="cash-form-page" v-loading="loading" :inert="saving || null">
     <!-- 页面全局头部：图标、标题、状态标签与主要操作 (完全对齐主数据中心规范) -->
     <header class="page-head">
       <div class="head-left">
@@ -317,14 +317,16 @@
             v-if="doc.id && canEdit"
             action="#"
             :show-file-list="false"
+            :before-upload="beforeCashAttachmentUpload"
             :http-request="upload"
-            :disabled="saving"
+            :disabled="saving || loading"
             class="upload-placeholder-zone"
           >
             <div class="upload-placeholder">
               <i class="el-icon-upload2" />
-              <span class="upload-title">点击或拖拽上传资金回单凭证</span>
-              <span class="upload-sub">单个文件不超过 50MB，支持 PDF、JPG、PNG、Excel、Word</span>
+              <span class="upload-title">点击上传资金回单凭证</span>
+              <span class="upload-sub">支持上传图片、PDF、Word、Excel 等文件，单个文件不超过 20MB</span>
+              <span class="upload-sub">仅图片和 PDF 支持在线预览</span>
             </div>
           </el-upload>
           <div v-else class="upload-placeholder-zone muted">
@@ -343,7 +345,8 @@
               <el-table-column prop="uploaded_at" label="上传时间" min-width="140" align="center" />
               <el-table-column label="操作" width="110" align="center">
                 <template slot-scope="{ row }">
-                  <el-button type="text" size="mini" class="btn-action-view" @click="preview(row)">预览</el-button>
+                  <el-button v-if="canPreviewAttachment(row)" type="text" size="mini" class="btn-action-view" @click="preview(row)">预览</el-button>
+                  <span v-else class="preview-unavailable" title="仅图片和 PDF 支持在线预览">不可预览</span>
                   <el-button v-if="canEdit" type="text" size="mini" class="btn-action-void danger" @click="removeAttachment(row)">删除</el-button>
                 </template>
               </el-table-column>
@@ -420,7 +423,7 @@
     <!-- 弹窗组件 -->
     <finance-source-picker :visible.sync="sourcePickerVisible" :direction="direction" :party-type="doc.party_type" :party-id="Number(doc.party_id)" :currency="doc.currency" :existing="pending" @confirm="addSources" />
     <purchase-payment-link-dialog :visible.sync="purchaseLinkDialogVisible" :cash-id="Number(doc.id)" @changed="allocationChanged" />
-    <el-dialog title="收付款核销" :visible.sync="allocationVisible" width="1100px" top="5vh" append-to-body custom-class="cash-allocation-dialog" :close-on-click-modal="false" destroy-on-close>
+    <el-dialog title="收付款核销" :visible.sync="allocationVisible" width="1100px" top="5vh" append-to-body class="cash-allocation-modal" custom-class="cash-allocation-dialog" :close-on-click-modal="false" destroy-on-close>
       <finance-allocation v-if="allocationVisible" :cash-id="Number(doc.id)" embedded @changed="allocationChanged" />
     </el-dialog>
     <el-dialog title="附件预览" :visible.sync="previewVisible" width="80%" top="5vh" @closed="closePreview">
@@ -438,6 +441,7 @@ import { listEntity } from '../../../api/erp/master'
 import { listSalesCustomers } from '../../../api/erp/sales'
 import { getPurchasePaymentPlan } from '../../../api/erp/purchasePayments'
 import FinanceAllocation from './FinanceAllocation.vue'
+import { beforeCashAttachmentUpload, canPreviewAttachment } from './cashAttachments'
 import FinanceSourcePicker from '../../../components/finance/FinanceSourcePicker.vue'
 import FinancePendingAllocations from '../../../components/finance/FinancePendingAllocations.vue'
 import { sourceKey, sourceMismatch, sourceOptionsFor, amountUnits, pendingFromSource, allocationTotal, serializeAllocationItems, validatePendingAllocations } from '../../../utils/financeCashAllocation'
@@ -872,7 +876,7 @@ export default {
         if (!this.reservation) throw new Error('单号尚未取得，请返回列表重新打开')
         response = await createCashDocument(this.direction, { ...payload, reservation_token: this.reservation.reservation_token, creation_session_id: this.reservation.creation_session_id, idempotency_key: `${this.reservation.creation_session_id}-create` })
         clearCreatePageReservation(this.reservation)
-      } else response = await updateCashDocument(this.doc.id, payload)
+      } else response = await updateCashDocument(this.doc.id, { ...payload, expected_lock_version: this.doc.lock_version })
       if (revision !== this.initRevision) return false
       this.doc = cashForm({ ...this.doc, ...response.data.data })
       if (creating && navigate) {
@@ -881,6 +885,13 @@ export default {
       }
       return true
     },
+    async refreshConflict(revision) {
+      if (revision !== this.initRevision) return
+      this.$message.warning('单据内容或金额已变更，请核对最新单据后再操作')
+      // 保存并确认的新单已有正式 ID，先切至详情让路由重新加载，不能在新增页再次预占单号。
+      if (this.isNew && this.doc.id) return this.$router.replace(`${this.basePath}/${this.doc.id}`)
+      if (!this.isNew) await this.init()
+    },
     async save() {
       if (!this.canEdit || this.saving || this.loading) return
       const revision = this.initRevision
@@ -888,8 +899,10 @@ export default {
       try {
         if (!await this.validateDraft()) return
         if (await this.persistDraft(revision)) this.$message.success('草稿已保存')
-      } catch (error) { this.$message.error(error.userMessage || error.message || '保存失败') }
-      finally { this.saving = false }
+      } catch (error) {
+        if (error.response?.status === 409) await this.refreshConflict(revision)
+        else this.$message.error(error.userMessage || error.message || '保存失败')
+      } finally { this.saving = false }
     },
     async confirmDoc() {
       if (!this.canConfirm || this.saving || this.loading) return
@@ -900,6 +913,7 @@ export default {
         if (!await this.validateDraft()) return
         if (this.pending.length && !this.$can('finance.allocation.create')) throw new Error('当前账号没有核销权限，不能确认带有待核销业务的资金单')
         // 资金确认不可撤回修改：确认框写清对手、金额、账户和本次核销，避免点错单据。
+        const expectedAmount = settlementAmount(this.doc.amount)
         const account = this.accounts.find(row => Number(row.id) === Number(this.doc.finance_account_id))
         const party = this.doc.party_name_snapshot || (this.parties.find(row => Number(row.id) === Number(this.doc.party_id)) || {}).name || ''
         const verb = this.direction === 'payment' ? '付款给' : '收到'
@@ -907,12 +921,21 @@ export default {
         await this.$confirm(`${verb} ${party || '交易对手'} ${this.money(this.doc.amount)} ${this.doc.currency}（资金账户：${account ? account.account_name : '未选择'}）${allocationText}。确认后金额不可编辑，是否继续？`, `确认${this.title}`, { type: 'warning', confirmButtonText: `确认${this.title}` })
         if (revision !== this.initRevision) return
         if (this.canEdit && !await this.persistDraft(revision, { navigate: false })) return
-        const response = await confirmCashDocument(this.doc.id, { items: serializeAllocationItems(this.pending) })
+        // 金额以弹窗展示为准；可编辑时用刚保存返回的新版本，防止两次请求间又被改动。
+        const response = await confirmCashDocument(this.doc.id, {
+          expected_lock_version: this.doc.lock_version,
+          expected_amount: expectedAmount,
+          items: serializeAllocationItems(this.pending),
+        })
         if (revision !== this.initRevision) return
         this.doc = cashForm({ ...this.doc, ...response.data.data })
         this.pending = []
         this.$message.success('已确认')
       } catch (error) {
+        if (error.response?.status === 409) {
+          await this.refreshConflict(revision)
+          return
+        }
         if (error !== 'cancel' && error !== 'close') {
           if (this.doc.id && revision === this.initRevision) {
             try {
@@ -924,13 +947,13 @@ export default {
                 this.$message.warning('资金单已确认，已刷新实际状态，请核对核销记录')
                 return
               }
-            } catch (_) {}
+            } catch {}
           }
           this.$message.error(error.userMessage || error.message || '确认失败')
         }
       } finally {
         this.saving = false
-        if (creating && this.doc.id && revision === this.initRevision) {
+        if (creating && this.isNew && this.doc.id && revision === this.initRevision) {
           this.savedNavigationId = Number(this.doc.id)
           await this.$router.replace(`${this.basePath}/${this.doc.id}`)
         }
@@ -940,7 +963,10 @@ export default {
       if (document && Number(document.id) === Number(this.doc.id) && document.status) this.doc = cashForm({ ...this.doc, ...document })
       else await this.reload()
     },
+    beforeCashAttachmentUpload,
+    canPreviewAttachment,
     async upload(req) {
+      if (!this.doc.id || !this.canEdit || this.saving || this.loading) return
       const id = this.doc.id
       const revision = this.initRevision
       const f = new FormData()
@@ -1000,8 +1026,8 @@ export default {
 }
 </script>
 
-<style>
-.cash-allocation-dialog {
+<style scoped>
+.cash-allocation-modal ::v-deep .cash-allocation-dialog {
   max-width: calc(100vw - 24px);
   max-height: 90vh;
   display: flex;
@@ -1011,26 +1037,23 @@ export default {
   overflow: hidden;
 }
 
-.cash-allocation-dialog .el-dialog__header {
+.cash-allocation-modal ::v-deep .el-dialog__header {
   padding: 16px 20px;
   border-bottom: 1px solid #f1f5f9;
   background: #fafbfc;
 }
 
-.cash-allocation-dialog .el-dialog__title {
+.cash-allocation-modal ::v-deep .el-dialog__title {
   font-size: 16px;
   font-weight: 700;
   color: #0f172a;
 }
 
-.cash-allocation-dialog .el-dialog__body {
+.cash-allocation-modal ::v-deep .el-dialog__body {
   min-height: 0;
   overflow-y: auto;
   padding: 16px 20px;
 }
-</style>
-
-<style scoped>
 /* 容器规范：完全对齐主数据中心表单页面标准 */
 .cash-form-page {
   padding: 16px 20px;
@@ -1042,6 +1065,8 @@ export default {
 /* 页面全局头部：完全对齐主数据中心规范 */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   justify-content: space-between;
   align-items: center;
   padding: 16px 20px;
@@ -1100,6 +1125,10 @@ export default {
 }
 
 .doc-no-tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
   border-radius: 4px;
   font-weight: 500;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -1108,9 +1137,10 @@ export default {
 
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  flex-shrink: 0;
+  min-width: 0;
 }
 
 .btn-back,
@@ -1229,7 +1259,7 @@ export default {
 
 .cash-form-bottom {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
   margin-top: 14px;
   align-items: start;
@@ -1258,11 +1288,11 @@ export default {
   width: 100% !important;
 }
 
-.basic-form-flow >>> .el-form-item {
+.basic-form-flow ::v-deep .el-form-item {
   margin-bottom: 10px;
 }
 
-.basic-form-flow >>> .el-form-item__label {
+.basic-form-flow ::v-deep .el-form-item__label {
   font-weight: 600;
   color: #334155;
   padding-bottom: 4px !important;
@@ -1353,10 +1383,27 @@ export default {
   color: #008b4b;
 }
 
+.party-radio-group ::v-deep .el-radio:focus:not(.is-focus):not(:active):not(.is-disabled) .el-radio__inner {
+  box-shadow: 0 0 0 2px #008b4b;
+}
+
 /* 附件区域 (对齐 Master Data Center upload placeholder) */
 .upload-placeholder-zone {
   display: block;
   margin-bottom: 8px;
+}
+
+.upload-placeholder-zone ::v-deep .el-upload {
+  width: 100%;
+}
+
+.upload-placeholder-zone ::v-deep .el-upload:focus {
+  color: #008b4b;
+  border-color: #008b4b;
+}
+
+.upload-placeholder-zone ::v-deep .el-upload:focus-visible .upload-placeholder {
+  outline: 2px solid #008b4b;
 }
 
 .upload-placeholder {
@@ -1396,10 +1443,16 @@ export default {
   color: #334155;
 }
 
-.upload-sub {
-  font-size: 11px;
-  color: #94a3b8;
+.upload-sub,
+.preview-unavailable {
+  font-size: 12px;
+  line-height: 18px;
+  color: #64748b;
   text-align: center;
+}
+
+.preview-unavailable {
+  margin-right: 8px;
 }
 
 .upload-placeholder.muted {
@@ -1485,7 +1538,7 @@ export default {
   overflow-x: auto;
 }
 
-.enterprise-table >>> th {
+.enterprise-table ::v-deep th {
   background: #f8fafc;
   color: #334155;
   font-weight: 600;
@@ -1493,7 +1546,7 @@ export default {
   padding: 8px 0;
 }
 
-.enterprise-table >>> td {
+.enterprise-table ::v-deep td {
   padding: 7px 0;
   font-size: 12.5px;
   color: #1e293b;
@@ -1521,7 +1574,7 @@ export default {
 }
 
 /* 响应式断点适配（遵照 2026-09-08 规则） */
-@media (max-width: 1100px) {
+@media (max-width: 1180px) {
   .cash-form-top {
     grid-template-columns: minmax(0, 1fr);
   }

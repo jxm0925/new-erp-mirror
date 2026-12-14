@@ -81,7 +81,7 @@
             </template>
           </el-table-column>
           <el-table-column label="类型" width="100">
-            <template slot-scope="{ row }"><el-tag size="mini" effect="plain">{{ row.staff_type_label }}</el-tag></template>
+            <template slot-scope="{ row }"><el-tag size="mini" type="success" effect="plain">{{ row.staff_type_label }}</el-tag></template>
           </el-table-column>
           <el-table-column label="所属部门" min-width="120">
             <template slot-scope="{ row }">{{ row.department_name || '—' }}</template>

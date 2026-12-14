@@ -4,18 +4,18 @@
       <div class="page-head">
         <div class="head-left">
           <div class="title-row">
-            <h1>{{ meta.title }}</h1>
+            <h1>{{ currentMenuTitle() || meta.title }}</h1>
             <el-tag size="mini" type="success">{{ meta.short }}管理</el-tag>
           </div>
           <p class="subtitle">{{ meta.subtitle }}</p>
         </div>
         <div class="head-actions">
-          <el-button v-if="mode==='orders' && $can(['purchase.order.generate', 'purchase.plan.generate_order'])" size="small" type="success" icon="el-icon-download" @click="$router.push('/purchase/plans')">从计划生成订单</el-button>
-          <el-button v-if="mode==='receipts' && $can('purchase.receipt.create')" size="small" type="success" icon="el-icon-truck" @click="$router.push('/purchase/orders')">从采购订单生成到货单</el-button>
-          <el-button v-if="$can(`purchase.${mode.replace(/s$/, '')}.create`)" size="small" type="success" icon="el-icon-plus" @click="openEditor()">新增{{ meta.short }}</el-button>
-          <el-button v-if="mode==='requests' && $can(['purchase.request.view', 'purchase.request'])" size="small" icon="el-icon-delete" @click="openDeletedDialog">已删除需求</el-button>
-          <el-button v-if="mode==='receipts' && $can(['purchase.quality.view', 'purchase.defect.view', 'purchase.receipt'])" size="small" icon="el-icon-warning-outline" @click="$router.push('/purchase/defects')">不合格品处理</el-button>
           <el-button size="small" plain icon="el-icon-refresh" @click="boardView === 'sales-demands' ? $refs.salesDemands.load() : load()">刷新</el-button>
+          <el-button v-if="mode==='requests' && $can('purchase.request.view')" size="small" icon="el-icon-delete" @click="openDeletedDialog">已删除需求</el-button>
+          <el-button v-if="mode==='receipts' && $can('purchase.quality.view')" size="small" icon="el-icon-warning-outline" @click="$router.push('/purchase/defects')">{{ $can('purchase.quality.handle') ? '不合格品处理' : '查看不合格品' }}</el-button>
+          <el-button v-if="mode==='orders' && $can('purchase.plan') && $can('purchase.plan.view') && $can(['purchase.order.generate', 'purchase.plan.generate_order'])" size="small" type="success" icon="el-icon-download" @click="$router.push('/purchase/plans')">从计划生成订单</el-button>
+          <el-button v-if="mode==='receipts' && $can('purchase.receipt.create') && $can('purchase.order.view')" size="small" type="success" icon="el-icon-truck" @click="$router.push('/purchase/orders')">从采购订单生成到货单</el-button>
+          <el-button v-if="$can(`purchase.${mode.replace(/s$/, '')}.create`)" size="small" type="success" icon="el-icon-plus" @click="openEditor()">新增{{ meta.short }}</el-button>
         </div>
       </div>
 
@@ -43,12 +43,12 @@
           <el-date-picker v-model="filters.dateRange" size="small" type="daterange" value-format="yyyy-MM-dd" start-placeholder="开始日期" end-placeholder="结束日期" />
         </div>
         <div class="filter-actions">
-          <el-button size="small" icon="el-icon-refresh" @click="reset">重置</el-button>
           <el-button size="small" type="success" icon="el-icon-search" @click="load">查询</el-button>
+          <el-button size="small" icon="el-icon-refresh" @click="reset">重置</el-button>
         </div>
       </div>
 
-      <div class="stat-row">
+      <div class="stat-row" :class="{ 'request-stats': mode === 'requests' }">
         <div v-for="card in statCards" :key="card.label" class="stat-card">
           <div class="stat-icon-wrapper">
             <i :class="card.icon" />
@@ -63,8 +63,13 @@
 
       <div class="table-panel purchase-table">
         <el-table :data="rows" size="mini" highlight-current-row @row-click="selectRow" :row-class-name="rowClass" border stripe>
-          <el-table-column label="管理类型" width="110"><template slot-scope="{row}"><el-tag size="mini" :type="row.management_scope === 'office' ? 'info' : row.management_scope === 'factory' ? 'success' : 'warning'">{{ scopeLabel(row.management_scope) }}</el-tag></template></el-table-column>
-          <el-table-column v-for="col in columns" :key="`${col.prop}-${col.label}`" :label="col.label" :min-width="col.width || 90" show-overflow-tooltip>
+          <el-table-column label="单号 / 管理类型" min-width="168">
+            <template slot-scope="{row}">
+              <div>{{ detailNo(row) }}</div>
+              <el-tag size="mini" :type="row.management_scope === 'office' ? 'info' : row.management_scope === 'factory' ? 'success' : 'warning'">{{ scopeLabel(row.management_scope) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column v-for="col in columns" :key="`${col.prop}-${col.label}`" :label="col.label" :min-width="col.width" :align="col.align">
             <template slot-scope="{row}">
               <el-tag v-if="col.tag" size="mini" :type="tagType(statusValue(row, col.prop), col.prop)">{{ labelOf(statusValue(row, col.prop), col.prop) }}</el-tag>
               <div v-else-if="col.main" class="main-status-cell">
@@ -77,11 +82,14 @@
                   {{ planAllocationSummary(row) }}
                 </el-tag>
               </div>
-              <span v-else>{{ displayValue(row, col) }}</span>
+              <template v-else>
+                <div>{{ displayValue(row, col.prop) }}</div>
+                <div v-if="col.secondary" class="text-muted">{{ displayValue(row, col.secondary) }}</div>
+              </template>
             </template>
           </el-table-column>
           <!-- 操作列：详情 + 一个主操作，其余（编辑、取消、关闭、删除等）收进“更多”，危险操作标红。 -->
-          <el-table-column label="操作" width="220" fixed="right">
+          <el-table-column label="操作" :width="mode === 'receipts' ? 196 : 244" fixed="right" align="center">
             <template slot-scope="{row}">
               <div class="row-op-group">
                 <el-button v-if="$can(`purchase.${mode.replace(/s$/, '')}.view`)" class="action-link-theme" type="text" size="mini" icon="el-icon-view" @click.stop="openDetail(row)">详情</el-button>
@@ -104,7 +112,7 @@
     <!-- 详情居中弹窗：根据 2026-09-24 规则替代贴边侧页，四周留边按视口自适应，长内容内部滚动 -->
     <el-dialog
       :visible="!!selected"
-      @close="selected=null"
+      @close="selected && dismissDetail()"
       width="1180px"
       top="5vh"
       append-to-body
@@ -136,7 +144,11 @@
           </div>
           <div class="spec-grid">
             <div class="spec-item"><span class="spec-label">单据状态</span><span class="spec-value"><el-tag size="mini" :type="mainStatus(selected).type">{{ mainStatus(selected).text }}</el-tag></span></div>
-            <div class="spec-item" v-if="['plans', 'orders'].includes(mode)"><span class="spec-label">审核状态</span><span class="spec-value"><el-tag size="mini" :type="tagType(selected.audit_status)">{{ labelOf(selected.audit_status, 'audit_status') }}</el-tag></span></div>
+            <div class="spec-item" v-if="['plans', 'orders'].includes(mode)">
+              <span class="spec-label">审核状态</span>
+              <span class="spec-value"><el-tag size="mini" :type="tagType(selected.audit_status)">{{ labelOf(selected.audit_status, 'audit_status') }}</el-tag></span>
+              <small v-if="approval(selected).reason" class="text-muted">{{ approval(selected).reason }}</small>
+            </div>
             <div class="spec-item" v-if="mode==='plans'"><span class="spec-label">订单生成</span><span class="spec-value"><el-tag size="mini" :type="tagType(selected.order_status)">{{ labelOf(selected.order_status) }}</el-tag></span></div>
             <div class="spec-item" v-if="mode==='orders'"><span class="spec-label">到货状态</span><span class="spec-value"><el-tag size="mini" :type="tagType(selected.receipt_status)">{{ labelOf(selected.receipt_status) }}</el-tag></span></div>
             <div class="spec-item"><span class="spec-label">物料/供应商</span><strong class="spec-value">{{ selectedTitle(selected) }}</strong></div>
@@ -264,7 +276,7 @@
           <div v-if="mode==='receipts'" class="receipt-lines-extra-list">
             <div v-for="line in detailLines(selected)" :key="line.id || line.item_id" class="receipt-line-summary">
               <b>{{ line.item ? line.item.item_code : '--' }} · {{ line.item ? line.item.item_name : '--' }}</b>
-              <small>合格 {{ line.qualified_qty || 0 }} / 不合格 {{ line.unqualified_qty || 0 }} / 质量待处理 {{ receiptUnresolvedQty(line) }} / 处理方式：{{ defectHandlingText(line) }}</small>
+              <small>合格 {{ line.qualified_qty || 0 }} / 不合格 {{ line.unqualified_qty || 0 }} / 质量待处理 {{ quantityByUnit([line], 'pending_defect_base_qty', false) }} / 处理方式：{{ defectHandlingText(line) }}</small>
               <div v-if="(line.allocations || []).length" class="receipt-location-trace">
                 <span>{{ receiptAllocationSummary(line) }}</span>
                 <el-button type="text" size="mini" @click.stop="openReceiptAllocationTrace(line)">查看库位与编号</el-button>
@@ -291,16 +303,22 @@
         </section>
 
         <!-- 计划已生成订单 -->
-        <section v-if="mode==='plans'" class="dialog-section">
-          <div class="section-title-bar"><span class="bar-accent"></span><h4>{{ generatedOrders(selected).length ? '已生成采购订单' : '采购订单生成预览' }}</h4></div>
-          <div v-if="generatedOrders(selected).length">
+        <section v-if="mode==='plans' && generatedOrders(selected).length" class="dialog-section">
+          <div class="section-title-bar"><span class="bar-accent"></span><h4>已生成采购订单</h4></div>
+          <div>
             <div v-for="order in generatedOrders(selected)" :key="order.id" class="linked-card">
-              <b @click="goOrderDetail(order)">{{ order.purchase_order_no }}</b>
+              <b v-if="$can('purchase.order.view')" @click="goOrderDetail(order)">{{ order.purchase_order_no }}</b>
+              <strong v-else>{{ order.purchase_order_no }}</strong>
               <span>{{ order.supplier ? order.supplier.supplier_name : '-' }} / {{ (order.items || []).length }} 行</span>
               <em>金额 ¥{{ money(order.total_amount) }}　订单 {{ labelOf(order.purchase_status) }}　到货 {{ labelOf(order.receipt_status) }}</em>
-              <el-button size="mini" type="text" @click="goOrderDetail(order)">查看订单</el-button>
+              <el-button v-if="$can('purchase.order.view')" size="mini" type="text" @click="goOrderDetail(order)">查看订单</el-button>
             </div>
           </div>
+        </section>
+        <section v-if="mode==='plans' && (previewState !== 'idle' || !generatedOrders(selected).length)" ref="orderPreviewSection" class="dialog-section">
+          <div class="section-title-bar"><span class="bar-accent"></span><h4>采购订单生成预览</h4></div>
+          <div v-if="previewState === 'loading'"><i class="el-icon-loading" /> 正在预览订单…</div>
+          <el-alert v-else-if="previewState === 'error'" type="error" show-icon :closable="false" :title="previewError" />
           <div v-else-if="orderPreview.length">
             <div v-for="group in orderPreview" :key="group.supplier_id" class="preview-card">
               <b>供应商：{{ group.supplier_name || group.supplier_id }}</b>
@@ -308,7 +326,7 @@
               <em>采购数量 {{ planPreviewQuantity(group) }}，预计金额 ¥{{ money(group.total_amount) }}</em>
             </div>
           </div>
-          <el-empty v-else description="审核通过后可预览并生成采购订单" :image-size="70" />
+          <el-empty v-else :description="previewState === 'ready' ? '无可生成订单' : (selected.audit_status === 'approved' ? '当前计划不可预览订单' : '审核通过后可预览并生成采购订单')" :image-size="70" />
         </section>
 
         <!-- 订单到货记录 -->
@@ -317,10 +335,11 @@
           <el-progress :percentage="orderProgress(selected)" color="#008b4b" />
           <div v-if="receiptRecords(selected).length" style="margin-top: 10px;">
             <div v-for="receipt in receiptRecords(selected)" :key="receipt.id" class="linked-card">
-              <b @click="goReceiptDetail(receipt)">{{ receipt.receipt_no }}</b>
+              <b v-if="receiptRoute(receipt)" @click="$router.push(receiptRoute(receipt))">{{ receipt.receipt_no }}</b>
+              <strong v-else>{{ receipt.receipt_no }}</strong>
               <span>{{ receipt.receipt_date || '-' }} / 到货 {{ receiptQuantitySummary(receipt) }}</span>
               <em>验收 {{ receipt.items && receipt.items.length > 1 ? `${receipt.items.length} 行` : `合格 ${receiptQty(receipt, 'qualified_qty')} / 不合格 ${receiptQty(receipt, 'unqualified_qty')}` }}　库存过账：{{ stockPostingText(receipt.stock_post_status) }}</em>
-              <el-button size="mini" type="text" @click="goReceiptDetail(receipt)">查看到货单</el-button>
+              <el-button v-if="receiptRoute(receipt)" size="mini" type="text" @click="$router.push(receiptRoute(receipt))">查看到货单</el-button>
             </div>
           </div>
           <el-empty v-else description="暂无到货记录" :image-size="64" />
@@ -343,10 +362,10 @@
       </div>
 
       <div slot="footer" class="dialog-footer-custom" v-if="selected">
-        <el-button size="small" @click="selected=null">关闭</el-button>
+        <el-button size="small" @click="dismissDetail">关闭</el-button>
         <el-button v-if="['requests', 'orders'].includes(mode) && !selected.deleted_at" size="small" icon="el-icon-document" @click="goStandaloneDetail(selected)">完整详情页</el-button>
-        <el-button v-if="canEdit(selected) && $can([`purchase.${mode.replace(/s$/, '')}.edit`, `purchase.${mode.replace(/s$/, '')}`])" size="small" icon="el-icon-edit" @click="openEditor(selected)">编辑{{ meta.short }}</el-button>
-        <el-button v-if="canDelete(selected) && $can([`purchase.${mode.replace(/s$/, '')}.delete`, `purchase.${mode.replace(/s$/, '')}`])" size="small" type="danger" plain icon="el-icon-delete" @click="deleteDraft(selected)">{{ mode==='requests' ? '软删除' : '删除草稿' }}</el-button>
+        <el-button v-if="canEdit(selected)" size="small" icon="el-icon-edit" @click="openEditor(selected)">编辑{{ meta.short }}</el-button>
+        <el-button v-if="canDelete(selected)" size="small" type="danger" plain icon="el-icon-delete" @click="deleteDraft(selected)">{{ mode==='requests' ? '软删除' : '删除草稿' }}</el-button>
         <el-button v-for="a in primaryActions(selected)" :key="a.command" size="small" type="success" :icon="actionIcon(a.command)" @click="runAction(a.command, selected)">{{ a.label }}</el-button>
       </div>
     </el-dialog>
@@ -476,62 +495,6 @@
       </div>
     </el-dialog>
 
-
-    <el-dialog :title="editorTitle" :visible.sync="drawer" width="560px" top="5vh" append-to-body custom-class="purchase-editor-dialog">
-      <el-form label-width="92px" size="small" class="purchase-form">
-        <template v-if="mode==='requests'">
-          <el-form-item label="物料"><paged-record-select v-model="form.item_id" entity="items" :params="{ management_scope: form.management_scope || undefined }" :selected-rows.sync="items" category-type="item" /></el-form-item>
-          <el-form-item label="需求数量"><el-input-number v-model="form.request_qty" :min="1" /></el-form-item>
-          <el-form-item label="期望日期"><el-date-picker v-model="form.required_date" value-format="yyyy-MM-dd" /></el-form-item>
-          <el-form-item label="优先级"><el-select v-model="form.priority"><el-option label="高" value="high" /><el-option label="中" value="normal" /><el-option label="低" value="low" /></el-select></el-form-item>
-        </template>
-        <template v-else>
-          <el-form-item v-if="mode!=='plans'" label="供应商"><paged-record-select v-model="form.supplier_id" entity="suppliers" :selected-rows.sync="suppliers" /></el-form-item>
-          <el-form-item :label="meta.short + '日期'"><el-date-picker v-model="formDate" value-format="yyyy-MM-dd" /></el-form-item>
-          <div v-if="mode==='receipts'" class="receipt-editor">
-            <div class="line-head"><b>到货明细</b><span>采购单位快照与换算因子不可修改</span></div>
-            <section v-for="(line,index) in form.items" :key="index" class="receipt-line-card">
-              <div class="receipt-line-title"><b>{{ line.item_code || itemLabel(line.item_id) }}</b><span>{{ line.item_name || '' }}</span></div>
-              <div class="receipt-fields">
-                <label>采购单位<el-input :value="line.purchase_unit_name_snapshot || '-'" disabled /></label>
-                <label>换算因子<el-input :value="number(line.conversion_factor_snapshot || 1)" disabled /></label>
-                <label>到货采购数量<el-input v-model.number="line.qty" type="number" min="0" step="0.0001" /></label>
-                <label>计划基本数量<el-input :value="`${number(plannedBaseQty(line))} ${line.base_unit_name_snapshot || ''}`" disabled /></label>
-                <label>实际基本数量<el-input v-model.number="line.actual_base_qty" type="number" min="0" step="0.000001" /></label>
-                <label>差异数量<el-input :class="{ 'difference-input': hasReceiptDifference(line) }" :value="`${number(receiptDifference(line))} ${line.base_unit_name_snapshot || ''}`" disabled /></label>
-                <label>合格采购数量<el-input v-model.number="line.qualified_qty" type="number" min="0" step="0.0001" /></label>
-                <label>不合格采购数量<el-input v-model.number="line.unqualified_qty" type="number" min="0" step="0.0001" /></label>
-                <label>合格基本数量<el-input :value="`${number(qualifiedBaseQty(line))} ${line.base_unit_name_snapshot || ''}`" disabled /></label>
-                <label>不合格基本数量<el-input :value="`${number(unqualifiedBaseQty(line))} ${line.base_unit_name_snapshot || ''}`" disabled /></label>
-                <label>差异原因<el-input v-model="line.difference_reason" :disabled="!hasReceiptDifference(line)" :placeholder="hasReceiptDifference(line) ? '必填' : '无差异'" /></label>
-                <label>批次号<el-input v-model="line.batch_no" /></label>
-                <label>目标仓库<paged-record-select v-model="line.warehouse_id" clearable @change="line.location_id=null" entity="warehouses" :params="{ management_scope: form.management_scope || undefined, statuses: ['enabled', 'active'] }" :selected-rows.sync="warehouses" /></label>
-                <label>目标库位<paged-record-select v-model="line.location_id" clearable :disabled="!line.warehouse_id" entity="locations" :params="{ management_scope: form.management_scope || undefined, warehouse_id: line.warehouse_id, statuses: ['enabled', 'active'] }" :selected-rows.sync="locations" /></label>
-                <label v-if="isSerialManaged(line)" class="receipt-serial-field">设备编号 / 序列号<div class="serial-entry-tools"><span>{{ serialTrackingMode(line)==='required' ? '必须逐件编号' : '按需逐件编号' }}</span><el-button size="mini" type="success" plain @click.stop="generateLineSerials(line)">{{ serialGenerationButtonText(line) }}</el-button></div><el-input v-model="line.serial_text" type="textarea" :rows="3" resize="vertical" placeholder="供应商SN可直接粘贴；每台一行" @input="markSupplierSerials(line)" /><div v-if="serialNumberList(line.serial_text).length" class="serial-number-panel"><div class="serial-number-summary"><span>已录入 {{ serialNumberList(line.serial_text).length }} 个</span><el-button type="text" size="mini" icon="el-icon-printer" @click.stop="printSerialLabels(line)">全部打印</el-button></div><div class="serial-number-list"><div v-for="serialNo in serialNumberList(line.serial_text)" :key="serialNo" class="serial-number-item"><span :title="serialNo">{{ serialNo }}</span><el-button type="text" size="mini" icon="el-icon-printer" @click.stop="printSerialLabels(line, serialNo)">打印</el-button></div></div></div></label>
-              </div>
-              <p :class="receiptLineValid(line) ? 'receipt-pass' : 'receipt-fail'">合格 + 不合格必须等于到货数量；合格基本量 + 不合格基本量必须等于实际基本量。</p>
-            </section>
-          </div>
-          <div v-else class="line-editor">
-            <div class="line-head"><b>明细</b><el-button type="text" icon="el-icon-plus" @click="addLine">添加行</el-button></div>
-            <div v-for="(line,index) in form.items" :key="index" class="form-line">
-              <paged-record-select v-model="line.item_id" placeholder="物料" entity="items" :params="{ management_scope: form.management_scope || undefined }" :selected-rows.sync="items" category-type="item" />
-              <paged-record-select v-if="mode==='plans'" v-model="line.supplier_id" placeholder="供应商" entity="suppliers" :selected-rows.sync="suppliers" />
-              <el-input-number v-model="line.qty" :min="1" controls-position="right" />
-              <erp-money-input unit-price type="number" v-model="line.unit_price" min="0" step="0.00000001" />
-              <el-input v-if="mode==='receipts'" v-model="line.batch_no" placeholder="批次号" />
-              <el-button type="text" class="danger-link" @click="form.items.splice(index,1)">删除</el-button>
-            </div>
-          </div>
-        </template>
-        <el-form-item label="备注"><el-input v-model="form.remark" type="textarea" :rows="3" /></el-form-item>
-      </el-form>
-      <div slot="footer" class="dialog-footer-custom">
-        <el-button size="small" @click="drawer=false">取消</el-button>
-        <el-button size="small" type="success" @click="save">保存</el-button>
-      </div>
-    </el-dialog>
-
     <el-dialog
       title="到货库位与编号核对"
       :visible.sync="allocationTrace.visible"
@@ -554,14 +517,20 @@
           <el-table-column label="设备编号 / 序列号" min-width="340">
             <template slot-scope="{row}">
               <div v-if="filteredTraceSerials(row).length" class="trace-serial-list">
-                <el-tag v-for="serialNo in filteredTraceSerials(row)" :key="serialNo" size="mini" type="success">{{ serialNo }}</el-tag>
+                <span v-for="serialNo in filteredTraceSerials(row)" :key="serialNo" class="trace-serial">
+                  <el-tag size="mini" type="success">{{ serialNo }}</el-tag>
+                  <el-button type="text" size="mini" icon="el-icon-printer" @click="printSerialLabels([serialNo])">打印</el-button>
+                </span>
               </div>
               <span v-else class="muted-text">{{ allocationTrace.keyword ? '当前库位无匹配编号' : '该物料无需逐件编号或尚未录入' }}</span>
             </template>
           </el-table-column>
         </el-table>
       </div>
-      <span slot="footer"><el-button size="small" @click="allocationTrace.visible=false">关闭</el-button></span>
+      <div slot="footer" class="dialog-footer-custom">
+        <el-button v-if="visibleTraceSerials.length" size="small" icon="el-icon-printer" @click="printSerialLabels(visibleTraceSerials)">{{ allocationTrace.keyword.trim() ? '打印匹配编号' : '打印全部编号' }}（{{ visibleTraceSerials.length }}）</el-button>
+        <el-button size="small" @click="allocationTrace.visible=false">关闭</el-button>
+      </div>
     </el-dialog>
     <purchase-payment-plan-dialog :visible.sync="paymentPlanVisible" :order-id="paymentPlanOrderId" @changed="paymentPlanChanged" />
   </section>
@@ -573,11 +542,10 @@ import PurchaseSalesCustomContext from '@/components/purchase/PurchaseSalesCusto
 import { sumInvoiceAmounts } from '@/utils/financeInvoiceAmount'
 import { formatPurchasePrice, purchaseLineAmount } from '@/utils/purchaseLineAmount'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
-import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
-import { generateReceiptSerials, listPurchase, getPurchase, savePurchaseRequest, savePurchasePlan, savePurchaseOrder, savePurchaseReceipt, submitRequest, requestToPlan, submitPlan, approvePlan, rejectPlan, previewPlanOrders, generatePlanOrders, submitOrder, approveOrder, orderToReceipt, confirmReceipt, closeRequest, cancelRequest, rejectOrder, cancelOrder, closeOrder, deletePurchaseDraft } from '@/api/erp/purchase'
+import { listPurchase, getPurchase, submitRequest, requestToPlan, submitPlan, approvePlan, rejectPlan, previewPlanOrders, generatePlanOrders, submitOrder, approveOrder, orderToReceipt, confirmReceipt, closeRequest, cancelRequest, rejectOrder, cancelOrder, closeOrder, deletePurchaseDraft } from '@/api/erp/purchase'
 import { purchaseScopes, purchaseScopeLabel, purchaseScopeIssue } from '@/utils/purchaseManagementScope.mjs'
-import PurchaseConversionFacts from '@/components/purchase/PurchaseConversionFacts.vue'
+import { purchaseApproval, purchaseReceiptRoute } from '@/utils/purchaseDocumentAccess'
 import PurchaseAttachmentPanel from '@/components/purchase/PurchaseAttachmentPanel.vue'
 
 const statusLabelMap = {
@@ -638,7 +606,8 @@ const metaMap = {
 }
 
 export default {
-  components: { PurchaseSalesDemands, PurchaseSalesCustomContext, PagedRecordSelect, PurchaseAttachmentPanel, PurchaseConversionFacts, PurchasePaymentPlanDialog: () => import('@/components/finance/PurchasePaymentPlanDialog.vue') },
+  inject: ['currentMenuTitle'],
+  components: { PurchaseSalesDemands, PurchaseSalesCustomContext, PurchaseAttachmentPanel, PurchasePaymentPlanDialog: () => import('@/components/finance/PurchasePaymentPlanDialog.vue') },
   props: { mode: { type: String, required: true } },
   data: () => ({
     boardView: 'documents',
@@ -652,13 +621,10 @@ export default {
     selected: null,
     paymentPlanVisible: false,
     paymentPlanOrderId: 0,
-    drawer: false,
-    form: {},
-    items: [],
     suppliers: [],
-    warehouses: [],
-    locations: [],
     orderPreview: [],
+    previewState: 'idle',
+    previewError: '',
     allocationTrace: { visible: false, line: null, keyword: '' },
     deletedDialog: {
       visible: false,
@@ -672,51 +638,52 @@ export default {
   }),
   computed: {
     scopeOptions() { return purchaseScopes },
+    visibleTraceSerials() { return this.traceAllocations().flatMap(row => this.filteredTraceSerials(row)) },
     meta() { return metaMap[this.mode] },
     columns() {
       if (this.mode === 'requests') return [
-        { label: '需求单号', prop: 'request_no', width: 160 },
-        { label: '首个物料编码', prop: 'request_summary.item_code', width: 130 },
-        { label: '首个物料名称', prop: 'request_summary.item_name', width: 160 },
-        { label: '明细行数', prop: 'request_summary.line_count', width: 85 },
-        { label: '需求总量', prop: 'request_summary.request_qty', width: 95 },
-        { label: '剩余未转', prop: 'request_summary.remaining_qty', width: 95 },
-        { label: '期望日期', prop: 'request_summary.expected_date', width: 110 },
-        { label: '状态', prop: 'request_status', tag: true, width: 95 }
+        { label: '首个物料 / 编码', prop: 'request_summary.item_name', secondary: 'request_summary.item_code', width: 150 },
+        { label: '明细行数', prop: 'request_summary.line_count', width: 76, align: 'right' },
+        { label: '需求总量', prop: 'request_summary.request_qty', width: 96, align: 'right' },
+        { label: '剩余未转', prop: 'request_summary.remaining_qty', width: 96, align: 'right' },
+        { label: '期望日期', prop: 'request_summary.expected_date', width: 100 },
+        { label: '状态', prop: 'request_status', tag: true, width: 90 }
       ]
       if (this.mode === 'plans') return [
-        { label: '计划单号', prop: 'plan_no', width: 160 },
         { label: '计划日期', prop: 'plan_date', width: 104 },
-        { label: '物料行数', prop: 'items.length', width: 82 },
+        { label: '物料行数', prop: 'items.length', width: 82, align: 'right' },
         { label: '供应商分配', prop: 'allocation_summary', width: 145 },
-        { label: '预计金额', prop: 'total_amount', width: 106 },
+        { label: '预计金额', prop: 'total_amount', width: 106, align: 'right' },
         { label: '状态', prop: '_main_status', main: true, width: 130 }
       ]
       if (this.mode === 'orders') return [
-        { label: '采购订单号', prop: 'purchase_order_no', width: 160 },
         { label: '供应商', prop: 'supplier.supplier_name', width: 150 },
         { label: '订单日期', prop: 'order_date', width: 104 },
-        { label: '预计金额', prop: 'total_amount', width: 106 },
+        { label: '预计金额', prop: 'total_amount', width: 106, align: 'right' },
         { label: '预计到货', prop: 'expected_arrival_date', width: 104 },
         { label: '状态', prop: '_main_status', main: true, width: 130 }
       ]
       return [
-        { label: '到货单号', prop: 'receipt_no', width: 160 },
         { label: '采购订单', prop: 'order.purchase_order_no', width: 160 },
         { label: '供应商', prop: 'supplier.supplier_name', width: 150 },
         { label: '到货日期', prop: 'receipt_date', width: 104 },
-        { label: '到货汇总', prop: 'receipt_quantity_summary', width: 140 },
+        { label: '到货汇总', prop: 'receipt_quantity_summary', width: 140, align: 'right' },
         { label: '确认状态', prop: 'confirm_status', tag: true, width: 90 }
       ]
     },
     statCards() {
-      const sum = p => this.rows.reduce((n, r) => n + Number(this.valueOf(r, p) || 0), 0)
+      const detailName = this.mode === 'requests' ? '需求明细' : this.mode === 'receipts' ? '到货明细' : '采购明细'
       return [
-        { label: '单据总数', value: this.total, sub: `${this.rows.length} 条当前页`, icon: 'el-icon-document' },
-        { label: this.mode === 'requests' ? '需求明细' : this.mode === 'receipts' ? '到货明细' : '采购明细', value: this.rows.reduce((total, row) => total + (this.mode === 'requests' ? this.requestSummary(row).line_count : (row.items || []).length), 0), sub: '当前页 / 行', icon: 'el-icon-box' },
-        { label: '预计金额', value: `¥${this.money(this.mode === 'orders' || this.mode === 'plans' || this.mode === 'receipts' ? sum('total_amount') : 0)}`, sub: '含税参考', icon: 'el-icon-money' },
+        { label: '单据总数', value: this.total, sub: `全部检索结果 · 本页 ${this.rows.length} 单`, icon: 'el-icon-document' },
+        { label: `本页${detailName}`, value: this.rows.reduce((total, row) => total + (row.items || row.request_items || []).length, 0), sub: '行', icon: 'el-icon-box' },
+        ...(this.mode === 'requests' ? [] : [{
+          label: '本页预计金额',
+          value: `¥${this.money(this.rows.reduce((sum, row) => sum + Number(row.total_amount || 0), 0))}`,
+          sub: '含税参考',
+          icon: 'el-icon-money'
+        }]),
         {
-          label: this.mode === 'plans' ? '未分配计划' : '待处理',
+          label: this.mode === 'plans' ? '本页未分配计划' : '本页待处理',
           value: this.mode === 'plans'
             ? this.rows.filter(r => this.planAllocationInfo(r).type === 'danger').length
             : this.rows.filter(r => ['draft', 'submitted', 'processing'].includes(r.request_status || r.plan_status || r.purchase_status || r.confirm_status || r.receipt_status)).length,
@@ -724,28 +691,44 @@ export default {
           icon: 'el-icon-warning-outline'
         }
       ]
-    },
-    editorTitle() { return `${this.form.id ? '编辑' : '新增'}${this.meta.short}` },
-    formDate: {
-      get() { return this.form.plan_date || this.form.order_date || this.form.receipt_date },
-      set(v) {
-        if (this.mode === 'plans') this.form.plan_date = v
-        if (this.mode === 'orders') this.form.order_date = v
-        if (this.mode === 'receipts') this.form.receipt_date = v
-      }
     }
   },
   mounted() { this.bootstrap() },
+  beforeDestroy() { this.listRevision++; this.detailRevision++ },
   watch: {
     '$route.query.keyword'(value) {
       if (value && String(value) !== this.filters.keyword) { this.filters.keyword = String(value); this.page = 1; this.load() }
     },
-    mode() { this.boardView = 'documents'; this.listRevision++; this.detailRevision++; this.page = 1; this.selected = null; this.paymentPlanVisible = false; this.paymentPlanOrderId = 0; this.bootstrap() }
+    '$route.query.receipt_id'(id) {
+      if (this.mode === 'receipts') this.openReceiptTarget(id)
+    },
+    mode() { this.boardView = 'documents'; this.listRevision++; this.closeDetail(); this.page = 1; this.paymentPlanVisible = false; this.paymentPlanOrderId = 0; this.bootstrap() }
   },
   methods: {
+    approval(row) { return purchaseApproval(row, this.$can) },
     scopeLabel(scope) { return purchaseScopeLabel(scope) },
     scopeIssue(document) { return purchaseScopeIssue(document) },
-    changeScopeFilter() { this.page = 1; this.detailRevision++; this.selected = null; this.orderPreview = []; this.load() },
+    changeScopeFilter() { this.page = 1; this.closeDetail(); this.load() },
+    clearPreview() {
+      this.orderPreview = []
+      this.previewState = 'idle'
+      this.previewError = ''
+    },
+    closeDetail() {
+      this.detailRevision++
+      this.selected = null
+      this.allocationTrace = { visible: false, line: null, keyword: '' }
+      this.clearPreview()
+    },
+    dismissDetail() {
+      this.closeDetail()
+      // 标签页会记住完整地址。关掉目标后保留单号筛选，避免切回时再次自动打开。
+      if (this.mode === 'receipts' && this.$route.query.receipt_id != null) {
+        const query = { ...this.$route.query }
+        delete query.receipt_id
+        this.$router.replace({ path: this.$route.path, query })
+      }
+    },
     openPaymentPlan(row) {
       if (this.mode !== 'orders' || !row?.id || !(this.$can('purchase.order.view') || this.$can('finance.view'))) return
       this.paymentPlanOrderId = Number(row.id)
@@ -775,7 +758,7 @@ export default {
         const res = await listPurchase('requests', params)
         this.deletedDialog.rows = res.data.data || []
         this.deletedDialog.total = Number(res.data.total ?? res.data.meta?.total ?? 0)
-      } catch (e) {
+      } catch {
         this.$message.error('加载已删除需求列表失败')
       } finally {
         this.deletedDialog.loading = false
@@ -804,7 +787,7 @@ export default {
       try {
         const res = await getPurchase('requests', row.id, { deleted: 'only' })
         this.selected = res.data
-      } catch (e) {
+      } catch {
         this.$message.error('加载单据详情失败')
       }
     },
@@ -838,41 +821,73 @@ export default {
       const factor = Number(snap.conversion_factor_snapshot || 1).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
       return `换算规则：1 ${pUnit} = ${factor} ${bUnit}`
     },
-    async bootstrap() {
+    bootstrap() {
       // 从订单详情“业务进度”等处带单号跳转时，直接按单号筛选。
       if (this.$route.query.keyword) this.filters.keyword = String(this.$route.query.keyword)
-      await this.load()
+      this.load()
+      if (this.mode === 'receipts' && this.$route.query.receipt_id != null) this.openReceiptTarget(this.$route.query.receipt_id)
+    },
+    openReceiptTarget(id) {
+      this.closeDetail()
+      if (id == null) return
+      if (Array.isArray(id) || !/^[1-9]\d*$/.test(String(id)) || !Number.isSafeInteger(Number(id))) {
+        return this.$message.error('到货单编号无效，请从采购订单重新打开')
+      }
+      return this.reloadDetail(id)
     },
     async load() {
       const revision = ++this.listRevision
+      const detailRevision = this.detailRevision
       const params = { keyword: this.filters.keyword, status: this.filters.status, management_scope: this.filters.management_scope || undefined, page: this.page, per_page: this.perPage }
       if (this.filters.dateRange && this.filters.dateRange.length === 2) {
         params.start_date = this.filters.dateRange[0]
         params.end_date = this.filters.dateRange[1]
       }
-      const res = await listPurchase(this.mode, params)
+      let res
+      try {
+        res = await listPurchase(this.mode, params)
+      } catch (error) {
+        if (revision === this.listRevision) this.$message.error(error.userMessage || '单据列表加载失败')
+        return
+      }
       if (revision !== this.listRevision) return
       this.rows = (res.data.data || []).map(row => ({ ...row, receipt_quantity_summary: this.receiptQuantitySummary(row) }))
       this.total = Number(res.data.total ?? res.data.meta?.total ?? 0)
+      // 按 ID 打开的到货单可能不在本页，列表的迟到响应不能覆盖用户刚选中的详情。
+      if (detailRevision !== this.detailRevision) return
       const currentId = this.selected && this.selected.id
       const next = currentId ? this.rows.find(r => Number(r.id) === Number(currentId)) : null
       if (next) await this.reloadDetail(next.id)
-      else { this.selected = null; this.orderPreview = [] }
+      else if (currentId) this.closeDetail()
     },
-    async reloadDetail(id) {
+    async reloadDetail(id, focusPreview = false) {
       if (!id) return
       const revision = ++this.detailRevision
       const mode = this.mode
+      this.clearPreview()
       const isDeleted = Boolean(this.selected && this.selected.deleted_at)
-      const res = await getPurchase(this.mode, id, isDeleted ? { deleted: 'only' } : undefined)
+      let res
+      try {
+        res = await getPurchase(mode, id, isDeleted ? { deleted: 'only' } : undefined)
+      } catch (error) {
+        if (revision === this.detailRevision && mode === this.mode) {
+          this.$message.error(error.response?.status === 404 ? '目标单据不存在或已删除' : (error.userMessage || '单据详情加载失败'))
+        }
+        return
+      }
       if (revision !== this.detailRevision || mode !== this.mode) return
       this.selected = res.data
       const suppliers = [res.data.supplier, ...(res.data.items || []).flatMap(line => [line.supplier, ...(line.splits || []).map(split => split.supplier)])].filter(Boolean)
       this.suppliers = [...new Map([...this.suppliers, ...suppliers].map(row => [row.id, row])).values()]
-      if (this.mode === 'plans' && !this.scopeIssue(this.selected)) this.preview(this.selected)
+      if (mode === 'plans' && !this.scopeIssue(this.selected)
+          && this.visibleRowActions(this.selected).some(action => action.command === 'previewPlanOrders')) {
+        await this.preview(this.selected, revision, focusPreview)
+      } else if (focusPreview) {
+        this.$message.warning(this.scopeIssue(this.selected) || '计划状态或权限已变化，当前无法预览订单')
+      }
     },
     async afterBusinessAction(id, command = '') {
-      if (['submitPlan', 'submitOrder'].includes(command)) this.selected = null
+      if (['submitPlan', 'submitOrder'].includes(command)) this.closeDetail()
       await this.load()
     },
     reset() { this.filters = { management_scope: '', keyword: '', status: '', dateRange: [] }; this.page = 1; this.load() },
@@ -955,37 +970,17 @@ export default {
     },
     selectRow(row) { this.reloadDetail(row.id) },
     openEditor(row) {
-      if (this.mode === 'requests') return this.$router.push(row ? `/purchase/requests/${row.id}/edit` : { path: '/purchase/requests/create', query: this.filters.management_scope ? { management_scope: this.filters.management_scope } : {} })
-      if (this.mode === 'plans') return this.$router.push(row ? `/purchase/plans/${row.id}/edit` : { path: '/purchase/plans/create', query: this.filters.management_scope ? { management_scope: this.filters.management_scope } : {} })
-      if (this.mode === 'orders') return this.$router.push(row ? `/purchase/orders/${row.id}/edit` : { path: '/purchase/orders/create', query: this.filters.management_scope ? { management_scope: this.filters.management_scope } : {} })
-      if (this.mode === 'receipts') return this.$router.push(row ? `/purchase/receipts/${row.id}/edit` : { path: '/purchase/receipts/create', query: this.filters.management_scope ? { management_scope: this.filters.management_scope } : {} })
-      const firstSupplier = this.suppliers[0] || {}
-      this.form = row ? this.toForm(row) : { supplier_id: firstSupplier.id, items: [this.blankLine()] }
-      this.drawer = true
+      if (row ? !this.canEdit(row) : !this.$can(`purchase.${this.mode.replace(/s$/, '')}.create`)) return
+      if (row) return this.$router.push(`/purchase/${this.mode}/${row.id}/edit`)
+      const query = this.filters.management_scope ? { management_scope: this.filters.management_scope } : {}
+      this.$router.push({ path: `/purchase/${this.mode}/create`, query })
     },
     openDetail(row) {
       this.selectRow(row)
     },
-    toForm(row) {
-      if (this.mode === 'requests') return { ...row }
-      const items = (row.items || []).map(l => ({ ...l, qty: l.plan_qty || l.order_qty || l.receipt_qty, unit_price: l.unit_price || 0 }))
-      return { ...row, items }
-    },
-    blankLine() {
-      return { item_id: this.items[0] && this.items[0].id, supplier_id: this.suppliers[0] && this.suppliers[0].id, qty: 100, unit_price: 10, tax_rate: 13, qualified_qty: 98, unqualified_qty: 2, batch_no: `B${new Date().toISOString().slice(2, 10).replace(/-/g, '')}001` }
-    },
-    addLine() { this.form.items.push(this.blankLine()) },
-    itemLabel(id) { const item = this.items.find(row => Number(row.id) === Number(id)); return item ? `${item.item_code} / ${item.item_name}` : '-' },
-    serialTrackingMode(line) { const item = line.item || this.items.find(row => Number(row.id) === Number(line.item_id)); return item ? (item.serial_tracking_mode || (item.is_serial_managed ? 'required' : 'none')) : 'none' },
-    isSerialManaged(line) { return this.serialTrackingMode(line) !== 'none' },
-    markSupplierSerials(line) { line.serial_number_source = 'supplier' },
-    serialNumberList(value) { return String(value || '').split(/\r?\n|,|，/).map(row => row.trim()).filter(Boolean) },
-    serialGenerationButtonText(line) { const quantity = this.qualifiedBaseQty(line); return Number.isInteger(quantity) && quantity > 0 ? `一次生成 ${quantity} 个` : '一次生成全部编号' },
-    async generateLineSerials(line) { const quantity = this.qualifiedBaseQty(line); if (!Number.isInteger(quantity) || quantity <= 0) return this.$message.error('合格实际入库数量必须是大于 0 的整数后才能生成序列号'); try { const response = await generateReceiptSerials({ item_id: line.item_id, quantity }); this.$set(line, 'serial_text', (response.data.data || []).join('\n')); this.$set(line, 'serial_number_source', 'system_generated'); this.$message.success(`已生成 ${quantity} 个序列号，请核对后保存`) } catch (e) { this.$message.error(e.userMessage || '序列号生成失败') } },
-    printSerialLabels(line, serialNo = '') {
-      const serials = serialNo ? [serialNo] : this.serialNumberList(line.serial_text)
-      if (!serials.length) return this.$message.warning('请先录入或生成设备编号')
-      const item = line.item || this.items.find(row => Number(row.id) === Number(line.item_id)) || {}
+    printSerialLabels(serials) {
+      if (!serials.length || !this.allocationTrace.line) return
+      const item = this.allocationTrace.line.item || {}
       const receipt = this.selected || {}
       const escapeHtml = value => String(value == null ? '' : value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[char]))
       const labels = serials.map(value => `<article><div class="title">设备编号 / 序列号</div><div class="serial">${escapeHtml(value)}</div><div class="meta">物料：${escapeHtml(item.item_code || '-')} / ${escapeHtml(item.item_name || '-')}</div><div class="meta">到货单：${escapeHtml(receipt.receipt_no || '-')}</div></article>`).join('')
@@ -997,44 +992,23 @@ export default {
       popup.focus()
       window.setTimeout(() => popup.print(), 250)
     },
-    filteredLocations(warehouseId) { return warehouseId ? this.locations.filter(row => Number(row.warehouse_id) === Number(warehouseId)) : [] },
-    plannedBaseQty(line) { return Number(line.qty || line.receipt_qty || 0) * Number(line.conversion_factor_snapshot || 1) },
-    receiptDifference(line) { return Number(line.actual_base_qty == null ? this.plannedBaseQty(line) : line.actual_base_qty) - this.plannedBaseQty(line) },
-    hasReceiptDifference(line) { return Math.abs(this.receiptDifference(line)) > 0.00000001 },
-    qualifiedBaseQty(line) { const received = Number(line.qty || line.receipt_qty || 0); if (!received) return 0; return Number(line.actual_base_qty == null ? this.plannedBaseQty(line) : line.actual_base_qty) * Number(line.qualified_qty || 0) / received },
-    unqualifiedBaseQty(line) { return Number(line.actual_base_qty == null ? this.plannedBaseQty(line) : line.actual_base_qty) - this.qualifiedBaseQty(line) },
-    receiptLineValid(line) { return Math.abs(Number(line.qualified_qty || 0) + Number(line.unqualified_qty || 0) - Number(line.qty || line.receipt_qty || 0)) < 0.00000001 && (!this.hasReceiptDifference(line) || !!String(line.difference_reason || '').trim()) },
-    async save() {
-      if (this.mode === 'receipts' && !(this.form.items || []).every(this.receiptLineValid)) {
-        return this.$message.warning('请检查到货数量守恒关系，并为实际基本数量差异填写原因')
-      }
-      const payload = this.normalizePayload()
-      const api = this.mode === 'requests' ? savePurchaseRequest : this.mode === 'plans' ? savePurchasePlan : this.mode === 'orders' ? savePurchaseOrder : savePurchaseReceipt
-      await api(payload)
-      this.$message.success('保存成功')
-      this.drawer = false
-      await this.load()
-    },
-    normalizePayload() {
-      if (this.mode === 'requests') return this.form
-      const items = (this.form.items || []).map(l => this.mode === 'plans'
-        ? { ...l, plan_qty: l.qty || l.plan_qty }
-        : this.mode === 'orders'
-          ? { ...l, order_qty: l.qty || l.order_qty }
-          : { ...l, receipt_qty: l.qty || l.receipt_qty, qualified_qty: l.qualified_qty == null ? l.qty : l.qualified_qty, unqualified_qty: l.unqualified_qty || 0, actual_base_qty: l.actual_base_qty == null ? this.plannedBaseQty(l) : l.actual_base_qty })
-      return { ...this.form, items }
-    },
     async runAction(command, row = this.selected) {
       if (!row) return
+      if (command === 'viewApproval') {
+        const { path, reason } = this.approval(row)
+        return path ? this.$router.push(path) : this.$message.info(reason || '暂无可见审核任务')
+      }
       if (['submitRequest', 'requestToPlan', 'submitPlan', 'approvePlan', 'generatePlanOrders', 'submitOrder', 'approveOrder', 'orderToReceipt', 'confirmReceipt'].includes(command) && this.scopeIssue(row)) return this.$message.warning(this.scopeIssue(row))
-      const map = { submitRequest, requestToPlan, submitPlan, approvePlan, rejectPlan, generatePlanOrders, submitOrder, approveOrder, orderToReceipt, confirmReceipt, closeRequest, cancelRequest, rejectOrder, cancelOrder, closeOrder }
-      if (command === 'previewPlanOrders') return this.preview(row)
+      if (!this.visibleRowActions(row).some(action => action.command === command)) return
+      // 允许暂存不完整的手工草稿，但确认到货前须补齐原因。采购订单和换货补发有明确来源，无需该备注。
+      if (command === 'confirmReceipt' && !row.order_id && row.settlement_mode !== 'replacement_no_charge' && !String(row.remark || '').trim()) {
+        return this.$message.warning('无采购订单的手工到货必须填写原因备注，请先编辑到货单。')
+      }
+      const map = { submitRequest, requestToPlan, submitPlan, approvePlan, rejectPlan, generatePlanOrders, approveOrder, orderToReceipt, confirmReceipt, closeRequest, cancelRequest, rejectOrder, cancelOrder, closeOrder }
+      if (command === 'previewPlanOrders') return this.reloadDetail(row.id, true)
       if (command === 'goPlan') return this.$router.push('/purchase/plans')
       if (command === 'goOrders') return this.$router.push('/purchase/orders')
-      if (command === 'goOpenReceipt') return this.$router.push(`/purchase/receipts/${row.open_receipt_id}/edit`)
-      if (command === 'viewApproval') return row.approval_task_id
-        ? this.$router.push(`/approvals/tasks/${row.approval_task_id}`)
-        : this.$router.push('/approvals/all')
+      if (command === 'goOpenReceipt') return this.$router.push(this.openReceiptRoute(row))
       try {
         if (command === 'rejectPlan') {
           const result = await this.$prompt('请填写采购计划驳回原因。驳回后计划返回草稿，可修改后重新提交。', '驳回采购计划', { inputPattern: /\S+/, inputErrorMessage: '驳回原因不能为空', confirmButtonText: '确认驳回', cancelButtonText: '取消' })
@@ -1043,12 +1017,17 @@ export default {
           return this.afterBusinessAction(row.id)
         }
         await this.$confirm(this.confirmSummary(command, row), '业务确认', { type: 'warning', dangerouslyUseHTMLString: true, confirmButtonText: this.confirmButtonText(command) })
-        const res = await map[command](row.id)
+        const res = command === 'submitOrder' ? await submitOrder(row.id, row.expected_version) : await map[command](row.id)
         this.$message.success(this.successMessage(command, res))
         const nextId = res && res.data && res.data.data && res.data.data.id
-        if (command === 'requestToPlan' && nextId) return this.$router.push(`/purchase/plans/${nextId}/edit`)
-        if (command === 'orderToReceipt' && nextId) return this.$router.push(`/purchase/receipts/${nextId}/edit`)
-        if (command === 'generatePlanOrders') return this.$router.push('/purchase/orders')
+        if (command === 'requestToPlan' && nextId && this.$can('purchase.plan.view')) {
+          return this.$router.push(`/purchase/plans/${nextId}/${this.$can('purchase.plan.edit') ? 'edit' : 'detail'}`)
+        }
+        if (command === 'orderToReceipt' && nextId) {
+          const target = this.receiptRoute(res.data.data)
+          if (target) return this.$router.push(target)
+        }
+        if (command === 'generatePlanOrders' && this.$can('purchase.order.view')) return this.$router.push('/purchase/orders')
         await this.afterBusinessAction(row.id, command)
       } catch (error) {
         if (error === 'cancel' || error === 'close') return
@@ -1056,12 +1035,28 @@ export default {
         const firstError = errors && Object.values(errors).flat()[0]
         const message = firstError || (error && error.response && error.response.data && error.response.data.message) || (error && error.message) || '业务操作失败，请重试'
         this.$message.error(message)
+        if (command === 'submitOrder' && error.response?.status === 409 && this.mode === 'orders') await this.load()
       }
     },
-    async preview(row) {
-      if (!row || this.mode !== 'plans' || this.scopeIssue(row)) return
-      const revision = this.detailRevision
-      try { const res = await previewPlanOrders(row.id); if (revision === this.detailRevision && this.mode === 'plans' && Number(this.selected?.id) === Number(row.id)) this.orderPreview = res.data.data || [] } catch (e) { if (revision === this.detailRevision) this.orderPreview = [] }
+    async preview(row, revision, focusPreview) {
+      const current = () => revision === this.detailRevision && this.mode === 'plans' && this.selected === row
+      this.previewState = 'loading'
+      await this.$nextTick()
+      if (!current()) return
+      try {
+        const res = await previewPlanOrders(row.id)
+        if (!current()) return
+        this.orderPreview = res.data.data || []
+        this.previewState = 'ready'
+      } catch (error) {
+        if (!current()) return
+        this.previewState = 'error'
+        this.previewError = '订单预览失败，' + (error.userMessage || '请稍后重试')
+      }
+      if (focusPreview) {
+        await this.$nextTick()
+        if (current()) this.$refs.orderPreviewSection?.scrollIntoView({ block: 'nearest' })
+      }
     },
     rowActions(row) {
       if (!row || row.deleted_at) return []
@@ -1073,11 +1068,17 @@ export default {
         return []
       }
       if (this.mode === 'plans') {
-        if (row.plan_status === 'draft' || row.audit_status === 'rejected') return [{ command: 'submitPlan', label: '提交计划' }]
-        if (row.plan_status === 'submitted' && row.audit_status === 'pending') return row.approval_task_status === 'PENDING'
+        if (row.plan_status === 'draft') return [{ command: 'submitPlan', label: '提交计划' }]
+        if (row.plan_status === 'submitted' && row.audit_status === 'pending') return this.approval(row).pending
           ? [{ command: 'viewApproval', label: '查看审核进度' }]
           : [{ command: 'approvePlan', label: '审核通过' }, { command: 'rejectPlan', label: '驳回' }]
-        if (row.audit_status === 'approved' && ['not_ordered', 'partially_ordered'].includes(row.order_status) && !['closed', 'cancelled'].includes(row.plan_status)) return [{ command: 'previewPlanOrders', label: '预览订单' }, { command: 'generatePlanOrders', label: '生成采购订单' }]
+        if (row.audit_status === 'approved' && ['not_ordered', 'partially_ordered'].includes(row.order_status) && !['closed', 'cancelled'].includes(row.plan_status)) {
+          const actions = [{ command: 'previewPlanOrders', label: '预览订单' }]
+          if (row !== this.selected || this.previewState !== 'ready' || this.orderPreview.length) {
+            actions.push({ command: 'generatePlanOrders', label: '生成采购订单' })
+          }
+          return actions
+        }
         if (['order_generated', 'ordered'].includes(row.order_status)) return [{ command: 'goOrders', label: '查看采购订单' }]
         return []
       }
@@ -1105,11 +1106,17 @@ export default {
         submitPlan: 'purchase.plan.edit', approvePlan: 'purchase.plan.approve', rejectPlan: 'purchase.plan.approve',
         previewPlanOrders: ['purchase.plan.generate_order', 'purchase.order.generate'], generatePlanOrders: ['purchase.plan.generate_order', 'purchase.order.generate'], goOrders: 'purchase.order.view',
         submitOrder: 'purchase.order.edit', cancelOrder: 'purchase.order.cancel', closeOrder: 'purchase.order.cancel',
-        approveOrder: 'purchase.order.approve', rejectOrder: 'purchase.order.approve', viewApproval: 'approval.task.view',
-        orderToReceipt: 'purchase.receipt.create', goOpenReceipt: 'purchase.receipt.view', confirmReceipt: 'purchase.receipt.confirm'
+        approveOrder: 'purchase.order.approve', rejectOrder: 'purchase.order.approve',
+        orderToReceipt: 'purchase.receipt.create', confirmReceipt: 'purchase.receipt.confirm'
       }
       const forward = ['submitRequest', 'requestToPlan', 'submitPlan', 'approvePlan', 'generatePlanOrders', 'submitOrder', 'approveOrder', 'orderToReceipt', 'confirmReceipt']
-      return this.rowActions(row).filter(action => !(forward.includes(action.command) && this.scopeIssue(row)) && (!permissions[action.command] || this.$can(permissions[action.command])))
+      return this.rowActions(row).filter(({ command }) => {
+        if (command === 'viewApproval') return !!this.approval(row).path
+        if (command === 'goOpenReceipt') return !!this.openReceiptRoute(row)
+        if (command === 'goPlan' && !this.$can('purchase.plan')) return false
+        if (forward.includes(command) && this.scopeIssue(row)) return false
+        return permissions[command] && this.$can(permissions[command])
+      })
     },
     primaryActions(row) { return this.visibleRowActions(row).slice(0, 2) },
     rowMenu(row) {
@@ -1133,10 +1140,10 @@ export default {
     },
     canEdit(row) {
       if (!row || row.deleted_at) return false
-      const editPermission = { requests: 'purchase.request.edit', plans: 'purchase.plan.edit', orders: 'purchase.order.edit', receipts: 'purchase.receipt.edit' }[this.mode]
-      if (editPermission && !this.$can(editPermission)) return false
+      const permission = `purchase.${this.mode.replace(/s$/, '')}`
+      if (!this.$can(`${permission}.view`) || !this.$can(`${permission}.edit`)) return false
       if (this.mode === 'requests') return row.can_edit === true
-      if (this.mode === 'plans') return row.plan_status === 'draft' || row.audit_status === 'rejected'
+      if (this.mode === 'plans') return row.plan_status === 'draft'
       if (this.mode === 'orders') return row.purchase_status === 'draft'
       if (this.mode === 'receipts') return row.confirm_status === 'draft'
       return false
@@ -1152,13 +1159,14 @@ export default {
       return false
     },
     async deleteDraft(row) {
+      if (!this.canDelete(row)) return
       try {
         const no = this.detailNo(row)
         const message = this.mode === 'requests' ? `确定软删除 ${no}？删除后将移入“已删除”列表，原单据和明细会保留。已转计划的需求不能删除。` : `确定删除 ${no}？只允许删除没有审核、到货、质量、库存和结算痕迹的草稿；有关联占用时系统会同步释放。`
         await this.$confirm(message, this.mode === 'requests' ? '软删除采购需求' : '删除草稿', { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消', confirmButtonClass: this.mode === 'requests' ? 'el-button--danger' : '' })
         const response = await deletePurchaseDraft(this.mode, row.id)
         this.$message.success(response.data.message || '草稿已删除')
-        this.selected = null
+        this.closeDetail()
         await this.load()
       } catch (error) {
         if (error === 'cancel' || error === 'close') return
@@ -1171,11 +1179,11 @@ export default {
       if (path.startsWith('request_summary.')) return this.requestSummary(row)[path.replace('request_summary.', '')]
       return path.split('.').reduce((o, k) => (o ? o[k] : ''), row)
     },
-    displayValue(row, col) {
-      const value = this.valueOf(row, col.prop)
-      if (col.prop === 'deleted_at') return this.timeText(value)
-      if (col.prop === 'total_amount') return value == null || value === '' ? '--' : `¥${this.money(value)}`
-      if (this.mode === 'receipts' && col.prop === 'order.purchase_order_no' && !value) {
+    displayValue(row, prop) {
+      const value = this.valueOf(row, prop)
+      if (prop === 'deleted_at') return this.timeText(value)
+      if (prop === 'total_amount') return value == null || value === '' ? '--' : `¥${this.money(value)}`
+      if (this.mode === 'receipts' && prop === 'order.purchase_order_no' && !value) {
         return row.settlement_mode === 'replacement_no_charge' ? '换货免费补发' : '手工到货（未关联订单）'
       }
       return value == null || value === '' ? '--' : value
@@ -1227,7 +1235,7 @@ export default {
         if (row.plan_status === 'closed') return { text: '已关闭', type: 'info' }
         if (row.audit_status === 'rejected') return { text: '已驳回', type: 'danger', sub: '修改后可重新提交' }
         if (row.plan_status === 'draft') return { text: '草稿', type: 'info', sub: '未提交审核' }
-        if (row.audit_status === 'pending') return { text: '待审核', type: 'warning' }
+        if (row.audit_status === 'pending') return { text: '待审核', type: 'warning', sub: this.approval(row).reason }
         if (row.order_status === 'partially_ordered') return { text: '部分生成订单', type: 'warning' }
         if (['order_generated', 'ordered'].includes(row.order_status)) return { text: '已生成订单', type: 'success' }
         return { text: '待生成订单', type: 'primary', sub: '审核已通过' }
@@ -1237,7 +1245,7 @@ export default {
         if (row.purchase_status === 'closed') return { text: '已关闭', type: 'info', sub: row.receipt_status === 'partial' ? '部分到货后关闭' : '' }
         if (row.audit_status === 'rejected') return { text: '已驳回', type: 'danger', sub: '修改后可重新提交' }
         if (row.purchase_status === 'draft') return { text: '草稿', type: 'info', sub: '未提交订单' }
-        if (row.audit_status === 'pending') return { text: '待审核', type: 'warning' }
+        if (row.audit_status === 'pending') return { text: '待审核', type: 'warning', sub: this.approval(row).reason }
         if (row.receipt_status === 'received' || row.purchase_status === 'received') return { text: '已到货', type: 'success' }
         const overdue = this.overdueDays(row)
         const partial = row.receipt_status === 'partial'
@@ -1286,14 +1294,17 @@ export default {
         approvePlan: `<p>审核采购计划：${no}</p><p>物料 ${lineCount} 行，供应商 ${this.planSupplierCount(row)} 个，预计金额 ¥${amount}。审核通过后可生成采购订单。</p>`,
         submitOrder: `<p>提交采购订单：${no}</p><p>供应商：${row.supplier ? row.supplier.supplier_name : '--'}；明细 ${lineCount} 行，采购数量 ${this.quantityByUnit(lines, line => line.purchase_qty ?? line.order_qty ?? line.qty ?? 0)}，金额 ¥${amount}。匹配已发布审核流程时进入审核，否则直接确认待到货。</p>`,
         approveOrder: `<p>审核采购订单：${no}</p><p>供应商：${row.supplier ? row.supplier.supplier_name : '--'}；审核通过后才可生成到货单。</p>`,
-        confirmReceipt: `<p>确认到货：${no}</p><p>到货 ${this.quantityByUnit(lines, 'receipt_qty')}，合格 ${this.quantityByUnit(lines, 'qualified_qty')}，不合格 ${this.quantityByUnit(lines, 'unqualified_qty')}，质量待处理 ${this.quantityByUnit(lines, line => this.receiptUnresolvedQty(line))}。整单质量、入库分配和权限检查通过时，自动完成库存过账；其余情况保留待处理状态。</p>`
+        confirmReceipt: `<p>确认到货：${no}</p><p>到货 ${this.quantityByUnit(lines, 'receipt_qty')}，合格 ${this.quantityByUnit(lines, 'qualified_qty')}，不合格 ${this.quantityByUnit(lines, 'unqualified_qty')}，质量待处理 ${this.quantityByUnit(lines, 'pending_defect_base_qty')}。库存物料在整单质量、入库分配和权限检查通过时自动过账，非库存物料无需过账。</p>`
       }
       if (command === 'generatePlanOrders') {
-        const suppliers = this.planSupplierCount(row)
-        return `<p>按采购计划 ${no} 生成采购订单</p><p>将按供应商拆成 ${suppliers} 张采购订单（每个供应商一张），合计预计金额 ¥${amount}。生成后订单为草稿，需要再提交订单。</p>`
+        const preview = row === this.selected && this.previewState === 'ready' ? this.orderPreview : null
+        const pending = lines.flatMap(line => line.splits || []).filter(s => s.supplier_id && !s.order_id && s.split_status !== 'ordered')
+        const suppliers = preview ? preview.length : new Set(pending.map(s => s.supplier_id)).size
+        const total = sumInvoiceAmounts(preview ? preview.map(group => group.total_amount) : pending.map(s => s.purchase_conversion_snapshot?.amount ?? s.amount))
+        return `<p>按采购计划 ${no} 生成采购订单</p><p>将按供应商拆成 ${suppliers} 张采购订单（每个供应商一张），合计预计金额 ¥${this.money(total)}。生成后订单为草稿，需要再提交订单。</p>`
       }
       if (command === 'orderToReceipt') {
-        return `<p>为采购订单 ${no} 生成到货单</p><p>供应商：${row.supplier ? row.supplier.supplier_name : '--'}。生成后进入到货单草稿，请填写实际到货数量、仓库和库位后再确认到货。</p>`
+        return `<p>为采购订单 ${no} 生成到货单</p><p>供应商：${row.supplier ? row.supplier.supplier_name : '--'}。到货单草稿需填写实际到货数量、仓库和库位后再确认到货。</p>`
       }
       return summaries[command] || `<p>确认执行 ${no} 的业务动作？</p>`
     },
@@ -1310,7 +1321,9 @@ export default {
       const groups = new Map()
       lines.forEach(line => {
         const snapshot = quantity === 'purchase_quantity' ? line.purchase_conversion_snapshot : null
-        const unit = snapshot?.purchase_unit_name_snapshot || this.lineUnit(line)
+        const unit = quantity === 'pending_defect_base_qty'
+          ? (line.base_unit_name_snapshot || line.item?.unit?.unit_name || '-')
+          : (snapshot?.purchase_unit_name_snapshot || this.lineUnit(line))
         const value = Number(quantity === 'purchase_quantity' ? (snapshot?.purchase_qty ?? this.lineQty(line)) : typeof quantity === 'function' ? quantity(line) : line[quantity] || 0)
         groups.set(unit, (groups.get(unit) || 0) + value)
       })
@@ -1325,6 +1338,7 @@ export default {
     },
     successMessage(command, res) {
       if (command === 'submitRequest') return '需求已确认，已锁定需求，可转采购计划'
+      if (command === 'orderToReceipt' && res.data.data?.receipt_no) return `到货单 ${res.data.data.receipt_no} 已生成，确认前不能重复生成`
       if (command === 'confirmReceipt' && res.data.data?.stock_post_status === 'posted') return '到货已确认并自动完成库存过账'
       return res.data.message || '操作成功'
     },
@@ -1355,7 +1369,7 @@ export default {
       })
       return Array.from(groups).map(([unit, qty]) => `${this.number(qty)} ${unit}`.trim()).join('；')
     },
-    stockPostingText(status) { return ({ pending: '待库存过账', posted: '已库存过账', failed: '过账失败', cancelled: '已取消' })[status] || '待库存过账' },
+    stockPostingText(status) { return ({ pending: '待库存过账', posted: '已库存过账', not_required: '无需库存过账', failed: '过账失败', cancelled: '已取消' })[status] || '待库存过账' },
     financeSummaryText(status) { return ({ pending_fulfillment: '待履约', quality_frozen: '质量冻结', pending_payment: '待付款', pending_invoice: '待收票', pending_refund: '待退款', settled: '财务已结清' })[status] || '未结清' },
     financeSummaryTag(status) { return ({ quality_frozen: 'warning', pending_refund: 'danger', settled: 'success', pending_payment: 'warning', pending_invoice: 'warning' })[status] || 'info' },
     receiptPendingQty(row) {
@@ -1363,16 +1377,6 @@ export default {
     },
     pendingReceiptQty(line) {
       return Math.max(0, Number(line.receipt_qty || 0) - Number(line.qualified_qty || 0) - Number(line.unqualified_qty || 0))
-    },
-    receiptUnresolvedQty(rowOrLine) {
-      const lines = Array.isArray(rowOrLine.items) ? rowOrLine.items : [rowOrLine]
-      return lines.reduce((total, line) => {
-        const handlings = line.defect_handlings || line.defectHandlings || []
-        const occupied = handlings
-          .filter(row => row.handling_status !== 'cancelled' && row.handling_method !== 'pending')
-          .reduce((sum, row) => sum + Number(row.handling_qty || 0), 0)
-        return total + Math.max(0, Number(line.unqualified_qty || 0) + this.pendingReceiptQty(line) - occupied)
-      }, 0)
     },
     receiptAllocationSummary(line) {
       const allocations = line && line.allocations ? line.allocations : []
@@ -1413,11 +1417,11 @@ export default {
     orderGrandTotal(order) { return Number(order.amount_incl_tax ?? order.total_amount ?? 0) },
     timeText(value) { return value ? erpDateTime(value, 19) : '-' },
     goOrderDetail(order) { this.$router.push(`/purchase/orders/${order.id}/detail`) },
-    goReceiptDetail(receipt) {
-      if (receipt && receipt.confirm_status === 'draft') return this.$router.push(`/purchase/receipts/${receipt.id}/edit`)
-      this.$router.push({ path: '/purchase/receipts', query: { receipt_id: receipt && receipt.id } })
+    receiptRoute(receipt) { return purchaseReceiptRoute(receipt, this.$can, true) },
+    openReceiptRoute(row) {
+      return this.receiptRoute({ id: row.open_receipt_id, receipt_no: row.open_receipt_no, confirm_status: 'draft' })
     },
-    rowClass({ row }) { return row === this.selected ? 'current-purchase-row' : '' },
+    rowClass({ row }) { return this.selected && Number(row.id) === Number(this.selected.id) ? 'current-purchase-row' : '' },
     money(v) { return displayMoney(v || 0) },
     purchasePrice: formatPurchasePrice,
     number(v) { return Number(v || 0).toFixed(6).replace(/0+$/, '').replace(/\.$/, '') }
@@ -1450,6 +1454,24 @@ export default {
 
 .purchase-main {
   min-width: 0;
+}
+
+.head-left,
+.head-actions,
+.stat-card,
+.table-panel,
+.spec-item,
+.receipt-line-summary,
+.log-list > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.table-panel ::v-deep .el-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 6px;
 }
 
 .page-head {
@@ -1500,6 +1522,11 @@ export default {
   gap: 8px;
 }
 
+.head-actions .el-button + .el-button,
+.filter-actions .el-button + .el-button {
+  margin-left: 0;
+}
+
 .business-alert {
   border-radius: 8px;
   margin-bottom: 14px;
@@ -1521,6 +1548,7 @@ export default {
 
 .filter-inputs {
   display: flex;
+  min-width: 0;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
@@ -1543,6 +1571,7 @@ export default {
 .filter-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-left: auto;
 }
@@ -1597,6 +1626,7 @@ export default {
 }
 
 .stat-val {
+  overflow-wrap: anywhere;
   font-size: 20px;
   font-weight: 700;
   color: #0f172a;
@@ -1616,6 +1646,27 @@ export default {
   box-sizing: border-box;
 }
 
+.purchase-table ::v-deep .cell {
+  padding: 0 6px;
+  line-height: 21px;
+  overflow-wrap: anywhere;
+}
+
+.purchase-table ::v-deep .el-tag {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+
+.purchase-table ::v-deep .el-table__fixed-right {
+  background: #fff;
+}
+.purchase-table ::v-deep .el-table__empty-block {
+  position: sticky;
+  left: 0;
+  max-width: 100%;
+}
+
 .action-link-theme {
   color: #008b4b !important;
   font-weight: 500;
@@ -1627,11 +1678,27 @@ export default {
   text-decoration: underline;
 }
 
-.main-status-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; line-height: 1.2; }
+.main-status-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  line-height: 1.2;
+  white-space: normal;
+}
 .main-status-sub { color: #8a94a0; font-size: 11px; }
 .main-status-sub.is-danger { color: #d03050; }
-.row-op-group { display: flex; align-items: center; gap: 2px; white-space: nowrap; }
-.row-op-group .el-dropdown { margin-left: 6px; }
+.row-op-group {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  white-space: nowrap;
+}
+.row-op-group .el-button + .el-button {
+  margin-left: 0;
+}
 .danger-link {
   color: #ef4444 !important;
   font-weight: 500;
@@ -1660,7 +1727,9 @@ export default {
 
 /* 详情居中弹窗样式 */
 ::v-deep .purchase-detail-dialog {
-  max-width: 95vw;
+  display: flex;
+  flex-direction: column;
+  max-height: min(85vh, calc(100vh - 48px));
   max-width: calc(100vw - 32px);
   border-radius: 10px;
   overflow: hidden;
@@ -1675,6 +1744,7 @@ export default {
 
 ::v-deep .purchase-detail-dialog .el-dialog__body {
   padding: 16px 20px;
+  min-height: 0;
   max-height: 72vh;
   overflow-y: auto;
   background: #f8fafc;
@@ -1815,8 +1885,52 @@ export default {
   padding-right: 8px;
 }
 
-::v-deep .detail-dialog-table .el-table__body-wrapper {
-  overflow-x: hidden;
+.trace-serial-list,
+.trace-serial {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 6px;
+}
+
+.trace-serial .el-tag {
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.trace-serial .el-button--text {
+  color: #008b4b;
+}
+
+.allocation-trace-head {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.allocation-trace-head span {
+  display: block;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.allocation-trace-table {
+  margin-top: 12px;
+}
+
+::v-deep .receipt-allocation-trace-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: min(85vh, calc(100vh - 48px));
+}
+
+::v-deep .receipt-allocation-trace-dialog .el-dialog__body {
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .receipt-lines-extra-list {
@@ -1847,6 +1961,9 @@ export default {
 
 .preview-card,
 .linked-card {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   background: #f0fdf4;
   border: 1px solid #bbf7d0;
   border-radius: 6px;
@@ -1860,6 +1977,9 @@ export default {
 .linked-card b {
   color: #008b4b;
   font-size: 13px;
+}
+
+.linked-card b {
   cursor: pointer;
 }
 
@@ -1878,6 +1998,7 @@ export default {
 
 .receipt-location-trace {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -1949,14 +2070,26 @@ export default {
 
 .dialog-footer-custom {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
 }
 
-.purchase-form .el-select,
-.purchase-form .el-date-editor {
-  width: 100%;
+@media (max-width: 1180px) {
+  .stat-row,
+  .allocation-trace-head {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .filter-inputs {
+    flex-basis: 100%;
+  }
+}
+
+@media (min-width: 940px) and (max-width: 1180px) {
+  .request-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 760px) {

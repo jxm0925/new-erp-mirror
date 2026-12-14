@@ -16,27 +16,65 @@ class FinanceBusinessSourceResolver
     public function __construct(
         private readonly PurchaseSettlementSourceApplicationService $purchaseSettlementSources,
         private readonly SalesFinanceSettlementService $salesSettlements,
-        private readonly FinanceAllocationBalanceQueryService $balances,
     ) {
+    }
+
+    /** 仅供查询。预览不刷新结算索引，付款及发票写入时仍需在事务内重新 resolve。 */
+    public function preview(string $type, int $id): array
+    {
+        if ($type !== FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE) {
+            return $this->document($type, $id, false);
+        }
+
+        $source = $this->purchaseSettlementSources->project($id);
+        return [
+            ...$this->purchaseSettlementSource($source, 'payment'),
+            'purchase_order_id' => $source->purchase_order_id ? (int) $source->purchase_order_id : null,
+            'allocatedAmount' => Money::settle((string) $source->allocated_amount),
+            'invoiceMatchedAmount' => Money::settle((string) $source->invoice_matched_amount),
+            'invoiceUnmatchedAmount' => Money::settle((string) $source->invoice_unmatched_amount),
+        ];
     }
 
     public function resolve(string $type, int $id, string $purpose = 'payment'): array
     {
+        if ($type === FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE) {
+            if ($purpose === 'invoice_confirmation') {
+                // 先检查当前结算来源的归属。若先 refresh，会用到货单覆盖来源上的异常供应商或币种。
+                // 与采购同步保持到货单 → 结算来源的锁序，确认成功后再统一刷新开票覆盖额。
+                $receiptId = PurchaseSettlementSource::query()->findOrFail($id)->source_receipt_id;
+                $receipt = PurchaseReceipt::query()->lockForUpdate()->findOrFail($receiptId);
+                $source = PurchaseSettlementSource::query()->lockForUpdate()->findOrFail($id);
+                if ((int) $source->source_receipt_id !== (int) $receipt->id
+                    || (int) $source->supplier_id !== (int) $receipt->supplier_id
+                    || $source->currency !== ($receipt->currency_snapshot ?: 'CNY')
+                    || $receipt->confirm_status !== 'confirmed' || $receipt->settlement_mode === 'replacement_no_charge') {
+                    throw ValidationException::withMessages(['source_document_id' => '采购结算来源与到货单归属、币种或状态不一致，请重新核对匹配。']);
+                }
+                return $this->purchaseSettlementSource($source, $purpose);
+            }
+            return $this->purchaseSettlementSource($this->purchaseSettlementSources->refresh($id), $purpose);
+        }
+
+        return $this->document($type, $id, true);
+    }
+
+    private function document(string $type, int $id, bool $forUpdate): array
+    {
         return match ($type) {
             FinanceConstants::SOURCE_SALES_ORDER,
-            FinanceConstants::SOURCE_SALES_ORDER_REFUND => $this->salesOrder($type, $id),
-            FinanceConstants::SOURCE_PURCHASE_RECEIPT => $this->purchaseReceipt($id),
-            FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE => $this->purchaseSettlementSource($id, $purpose),
+            FinanceConstants::SOURCE_SALES_ORDER_REFUND => $this->salesOrder($type, $id, $forUpdate),
+            FinanceConstants::SOURCE_PURCHASE_RECEIPT => $this->purchaseReceipt($id, $forUpdate),
             FinanceConstants::SOURCE_PURCHASE_RETURN_AP_OFFSET,
-            FinanceConstants::SOURCE_PURCHASE_RETURN_SUPPLIER_REFUND => $this->purchaseReturn($type, $id),
-            FinanceConstants::SOURCE_PURCHASE_EXCHANGE => $this->purchaseExchange($id),
+            FinanceConstants::SOURCE_PURCHASE_RETURN_SUPPLIER_REFUND => $this->purchaseReturn($type, $id, $forUpdate),
+            FinanceConstants::SOURCE_PURCHASE_EXCHANGE => $this->purchaseExchange($id, $forUpdate),
             default => throw ValidationException::withMessages(['source_business_type' => '不支持的财务业务来源。']),
         };
     }
 
-    private function salesOrder(string $type, int $id): array
+    private function salesOrder(string $type, int $id, bool $forUpdate): array
     {
-        $order = SalesOrder::query()->lockForUpdate()->findOrFail($id);
+        $order = SalesOrder::query()->when($forUpdate, fn ($query) => $query->lockForUpdate())->findOrFail($id);
         $order->assertCurrentBusiness();
         if (!$order->customer_id) throw ValidationException::withMessages(['source_document_id' => '销售订单尚未绑定客户。']);
         $amount = $this->salesSettlements->receivableAmount($order);
@@ -49,9 +87,9 @@ class FinanceBusinessSourceResolver
             (string) ($order->currency ?: 'CNY'), $amount);
     }
 
-    private function purchaseReceipt(int $id): array
+    private function purchaseReceipt(int $id, bool $forUpdate): array
     {
-        $receipt = PurchaseReceipt::query()->with('supplier')->lockForUpdate()->findOrFail($id);
+        $receipt = PurchaseReceipt::query()->with('supplier')->when($forUpdate, fn ($query) => $query->lockForUpdate())->findOrFail($id);
         if ($receipt->confirm_status !== 'confirmed') {
             throw ValidationException::withMessages(['source_document_id' => '只有已确认到货才能作为付款核销来源。']);
         }
@@ -62,7 +100,7 @@ class FinanceBusinessSourceResolver
             ->where('source_receipt_id', $receipt->id)
             ->where('settlement_effect_type', FinanceConstants::PURCHASE_EFFECT_AP_OFFSET)
             ->whereNotIn('return_status', ['draft', 'submitted', 'cancelled'])
-            ->lockForUpdate()
+            ->when($forUpdate, fn ($query) => $query->lockForUpdate())
             ->get(['settlement_amount'])
             ->reduce(fn (string $sum, PurchaseReturn $row): string => Money::add($sum, (string) $row->settlement_amount), '0.0000');
         $amount = Money::maxZero(Money::sub(Money::settle((string) $receipt->settlement_amount), Money::settle($offset)));
@@ -71,9 +109,9 @@ class FinanceBusinessSourceResolver
             (string) ($receipt->currency_snapshot ?: 'CNY'), $amount);
     }
 
-    private function purchaseReturn(string $type, int $id): array
+    private function purchaseReturn(string $type, int $id, bool $forUpdate): array
     {
-        $return = PurchaseReturn::query()->with('supplier')->lockForUpdate()->findOrFail($id);
+        $return = PurchaseReturn::query()->with('supplier')->when($forUpdate, fn ($query) => $query->lockForUpdate())->findOrFail($id);
         $expected = $type === FinanceConstants::SOURCE_PURCHASE_RETURN_AP_OFFSET
             ? FinanceConstants::PURCHASE_EFFECT_AP_OFFSET
             : FinanceConstants::PURCHASE_EFFECT_SUPPLIER_REFUND;
@@ -85,12 +123,8 @@ class FinanceBusinessSourceResolver
             (string) ($return->currency_snapshot ?: 'CNY'), Money::normalize((string) $return->settlement_amount));
     }
 
-    private function purchaseSettlementSource(int $id, string $purpose): array
+    private function purchaseSettlementSource(PurchaseSettlementSource $source, string $purpose): array
     {
-        // Refresh from purchasing facts before exposing a source to finance.
-        // This prevents a stale quality/return state from being allocated.
-        $this->purchaseSettlementSources->refresh($id);
-        $source = PurchaseSettlementSource::query()->with('supplier')->lockForUpdate()->findOrFail($id);
         if ($source->currency !== 'CNY') {
             throw ValidationException::withMessages(['currency' => '采购财务联动 V1 当前仅允许 CNY 结算来源。']);
         }
@@ -106,9 +140,9 @@ class FinanceBusinessSourceResolver
             (string) $source->currency, $amount);
     }
 
-    private function purchaseExchange(int $id): array
+    private function purchaseExchange(int $id, bool $forUpdate): array
     {
-        $exchange = PurchaseExchangeOrder::query()->with('supplier')->lockForUpdate()->findOrFail($id);
+        $exchange = PurchaseExchangeOrder::query()->with('supplier')->when($forUpdate, fn ($query) => $query->lockForUpdate())->findOrFail($id);
         if (Money::compare((string) $exchange->replacement_payable_amount, '0') !== 0) {
             throw ValidationException::withMessages(['source_document_id' => '换货补发的新增应付必须为 0。']);
         }

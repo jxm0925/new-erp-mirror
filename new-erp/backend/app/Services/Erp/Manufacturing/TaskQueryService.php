@@ -53,7 +53,14 @@ final class TaskQueryService
             $page = $this->taskQuery($me, 'done', $filters, 'normal')->paginate($perPage);
             $page->getCollection()->loadMissing('workOrder.item');
             $notes = app(\App\Services\Erp\OperationNoteService::class)->batchForWorkOrders($page->getCollection()->pluck('workOrder')->unique('id'));
-            $page->getCollection()->transform(fn ($op) => $this->taskRow($op, 'normal', $me, $canExecute, $notes));
+            // 完工历史仍按工序分页。普通工单中本人只参加返工时，回看返工负责人和工时。
+            $myLanes = MfgTaskParticipant::query()->whereIn('work_order_operation_id', $page->getCollection()->pluck('id'))
+                ->where('employee_legacy_id', $me)->get(['work_order_operation_id', 'lane'])->groupBy('work_order_operation_id');
+            $page->getCollection()->transform(function ($op) use ($myLanes, $me, $canExecute, $notes) {
+                $lanes = $myLanes->get($op->id, collect())->pluck('lane');
+                $rework = $op->workOrder->rework_of_work_order_id || ($lanes->contains('rework') && ! $lanes->contains('normal'));
+                return $this->taskRow($op, $rework ? 'rework' : 'normal', $me, $canExecute, $notes);
+            });
         } else {
             $page = DB::query()->fromSub($this->laneUnion($me, $tab, $filters), 't')
                 ->orderBy('rp')->orderBy('rw')->orderBy('is_child')->orderBy('w')->orderBy('s')->orderBy('lane')
@@ -134,13 +141,18 @@ final class TaskQueryService
         $pos = $ops->pluck('id')->flip();
         $myPos = $pos[$op->id] ?? 0;
         $blocked = CancellationProductionService::blockedUnitIds((int) $wo->id);
-        $laneCount = fn (string $l) => MfgWorkOrderUnit::query()->where('current_operation_id', $op->id)->whereNotIn('id', $blocked)->whereIn('status', TaskService::laneStatuses($l))->count();
-        // 没指定看哪条线：返工工单只有返工；本道只剩返工的件（或我只在返工里）就看返工。
-        if ($lane === null) {
-            $inNormal = MfgTaskParticipant::query()->where('work_order_operation_id', $op->id)->where('lane', 'normal')->where('employee_legacy_id', $me)->where('is_active', true)->exists();
-            // 正常线整张工单都没有在做的件了（比如试水返修退回来的成品），我接过正常单也直接看返工。
-            $normalIdle = ! $inNormal || ! MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->whereIn('status', TaskService::laneStatuses('normal'))->exists();
-            $lane = $wo->rework_of_work_order_id || (! $laneCount('normal') && $normalIdle && $laneCount('rework')) ? 'rework' : 'normal';
+        $upstream = $myPos > 0 ? MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->whereIn('status', TaskService::SELECTABLE)
+            ->whereNotIn('id', $blocked)->whereIn('current_operation_id', $ops->slice(0, $myPos)->pluck('id'))->count() : 0;
+        $statuses = MfgWorkOrderUnit::query()->where('current_operation_id', $op->id)->whereNotIn('id', $blocked)
+            ->whereIn('status', TaskService::SELECTABLE)->pluck('status');
+        $reworkHere = $statuses->filter(fn ($status) => $status === 'rework')->count();
+        $normalHere = $statuses->count() - $reworkHere;
+        $lanes = TaskService::dispatchLanes($wo, $normalHere > 0, $reworkHere > 0, $upstream > 0);
+        // 只有返工时，旧入口显式传 normal 也不能把工人引回空任务。混合单仍可查看已提前派工的正常线。
+        if ($lanes === ['rework'] || ($lane === null && ! $normalHere && $reworkHere
+            && ! MfgTaskParticipant::query()->where('work_order_operation_id', $op->id)
+                ->where('lane', 'normal')->where('employee_legacy_id', $me)->where('is_active', true)->exists())) {
+            $lane = 'rework';
         }
         $lane = TaskService::lane($lane);
         $selectable = $this->tasks->selectableUnits($op, $lane)->pluck('id')->all();
@@ -166,8 +178,6 @@ final class TaskQueryService
         $tech = MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->first();
         $drawings = MfgDrawing::query()->where('work_order_id', $wo->id)->where('status', 'active')->orderBy('id')->get();
         $myLast = MfgLaborSession::query()->where('work_order_operation_id', $op->id)->where('employee_legacy_id', $me)->min('started_at');
-        $upstream = $myPos > 0 ? MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->whereIn('status', TaskService::SELECTABLE)
-            ->whereNotIn('id', $blocked)->whereIn('current_operation_id', $ops->slice(0, $myPos)->pluck('id'))->count() : 0;
         $here = count($selectable);
         $cuttingOps = MaterialIssueService::cuttingOperationIds((int) $wo->id);
         // 开料、已备料只在正常生产里；返工用原来的料。
@@ -214,7 +224,7 @@ final class TaskQueryService
             'prepare' => $isPrep && ($canExecute || in_array('production.work_order.edit', $permissions, true)) && $runnable && $here > 0 && MfgTaskStateService::canHandleOperation((int) $op->id, $actor, 'normal'),
             'semi_order' => $canOrderSemi,
             'collaborators' => $canExecute && $runnable && $isOwner,
-            'assign' => $runnable && $canAssign,
+            'assign' => $runnable && $canAssign && in_array($lane, $lanes, true),
             // 主管替忘了停的人停止计时。
             'stop' => $canAssign && $opTiming,
             'delivery_sign' => MfgTaskStateService::canHandleOperation((int) $op->id, $actor),
@@ -243,7 +253,7 @@ final class TaskQueryService
                 ? '等待上道流转' : (TaskService::WORK_STATUS_LABELS[$op->work_status] ?? $op->work_status),
             'unit_word' => $unitWord, 'unit_short' => $unitWord === '台设备' ? '台' : $unitWord,
             // 本道另一条线（正常／返工）还有几件，详情页可以切过去
-            'other_lane' => ['lane' => $otherLane, 'count' => $laneCount($otherLane), 'title' => TaskService::laneTitle($op->operation_name, $otherLane)],
+            'other_lane' => ['lane' => $otherLane, 'count' => $otherLane === 'normal' ? $normalHere : $reworkHere, 'title' => TaskService::laneTitle($op->operation_name, $otherLane)],
             'rework_of_work_order_no' => $wo->rework_of_work_order_id ? MfgWorkOrder::query()->whereKey($wo->rework_of_work_order_id)->value('work_order_no') : null,
             'rework_note' => $wo->rework_of_work_order_id ? $wo->remark : null,
             // 订单信息：销售员、客户、电话、地址、各种备注（销售改过的标出来）；试水返修的说明
@@ -539,6 +549,8 @@ final class TaskQueryService
         $query = MfgWorkOrderOperation::query()->from('erp_mfg_work_order_operations as op')
             ->join('erp_mfg_work_orders as wo', 'wo.id', '=', 'op.work_order_id')
             ->where('op.execution_context', 'production')->select('op.*');
+        // 旧错误派工的 normal 参与记录不应在返工子单上生成另一张可执行任务卡。
+        if ($lane === 'normal' && $tab !== 'done') $query->whereNull('wo.rework_of_work_order_id');
         $participant = fn ($q, bool $activeOnly) => $q->selectRaw('1')->from('erp_mfg_task_participants as tp')->whereColumn('tp.work_order_operation_id', 'op.id')
             ->where('tp.employee_legacy_id', $me)->when($activeOnly, fn ($w) => $w->where('tp.is_active', true)->where('tp.lane', $lane));
         $statuses = TaskService::laneStatuses($lane);

@@ -19,24 +19,66 @@ class InventoryAlertApplicationService
 {
     public function __construct(private readonly InventoryAvailabilityService $availability) {}
 
+    public function policyConfiguration(int $itemId): array
+    {
+        // 正式规则仍供余额页等单条入口读取。编辑器按作用域叠加未发布草稿，
+        // 已在草稿删除的仓库也必须保留原 ID，重开后发布才能停用对应的正式行。
+        $rows = InventoryAlertPolicy::query()->with('warehouse')->where('item_id', $itemId)
+            ->where('status', '!=', 'removed')->orderByDesc('warehouse_id')->get()
+            ->filter(fn ($row) => $row->warehouse_id || in_array($row->scope_key, ['company', 'draft:company'], true));
+        [$drafts, $saved] = $rows->partition(fn ($row) => str_starts_with($row->scope_key, 'draft:'));
+        $editing = $saved->keyBy('scope_key')->toBase()->replace(
+            $drafts->keyBy(fn ($row) => substr($row->scope_key, strlen('draft:')))->all()
+        )->reject(fn ($row) => $row->status === 'draft_removed')->map(fn ($row) => [
+            ...$row->only(['warehouse_id', 'warehouse', 'min_stock', 'safety_stock', 'max_stock', 'suggested_replenishment_qty']),
+            'enabled' => str_starts_with($row->scope_key, 'draft:')
+                ? $row->status === 'draft'
+                : $row->status === 'active' && $row->is_enabled,
+        ]);
+
+        return [
+            'policies' => $saved->whereIn('status', ['active', 'disabled'])->values(),
+            'editor' => [
+                'has_draft' => $drafts->isNotEmpty() || $saved->contains('status', 'draft'),
+                'warehouse_ids' => $rows->pluck('warehouse_id')->filter()->unique()->values(),
+                'company' => $editing->get('company'),
+                'overrides' => $editing->whereNotNull('warehouse_id')->values(),
+            ],
+        ];
+    }
+
     public function savePolicyBatch(int $itemId, array $data, ?int $operatorId): array
     {
         return DB::transaction(function () use ($itemId, $data, $operatorId) {
-            $data = Validator::make($data, [
+            $this->lockStockItem($itemId);
+            // 首层只校验结构。Laravel 的 validated() 会剔除未在本层列出的嵌套阈值和开关，
+            // 所以保留原始行逐条校验，落库只写 storePolicy 明确列出的字段。
+            Validator::make($data, [
                 'company' => 'present|array', 'company.warehouse_id' => 'prohibited',
                 'overrides' => 'present|array', 'overrides.*' => 'required|array',
                 'overrides.*.warehouse_id' => 'required|integer|min:1|distinct|exists:erp_warehouses,id',
+                'removed_warehouse_ids' => 'sometimes|array',
+                'removed_warehouse_ids.*' => 'required|integer|min:1|distinct|exists:erp_warehouses,id',
                 'activate' => 'required|boolean',
             ])->validate();
             $activate = (bool) $data['activate'];
-            $companyDisabled = $activate && array_key_exists('enabled', $data['company']) && !$data['company']['enabled'];
-            // 先校验全部规则再落库；外层事务同时覆盖单条保存、告警历史与提交后广播。
+            $removed = array_map('intval', $data['removed_warehouse_ids'] ?? []);
+            if (array_intersect($removed, array_map('intval', array_column($data['overrides'], 'warehouse_id')))) {
+                throw ValidationException::withMessages(['removed_warehouse_ids' => '同一仓库不能同时保存和删除覆盖规则。']);
+            }
+            foreach ($data['overrides'] as $index => $row) {
+                if (!array_key_exists('enabled', $row)) {
+                    $existing = InventoryAlertPolicy::query()->where('item_id', $itemId)
+                        ->where('scope_key', 'warehouse:'.(int) $row['warehouse_id'])->lockForUpdate()->first();
+                    $data['overrides'][$index]['enabled'] = $existing?->is_enabled ?? true;
+                }
+            }
             foreach (['company' => [$data['company']], 'overrides' => $data['overrides']] as $scope => $rows) {
                 foreach ($rows as $index => $row) {
-                    $required = $activate && !($scope === 'company' && $companyDisabled) ? 'required' : 'nullable';
+                    $required = $activate && ($row['enabled'] ?? true) ? 'required' : 'nullable';
                     $prefix = $scope === 'company' ? 'company' : 'overrides.'.$index;
                     $validator = Validator::make($row, [
-                        'enabled' => 'nullable|boolean',
+                        'enabled' => 'sometimes|boolean',
                         'min_stock' => $required.'|numeric|min:0', 'safety_stock' => $required.'|numeric|min:0',
                         'max_stock' => 'nullable|numeric|min:0', 'suggested_replenishment_qty' => $required.'|numeric|min:0',
                     ]);
@@ -50,52 +92,78 @@ class InventoryAlertApplicationService
                     }
                 }
             }
-            $item = Item::query()->lockForUpdate()->findOrFail($itemId);
-            if (!(bool) $item->is_stock_item) {
-                throw ValidationException::withMessages(['item_id' => '只有库存管理 Item 可以启用库存预警。']);
-            }
-            $company = $companyDisabled
-                ? $this->disablePolicy($itemId, null, $operatorId, false)
-                : $this->savePolicy($itemId, array_merge($data['company'], ['warehouse_id' => null]), $operatorId, $activate, false);
+            $company = $this->storePolicy($itemId, null, $data['company'], $operatorId, $activate);
             $overrides = [];
-            foreach ($data['overrides'] as $row) $overrides[] = $this->savePolicy($itemId, $row, $operatorId, $activate, false);
-            // 以整批最终规则重算，避免把保存中间态记成预警历史或广播出去。
-            foreach (array_filter([$company, ...$overrides]) as $policy) $this->refreshPolicyAlerts($policy);
+            foreach ($data['overrides'] as $row) {
+                $overrides[] = $this->storePolicy($itemId, (int) $row['warehouse_id'], $row, $operatorId, $activate);
+            }
+            $retired = [];
+            foreach ($removed as $warehouseId) {
+                if ($activate) {
+                    $retired[] = $this->retirePolicy($itemId, $warehouseId, $operatorId, 'removed');
+                } else {
+                    $this->storePolicy($itemId, $warehouseId, [], $operatorId, false, true);
+                }
+            }
+            // 只有发布才重算，且必须等全部作用域切换完毕，防止中间状态生成错误的告警历史和广播。
+            if ($activate) {
+                foreach (array_filter([$company, ...$overrides, ...$retired]) as $policy) {
+                    $this->refreshPolicyAlerts($policy);
+                }
+            }
             return ['company' => $company, 'overrides' => $overrides];
         }, 5);
     }
 
-    public function savePolicy(int $itemId, array $data, ?int $operatorId, bool $activate = false, bool $recalculate = true): InventoryAlertPolicy
+    private function lockStockItem(int $itemId): void
     {
-        return DB::transaction(function () use ($itemId, $data, $operatorId, $activate, $recalculate) {
-            $item = Item::query()->lockForUpdate()->findOrFail($itemId);
-            if (!(bool) $item->is_stock_item) {
-                throw ValidationException::withMessages(['item_id' => '只有库存管理 Item 可以启用库存预警。']);
-            }
+        $item = Item::query()->lockForUpdate()->findOrFail($itemId);
+        if (!(bool) $item->is_stock_item) {
+            throw ValidationException::withMessages(['item_id' => '只有库存管理 Item 可以启用库存预警。']);
+        }
+    }
+
+    public function savePolicy(int $itemId, array $data, ?int $operatorId, bool $activate = false): InventoryAlertPolicy
+    {
+        return DB::transaction(function () use ($itemId, $data, $operatorId, $activate) {
+            $this->lockStockItem($itemId);
             $warehouseId = isset($data['warehouse_id']) && $data['warehouse_id'] !== '' ? (int) $data['warehouse_id'] : null;
-            $scopeKey = $warehouseId ? 'warehouse:'.$warehouseId : 'company';
             $this->validateThresholds($data);
-
-            $policy = InventoryAlertPolicy::query()->lockForUpdate()->firstOrNew([
-                'item_id' => $item->id, 'scope_key' => $scopeKey,
-            ]);
-            $disable = array_key_exists('enabled', $data) && !$data['enabled'];
-            $policy->fill([
-                'warehouse_id' => $warehouseId,
-                'status' => $disable ? 'disabled' : ($activate ? 'active' : 'draft'),
-                'is_enabled' => $disable ? false : $activate,
-                'min_stock' => $data['min_stock'] ?? null,
-                'safety_stock' => $data['safety_stock'] ?? null,
-                'max_stock' => $data['max_stock'] ?? null,
-                'suggested_replenishment_qty' => $data['suggested_replenishment_qty'] ?? null,
-                'created_by_legacy_id' => $policy->exists ? $policy->created_by_legacy_id : $operatorId,
-                'enabled_by_legacy_id' => $activate ? $operatorId : $policy->enabled_by_legacy_id,
-                'effective_at' => $activate ? now() : $policy->effective_at,
-            ])->save();
-
-            if ($recalculate) $this->refreshPolicyAlerts($policy);
+            $policy = $this->storePolicy($itemId, $warehouseId, $data, $operatorId, $activate);
+            if ($activate) $this->refreshPolicyAlerts($policy);
             return $policy->fresh(['item.unit', 'warehouse']);
         }, 5);
+    }
+
+    private function storePolicy(int $itemId, ?int $warehouseId, array $data, ?int $operatorId, bool $activate, bool $pendingRemoval = false): InventoryAlertPolicy
+    {
+        // (item_id, scope_key) 唯一。草稿另占 draft: 前缀行，永远不启用，
+        // 状态仅表达发布时的启停/删除意图，不改正式规则 ID 和历史预警引用。
+        $key = $warehouseId ? 'warehouse:'.$warehouseId : 'company';
+        $policy = InventoryAlertPolicy::query()->lockForUpdate()->firstOrNew([
+            'item_id' => $itemId, 'scope_key' => $activate ? $key : 'draft:'.$key,
+        ]);
+        $enabled = (bool) ($data['enabled'] ?? true);
+        $draftStatus = $pendingRemoval ? 'draft_removed' : ($enabled ? 'draft' : 'draft_disabled');
+        $policy->fill([
+            'warehouse_id' => $warehouseId,
+            'status' => $activate ? ($enabled ? 'active' : 'disabled') : $draftStatus,
+            'is_enabled' => $activate && $enabled,
+            'min_stock' => $data['min_stock'] ?? null,
+            'safety_stock' => $data['safety_stock'] ?? null,
+            'max_stock' => $data['max_stock'] ?? null,
+            'suggested_replenishment_qty' => $data['suggested_replenishment_qty'] ?? null,
+            'created_by_legacy_id' => $policy->exists ? $policy->created_by_legacy_id : $operatorId,
+            'enabled_by_legacy_id' => $activate ? $operatorId : null,
+            'effective_at' => $activate && $enabled ? now() : $policy->effective_at,
+        ])->save();
+        if ($activate) $this->clearDraft($itemId, $key);
+        return $policy;
+    }
+
+    private function clearDraft(int $itemId, string $key): void
+    {
+        InventoryAlertPolicy::query()->where('item_id', $itemId)->where('scope_key', 'draft:'.$key)->delete();
     }
 
     public function recalculateForItemWarehouse(int $itemId, int $warehouseId, string $reason = 'inventory_change'): ?InventoryAlert
@@ -127,24 +195,32 @@ class InventoryAlertApplicationService
     }
 
     /** Disable only the selected company/warehouse scope; history stays auditable. */
-    public function disablePolicy(int $itemId, ?int $warehouseId, ?int $operatorId, bool $recalculate = true): ?InventoryAlertPolicy
+    public function disablePolicy(int $itemId, ?int $warehouseId, ?int $operatorId): ?InventoryAlertPolicy
     {
-        return DB::transaction(function () use ($itemId, $warehouseId, $operatorId, $recalculate) {
-            $scopeKey = $warehouseId ? 'warehouse:'.$warehouseId : 'company';
-            $policy = InventoryAlertPolicy::query()->where('item_id', $itemId)->where('scope_key', $scopeKey)->lockForUpdate()->first();
-            if (!$policy) return null;
-            $policy->update(['status' => 'disabled', 'is_enabled' => false, 'enabled_by_legacy_id' => $operatorId]);
-            if ($recalculate) $this->refreshPolicyAlerts($policy);
-            return $policy->fresh(['item.unit', 'warehouse']);
+        return DB::transaction(function () use ($itemId, $warehouseId, $operatorId) {
+            Item::query()->lockForUpdate()->findOrFail($itemId);
+            $policy = $this->retirePolicy($itemId, $warehouseId, $operatorId, 'disabled');
+            if ($policy) $this->refreshPolicyAlerts($policy);
+            return $policy?->fresh(['item.unit', 'warehouse']);
         }, 5);
+    }
+
+    private function retirePolicy(int $itemId, ?int $warehouseId, ?int $operatorId, string $status): ?InventoryAlertPolicy
+    {
+        $key = $warehouseId ? 'warehouse:'.$warehouseId : 'company';
+        $policy = InventoryAlertPolicy::query()->where('item_id', $itemId)->where('scope_key', $key)
+            ->where('status', '!=', 'removed')->lockForUpdate()->first();
+        $this->clearDraft($itemId, $key);
+        $policy?->update(['status' => $status, 'is_enabled' => false, 'enabled_by_legacy_id' => $operatorId]);
+        return $policy;
     }
 
     private function refreshPolicyAlerts(InventoryAlertPolicy $policy): void
     {
-        if ($policy->status === 'disabled') {
+        if (in_array($policy->status, ['disabled', 'removed'], true)) {
             foreach (InventoryAlert::query()->where('policy_id', $policy->id)->lockForUpdate()->get() as $alert) {
                 $fallback = $this->activePolicyFor((int) $policy->item_id, (int) $alert->warehouse_id);
-                if ($fallback) $this->recalculateForPolicy($fallback, 'policy_scope_disabled', (int) $alert->warehouse_id);
+                if ($fallback) $this->recalculateForPolicy($fallback, 'policy_scope_fallback', (int) $alert->warehouse_id);
                 else $this->resolveAlert($alert, 'policy_scope_disabled');
             }
         } elseif ($policy->status === 'active') {
@@ -154,6 +230,8 @@ class InventoryAlertApplicationService
 
     public function recalculateForPolicy(InventoryAlertPolicy $policy, string $reason, ?int $forceWarehouseId = null): ?InventoryAlert
     {
+        if ($policy->status !== 'active' || !$policy->is_enabled) return null;
+        if ($forceWarehouseId && $policy->warehouse_id && $forceWarehouseId !== (int) $policy->warehouse_id) return null;
         $warehouseIds = $forceWarehouseId ? [$forceWarehouseId] : ($policy->warehouse_id ? [$policy->warehouse_id] : $this->warehousesForItem((int) $policy->item_id));
         $latest = null;
         foreach ($warehouseIds as $warehouseId) {
@@ -169,6 +247,7 @@ class InventoryAlertApplicationService
         return InventoryAlertPolicy::query()->where('item_id', $itemId)->where('status', 'active')->where('is_enabled', true)
             ->whereIn('scope_key', ['warehouse:'.$warehouseId, 'company'])
             ->orderByRaw("CASE WHEN scope_key = ? THEN 0 ELSE 1 END", ['warehouse:'.$warehouseId])
+            ->when(DB::transactionLevel() > 0, fn ($query) => $query->sharedLock())
             ->first();
     }
 
@@ -205,6 +284,10 @@ class InventoryAlertApplicationService
     /** Provides the same evaluated result to every read surface without writing during GET. */
     public function presentationFor(InventoryAlert $alert): array
     {
+        // 无可回退规则时停用即解除，不能用历史阈值重新推断为仍在告警。
+        if (!$alert->is_active && !$alert->policy?->is_enabled) {
+            return ['status' => 'normal', 'severity' => 'normal', 'basis' => 'policy_scope_disabled'];
+        }
         return $this->evaluateState(
             (float) $alert->available_qty,
             $alert->min_stock_snapshot === null ? null : (float) $alert->min_stock_snapshot,
@@ -216,6 +299,9 @@ class InventoryAlertApplicationService
     /** Reinterprets a persisted history fact with the threshold snapshot that governed it. */
     public function presentationForHistory(InventoryAlertHistory $history, InventoryAlert $alert): array
     {
+        if ($history->change_reason === 'policy_scope_disabled' && $history->new_status === 'normal') {
+            return ['status' => 'normal', 'severity' => 'normal', 'basis' => 'policy_scope_disabled'];
+        }
         $thresholds = $history->threshold_snapshot ?: [
             'min_stock' => $alert->min_stock_snapshot,
             'safety_stock' => $alert->safety_stock_snapshot,

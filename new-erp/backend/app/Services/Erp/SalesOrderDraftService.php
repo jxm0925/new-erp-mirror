@@ -7,6 +7,7 @@ use App\Models\Erp\SalesOrderAttachment;
 use App\Models\Erp\SalesOrderLog;
 use App\Models\Erp\SalesOrderVersion;
 use App\Services\Erp\Crm\CrmOpportunityOrderService;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
@@ -25,12 +26,19 @@ class SalesOrderDraftService
     public function create(array $payload, string $operator, ?object $actor = null): SalesOrder
     {
         return DB::transaction(function () use ($payload, $operator, $actor) {
+            $command = $this->beginCreation($payload, $actor);
+            if ($command instanceof SalesOrder) return $command;
             [$header, $lines, $deletedLineIds, $draftToken, $platformPaid] = $this->split($payload);
             $opportunityId = $header['opportunity_id'] ?? null;
             app(SalesOrderVisibilityService::class)->prepareCreation($header, $actor);
             $reservationToken = $header['reservation_token'] ?? null;
             $creationSessionId = $header['creation_session_id'] ?? null;
             unset($header['reservation_token'], $header['creation_session_id']);
+            if (!$reservationToken && $creationSessionId) {
+                // 预占响应丢失时原编号可能已分配。按同一账号和会话取回或补占，随后与订单一起消费。
+                $reservationToken = $this->numbers->reserve('sales_order', $creationSessionId,
+                    $header['created_by_legacy_id'], '/sales/orders/create')->reservation_token;
+            }
             // 先确定系统编号，再读取业务快照，确保首次衔接能看见最新提交的旧单号。
             $number = $reservationToken
                 ? $this->numbers->reservedNumber($reservationToken, 'sales_order', $header['created_by_legacy_id'] ?? null, $creationSessionId)
@@ -64,9 +72,55 @@ class SalesOrderDraftService
             $this->orderStates->handle(SalesOrderStateCoordinator::ORDER_TERMS_CHANGED, $order);
             $this->recordVersion($order, 'create', null, $order->fresh('lines')->toArray(), $operator);
             $this->recordLog($order, 'create', null, 'draft', '新增销售订单草稿', $operator);
+            DB::table('erp_warehouse_commands')->where('id', $command)->update([
+                'aggregate_id' => $order->id, 'status' => 'SUCCEEDED', 'updated_at' => now(),
+                'response' => json_encode(['id' => $order->id], JSON_THROW_ON_ERROR),
+            ]);
 
             return $order->fresh($this->relations());
         }, 5);
+    }
+
+    /** 与建单共用事务。先占唯一键，再取号、处理附件和商机，避免重试消费两次或被已消费的预占号拦截。 */
+    private function beginCreation(array $payload, ?object $actor): int|SalesOrder
+    {
+        $actorId = (int) ($actor->legacy_id ?? 0);
+        abort_unless($actorId > 0, 401, '请先登录 ERP。');
+        $session = $payload['creation_session_id'] ?? $payload['reservation_token'] ?? $payload['draft_token'] ?? null;
+        abort_if(blank($session), 422, '新建会话已失效，请重新打开新增页面。');
+        $action = 'sales.order.create';
+        $key = $action.':'.$actorId.':'.hash('sha256', strtolower($session));
+        // 不复制联系人、金额等业务数据到仓管命令表。对象键排序，订单行及附件列表仍保留原顺序。
+        unset($payload['created_by']);
+        $hash = hash('sha256', json_encode($this->canonicalPayload($payload), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+        try {
+            return DB::table('erp_warehouse_commands')->insertGetId([
+                'client_command_id' => $key, 'action' => $action, 'actor_legacy_id' => $actorId, 'aggregate_id' => 0,
+                'request_hash' => $hash, 'request_payload' => '{}', 'status' => 'PROCESSING',
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        } catch (UniqueConstraintViolationException $error) {
+            $command = DB::table('erp_warehouse_commands')->where('client_command_id', $key)->sharedLock()->first();
+            if (!$command) throw $error;
+            abort_unless($command->action === $action && (int) $command->actor_legacy_id === $actorId
+                && hash_equals($command->request_hash, $hash), 409, '该新建会话已保存过其他内容，请在订单列表核对原草稿。');
+            abort_unless($command->status === 'SUCCEEDED', 409, '订单正在保存，请稍后按原内容重试。');
+            $query = SalesOrder::query()->whereKey($command->aggregate_id);
+            app(SalesOrderVisibilityService::class)->apply($query, $actor);
+            $order = $query->sharedLock()->first();
+            abort_unless($order && $order->order_status === 'draft', 409, '原草稿已变更或不可访问，请在订单列表核对。');
+            app(CrmOpportunityOrderService::class)->assertDraftWrite($order, $actor);
+            return $order->load($this->relations());
+        }
+    }
+
+    private function canonicalPayload(array $values): array
+    {
+        if (!array_is_list($values)) ksort($values);
+        foreach ($values as $key => $value) {
+            if (is_array($value)) $values[$key] = $this->canonicalPayload($value);
+        }
+        return $values;
     }
 
     public function update(SalesOrder $order, array $payload, string $operator, ?object $actor = null): SalesOrder
@@ -295,7 +349,8 @@ class SalesOrderDraftService
             if (isset($order?->order_flags[$key])) $flags[$key] = $order->order_flags[$key];
             $payload['order_flags'] = $flags ?: null;
         }
-        foreach (['is_urgent', 'quickly', 'is_customized', 'is_special_customized', 'is_delay', 'delay', 'need_pump', 'is_share'] as $field) {
+        $payload = SalesOrderPriorityService::normalizeFlags($payload);
+        foreach (['is_customized', 'is_special_customized', 'need_pump', 'is_share'] as $field) {
             $payload[$field] = (bool) ($payload[$field] ?? false);
         }
         $payload['share_user'] = $payload['is_share']
@@ -309,10 +364,6 @@ class SalesOrderDraftService
         );
         $payload['order_remark'] = $payload['order_remark'] ?? $payload['remark'] ?? null;
         $payload['remark'] = $payload['order_remark'];
-        $payload['quickly'] = $payload['quickly'] || $payload['is_urgent'];
-        $payload['is_urgent'] = $payload['quickly'];
-        $payload['delay'] = $payload['delay'] || $payload['is_delay'];
-        $payload['is_delay'] = $payload['delay'];
 
         return $this->snapshots->lock($payload, $order, $actor);
     }

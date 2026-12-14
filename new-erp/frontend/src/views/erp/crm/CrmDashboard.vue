@@ -7,7 +7,6 @@
         <span v-if="currentView" class="dashboard-view-name">{{ currentView.name }}</span>
         <crm-daily-reports mode="team" @project="viewRecord" />
         <el-button type="success" size="small" icon="el-icon-setting" :disabled="!metadataReady || viewLoading" @click="openConfiguration">配置看板</el-button>
-        <el-button size="small" icon="el-icon-document" :disabled="!metadataReady || viewLoading" @click="openConfiguration">保存视图</el-button>
       </div>
     </header>
     <el-tabs v-model="tab" class="dashboard-tabs" @tab-click="changeTab"><el-tab-pane v-for="item in tabs" :key="item.key" :label="item.label" :name="item.key" /></el-tabs>
@@ -52,7 +51,7 @@
       <p v-if="tab === 'income'" class="dashboard-caption dashboard-config-full">统计 {{ scope.date_from }} 至 {{ scope.date_to }} 下单的有效订单；已收与尾款为{{ amountAsOf ? '截至 ' + amountAsOf : '当前' }}的实际金额。</p>
         <dashboard-widget :configuration="widget('income_chart')" :page="tab"><div class="dashboard-panel-head"><h3>{{ widgetTitle('income_chart') }}</h3></div><dashboard-chart v-loading="income.loading" title="各销售成交、已收与尾款" :rows="incomeSalesRows" :series="incomeSeries" :height="270" :empty-text="can('amounts') && can('orders') ? !scope.currency ? '选择币种查看金额对比' : income.error || '暂无订单金额数据' : '无订单金额查看权限'" @select="row => selectOrders(salesFilter(row),row.label)" /></dashboard-widget>
         <dashboard-widget :configuration="widget('income_table')" :page="tab"><div class="dashboard-panel-head"><h3>{{ widgetTitle('income_table') }}</h3></div><dashboard-sales-table v-bind="tableProps(income)" :currency="scope.currency" income @drilldown="openDrill" @page="incomePage" @size="incomeSize" @person="openPersonal" @orders="selectOrders" /></dashboard-widget>
-      <dashboard-widget :configuration="widget('income_orders')" :page="tab"><div class="dashboard-panel-head dashboard-orders-head"><h3>{{ widgetTitle('income_orders') }}</h3><label>销售<paged-record-select v-if="metadataReady" v-model="orderSalesId" :request="salesRequest" :params="appliedSalesParams" :columns="salesColumns" :label="salesLabel" title="选择销售" placeholder="全部销售" :selected-rows.sync="orderSelectedSales" @change="orderSalesChanged" /></label><label>尾款<el-select v-model="outstandingStatus" size="small" clearable placeholder="全部" popper-class="crm-select-popper" @change="orderChanged"><el-option label="未结清" value="outstanding" /><el-option label="已结清" value="settled" /><el-option label="待核实" value="verification" /></el-select></label><el-tag v-if="orderUnassigned" size="small" closable @close="clearUnassigned">未归属销售</el-tag></div><dashboard-records v-if="can('orders') && can('amounts')" v-bind="tableProps(orders)" type="orders" @page="orderPage" @size="orderSize" @view="viewRecord" /><div v-else class="dashboard-empty">无订单金额查看权限</div><p class="dashboard-caption"><i class="el-icon-info" /> 线上订单按已确认付款统计，同一笔款项只计一次。</p></dashboard-widget>
+      <dashboard-widget ref="incomeOrders" :configuration="widget('income_orders')" :page="tab"><div class="dashboard-panel-head dashboard-orders-head"><h3>{{ widgetTitle('income_orders') }}</h3><label>销售<paged-record-select v-if="metadataReady" v-model="orderSalesId" :request="salesRequest" :params="appliedSalesParams" :columns="salesColumns" :label="salesLabel" title="选择销售" placeholder="全部销售" :selected-rows.sync="orderSelectedSales" @change="orderSalesChanged" /></label><label>尾款<el-select v-model="outstandingStatus" size="small" clearable placeholder="全部" popper-class="crm-select-popper" @change="orderChanged"><el-option label="未结清" value="outstanding" /><el-option label="已结清" value="settled" /><el-option label="待核实" value="verification" /></el-select></label><el-tag v-if="orderUnassigned" size="small" closable @close="clearUnassigned">未归属销售</el-tag></div><dashboard-records v-if="can('orders') && can('amounts')" v-bind="tableProps(orders)" type="orders" @page="orderPage" @size="orderSize" @view="viewRecord" /><div v-else class="dashboard-empty">无订单金额查看权限</div><p class="dashboard-caption"><i class="el-icon-info" /> 线上订单按已确认付款统计，同一笔款项只计一次。</p></dashboard-widget>
 
     </div>
     <p class="dashboard-footnote"><i class="el-icon-info" /> 客户及商机按当前归属统计，成交按订单原销售归属；范围遵循权限。未知与未填写分别保留，金额分币种展示。</p>
@@ -183,14 +182,41 @@ export default {
     viewDeleted(id) {if(this.currentView && this.currentView.id===id){this.currentView=null;rememberCrmView('dashboard',null)}},
     metricCardsFor(page) {
       const data = this.overviewData; const metrics = data.metrics || {}; const current = '当前状态'; const period = this.periodText(); const drilldowns = data.metric_drilldowns || {}
-      const customer = [{key:'customers',label:'客户总数',value:metrics.customers,icon:'el-icon-user',caption:'当前归属',drilldown:drilldowns.customers},{key:'new_customers',label:'本期新增客户',value:metrics.new_customers,icon:'el-icon-circle-plus-outline',caption:period,drilldown:drilldowns.new_customers},{key:'first_contacts',label:'近7天首次联系',value:metrics.first_contacts,icon:'el-icon-phone-outline',caption:'最近7天',drilldown:drilldowns.first_contacts},{key:'open_opportunities',label:'进行中商机',value:metrics.open_opportunities,icon:'el-icon-connection',caption:current,drilldown:drilldowns.open_opportunities},{key:'expected',label:'待成交金额',value:this.overview.data && this.can('opportunities') ? this.expectedText(data.expected_amounts) : null,icon:'el-icon-copy-document',caption:current,drilldown:this.can('opportunities') ? {kind:'open_opportunities'} : null}]
+      const customer = [
+        {key:'customers',label:'客户总数',value:metrics.customers,icon:'el-icon-user',caption:'当前归属',drilldown:drilldowns.customers},
+        {key:'new_customers',label:'本期新增客户',value:metrics.new_customers,icon:'el-icon-circle-plus-outline',caption:period,drilldown:drilldowns.new_customers},
+        {key:'first_contacts',label:'近7天首次联系',value:metrics.first_contacts,icon:'el-icon-phone-outline',caption:'最近7天',drilldown:drilldowns.first_contacts},
+        {key:'open_opportunities',label:'进行中商机',value:metrics.open_opportunities,icon:'el-icon-connection',caption:current,drilldown:drilldowns.open_opportunities},
+        {key:'expected',label:'待成交金额',value:this.overview.data && this.can('opportunities') ? this.metricAmount(data.expected_amounts, 'amount') : null,icon:'el-icon-copy-document',caption:current,drilldown:this.can('opportunities') ? {kind:'open_opportunities'} : null}
+      ]
       const summary = page === 'income' ? ((this.income.data || {}).summary || {}).money_summary : data.money_summary
-      const amounts = [{key:'deal_amount',label:page === 'overview' ? '本期成交金额' : '成交金额',icon:'el-icon-document'},{key:'received_amount',label:'已收金额',icon:'el-icon-coin'},{key:'outstanding_amount',label:'尾款金额',icon:'el-icon-wallet'}].map(item => ({...item,value:summary ? moneyText(summary,item.key,this.scope.currency) : null,caption:`同批订单 · ${this.amountAsOf ? '截至 ' + this.amountAsOf : '当前金额'}`,drilldown:this.can('orders') && this.can('amounts') ? {kind:'orders'} : null}))
+      const amounts = [
+        {key:'deal_amount',label:page === 'overview' ? '本期成交金额' : '成交金额',icon:'el-icon-document'},
+        {key:'received_amount',label:'已收金额',icon:'el-icon-coin'},
+        {key:'outstanding_amount',label:'尾款金额',icon:'el-icon-wallet'}
+      ].map(item => ({
+        ...item,
+        value: summary ? this.metricAmount(summary.currencies, item.key, summary.order_count === 0) : null,
+        caption: `同批订单 · ${this.amountAsOf ? '截至 ' + this.amountAsOf : '当前金额'}`,
+        drilldown: this.can('orders') && this.can('amounts') ? {kind:'orders'} : null
+      }))
       if (page === 'income') return amounts
       if (page === 'pipeline') return [{key:'active',label:'当前进行中',value:this.pipelineCount('active'),caption:current,icon:'el-icon-copy-document',drilldown:this.pipelineQuery('active')},{...customer[4]},{key:'won',label:'本期赢单',value:this.pipelineCount('won'),caption:period,icon:'el-icon-connection',drilldown:this.pipelineQuery('won')},{key:'lost',label:'本期丢单',value:this.pipelineCount('lost'),caption:period,icon:'el-icon-circle-close',tone:'danger',drilldown:this.pipelineQuery('lost')}]
       if (page === 'sources') return [...this.reminderCards.map(item => ({...item,icon:{due:'el-icon-date',completed:'el-icon-circle-check',overdue:'el-icon-warning-outline'}[item.key]})),customer[2]]
       if (page === 'sales') return [...customer,...amounts]
       return [...customer,amounts[0]]
+    },
+    metricAmount(rows, field, emptyIsZero = true) {
+      if (!Array.isArray(rows)) return null
+      const currency = this.scope.currency
+      // 仅在确实没有订单或商机时补零。无权查看、币种不匹配及金额待核实都不能当作零。
+      if (!rows.length) return emptyIsZero ? amountText(0, currency) : null
+      const amounts = rows.filter(row => !currency || row.currency === currency)
+      return amounts.map(row => {
+        const value = row[field]
+        if (row.unknown_count || value == null || value === '') return [row.currency, '待核实'].filter(Boolean).join(' ')
+        return amountText(value, row.currency)
+      }).join(' / ') || null
     },
     count: countText,
     money: moneyText,
@@ -307,7 +333,24 @@ export default {
       })
     },
     salesChartDrill(row,key) { this.openDrill({...this.salesFilter(row),kind:key === 'expected' ? 'open_opportunities' : 'orders'},`${row.label} · ${key === 'expected' ? '进行中商机' : '成交订单'}`) },
-    selectOrders(query,name) { this.tab = 'income'; this.orderSalesId = query.sales_user_legacy_id || null; this.orderUnassigned = !!query.sales_user_unassigned; this.orderSelectedSales = this.orderSalesId ? [{id:this.orderSalesId,name}] : []; this.orders.page = 1; this.loadIncome(); this.loadOrders() },
+    selectOrders(query, name) {
+      if (!this.canDrill('orders')) return this.$message.warning('没有订单金额查看权限')
+      const widget = this.widget('income_orders')
+      if (!widget || !widget.enabled || !this.tabs.some(item => item.key === widget.position)) {
+        this.openDrill({ ...query, kind: 'orders' }, `${name || '未归属销售'} · 订单明细`)
+        return
+      }
+      this.orderSalesId = query.sales_user_legacy_id || null
+      this.orderUnassigned = !!query.sales_user_unassigned
+      this.orderSelectedSales = this.orderSalesId ? [{ id: this.orderSalesId, name }] : []
+      this.orders.page = 1
+      if (this.tab === widget.position) this.loadOrders()
+      else this.goTab(widget.position)
+      this.$nextTick(() => {
+        const target = this.$refs.incomeOrders?.$el
+        if (target && target.scrollIntoView) target.scrollIntoView({ block: 'start' })
+      })
+    },
     followupSalesDrill(row,key) { this.openDrill({...this.salesFilter(row),kind:key === 'completed_count' ? 'contact_completed' : 'contact_due'},row.label + ' · ' + (key === 'completed_count' ? '已完成跟进' : '应跟进')) },
     contactItem(key) { return (this.followupData.summary || {})[key] || {} },
     contactCan(key) { return !!this.contactItem(key).can },
@@ -358,6 +401,29 @@ export default {
 </script>
 
 <style scoped>
+.dashboard-configured-grid ::v-deep .dashboard-configured-metric {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.dashboard-configured-grid ::v-deep .dashboard-metric {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto 1fr auto;
+  row-gap: 5px;
+}
+.dashboard-configured-grid ::v-deep .metric-icon {
+  grid-row: 1 / 3;
+}
+.dashboard-configured-grid ::v-deep .metric-content {
+  display: contents;
+}
+.dashboard-configured-grid ::v-deep .dashboard-metric small {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+.dashboard-configured-grid ::v-deep .dashboard-metric strong {
+  font-size: clamp(18px, 1.4vw, 24px);
+}
 .dashboard-overview-main {
   align-self: stretch;
   display: flex;

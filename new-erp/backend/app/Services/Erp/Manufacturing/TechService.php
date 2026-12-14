@@ -10,7 +10,6 @@ use App\Models\Erp\MfgWorkOrder;
 use App\Models\Erp\MfgWorkOrderLog;
 use App\Models\Erp\MfgWorkOrderTech;
 use App\Models\Erp\ProductionRouting;
-use App\Models\Erp\ProductionRoutingOperation;
 use App\Models\Erp\SalesOrderAttachment;
 use App\Models\Erp\SalesOrderLine;
 use App\Services\Erp\BomOperationStandardService;
@@ -72,13 +71,20 @@ final class TechService
 
     public function detail(int $workOrderId, bool $canViewPerformance = false, bool $canEditPerformance = false): array
     {
-        $wo = MfgWorkOrder::query()->with('operations')->findOrFail($workOrderId);
-        $tech = MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->first();
+        // 同一读取快照中取得工单、节点和技术记录，避免换版提交恰好夹在两次查询之间。
+        [$wo, $tech] = DB::transaction(fn () => [
+            MfgWorkOrder::query()->with(['operations', 'materials'])->findOrFail($workOrderId),
+            MfgWorkOrderTech::query()->where('work_order_id', $workOrderId)->first(),
+        ]);
         if (! $tech) $this->fail('not_custom', '这张工单不是定制工单。', 404);
         $base = $this->baseItems($tech, $wo);
         $lines = $this->currentLines($tech, $wo, $base);
         $ops = $wo->operations->where('execution_context', 'production')->values();
         $opNames = $ops->pluck('operation_name', 'routing_operation_id');
+        // 未指定节点时可能按供料规则分给多道工序。只补展示名称，不把默认分配写回单一节点。
+        $namesById = $ops->pluck('operation_name', 'id');
+        $materialOps = $wo->materials->groupBy(fn ($m) => ($m->bom_item_id ?: 'n').'-'.$m->component_item_id)
+            ->map(fn ($group) => $group->pluck('work_order_operation_id')->unique()->map(fn ($id) => $namesById->get($id))->filter()->implode('、'));
         $itemIds = array_merge(array_column($base, 'component_item_id'), array_column($lines, 'component_item_id'));
         $items = Item::query()->with('unit')->whereIn('id', array_unique([...$itemIds, (int) $wo->item_id]))->get()->keyBy('id');
         $itemSelf = $items->get((int) $wo->item_id);
@@ -101,8 +107,16 @@ final class TechService
         }
         $requiredByItem = collect($rows)->where('change', '!=', 'removed')->groupBy('component_item_id')
             ->map(fn ($itemRows) => round($itemRows->sum('required_qty'), 4));
-        foreach ($rows as &$row) {
-            if ($row['change'] !== 'removed') $row['required_qty'] = $requiredByItem[$row['component_item_id']];
+        foreach ($rows as $position => &$row) {
+            // 分配名称按原 BOM 位置和物料回查。渲染身份另含工序与原始行序，未指定节点或同工序重复加料也不会重键。
+            $materialKey = ($row['base_line_id'] ?? 'n').'-'.$row['component_item_id'];
+            $row['key'] = $materialKey.'-'.($row['target_routing_operation_id'] ?? 0).'-'.$position;
+            if ($row['change'] === 'removed') continue;
+            // 每行保留本工序需求。只有共享库存的缺料判断需要按物料合计。
+            $row['item_required_qty'] = $requiredByItem[$row['component_item_id']];
+            if (! $row['target_routing_operation_id'] && ($tech->status === 'released' || $row['change'] === 'same')) {
+                $row['operation_name'] = $materialOps->get($materialKey) ?: null;
+            }
         }
         unset($row);
         $drawings = MfgDrawing::query()->where('work_order_id', $wo->id)->whereIn('status', ['active', 'replaced'])->orderByDesc('id')->get();
@@ -115,10 +129,8 @@ final class TechService
         $activeDrawings = $drawings->where('status', 'active')->values();
         $drawingCount = app(TechnicalDrawingSourceService::class)->workOrderDrawingCount($wo);
         $shortages = collect($rows)->where('change', '!=', 'removed')->unique('component_item_id')
-            ->filter(fn ($r) => $r['available_qty'] < $r['required_qty'] - 0.00001)
+            ->filter(fn ($r) => $r['available_qty'] < $r['item_required_qty'] - 0.00001)
             ->map(fn ($r) => $r['component_item_name'].' 可用 '.$this->num($r['available_qty']).($r['unit_name'] ?: ''))->values()->all();
-        $routingBlock = $wo->block_reason && str_contains($wo->block_reason, '路线');
-        $routingReady = (int) $wo->routing_id > 0 && $ops->isNotEmpty() && ! $routingBlock;
         $hasShipment = $wo->operations->contains('execution_context', 'shipment');
         $routingOptions = $tech->status === 'pending' && $wo->status === 'planned'
             ? ProductionRouting::query()->where('status', 'active')
@@ -128,6 +140,10 @@ final class TechService
                     'path' => $r->operations->pluck('operation.operation_name')->filter()->implode(' › '),
                     'has_shipment_operation' => $r->operations->contains('execution_context', 'shipment'),
                 ])->sortBy([['has_shipment_operation', 'desc'], ['routing_no', 'asc']])->values()->all() : [];
+        // 底版物料绑定异常也会提到“路线”。技术已纠正分配后，不能让旧阻断文案永久禁用下发。
+        $routingReady = (int) $wo->routing_id > 0 && $ops->isNotEmpty()
+            && ($tech->status === 'released' || collect($routingOptions)->contains(fn ($r) =>
+                $r['id'] === (int) $wo->routing_id && $r['version'] === (int) $wo->routing_version));
         return [
             'work_order' => [
                 'id' => $wo->id, 'work_order_no' => $wo->work_order_no, 'business_version' => $wo->business_version, 'status' => $wo->status, 'status_label' => WorkOrderQueryService::STATUS_LABELS[$wo->status] ?? $wo->status,
@@ -137,6 +153,7 @@ final class TechService
                 'owner_name' => $wo->owner_name, 'block_reason' => $wo->block_reason, 'started' => (bool) $wo->started_at, 'source_type' => $wo->source_type,
             ],
             'tech' => [
+                'tech_version' => $this->techVersion($wo, $tech),
                 'status' => $tech->status, 'status_label' => self::STATUS_LABELS[$tech->status] ?? $tech->status, 'bom_confirmed' => $this->bomConfirmed($tech, $wo),
                 'tech_owner_name' => $tech->tech_owner_name, 'released_by_name' => $tech->released_by_name, 'released_at' => $tech->released_at?->toDateTimeString(),
                 'drawings_updated_at' => $tech->drawings_updated_at?->toDateTimeString(), 'remark' => $tech->remark,
@@ -167,15 +184,15 @@ final class TechService
                 ...($wo->source_type === 'sales_order' ? [['ok' => $hasShipment, 'text' => $hasShipment ? '已包含发货工序，可衔接订单发货' : WorkOrderService::CUSTOM_SALES_ROUTING_REQUIRED]] : []),
                 ...array_map(fn ($s) => ['ok' => null, 'text' => $s.'，缺料只提醒'], array_slice($shortages, 0, 5)),
             ],
-            'logs' => MfgWorkOrderLog::query()->where('work_order_id', $wo->id)->whereIn('action', ['created', 'tech_routing', 'tech_bom', 'tech_drawing', 'tech_released', 'released', 'adjusted'])
+            'logs' => MfgWorkOrderLog::query()->where('work_order_id', $wo->id)->whereIn('action', ['created', 'tech_routing', 'tech_bom', 'tech_standards', 'tech_drawing', 'tech_released', 'released', 'adjusted'])
                 ->orderByDesc('id')->limit(20)->get()->map(fn ($l) => ['content' => $l->content, 'operator_name' => $l->operator_name, 'created_at' => $l->created_at?->toDateTimeString()])->values()->all(),
         ];
     }
 
-    public function selectRouting(int $workOrderId, int $routingId, object $actor): void
+    public function selectRouting(int $workOrderId, int $routingId, object $actor, string $version): void
     {
-        DB::transaction(function () use ($workOrderId, $routingId, $actor) {
-            [$wo, $tech] = $this->lock($workOrderId);
+        DB::transaction(function () use ($workOrderId, $routingId, $actor, $version) {
+            [$wo, $tech] = $this->lockVersion($workOrderId, $version);
             if ($tech->status !== 'pending' || $wo->status !== 'planned') $this->fail('released', '只有待技术处理且处于计划状态的定制工单可以选择路线。');
             $routing = ProductionRouting::query()->where('status', 'active')->lockForUpdate()->find($routingId);
             if (! $routing) $this->fail('routing_invalid', '所选工艺路线不存在或未生效，请刷新后重选。');
@@ -192,10 +209,10 @@ final class TechService
                 $custom = $tech->custom_bom;
                 if (is_array($custom)) {
                     // 保留物料及仍有效的分配；移除旧节点引用后必须由技术重新签认。
-                    $custom['lines'] = array_map(function ($line) use ($productionIds) {
+                    if (isset($custom['lines'])) $custom['lines'] = array_map(function ($line) use ($productionIds) {
                         if (! in_array((int) ($line['target_routing_operation_id'] ?? 0), $productionIds, true)) $line['target_routing_operation_id'] = null;
                         return $line;
-                    }, $custom['lines'] ?? []);
+                    }, $custom['lines']);
                     if (isset($custom['operation_standards'])) $custom['operation_standards'] = array_intersect_key(
                         $custom['operation_standards'], array_fill_keys($routing->operations->pluck('id')->all(), true));
                     $changes['custom_bom'] = $custom;
@@ -214,7 +231,7 @@ final class TechService
             'permissions' => ['view' => $canView, 'edit' => $canEdit], 'nodes' => []];
         if (! $wo->routing_id) return $block;
         $service = app(BomOperationStandardService::class);
-        $custom = is_array($tech->custom_bom) && is_array($tech->custom_bom['operation_standards'] ?? null) ? $tech->custom_bom['operation_standards'] : [];
+        $custom = ! $this->baseChanged($tech->custom_bom, $wo) ? ($tech->custom_bom['operation_standards'] ?? []) : [];
         $itemId = (int) $wo->item_id;
         $productId = $wo->product_id ? (int) $wo->product_id : null;
         $bomId = $wo->bom_id ? (int) $wo->bom_id : null;
@@ -225,16 +242,18 @@ final class TechService
                 'unit_minutes' => $op['unit_standard_minutes'] ?? null, 'performance_rate' => $op['performance_rate'] ?? null,
                 'performance_source' => $op['performance_source'] ?? 'missing', 'performance_template' => $op['performance_template'] ?? null],
         ])->all() : $service->resolveForPlan($bomId, (int) $wo->routing_id, $itemId, $productId, $custom ?: null);
-        foreach (ProductionRoutingOperation::query()->with('operation')->where('routing_id', $wo->routing_id)->orderBy('sequence')->get() as $node) {
-            $b = $base[(int) $node->id] ?? [];
-            $r = $resolved[(int) $node->id] ?? [];
-            $entry = $custom[$node->id] ?? $custom[(string) $node->id] ?? null;
+        // 节点身份和名称取本单实际工序，已下发工单不能随路线主档变动增减明细。
+        foreach ($wo->operations as $node) {
+            $nodeId = (int) $node->routing_operation_id;
+            $b = $base[$nodeId] ?? [];
+            $r = $resolved[$nodeId] ?? [];
+            $entry = $custom[$nodeId] ?? null;
             $hasEntry = is_array($entry);
             $hasTime = $hasEntry && (array_key_exists('setup_minutes', $entry) || array_key_exists('unit_minutes', $entry));
             $hasRate = $hasEntry && array_key_exists('performance_mode', $entry);
             $row = [
-                'routing_operation_id' => (int) $node->id,
-                'operation_name' => $node->operation?->operation_name,
+                'routing_operation_id' => $nodeId,
+                'operation_name' => $node->operation_name,
                 'sequence' => (int) $node->sequence,
                 'execution_context' => $node->execution_context ?: 'production',
                 'base_setup_minutes' => $b['setup_minutes'] ?? null,
@@ -264,10 +283,10 @@ final class TechService
     }
 
     /** 保存定制 BOM；confirmed=true 表示技术确认可以按这份做。下发后不能再改。 */
-    public function saveBom(int $workOrderId, array $rows, bool $confirmed, ?string $remark, object $actor, ?array $standards = null, bool $canEditRate = false): void
+    public function saveBom(int $workOrderId, array $rows, bool $confirmed, ?string $remark, object $actor, string $version): void
     {
-        DB::transaction(function () use ($workOrderId, $rows, $confirmed, $remark, $actor, $standards, $canEditRate) {
-            [$wo, $tech] = $this->lock($workOrderId);
+        DB::transaction(function () use ($workOrderId, $rows, $confirmed, $remark, $actor, $version) {
+            [$wo, $tech] = $this->lockVersion($workOrderId, $version);
             if ($tech->status !== 'pending' || $wo->status !== 'planned') $this->fail('released', '已下发车间，定制 BOM 不能再改；要改请找生产主管调整工单。');
             if ($confirmed && (int) $wo->routing_id <= 0) $this->fail('routing_required', '请先选择并保存制造工艺路线，再确认定制 BOM。');
             $standalone = $wo->bom_id === null;
@@ -319,51 +338,9 @@ final class TechService
                     'remark' => mb_substr(trim((string) ($row['remark'] ?? '')), 0, 200) ?: null];
             }
             if (! $lines) $this->fail('lines_required', '定制 BOM 至少要有一行物料。');
-            $customStandards = null;
-            if ($standards !== null) {
-                $prev = is_array($tech->custom_bom) && is_array($tech->custom_bom['operation_standards'] ?? null) ? $tech->custom_bom['operation_standards'] : [];
-                $nodeIds = $wo->routing_id ? ProductionRoutingOperation::query()->where('routing_id', $wo->routing_id)->pluck('id')->map(fn ($v) => (int) $v)->all() : [];
-                $customStandards = [];
-                $seenNodes = [];
-                foreach (array_values($standards) as $i => $row) {
-                    $n = $i + 1;
-                    $nodeId = (int) ($row['routing_operation_id'] ?? 0);
-                    if (! in_array($nodeId, $nodeIds, true) || isset($seenNodes[$nodeId])) $this->fail('standards_invalid', "第 {$n} 道工序不属于当前路线，请刷新后重试。");
-                    $seenNodes[$nodeId] = true;
-                    $minutes = [];
-                    foreach (['setup_minutes' => '准备工时', 'unit_minutes' => '单件工时'] as $key => $label) {
-                        if (! array_key_exists($key, $row)) continue;
-                        $v = $row[$key] ?? null;
-                        if ($v === null || $v === '') { $minutes[$key] = null; continue; }
-                        if (! is_numeric($v) || (float) $v < 0 || (float) $v > 999999) $this->fail('standards_invalid', "第 {$n} 道工序{$label}必须是 0 或正数。");
-                        $minutes[$key] = (float) $v;
-                    }
-                    $old = $prev[$nodeId] ?? $prev[(string) $nodeId] ?? null;
-                    $performance = ! $canEditRate && is_array($old) ? array_intersect_key($old, array_flip(['performance_mode', 'performance_rate'])) : [];
-                    if ($canEditRate && array_key_exists('performance_mode', $row)) {
-                        $mode = (string) $row['performance_mode'];
-                        if (! in_array($mode, BomOperationStandard::MODES, true)) $this->fail('standards_invalid', "第 {$n} 道工序提成方式不正确。");
-                        $rate = null;
-                        if ($mode === 'override') {
-                            $v = $row['performance_rate'] ?? null;
-                            if (! is_numeric($v) || (float) $v <= 0 || (float) $v > 1) $this->fail('standards_invalid', "第 {$n} 道工序指定比例必须大于 0% 且不超过 100%。");
-                            $rate = (string) $v;
-                        }
-                        $performance = ['performance_mode' => $mode, 'performance_rate' => $rate];
-                    }
-                    if ($minutes || $performance) $customStandards[$nodeId] = $minutes + $performance;
-                }
-                // 无提成编辑权限时，恢复工时或省略整行都不能删除本单已有的提成覆盖。
-                if (! $canEditRate) foreach ($prev as $nodeId => $old) {
-                    if (! in_array((int) $nodeId, $nodeIds, true) || isset($seenNodes[(int) $nodeId]) || ! is_array($old)) continue;
-                    $performance = array_intersect_key($old, array_flip(['performance_mode', 'performance_rate']));
-                    if ($performance) $customStandards[(int) $nodeId] = $performance;
-                }
-            }
             $customBom = ['base_bom_id' => $wo->bom_id, 'base_routing_id' => $wo->routing_id, 'base_routing_version' => $wo->routing_version,
                 'standalone_custom' => $standalone, 'base_items' => $base, 'lines' => $lines];
-            if ($standards !== null) $customBom['operation_standards'] = $customStandards;
-            elseif (isset($tech->custom_bom['operation_standards'])) $customBom['operation_standards'] = $tech->custom_bom['operation_standards'];
+            if (isset($tech->custom_bom['operation_standards'])) $customBom['operation_standards'] = $tech->custom_bom['operation_standards'];
             $tech->update(['custom_bom' => $customBom, 'bom_confirmed' => $confirmed,
                 'remark' => $remark !== null ? (mb_substr($remark, 0, 500) ?: null) : $tech->remark] + $this->ownerFields($tech, $actor));
             $byBase = collect($lines)->whereNotNull('base_line_id')->keyBy('base_line_id');
@@ -373,6 +350,57 @@ final class TechService
             $added = collect($lines)->whereNull('base_line_id')->count();
             $removed = count($base) - $byBase->count();
             $this->workOrders->log($wo, 'tech_bom', null, null, ($confirmed ? '确认' : '保存').'定制 BOM（改 '.$changed.' 行、加 '.$added.' 行、删 '.$removed.' 行）', $actor);
+        }, 5);
+    }
+
+    public function saveStandards(int $workOrderId, array $standards, bool $canEditRate, object $actor, string $version): void
+    {
+        DB::transaction(function () use ($workOrderId, $standards, $canEditRate, $actor, $version) {
+            [$wo, $tech] = $this->lockVersion($workOrderId, $version);
+            if ($tech->status !== 'pending' || $wo->status !== 'planned') $this->fail('released', '只有待技术处理的计划工单可以调整工时提成。');
+            $prev = is_array($tech->custom_bom) && is_array($tech->custom_bom['operation_standards'] ?? null) ? $tech->custom_bom['operation_standards'] : [];
+            $nodeIds = $wo->operations()->lockForUpdate()->pluck('routing_operation_id')->map(fn ($v) => (int) $v)->all();
+            $customStandards = [];
+            $seenNodes = [];
+            foreach (array_values($standards) as $i => $row) {
+                $n = $i + 1;
+                $nodeId = (int) ($row['routing_operation_id'] ?? 0);
+                if (! in_array($nodeId, $nodeIds, true) || isset($seenNodes[$nodeId])) $this->fail('standards_invalid', "第 {$n} 道工序不属于当前路线，请刷新后重试。");
+                $seenNodes[$nodeId] = true;
+                $minutes = [];
+                foreach (['setup_minutes' => '准备工时', 'unit_minutes' => '单件工时'] as $key => $label) {
+                    if (! array_key_exists($key, $row)) continue;
+                    $v = $row[$key] ?? null;
+                    if ($v === null || $v === '') { $minutes[$key] = null; continue; }
+                    if (! is_numeric($v) || (float) $v < 0 || (float) $v > 999999) $this->fail('standards_invalid', "第 {$n} 道工序{$label}必须是 0 或正数。");
+                    $minutes[$key] = (float) $v;
+                }
+                $old = $prev[$nodeId] ?? $prev[(string) $nodeId] ?? null;
+                $performance = ! $canEditRate && is_array($old) ? array_intersect_key($old, array_flip(['performance_mode', 'performance_rate'])) : [];
+                if ($canEditRate && array_key_exists('performance_mode', $row)) {
+                    $mode = (string) $row['performance_mode'];
+                    if (! in_array($mode, BomOperationStandard::MODES, true)) $this->fail('standards_invalid', "第 {$n} 道工序提成方式不正确。");
+                    $rate = null;
+                    if ($mode === 'override') {
+                        $v = $row['performance_rate'] ?? null;
+                        if (! is_numeric($v) || (float) $v <= 0 || (float) $v > 1) $this->fail('standards_invalid', "第 {$n} 道工序指定比例必须大于 0% 且不超过 100%。");
+                        $rate = (string) $v;
+                    }
+                    $performance = ['performance_mode' => $mode, 'performance_rate' => $rate];
+                }
+                if ($minutes || $performance) $customStandards[$nodeId] = $minutes + $performance;
+            }
+            // 无提成编辑权限时，恢复工时或省略整行都不能删除本单已有的提成覆盖。
+            if (! $canEditRate) foreach ($prev as $nodeId => $old) {
+                if (! in_array((int) $nodeId, $nodeIds, true) || isset($seenNodes[(int) $nodeId]) || ! is_array($old)) continue;
+                $performance = array_intersect_key($old, array_flip(['performance_mode', 'performance_rate']));
+                if ($performance) $customStandards[(int) $nodeId] = $performance;
+            }
+            // 标准与用料共用一个 JSON 列，只写标准子路径。尚未编辑用料时不能顺手固化当前底版或改变签认。
+            DB::update("UPDATE erp_mfg_work_order_techs
+                SET custom_bom = JSON_SET(COALESCE(custom_bom, JSON_OBJECT()), '$.operation_standards', CAST(? AS JSON)),
+                    updated_at = ? WHERE id = ?", [json_encode($customStandards, JSON_THROW_ON_ERROR), now(), $tech->id]);
+            $this->workOrders->log($wo, 'tech_standards', null, null, '保存本单工时提成标准', $actor);
         }, 5);
     }
 
@@ -422,10 +450,10 @@ final class TechService
     }
 
     /** 下发车间：至少一张图纸 + 定制 BOM 已确认；用定制 BOM 重算用料后下达、生成序列号。 */
-    public function release(int $workOrderId, ?string $remark, object $actor): void
+    public function release(int $workOrderId, ?string $remark, object $actor, string $version): void
     {
-        DB::transaction(function () use ($workOrderId, $remark, $actor) {
-            [$wo, $tech] = $this->lock($workOrderId);
+        DB::transaction(function () use ($workOrderId, $remark, $actor, $version) {
+            [$wo, $tech] = $this->lockVersion($workOrderId, $version);
             if ($tech->status !== 'pending' || $wo->status !== 'planned') $this->fail('released', '只有待技术处理且处于计划状态的定制工单可以下发车间。');
             if (app(TechnicalDrawingSourceService::class)->workOrderDrawingCount($wo) < 1) $this->fail('drawing_required', '请先上传或沿用客户确认设计图。');
             if ((int) $wo->routing_id <= 0) $this->fail('routing_required', '请先选择并保存制造工艺路线。');
@@ -488,6 +516,25 @@ final class TechService
         }, 5);
     }
 
+    private function techVersion(MfgWorkOrder $wo, MfgWorkOrderTech $tech): string
+    {
+        // 时间戳只有秒级精度，必须覆盖原始用料、标准和签认事实。与查看提成的权限、动态库存等展示值无关。
+        return hash('sha256', json_encode([
+            $wo->id, $wo->business_version, $wo->status, $wo->bom_id, $wo->routing_id, $wo->routing_version,
+            $wo->getRawOriginal('bom_snapshot'), $wo->getRawOriginal('routing_snapshot'),
+            $tech->id, $tech->status, $tech->base_bom_id, $tech->getRawOriginal('custom_bom'),
+            $tech->bom_confirmed, $tech->remark, $tech->getRawOriginal('updated_at'),
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    private function lockVersion(int $workOrderId, string $version): array
+    {
+        [$wo, $tech] = $this->lock($workOrderId);
+        if (! hash_equals($this->techVersion($wo, $tech), $version))
+            $this->fail('tech_version_conflict', '工单或技术方案已更新，本次操作未生效。请核对最新用料、工时和签认状态。', 409);
+        return [$wo, $tech];
+    }
+
     private function lock(int $workOrderId): array
     {
         $wo = MfgWorkOrder::query()->lockForUpdate()->findOrFail($workOrderId);
@@ -507,7 +554,7 @@ final class TechService
         if ($wo->bom_id === null) return [];
         $custom = $tech->custom_bom;
         if (is_array($custom) && (int) ($custom['base_bom_id'] ?? 0) === (int) $wo->bom_id && isset($custom['base_items'])) return $custom['base_items'];
-        if ($tech->status === 'released') return $custom['base_items'] ?? [];
+        if ($tech->status === 'released' && ! $this->baseChanged($custom, $wo)) return $custom['base_items'] ?? [];
         // 标准 BOM 行按工序主档指定的用料工序，换算成本工单路线里的车间节点，作为定制 BOM 的默认工序。
         $byOperation = collect((array) data_get($wo->routing_snapshot, 'operations', []))
             ->filter(fn ($op) => ($op['execution_context'] ?? 'production') === 'production')->sortBy('sequence')
@@ -524,16 +571,23 @@ final class TechService
         ], array_filter((array) data_get($wo->bom_snapshot, 'items', []), fn ($l) => is_array($l) && isset($l['id']))));
     }
 
+    private function baseChanged(?array $custom, MfgWorkOrder $wo): bool
+    {
+        // 老下发单可能没有底版标识，仅在能证明底版已变时拒绝沿用原签认。
+        return $custom !== null && array_key_exists('base_bom_id', $custom) && (int) $custom['base_bom_id'] !== (int) $wo->bom_id;
+    }
+
     private function currentLines(MfgWorkOrderTech $tech, MfgWorkOrder $wo, array $base): array
     {
         $custom = $tech->custom_bom;
-        if (is_array($custom) && ($tech->status === 'released' || (int) ($custom['base_bom_id'] ?? 0) === (int) $wo->bom_id)) return $custom['lines'] ?? [];
+        if (isset($custom['lines']) && ! $this->baseChanged($custom, $wo)
+            && ($tech->status === 'released' || (int) ($custom['base_bom_id'] ?? 0) === (int) $wo->bom_id)) return $custom['lines'];
         return array_map(fn ($b) => array_merge($b, ['base_line_id' => $b['id']]), $base);
     }
 
     private function bomConfirmed(MfgWorkOrderTech $tech, MfgWorkOrder $wo): bool
     {
-        if ($tech->status === 'released') return true;
+        if ($tech->status === 'released') return ! $this->baseChanged($tech->custom_bom, $wo);
         if (! $tech->bom_confirmed || (int) $wo->routing_id <= 0) return false;
         $custom = $tech->custom_bom;
         // 旧待下发确认缺少路线身份时重新签认，保留原定制行供技术核对。
@@ -548,7 +602,7 @@ final class TechService
         $item = $items->get((int) $line['component_item_id']);
         $target = $line['target_routing_operation_id'] ?? null;
         return [
-            'key' => ($line['base_line_id'] ?? 'n').'-'.$line['component_item_id'], 'base_line_id' => $line['base_line_id'] ?? null,
+            'base_line_id' => $line['base_line_id'] ?? null,
             'component_item_id' => (int) $line['component_item_id'], 'component_item_code' => $item?->item_code ?? $line['component_item_code'],
             'component_item_name' => $item?->item_name ?? $line['component_item_name'], 'spec' => $item?->spec, 'unit_name' => $item?->unit?->unit_name,
             'cutting_mode' => $item?->cuttingMode() ?: 'none', 'base_component_item_id' => $base ? (int) $base['component_item_id'] : null,

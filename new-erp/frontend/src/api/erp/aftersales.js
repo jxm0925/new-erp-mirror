@@ -1,6 +1,9 @@
 import api from './master'
 
-// 售后单：列表/详情走 aftersales 前缀；订单级列表与可售后行挂在 sales/orders 下。
+export const listAftersalesOrderSources = params => api.get('/v1/erp/aftersales/order-sources', { params })
+export const listClaimSuppliers = params => api.get('/v1/erp/aftersales/claim-suppliers', { params })
+export const problemAttachments = attachments => (attachments || []).filter(file => file.attachment_scope !== 'claim' && !file.claim_id)
+
 export const listAftersalesCases = params => api.get('/v1/erp/aftersales/cases', { params })
 export const getAftersalesCase = id => api.get(`/v1/erp/aftersales/cases/${id}`)
 export const createAftersalesCase = data => api.post('/v1/erp/aftersales/cases', data)
@@ -15,7 +18,7 @@ export const cancelAftersalesAction = (id, actionId, data) => api.post(`/v1/erp/
 export const createAftersalesClaim = (id, data) => api.post(`/v1/erp/aftersales/cases/${id}/claims`, data)
 export const updateAftersalesClaim = (id, claimId, data) => api.put(`/v1/erp/aftersales/cases/${id}/claims/${claimId}`, data)
 
-export const getAftersalesEligible = orderId => api.get(`/v1/erp/aftersales/orders/${orderId}/eligible`)
+export const getAftersalesEligible = (orderId, params = {}) => api.get(`/v1/erp/aftersales/orders/${orderId}/eligible`, { params })
 export const listOrderAftersales = orderId => api.get(`/v1/erp/sales/orders/${orderId}/aftersales`)
 
 export const uploadAftersalesAttachment = (file, params = {}) => {
@@ -26,6 +29,7 @@ export const uploadAftersalesAttachment = (file, params = {}) => {
 }
 export const deleteAftersalesAttachment = id => api.delete(`/v1/erp/aftersales/attachments/${id}`)
 export const previewAftersalesAttachment = id => api.get(`/v1/erp/aftersales/attachments/${id}/preview`, { responseType: 'blob' })
+export const downloadAftersalesAttachment = id => api.get(`/v1/erp/aftersales/attachments/${id}/download`, { responseType: 'blob' })
 
 export const getReshipStockOptions = (reshipId, params) => api.get(`/v1/erp/aftersales/reships/${reshipId}/stock-options`, { params })
 export const shipReship = (reshipId, payload) => api.post(`/v1/erp/aftersales/reships/${reshipId}/ship`, payload)

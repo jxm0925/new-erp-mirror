@@ -113,6 +113,17 @@ final class CrmCustomerAccessService
         return $relation === 'public_pool' ? 'lead' : $relation;
     }
 
+    /** 直接建商机需独立的客户读权。通用选客可用的协作关系本身不授予建商机资格。 */
+    public function directOpportunityRelation(SalesCustomer $customer, object $user, ?string $relation): ?string
+    {
+        if (!$this->can($user, 'sales.customer') || !$this->can($user, 'crm.opportunity.create')
+            || !in_array($customer->status, ['enabled', 'potential'], true)) return null;
+        // 同时协作和代班时，通用关系先命中协作。必须有真实有效的代班记录，保存时还会锁内复核。
+        if ($relation === 'collaborator' && $customer->owner_legacy_id
+            && app(CrmSalesDelegationService::class)->delegatesFor($user, (int) $customer->owner_legacy_id)) return 'delegate';
+        return in_array($relation, ['all', 'owner', 'department', 'public', 'delegate'], true) ? $relation : null;
+    }
+
     private function customerRelation(SalesCustomer $customer, object $user): ?string
     {
         $ctx = $this->context($user);

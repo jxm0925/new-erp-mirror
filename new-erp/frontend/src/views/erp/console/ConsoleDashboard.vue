@@ -18,29 +18,32 @@
       </div>
     </div>
 
-    <el-alert v-if="loadError" type="error" :closable="false" :title="loadError" show-icon><el-button type="text" @click="load()">重新加载</el-button></el-alert>
+    <el-alert v-if="loadError" type="error" :closable="false" :title="loadError" show-icon>
+      <span v-if="dashboard">当前显示上次加载成功的数据。</span>
+      <el-button type="text" @click="showAllTodos">清空筛选并重试</el-button>
+    </el-alert>
     <template v-if="dashboard">
     <div class="todo-cards">
-      <article v-for="card in visibleTaskCards" :key="card.key" class="todo-card" @click="selectTodoType(card.key)">
+      <button v-for="card in visibleTaskCards" :key="card.key" type="button" class="todo-card" @click="selectTodoType(card.key)">
         <i :class="[card.icon, card.tone]" />
-        <div><span>{{ card.name }}</span><strong>{{ card.count === null ? '无权限' : card.count }}</strong><small>当前实时待办</small></div>
+        <span class="card-content"><span>{{ card.name }}</span><strong>{{ card.count }}</strong><small>当前实时待办</small></span>
         <em>查看 <i class="el-icon-arrow-right" /></em>
-      </article>
+      </button>
     </div>
 
     <div class="console-grid">
       <section class="console-panel todo-panel">
         <div class="panel-head">
           <h2>{{ todoTitle }}</h2>
-          <el-tabs v-model="todoTab">
-            <el-tab-pane label="业务待办" name="todo" />
+          <el-tabs :value="todoTab" @tab-click="changeTodoTab($event.name)">
+            <el-tab-pane label="全部" name="todo" />
             <el-tab-pane label="优先处理" name="soon" />
           </el-tabs>
         </div>
         <el-table v-if="visibleTodos.length" :data="visibleTodos" size="mini" class="console-table" height="230">
           <el-table-column label="优先级" width="76"><template slot-scope="{ row }"><el-tag size="mini" :type="priorityType(row.priority)">{{ row.priority }}</el-tag></template></el-table-column>
           <el-table-column prop="type" label="业务类型" width="90" />
-          <el-table-column label="单据编号" min-width="138"><template slot-scope="{ row }"><a @click.stop="$router.push(row.to)">{{ row.no }}</a></template></el-table-column>
+          <el-table-column label="单据编号" min-width="138"><template slot-scope="{ row }"><router-link :to="row.to" class="todo-number">{{ row.no }}</router-link></template></el-table-column>
           <el-table-column prop="summary" label="业务摘要" min-width="180" show-overflow-tooltip />
           <el-table-column prop="owner" label="经办人" width="76" />
           <el-table-column label="状态时间" width="126"><template slot-scope="{ row }">{{ shortTime(row.time) }}</template></el-table-column>
@@ -49,7 +52,7 @@
           <el-table-column label="操作" width="86" fixed="right"><template slot-scope="{ row }"><el-button type="text" size="mini" @click="$router.push(row.to)">{{ row.action }}</el-button></template></el-table-column>
         </el-table>
         <div v-else class="console-empty"><i class="el-icon-finished" /><strong>{{ hasTodoAccess ? '当前范围没有需要处理的事项' : '无待办查看权限' }}</strong><span>可通过右上角快捷入口创建新业务，或进入业务模块查看历史记录。</span></div>
-        <el-pagination class="todo-pagination" small layout="total, prev, pager, next" :pager-count="5" :current-page="todoPage" :page-size="10" :total="dashboard.todos.total" @current-change="changeTodoPage" />
+        <el-pagination class="todo-pagination" background small layout="total, prev, pager, next" :pager-count="5" :current-page="todoPage" :page-size="10" :total="dashboard.todos.total" @current-change="changeTodoPage" />
         <button class="panel-link" @click="showAllTodos">查看全部待办 <i class="el-icon-arrow-right" /></button>
       </section>
 
@@ -70,7 +73,6 @@
           </article>
         </div>
         <div v-else class="console-empty small"><i class="el-icon-circle-check" /><strong>{{ dashboard.warning_available ? '当前没有可查看的异常与预警' : '无异常查看权限' }}</strong></div>
-        <button class="panel-link" @click="warningTab = '全部'">查看全部异常与预警 <i class="el-icon-arrow-right" /></button>
       </section>
     </div>
 
@@ -121,12 +123,13 @@
 </template>
 
 <script>
+import { canAccessRoute, sessionAccess } from '../../../utils/routeAccess'
 import { getConsoleDashboard } from '@/api/erp/console'
 import { consoleTime, consoleWait, consoleTrend, consoleAmounts, consoleQuantities } from '@/utils/consoleDashboard'
 
 export default {
   name: 'ConsoleDashboard',
-  data: () => ({ loading: false, loadError: '', dashboard: null, todoTab: 'todo', todoType: '', todoPage: 1, warningTab: '全部', loadVersion: 0 }),
+  data: () => ({ loading: false, loadError: '', dashboard: null, appliedFilters: null, todoTab: 'todo', todoType: '', todoPage: 1, warningTab: '全部', loadVersion: 0 }),
   computed: {
     todayText() { return new Intl.DateTimeFormat('zh-CN', { timeZone: this.timezone, year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }).format(new Date()) },
     timezone() { return this.dashboard?.timezone || 'Asia/Shanghai' },
@@ -134,9 +137,9 @@ export default {
     greeting() { const h = Number(new Intl.DateTimeFormat('en-GB', { hour: 'numeric', hourCycle: 'h23', timeZone: this.timezone }).format(new Date())); return h < 6 ? '夜深了' : h < 12 ? '早上好' : h < 18 ? '下午好' : '晚上好' },
     taskCards() {
       return [
-        ['requests', '待确认采购需求', 'el-icon-document', 'blue'], ['plans', '待审核采购计划', 'el-icon-tickets', 'orange'],
+        ['requests', '待确认采购需求', 'el-icon-document', 'brand'], ['plans', '待审核采购计划', 'el-icon-tickets', 'orange'],
         ['orders', '待审核采购订单', 'el-icon-notebook-2', 'green'], ['receipts', '待过账采购到货', 'el-icon-truck', 'purple'],
-        ['adjustments', '待处理库存调整', 'el-icon-sort', 'blue'], ['boms', '待审核/待启用BOM', 'el-icon-share', 'orange'],
+        ['adjustments', '待处理库存调整', 'el-icon-sort', 'brand'], ['boms', '待审核/待启用BOM', 'el-icon-share', 'orange'],
         ['approvals', '其他待我审核', 'el-icon-s-check', 'green'], ['cash', '待确认资金单', 'el-icon-wallet', 'purple']
       ].map(([key, name, icon, tone]) => ({ key, name, icon, tone, count: this.dashboard?.counts[key] ?? null }))
     },
@@ -159,10 +162,10 @@ export default {
       const metric = (label, value) => ({ label, value })
       const link = (text, to) => ({ text, to })
       return [
-        { title: '主数据中心', icon: 'el-icon-menu', metrics: [metric('产品总数', m.products), metric('SKU总数', m.skus), metric('物料总数', m.items), metric('SKU-物料关联率', m.relation_rate), metric('停用物料', m.disabled_items), metric('未关联物料的SKU', m.missing_skus)], links: [link('产品管理', '/master/products'), link('SKU管理', '/master/skus'), link('物料管理', '/master/items'), link('SKU-物料关系', '/master/sku-item-relations')] },
+        { title: '主数据中心', icon: 'el-icon-menu', metrics: [metric('商品总数', m.products), metric('SKU总数', m.skus), metric('物料总数', m.items), metric('SKU-物料关联率', m.relation_rate), metric('停用物料', m.disabled_items), metric('未关联物料的SKU', m.missing_skus)], links: [link('商品管理', '/master/products'), link('SKU管理', '/master/skus'), link('物料管理', '/master/items'), link('SKU-物料关系', '/master/sku-item-relations')] },
         { title: '采购管理', icon: 'el-icon-shopping-cart-2', metrics: [metric('本月采购需求', p.requests_month), metric('本月采购订单', p.orders_month), metric('待到货', p.awaiting_delivery), metric('待过账', p.receipts_to_post), metric('本月已审核金额', consoleAmounts(p.approved_amounts_month)), metric('不合格到货待处理', p.defects)], links: [link('采购需求', '/purchase/requests'), link('采购计划', '/purchase/plans'), link('采购订单', '/purchase/orders'), link('到货验收', '/purchase/receipts'), link('不合格品处理', '/purchase/defects')] },
         { title: '库存管理', icon: 'el-icon-house', metrics: [metric('有库存物料', i.stock_items), metric('库存数量（按单位）', consoleQuantities(i.quantity_by_unit)), metric('今日入库事务', i.today_in), metric('今日库存流水', i.today_transactions), metric('待处理库存调整', i.adjustments), metric('库存预警', i.alerts)], links: [link('库存余额', '/inventory/balances'), link('库存流水', '/inventory/transactions'), link('到货过账', '/inventory/posting'), link('库存调整', '/inventory/adjustments'), link('仓库库位', '/master/warehouse-locations')] },
-        { title: 'BOM管理', icon: 'el-icon-share', metrics: [metric('BOM总数', b.total), metric('已启用且有效', b.active), metric('待审核', b.pending), metric('有效默认BOM', b.defaults), metric('7天内到期', b.expiring), metric('缺少默认BOM的SKU', b.missing_defaults)], links: [link('BOM列表', '/bom/boms'), link('新建BOM', '/bom/create'), link('BOM审核', '/bom/boms'), link('BOM展开', '/bom/expand'), link('版本管理', '/bom/boms')] },
+        { title: 'BOM管理', icon: 'el-icon-share', metrics: [metric('BOM总数', b.total), metric('已启用且有效', b.active), metric('待审核', b.pending), metric('有效默认BOM', b.defaults), metric('7天内到期', b.expiring), metric('缺少默认BOM的SKU', b.missing_defaults)], links: [link('BOM列表', '/bom/boms'), link('新建BOM', '/bom/create'), link('BOM展开', '/bom/expand')] },
         { title: '财务管理', icon: 'el-icon-coin', metrics: [metric('应付未付款', f.unpaid_payable ? consoleAmounts(f.unpaid_payable) : null), metric('应付未收票', f.unreceived_invoice ? consoleAmounts(f.unreceived_invoice) : null), metric('本月已付款', f.payments_month ? consoleAmounts(f.payments_month) : null), metric('本月已收款', f.receipts_month ? consoleAmounts(f.receipts_month) : null), metric('待确认资金单', f.draft_cash_documents)], links: [link('应付管理', '/finance/payables'), link('付款管理', '/finance/payments'), link('收款管理', '/finance/receipts'), link('发票管理', '/finance/invoices'), link('资金账户', '/finance/accounts')] }
       ].map(module => ({
         ...module,
@@ -173,15 +176,13 @@ export default {
         .filter(module => module.metrics.length > 0)
     }
   },
-  watch: { todoTab() { this.todoPage = 1; this.load() } },
   created() { this.load() },
   activated() { this.refresh() },
   mounted() { window.addEventListener('focus', this.refresh) },
   beforeDestroy() { this.loadVersion++; window.removeEventListener('focus', this.refresh) },
   methods: {
     canOpen(path) {
-      const permission = this.$router.resolve(path).route.matched.map(record => record.meta && record.meta.permission).find(Boolean)
-      return !permission || this.$can(permission)
+      return canAccessRoute(this.$router.resolve(path).route, sessionAccess())
     },
     refresh() { if (!this.loading) this.load() },
     async load() {
@@ -191,21 +192,44 @@ export default {
       try {
         const res = await getConsoleDashboard({ page: this.todoPage, per_page: 10, type: this.todoType || undefined, priority: this.todoTab === 'soon' ? 'high' : undefined })
         if (version !== this.loadVersion) return
-        this.dashboard = res.data.data
-        if (this.todoPage > 1 && !this.dashboard.todos.data.length) { this.todoPage = 1; return this.load() }
+        const dashboard = res.data.data
+        if (!Array.isArray(dashboard?.todos?.data) || !dashboard.counts || !dashboard.trends) {
+          throw new Error('控制台数据不完整')
+        }
+        if (this.todoPage > 1 && !dashboard.todos.data.length) { this.todoPage = 1; return this.load() }
+        this.dashboard = dashboard
+        if (!this.warningTabs.includes(this.warningTab)) this.warningTab = '全部'
+        this.appliedFilters = { todoType: this.todoType, todoTab: this.todoTab, todoPage: this.todoPage }
       } catch (error) {
         if (version !== this.loadVersion) return
-        this.dashboard = null
-        this.loadError = error.response?.data?.message || '控制台数据加载失败，请重新加载。'
+        // 保留上一份结果时也恢复其分类和页码，避免把旧待办误标成新筛选结果。
+        if (this.appliedFilters) Object.assign(this, this.appliedFilters)
+        this.loadError = error.userMessage || error.response?.data?.message || '控制台数据加载失败，请重新加载。'
       } finally { if (version === this.loadVersion) this.loading = false }
     },
-    selectTodoType(type) { if (this.dashboard?.counts[type] === null) return; this.todoType = type; this.todoPage = 1; this.todoTab = 'todo'; this.load(); this.$nextTick(() => this.$el.querySelector('.todo-panel')?.scrollIntoView({ block: 'start' })) },
-    showAllTodos() { this.todoType = ''; this.todoPage = 1; this.todoTab = 'todo'; this.load() },
-    changeTodoPage(page) { this.todoPage = page; this.load() },
+    // Element 的 input 也会响应程序切换和失败回滚，只有用户操作才发起待办查询。
+    applyTodoFilters(type, tab = 'todo', page = 1) {
+      this.todoType = type
+      this.todoTab = tab
+      this.todoPage = page
+      this.load()
+    },
+    selectTodoType(type) {
+      if (this.dashboard?.counts[type] === null) return
+      this.applyTodoFilters(type)
+      this.$nextTick(() => this.$el.querySelector('.todo-panel')?.scrollIntoView({ block: 'start' }))
+    },
+    showAllTodos() { this.applyTodoFilters('') },
+    changeTodoTab(tab) {
+      if (this.todoTab !== tab) this.applyTodoFilters(this.todoType, tab)
+    },
+    changeTodoPage(page) {
+      if (this.todoPage !== page) this.applyTodoFilters(this.todoType, this.todoTab, page)
+    },
     shortTime(v) { return consoleTime(v, this.timezone) },
     waitText(v) { return consoleWait(v) },
     priorityType(v) { return ({ 紧急: 'danger', 高: 'danger', 中: 'warning', 低: 'info' })[v] || 'info' },
-    warningType(v) { return ({ 严重: 'danger', 警告: 'warning', 提醒: '' })[v] || '' }
+    warningType(v) { return ({ 严重: 'danger', 警告: 'warning' })[v] || 'info' }
   }
 }
 </script>
@@ -220,28 +244,134 @@ export default {
 .hero-art { justify-self: center; color: #9bd7b6; font-size: 70px; opacity: .78; }
 .quick-actions { display: grid; grid-template-columns: repeat(2,1fr); gap: 10px; }
 .quick-actions .el-button { height: 38px; margin: 0; background: #fff; }
-.todo-cards { display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 10px; margin: 10px 0; }
-.todo-card { min-height: 82px; display: grid; grid-template-columns: 40px 1fr 48px; gap: 10px; align-items: center; padding: 12px; border: 1px solid #e2e6ea; border-radius: 5px; background: #fff; cursor: pointer; transition: transform .15s ease, box-shadow .15s ease; }
+.todo-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 10px 0;
+}
+.todo-card {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+  min-height: 82px;
+  padding: 12px;
+  border: 1px solid #e2e6ea;
+  border-radius: 5px;
+  background: #fff;
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: transform .15s ease, box-shadow .15s ease;
+}
 .todo-card:hover { transform: translateY(-1px); box-shadow: 0 8px 22px rgba(17,24,39,.06); }
 .todo-card>i { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 7px; color: #fff; font-size: 18px; }
-.todo-card .blue { background: #4f83f1; }.todo-card .orange { background: #f59e30; }.todo-card .green { background: #20b69a; }.todo-card .purple { background: #7c5ce6; }
-.todo-card span,.todo-card small { display: block; color: #64717d; }.todo-card strong { display: block; font-size: 22px; line-height: 1.15; }.todo-card em { color: #3b82f6; font-style: normal; font-size: 12px; }
+.todo-card .brand { background: #008b4b; }
+.todo-card .orange { background: #f59e30; }
+.todo-card .green { background: #20b69a; }
+.todo-card .purple { background: #7c5ce6; }
+.card-content span,
+.todo-card small {
+  display: block;
+  color: #64717d;
+}
+.todo-card strong {
+  display: block;
+  font-size: 22px;
+  line-height: 1.15;
+}
+.todo-card em {
+  color: #008b4b;
+  font-style: normal;
+  font-size: 12px;
+  white-space: nowrap;
+}
 .console-grid { display: grid; grid-template-columns: minmax(0,1.35fr) minmax(0,.95fr); gap: 10px; }
 .console-panel,.module-card,.migration-strip { border: 1px solid #e2e6ea; border-radius: 5px; background: #fff; }
 .panel-head { height: 48px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; border-bottom: 1px solid #edf0f2; }
 .panel-head h2 { margin: 0; font-size: 14px; }
-.panel-head .el-tabs { flex: 1; margin-left: 20px; }
+.panel-head .el-tabs {
+  flex: 1;
+  min-width: 0;
+  margin-left: 20px;
+}
 .panel-head ::v-deep .el-tabs__header { margin: 0; }
 .panel-head ::v-deep .el-tabs__nav-wrap::after { display: none; }
-.console-table { padding: 0 12px; }
-.console-table a { color: #2f6fec; cursor: pointer; }
-.panel-link { width: 100%; height: 34px; border: 0; border-top: 1px solid #edf0f2; background: #fff; color: #2f6fec; cursor: pointer; }
-.warning-head nav { display: flex; gap: 18px; }
+.panel-head ::v-deep .el-tabs__item.is-active,
+.console-page ::v-deep .el-button--text,
+.console-table .todo-number,
+.warning-list a {
+  color: #008b4b;
+}
+.console-page ::v-deep .el-loading-spinner .path {
+  stroke: #008b4b;
+}
+.panel-head ::v-deep .el-tabs__item:focus.is-active.is-focus:not(:active) {
+  box-shadow: inset 0 0 0 2px #008b4b;
+}
+.console-page button:focus-visible,
+.console-table .todo-number:focus-visible {
+  outline: 2px solid #008b4b;
+  outline-offset: -2px;
+}
+.panel-head ::v-deep .el-tabs__active-bar,
+.todo-pagination.is-background ::v-deep .el-pager li:not(.disabled).active {
+  background: #008b4b;
+}
+.quick-actions .el-button:hover,
+.quick-actions .el-button:focus {
+  color: #00763f;
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+}
+.console-table {
+  width: calc(100% - 24px);
+  margin: 0 12px;
+}
+.console-table .todo-number {
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.panel-link {
+  width: 100%;
+  height: 34px;
+  border: 0;
+  border-top: 1px solid #edf0f2;
+  background: #fff;
+  color: #008b4b;
+  cursor: pointer;
+}
+.warning-head {
+  height: auto;
+  min-height: 48px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.warning-head nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
 .warning-head button,.seg button { border: 0; background: transparent; color: #5f6b76; cursor: pointer; }
-.warning-head button.active,.seg button.active { color: #07883f; font-weight: 700; }
+.warning-head button.active,.seg button.active {
+  color: #008b4b;
+  font-weight: 700;
+}
 .warning-list { padding: 8px 12px 0; max-height: 230px; overflow: auto; }
 .warning-list article { display: grid; grid-template-columns: 46px 1.05fr 1.2fr 112px 58px; gap: 10px; align-items: center; min-height: 42px; border-bottom: 1px solid #edf0f2; cursor: pointer; }
-.warning-list b,.warning-list span { display: block; }.warning-list span,.warning-list p,.warning-list time { color: #64717d; margin: 0; }.warning-list a { color: #2f6fec; }
+.warning-list b,
+.warning-list span {
+  display: block;
+}
+.warning-list span:not(.el-tag),
+.warning-list p,
+.warning-list time {
+  color: #64717d;
+  margin: 0;
+}
 .module-overview { display: grid; grid-template-columns: repeat(auto-fit,minmax(260px,1fr)); gap: 10px; margin-top: 10px; }
 .module-card { padding: 12px; }
 .module-card h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 14px; }
@@ -261,12 +391,41 @@ export default {
 .console-empty { min-height: 210px; display: grid; place-content: center; justify-items: center; color: #8a95a0; text-align: center; }
 .console-empty i { font-size: 30px; color: #19a463; }.console-empty strong { margin-top: 8px; color: #46515c; }.console-empty span { margin-top: 4px; }
 .console-empty.small { min-height: 210px; }.chart-empty { min-height: 176px; }
-@media(max-width:1440px){.console-page{padding:12px}.console-hero{grid-template-columns:64px minmax(0,1fr) 300px}.hero-art{display:none}.todo-cards{grid-template-columns:repeat(3,minmax(0,1fr))}.module-overview{grid-template-columns:repeat(2,minmax(0,1fr))}.bottom-grid{grid-template-columns:minmax(0,1fr)}.console-grid{grid-template-columns:minmax(0,1fr)}.quick-actions{grid-template-columns:repeat(2,1fr)}}
+@media (max-width: 1440px) {
+  .console-page { padding: 12px; }
+  .console-hero { grid-template-columns: 64px minmax(0, 1fr) 300px; }
+  .hero-art { display: none; }
+  .module-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bottom-grid,
+  .console-grid { grid-template-columns: minmax(0, 1fr); }
+}
 .console-page,.console-page * { box-sizing: border-box; }
+@media (max-width: 1180px) {
+  .todo-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .console-hero>*,.console-grid>*,.module-card,.module-card dd,.todo-card>* { min-width: 0; }
 .module-card dd { overflow-wrap: anywhere; }
 .data-time { display: block; margin-top: 6px; color: #64717d; }
 .data-time button { border: 0; background: transparent; color: #008b4b; cursor: pointer; }
+.panel-head ::v-deep .el-tabs__item:hover,
+.console-page ::v-deep .el-button--text:enabled:hover,
+.console-page ::v-deep .el-button--text:enabled:focus,
+.console-table .todo-number:hover,
+.todo-card:hover em,
+.todo-card:focus-visible em,
+.warning-list article:hover a,
+.panel-link:hover,
+.data-time button:hover,
+.warning-head button:hover,
+.module-links button:hover {
+  color: #00763f;
+}
+.todo-pagination.is-background ::v-deep .el-pager li:not(.disabled):not(.active):hover,
+.todo-pagination.is-background ::v-deep button:not(:disabled):hover {
+  color: #00763f !important;
+}
 .todo-pagination { padding: 8px 12px; overflow: auto; }
 .console-panel { min-width: 0; overflow: hidden; }
 @media(max-width:780px){.quick-actions{grid-template-columns:repeat(2,minmax(0,1fr))}.quick-actions .el-button{width:100%;min-width:0;padding:0 4px;font-size:11px;white-space:normal}}

@@ -8,6 +8,7 @@ use App\Services\Erp\AuthContextService;
 use App\Services\Erp\Manufacturing\MaterialIssueService;
 use App\Services\Erp\Manufacturing\UnitComponentService;
 use App\Services\Erp\Manufacturing\WorkOrderQueryService;
+use App\Services\Erp\Manufacturing\WorkOrderReadAccessService;
 use App\Services\Erp\Manufacturing\WorkOrderService;
 use Illuminate\Http\Request;
 
@@ -57,7 +58,8 @@ class MfgWorkOrderController extends Controller
     public function store(Request $request, WorkOrderService $service, WorkOrderQueryService $query)
     {
         [$user, $amounts] = $this->user($request, 'production.work_order.create');
-        $data = $request->validate(['item_id' => 'required|integer|exists:erp_items,id', 'product_id' => 'nullable|integer', 'sku_id' => 'nullable|integer',
+        $data = $request->validate(['client_command_id' => 'required|string|max:120',
+            'item_id' => 'required|integer|exists:erp_items,id', 'product_id' => 'nullable|integer', 'sku_id' => 'nullable|integer',
             'product_name' => 'nullable|string|max:200', 'sku_name' => 'nullable|string|max:200',
             'planned_qty' => 'required|numeric|min:0.0001|max:100000', 'stock_reason' => 'required|in:alert,regular,other',
             'planned_start_date' => 'required|date', 'planned_finish_date' => 'required|date|after_or_equal:planned_start_date',
@@ -66,7 +68,12 @@ class MfgWorkOrderController extends Controller
             'release' => 'nullable|boolean']);
         if (! empty($data['release'])) $this->user($request, 'production.work_order.publish');
         $wo = $service->createStock($data, $user);
-        return response()->json(['message' => $wo->status === 'released' ? '备货工单已下达，已按设备生成序列号。' : '备货工单已保存为计划。', 'data' => $query->detail($wo->id, $amounts)]);
+        $message = match ($wo->status) {
+            'released' => '备货工单已下达，已按设备生成序列号。',
+            'planned' => '备货工单已保存为计划。',
+            default => '已找回首次创建的备货工单。',
+        };
+        return response()->json(['message' => $message, 'data' => $query->detail($wo->id, $amounts)]);
     }
 
     public function release(Request $request, int $id, WorkOrderService $service, WorkOrderQueryService $query)
@@ -199,7 +206,7 @@ class MfgWorkOrderController extends Controller
         app(\App\Services\Erp\SalesOrderVisibilityService::class)->apply($orders, $user, true);
         $orders->findOrFail($orderId);
         $links = $super || in_array('production.work_order.view', $codes, true);
-        $rows = $query->forSalesOrder($orderId, true);
+        $rows = $query->forSalesOrder($orderId, WorkOrderReadAccessService::canViewSalesAmounts($super, $codes));
         if (! $links) $rows = array_map(fn ($row) => array_diff_key($row, array_flip(['work_order_no', 'rework_of_work_order_no'])), $rows);
         return response()->json(['data' => $rows, 'permissions' => ['work_order_links' => $links]]);
     }
@@ -209,7 +216,7 @@ class MfgWorkOrderController extends Controller
         return (int) $request->validate(['expected_version' => 'required|integer|min:1'])['expected_version'];
     }
 
-    /** @return array{0: object, 1: bool} 当前用户、能否看金额（订单金额与预计成本） */
+    /** @return array{0: object, 1: bool} 当前用户、销售资金可见性 */
     private function user(Request $request, string|array $permission): array
     {
         $auth = app(AuthContextService::class);
@@ -218,10 +225,10 @@ class MfgWorkOrderController extends Controller
         $super = $auth->isSuperAdmin($user);
         $codes = $auth->permissionCodes($user);
         if ($permission === 'production.work_order.view' || $permission === ['production.work_order.view', 'production.task.execute']) {
-            app(\App\Services\Erp\Manufacturing\WorkOrderReadAccessService::class)->assertView($user, is_array($permission));
+            app(WorkOrderReadAccessService::class)->assertView($user, is_array($permission));
         } elseif (! $super && ! array_intersect((array) $permission, $codes)) {
             throw new WorkOrderDomainException('permission_denied', '当前账号没有这项工单权限。', 403);
         }
-        return [$user, $super || in_array('sales_order.amount.view', $codes, true) || in_array('production.performance.manage', $codes, true)];
+        return [$user, WorkOrderReadAccessService::canViewSalesAmounts($super, $codes)];
     }
 }

@@ -10,6 +10,7 @@ use App\Models\Erp\InventorySerial;
 use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderLine;
 use App\Models\Erp\SalesReturnItem;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -22,7 +23,7 @@ final class AftersalesCaseApplicationService
 {
     private const ISSUE_TYPES = ['quality', 'transport_damage', 'wrong_shipment', 'installation', 'consultation', 'other'];
     private const ACTIVE = ['pending', 'processing', 'ready_to_close'];
-    private const SKIP_LINE_TYPES = ['service', 'no_delivery', 'fee', 'auxiliary', 'deduction'];
+    public const SKIP_LINE_TYPES = ['service', 'no_delivery', 'fee', 'auxiliary', 'deduction'];
 
     public function __construct(
         private readonly DocumentNumberService $numbers,
@@ -133,33 +134,43 @@ final class AftersalesCaseApplicationService
         }, 5);
     }
 
+    public function assertEditable(AftersalesCase $case): void
+    {
+        if (! in_array($case->status, ['pending', 'processing'], true)) {
+            throw ValidationException::withMessages(['status' => '只有待受理或处理中的售后单可以编辑。']);
+        }
+    }
+
     public function update(int $id, array $payload, object $actor): AftersalesCase
     {
         return DB::transaction(function () use ($id, $payload, $actor): AftersalesCase {
             $case = $this->lockCase($id);
-            if (! in_array($case->status, ['pending', 'processing'], true)) {
-                throw ValidationException::withMessages(['status' => '只有待受理或处理中的售后单可以编辑。']);
-            }
-            $order = SalesOrder::query()->lockForUpdate()->findOrFail((int) $case->sales_order_id);
-            $order->setRelation('lines', $order->lines()->orderBy('id')->lockForUpdate()->get());
+            $this->assertEditable($case);
             $this->assertCaseFields($payload, true);
             if (array_key_exists('items', $payload)) {
-                $hasActions = $case->actions()->where('status', '!=', 'cancelled')->exists();
-                if ($hasActions) throw ValidationException::withMessages(['items' => '已有处理使用的售后单不能改涉及商品，请先取消处理。']);
-                AftersalesCaseItem::query()->where('case_id', $case->id)->delete();
-                foreach ($this->assertItems($order, $payload['items'] ?? [], $case->id) as $row) {
-                    AftersalesCaseItem::create($row + ['case_id' => $case->id]);
+                // 拿到根锁后用当前读复查，避免先打开的编辑页覆盖并发登记的处理明细。
+                if ($case->actions()->where('status', '!=', 'cancelled')->lockForUpdate()->first(['id'])) {
+                    throw ValidationException::withMessages(['items' => '已有处理使用的售后单不能改涉及商品，请先取消处理。']);
                 }
+                $order = SalesOrder::query()->lockForUpdate()->findOrFail((int) $case->sales_order_id);
+                $order->setRelation('lines', $order->lines()->orderBy('id')->lockForUpdate()->get());
+                $items = $this->assertItems($order, $payload['items'] ?? [], $case->id);
+                // 已取消处理仍可能引用原商品主键，数量或备注调整、增选其他设备都不应删除被保留的行。
+                $existing = $case->items()->lockForUpdate()->get()->keyBy(
+                    fn ($item) => $item->sales_order_line_id.':'.($item->inventory_serial_id ?? 0)
+                );
+                foreach ($items as $row) {
+                    $item = $existing->pull($row['sales_order_line_id'].':'.($row['inventory_serial_id'] ?? 0));
+                    if ($item) $item->update(Arr::only($row, ['qty', 'remark']));
+                    else AftersalesCaseItem::create($row + ['case_id' => $case->id]);
+                }
+                if ($existing->isNotEmpty()) $case->items()->whereKey($existing->modelKeys())->delete();
             }
-            $case->update(array_filter([
-                'owner_legacy_id' => $payload['owner_legacy_id'] ?? null,
-                'owner_name' => $payload['owner_name'] ?? null,
-                'issue_type' => $payload['issue_type'] ?? null,
-                'warranty_status' => $payload['warranty_status'] ?? null,
-                'responsibility' => array_key_exists('responsibility', $payload) ? $payload['responsibility'] : '',
-                'reported_at' => $payload['reported_at'] ?? null,
-                'description' => $payload['description'] ?? null,
-            ], fn ($v) => $v !== '') + ['updated_by_legacy_id' => (int) $actor->legacy_id]);
+            // 只改表头时既不重建商品，也不把未提交的必填字段覆盖成 null。
+            $case->update(Arr::only($payload, [
+                'owner_legacy_id', 'owner_name', 'issue_type', 'warranty_status',
+                'responsibility', 'reported_at', 'description',
+            ]) + ['updated_by_legacy_id' => (int) $actor->legacy_id]);
             $this->log($case, 'update', null, null, '编辑售后单', $actor);
             return $case->fresh(['items', 'actions']);
         }, 5);

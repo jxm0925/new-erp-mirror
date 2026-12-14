@@ -4,7 +4,7 @@
     <header class="page-head" v-if="order">
       <div class="head-left">
         <el-button size="small" icon="el-icon-back" class="btn-back" @click="returnToOrder">
-          {{ embeddedOrderId ? '关闭' : '返回销售订单' }}
+          {{ embeddedOrderId ? '关闭' : ($can('sales_order.view') ? '返回销售订单' : '返回控制台') }}
         </el-button>
         <span class="head-icon"><i class="el-icon-s-operation" /></span>
         <div class="head-title-wrap">
@@ -335,7 +335,8 @@
               <h2 class="section-title">已生成的生产工单</h2>
             </div>
             <div v-for="wo in workOrders" :key="wo.id" class="wo-item">
-              <span class="mono-code action-link-theme font-medium" @click="openWorkOrder(wo)">{{ wo.work_order_no }}</span>
+              <router-link v-if="$can('production.work_order.view')" class="mono-code action-link-theme font-medium" :to="`/production/work-orders/${wo.id}`">{{ wo.work_order_no }}</router-link>
+              <span v-else class="mono-code font-medium">{{ wo.work_order_no }}</span>
               <span class="text-secondary">{{ wo.item_name }} × {{ number(wo.planned_qty) }}</span>
               <el-tag size="mini" type="success" effect="plain">{{ wo.status_label }}</el-tag>
             </div>
@@ -482,6 +483,7 @@ export default {
   methods: {
     returnToOrder () {
       if (this.embeddedOrderId) return this.$emit('close')
+      if (!this.$can('sales_order.view')) return this.$router.push('/console')
       if (!this.order || !this.order.id) return this.$router.push('/sales/orders')
       return this.$router.push(`/sales/orders/${this.order.id}/detail`)
     },
@@ -538,7 +540,11 @@ export default {
         this.adjustmentReason = this.pending?.adjustment_reason || noteReason
         if (notify) this.$message.success('已按当前真实可用库存重新计算备货方案')
       } catch (error) {
-        if (sequence === this.loadSequence) this.$message.error(error.userMessage || '订单生产确认数据加载失败')
+        if (sequence !== this.loadSequence) return
+        this.$message.error(error.userMessage || '订单生产确认数据加载失败')
+        if (!this.embeddedOrderId && this.isPageRouteActive && [403, 404].includes(error.response?.status)) {
+          this.$router.replace(this.$can('sales_order.view') ? '/sales/orders' : '/console')
+        }
       } finally {
         if (sequence === this.loadSequence) this.loading = false
       }
@@ -685,9 +691,6 @@ export default {
       row.bom_draft.reason = value
       this.saveBomDrafts()
     },
-    openWorkOrder (wo) {
-      if (this.$can('production.work_order.view')) this.$router.push(`/production/work-orders/${wo.id}`)
-    },
     lineTags (row) {
       const tags = []
       if (this.isService(row)) tags.push({ text: '服务', cls: 'chip-muted' })
@@ -819,6 +822,7 @@ export default {
 
 <style scoped>
 .prod-confirm-page {
+  min-width: 0;
   min-height: calc(100vh - 52px);
   padding: 16px 20px 30px;
   background: #f8fafc;
@@ -845,6 +849,8 @@ export default {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
 }
 .head-left {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -871,6 +877,7 @@ export default {
   flex-shrink: 0;
 }
 .head-title-wrap {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -915,6 +922,8 @@ export default {
 }
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 10px;
 }
@@ -1270,7 +1279,9 @@ export default {
 /* 工单列表 */
 .wo-item {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: fit-content(50%) minmax(0, 1fr) auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
   gap: 8px;
   align-items: center;
   padding: 7px 0;
@@ -1308,8 +1319,8 @@ export default {
 }
 
 @media (max-width: 1180px) {
-  .layout-grid { grid-template-columns: 1fr; }
-  .line-box { grid-template-columns: 1fr 1fr; }
+  .layout-grid { grid-template-columns: minmax(0, 1fr); }
+  .line-box { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .line-qty-col { grid-column: 1 / -1; }
 }
 @media (max-width: 767px) {

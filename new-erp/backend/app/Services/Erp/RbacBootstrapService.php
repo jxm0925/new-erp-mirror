@@ -8,6 +8,12 @@ use Illuminate\Support\Facades\Schema;
 
 class RbacBootstrapService
 {
+    // 仅可显式授权，避免首次安装、增量补权和重建管理员时采用不同的保护范围。
+    private const EXPLICIT_GRANT_ONLY = [
+        'inventory.amount.view', 'ai.cost.analyze', 'ai.mcp.token.manage',
+        'purchase_return.close', 'sales_return.close',
+    ];
+
     public function bootstrap(bool $force = false): void
     {
         static $completed = [];
@@ -23,12 +29,11 @@ class RbacBootstrapService
         if ($force) {
             unset($completed[$cacheKey]);
             Cache::forget($cacheKey);
-            $this->syncDepartments(true);
         }
         $created = $this->seedPermissions($force);
         $this->ensureDefaultMenuGroups();
         // 新拆出的模板查看/编辑权限由角色管理显式分配，已有 manage 授权继续有效。
-        $grantableCreated = array_values(array_diff($created, ['inventory.amount.view', 'ai.cost.analyze', 'inventory.inbound.confirm', 'production.performance.view', 'production.performance.edit', 'production.performance_stats.adjust']));
+        $grantableCreated = array_values(array_diff($created, self::EXPLICIT_GRANT_ONLY, ['inventory.inbound.confirm', 'production.performance.view', 'production.performance.edit', 'production.performance_stats.adjust']));
         // 已完成旧业务员升级的实例即使人工清空全部授权，也不能被当成全新安装恢复默认矩阵。
         $freshInstall = Schema::hasTable('erp_rbac_role_permissions') && ! DB::table('erp_rbac_role_permissions')->exists()
             && !DB::table('erp_operation_logs')->where('module', 'system_management')->where('target_type', 'business_staff_backfill')->exists();
@@ -87,14 +92,14 @@ class RbacBootstrapService
     {
         $adminRoleId = DB::table('erp_rbac_roles')->where('code', 'admin')->value('id');
         if ($adminRoleId) {
-            DB::table('erp_rbac_role_permissions')->insertOrIgnore(DB::table('erp_rbac_permissions')->whereNotIn('code', ['inventory.amount.view', 'ai.cost.analyze'])->pluck('id')
+            DB::table('erp_rbac_role_permissions')->insertOrIgnore(DB::table('erp_rbac_permissions')->whereNotIn('code', self::EXPLICIT_GRANT_ONLY)->pluck('id')
                 ->map(fn ($id) => ['role_id' => $adminRoleId, 'permission_id' => $id])->all());
         }
         $this->ensureProductionRolePermissions();
         $this->ensureSalesInventoryLockPermission();
         $this->ensureSalesAttachmentPermissions();
         $this->ensureWarehouseRolePermissions();
-        $permissions = DB::table('erp_rbac_permissions')->whereNotIn('code', ['inventory.amount.view', 'ai.cost.analyze'])->get(['id', 'code', 'parent_id']);
+        $permissions = DB::table('erp_rbac_permissions')->whereNotIn('code', self::EXPLICIT_GRANT_ONLY)->get(['id', 'code', 'parent_id']);
         $byCode = $permissions->keyBy('code');
         $byId = $permissions->keyBy('id');
         foreach (self::BUILTIN_ROLE_DEFAULTS as $roleCode => $patterns) {
@@ -141,7 +146,7 @@ class RbacBootstrapService
      * 库管角色若还没有任何权限（审核流程种子建的空角色），一并初始化库管的默认权限。
      */
     private const NEW_PERMISSION_DEFAULTS = [
-        // AI 成本白名单不参与任何自动授权；工作台入口只在权限首次创建时增量授予。
+        // AI 成本和密钥管理不参与自动授权，工作台入口只在权限首次创建时增量授予。
         'ai' => ['admin', 'sales_manager', 'sales_user', 'department_principal', 'finance_manager', 'fulfillment_manager', 'purchaser', 'warehouse_manager'],
         'ai.chat' => ['admin', 'sales_manager', 'sales_user', 'department_principal', 'finance_manager', 'fulfillment_manager', 'purchaser', 'warehouse_manager'],
         'ai.workspace.use' => ['admin', 'sales_manager', 'sales_user', 'department_principal', 'finance_manager', 'fulfillment_manager', 'purchaser', 'warehouse_manager'],
@@ -203,6 +208,8 @@ class RbacBootstrapService
 
     /** 新权限还要授给已有某个权限的角色（如自建的采购员角色有“新增需求”就能看生产缺料并转采购）。 */
     private const NEW_PERMISSION_FOLLOWERS = [
+        // 仅同步工具管理菜单，已有工作台管理权限不代表可以签发外部密钥。
+        'ai.tools' => 'ai.studio.manage',
         'crm.lead.release' => 'crm.lead.return',
         // 业务员档案从部门管理拆出：已能维护部门的角色同步获得档案的对应能力。
         'system.business_staff' => 'system.department',
@@ -270,13 +277,6 @@ class RbacBootstrapService
         }
     }
 
-    public function syncDepartments(bool $force = false): void
-    {
-        // Departments and principals are maintained in this ERP only.
-        // This method intentionally remains a no-op so historic callers cannot
-        // reopen an old-system database connection.
-    }
-
     /** Seeder专用：只补目录定义，不设置已有is_system、不授予或回收任何权限。 */
     public function seedDefinitionsOnly(): void
     {
@@ -324,6 +324,8 @@ class RbacBootstrapService
             ['ai.studio.manage', '管理系统智能体', 'button', 'ai.chat', null, null, 'el-icon-mouse', 2],
             ['ai.audit.view', '查看 AI 调用审计', 'button', 'ai.chat', null, null, 'el-icon-mouse', 3],
             ['ai.cost.analyze', 'AI 成本分析白名单', 'button', 'ai.chat', null, null, 'el-icon-lock', 4],
+            ['ai.tools', '工具管理与 MCP 桥接', 'menu', 'ai', '/ai/tools-mcp', 'AiToolsMcp', 'el-icon-connection', 802],
+            ['ai.mcp.token.manage', '管理 AI 外部接入密钥与 MCP 连接器', 'button', 'ai.tools', null, null, 'el-icon-lock', 1],
             ['system', '系统管理', 'menu', null, null, null, 'el-icon-setting', 900],
 
             ['production.work_order', '工单管理', 'menu', 'production', '/production/work-orders', 'WorkOrderList', 'el-icon-s-order', 51],
@@ -447,6 +449,7 @@ class RbacBootstrapService
             ['purchase_return.post', '采购退货出库过账', 'button', 'purchase.return', null, null, 'el-icon-mouse', 5],
             ['purchase_return.cancel', '取消采购退货', 'button', 'purchase.return', null, null, 'el-icon-mouse', 6],
             ['purchase_return.delete', '删除采购退货草稿', 'button', 'purchase.return', null, null, 'el-icon-delete', 7],
+            ['purchase_return.close', '关闭采购退货', 'button', 'purchase.return', null, null, 'el-icon-circle-close', 8],
 
             // 3. 库存管理 二级菜单
             ['inventory.posting', '库存过账工作台', 'menu', 'inventory', '/inventory/posting', 'InventoryBoard', 'el-icon-finished', 301],
@@ -632,6 +635,7 @@ class RbacBootstrapService
             ['sales_return.post', '销售退货入库过账', 'button', 'sales.return', null, null, 'el-icon-mouse', 5],
             ['sales_return.cancel', '取消销售退货', 'button', 'sales.return', null, null, 'el-icon-mouse', 6],
             ['sales_return.delete', '删除销售退货草稿', 'button', 'sales.return', null, null, 'el-icon-delete', 7],
+            ['sales_return.close', '关闭销售退货', 'button', 'sales.return', null, null, 'el-icon-circle-close', 8],
 
             ['aftersales.view', '查看售后单', 'button', 'sales.aftersales', null, null, 'el-icon-mouse', 1],
             ['aftersales.create', '新建售后单', 'button', 'sales.aftersales', null, null, 'el-icon-mouse', 2],
@@ -971,7 +975,7 @@ class RbacBootstrapService
         $adminRoleId = DB::table('erp_rbac_roles')->where('code', 'admin')->value('id');
         if ($adminRoleId && ($rebuildAdminPermissions || $newPermissionCodes)) {
             // 已有管理员仅补新增权限码，不能因版本升级恢复其已被撤销的旧授权。
-            $permissionIds = DB::table('erp_rbac_permissions')->whereNotIn('code', ['inventory.amount.view', 'ai.cost.analyze', 'inventory.inbound.confirm'])
+            $permissionIds = DB::table('erp_rbac_permissions')->whereNotIn('code', [...self::EXPLICIT_GRANT_ONLY, 'inventory.inbound.confirm'])
                 ->when(!$rebuildAdminPermissions, fn ($query) => $query->whereIn('code', $newPermissionCodes))->pluck('id')->all();
             $records = array_map(fn ($id) => [
                 'role_id' => $adminRoleId,

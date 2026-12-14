@@ -88,7 +88,14 @@ class SkuItemRelationController extends Controller
     public function removeWrongBinding(Request $request, int $skuId, SkuItemDefaultRelationService $service)
     {
         $this->authorizePermission($request, 'sku_item_relation.repair');
-        $data = $request->validate(['change_reason' => 'required|string|max:80', 'remark' => 'nullable|string|max:1000']);
+        $data = $request->validate([
+            'change_reason' => 'required|string|max:80', 'remark' => 'nullable|string|max:1000',
+            'expected_relation_id' => 'sometimes|integer|min:1',
+        ]);
+        if (isset($data['expected_relation_id'])) {
+            $service->unbindForTypeChange($skuId, (int) $data['expected_relation_id'], $this->operatorId($request), $this->operatorName($request));
+            return response()->json(['message' => '默认物料已解绑，SKU 类型和状态未修改。']);
+        }
         $service->removeWrongBindings($skuId, $data['change_reason'], $data['remark'] ?? null, $this->operatorId($request), $this->operatorName($request));
         return response()->json(['message' => '错误绑定已解除，处理记录已写入日志。']);
     }

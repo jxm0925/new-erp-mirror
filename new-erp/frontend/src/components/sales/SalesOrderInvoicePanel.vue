@@ -3,7 +3,7 @@
     <div class="invoice-toolbar">
       <div><b>给客户开发票</b><span class="muted">销售提交申请，财务开票后在这里能看到发票号和发票文件</span></div>
       <div>
-        <el-button v-if="info.can_create" size="small" type="success" icon="el-icon-plus" :disabled="!info.can_request || availableZero" @click="openCreate">申请开票</el-button>
+        <el-button v-if="info.can_create" size="small" type="success" icon="el-icon-plus" :disabled="!canRequest" @click="openCreate">申请开票</el-button>
         <el-button size="small" @click="load">刷新</el-button>
       </div>
     </div>
@@ -78,7 +78,7 @@ export default {
   props: { orderId: { type: [Number, String], required: true } },
   data() {
     return {
-      loading: false, saving: false, error: '', info: {}, dialogVisible: false,
+      loading: false, saving: false, error: '', info: {}, dialogVisible: false, loadSequence: 0,
       taxRates: [13, 9, 6, 3, 1, 0], accounts: [],
       form: this.emptyForm()
     }
@@ -87,7 +87,9 @@ export default {
     summary() { return this.info.summary || null },
     isSpecial() { return this.form.invoice_type === 'vat_special' },
     maxCents() { return BigInt((settlementAmount(this.summary && this.summary.available_amount) || '0').replace('.', '')) },
-    availableZero() { return this.maxCents <= 0n },
+    canRequest() {
+      return !this.loading && !this.error && this.info.can_create === true && this.info.can_request === true && this.maxCents > 0n
+    },
     invoiceAmounts() { return splitGrossInvoiceAmount(this.form.amount, this.form.tax_rate) },
     rules() {
       const special = this.isSpecial
@@ -103,7 +105,10 @@ export default {
       }
     }
   },
-  watch: { orderId: { immediate: true, handler() { this.load() } } },
+  watch: {
+    orderId: { immediate: true, handler() { this.load() } },
+    canRequest(value) { this.$emit('availability', this.orderId, value) }
+  },
   methods: {
     settlementAmount,
     emptyForm() { return { invoice_type: '', finance_account_id: null, invoice_title: '', invoice_tax_no: '', invoice_address_phone: '', invoice_bank_account: '', invoice_email: '', amount: undefined, tax_rate: 13, remark: '', save_to_customer: true } },
@@ -113,18 +118,23 @@ export default {
     date(v) { return v ? String(v).slice(0, 10) : '-' },
     statusTone(v) { return ({ pending: 'warning', issued: 'success', rejected: 'danger', withdrawn: 'info' })[v] || 'info' },
     async load() {
+      const sequence = ++this.loadSequence
+      this.info = {}
       if (!this.orderId) return
       this.loading = true
       this.error = ''
       try {
         const { data } = await getSalesOrderInvoiceRequests(this.orderId)
+        if (sequence !== this.loadSequence || this._isDestroyed) return
         this.info = data.data || {}
         this.$emit('loaded', this.info)
       } catch (e) {
+        if (sequence !== this.loadSequence || this._isDestroyed) return
         this.error = e.userMessage || '开票信息加载失败，请重试。'
-      } finally { this.loading = false }
+      } finally { if (sequence === this.loadSequence) this.loading = false }
     },
     openCreate() {
+      if (!this.canRequest || this.saving) return
       const d = this.info.billing_defaults || {}
       this.accounts = this.info.receipt_accounts || []
       this.form = { ...this.emptyForm(), finance_account_id: this.accounts.length === 1 ? this.accounts[0].id : null, invoice_title: d.invoice_title || '', invoice_tax_no: d.invoice_tax_no || '', invoice_address_phone: d.invoice_address_phone || '', invoice_bank_account: d.invoice_bank_account || '', invoice_email: d.invoice_email || '', amount: settlementAmount(this.summary && this.summary.available_amount) }
@@ -133,7 +143,7 @@ export default {
     },
     submit() {
       this.$refs.form.validate(async valid => {
-        if (!valid) return
+        if (!valid || !this.canRequest || this.saving) return
         const amount = settlementAmount(this.form.amount)
         const cents = BigInt((amount || '0').replace('.', ''))
         if (cents <= 0n || cents > this.maxCents) return this.$message.warning('开票金额须大于零且不超过剩余可开票金额')
@@ -173,7 +183,14 @@ export default {
 </script>
 
 <style scoped>
-.invoice-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.sales-invoice-panel,
+.invoice-toolbar > div,
+.invoice-facts div {
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+.invoice-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
 .invoice-toolbar b { margin-right: 10px; }
 .muted { color: #8a94a6; font-size: 12px; }
 .invoice-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }

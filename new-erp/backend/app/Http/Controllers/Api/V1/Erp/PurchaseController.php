@@ -17,6 +17,7 @@ use App\Services\Erp\PurchaseAttachmentApplicationService;
 use App\Services\Erp\PurchaseDefectApplicationService;
 use App\Services\Erp\PurchaseDraftDeletionApplicationService;
 use App\Services\Erp\PurchaseRequestLifecycleApplicationService;
+use App\Services\Erp\PurchaseOrderDraftApplicationService;
 use App\Services\Erp\PurchaseOrderFinanceSummaryService;
 use App\Services\Erp\PurchasePriceCheckService;
 use Illuminate\Database\Eloquent\Builder;
@@ -52,7 +53,7 @@ class PurchaseController extends Controller
         $query = $lifecycle->query()->with(['items.item.unit.standardUnit', 'items.unit.standardUnit', 'items.warehouse']);
         if ($request->input('deleted') === 'only') $query->onlyTrashed()->latest('deleted_at');
         else $query->latest('updated_at');
-        $this->keyword($query, $request, ['request_no'], ['items.item' => ['item_code', 'item_name']]);
+        $this->keyword($query, $request, ['request_no', 'remark'], ['items.item' => ['item_code', 'item_name']]);
         if ($request->filled('status')) $query->where('request_status', $request->input('status'));
         $this->filterManagementScope($query, $request);
         return response()->json($query->paginate($this->perPage($request))->through(fn ($record) => $lifecycle->present($record)));
@@ -215,11 +216,12 @@ class PurchaseController extends Controller
         $actor = $this->erpAuthorize($request, 'purchase.plan.create');
         $operator = $this->operatorName($request);
         return DB::transaction(function () use ($id, $operator, $actor) {
-            $request = PurchaseRequest::with(['items.item'])->lockForUpdate()->findOrFail($id);
+            $request = PurchaseRequest::with(['items' => fn ($query) => $query->with('item')->orderBy('id')->lockForUpdate()])
+                ->lockForUpdate()->findOrFail($id);
             abort_if(!in_array($request->request_status, ['confirmed', 'partially_planned'], true), 422, '只有已确认的采购需求可以转采购计划');
             app(\App\Services\Erp\PurchaseRequestSalesAllocationService::class)->assertCanAdvance($request, $actor);
             app(\App\Services\Erp\PurchaseRequestProductionSourceService::class)->assertCanAdvance($request, $actor);
-            $requestItems = $request->items->filter(fn ($line) => (float) $line->remaining_qty > 0);
+            $requestItems = $request->items->filter(fn ($line) => bccomp((string) $line->request_qty, (string) $line->converted_qty, 4) > 0);
             abort_if($requestItems->isEmpty(), 422, '采购需求明细已全部转计划，不能重复转换');
             $scope = app(PurchaseManagementScopeService::class)->assertDocumentScope($request);
             $plan = PurchasePlan::create([
@@ -233,12 +235,14 @@ class PurchaseController extends Controller
                 'remark' => "由采购需求 {$request->request_no} 生成",
                 'created_by' => $operator,
             ]);
+            $createdItems = [];
             foreach ($requestItems as $requestItem) {
-                $snapshot = $requestItem->purchase_conversion_snapshot && abs((float) $requestItem->remaining_qty - (float) $requestItem->request_qty) < 0.00000001
+                $remaining = bcsub((string) $requestItem->request_qty, (string) $requestItem->converted_qty, 4);
+                $snapshot = $requestItem->purchase_conversion_snapshot && bccomp((string) $requestItem->converted_qty, '0', 4) === 0
                     ? $requestItem->purchase_conversion_snapshot : app(\App\Services\Erp\PurchasePlanningConversionService::class)->calculate([
-                        'item_id' => $requestItem->item_id, 'required_qty' => $requestItem->remaining_qty,
+                        'item_id' => $requestItem->item_id, 'required_qty' => $remaining,
                     ], $requestItem->purchase_conversion_snapshot);
-                PurchasePlanItem::create([
+                $createdItems[] = PurchasePlanItem::create([
                     'plan_id' => $plan->id,
                     'request_id' => $request->id,
                     'request_item_id' => $requestItem->id,
@@ -247,10 +251,10 @@ class PurchaseController extends Controller
                     'unit_id' => $requestItem->unit_id,
                     'purchase_conversion_snapshot' => $snapshot,
                     'unit_price' => $snapshot['base_unit_price'] ?? '0',
-                    'plan_qty' => $requestItem->remaining_qty,
-                    'required_qty' => $requestItem->remaining_qty,
+                    'plan_qty' => $remaining,
+                    'required_qty' => $remaining,
                     'allocated_qty' => 0,
-                    'remaining_qty' => $requestItem->remaining_qty,
+                    'remaining_qty' => $remaining,
                     'warehouse_id' => $requestItem->warehouse_id,
                     'expected_arrival_date' => $requestItem->expected_date,
                     'expected_date' => $requestItem->expected_date,
@@ -264,18 +268,13 @@ class PurchaseController extends Controller
                         $requestItem->material_policy_version_snapshot,
                     ),
                 ]);
-                $requestItem->update([
-                    'converted_qty' => $requestItem->request_qty,
-                    'remaining_qty' => 0,
-                    'line_status' => 'planned',
-                ]);
             }
             app(\App\Services\Erp\PurchasePlanApplicationService::class)->refreshPlanTotal($plan->id);
-            $request->update(['request_status' => 'planned', 'status' => 'planned', 'planned_qty' => DB::raw('request_qty')]);
+            app(\App\Services\Erp\PurchasePlanSourceAllocationService::class)->reconcile([$request], [], $createdItems);
             $this->log('purchase_request', $request->id, 'to_plan', "转采购计划 {$plan->plan_no}");
             $this->log('purchase_plan', $plan->id, 'create_from_request', "由采购需求 {$request->request_no} 生成");
             return response()->json(['message' => '已生成采购计划', 'data' => $plan->fresh(['items.item', 'items.requestItem', 'items.splits.supplier'])]);
-        });
+        }, 5);
     }
 
     public function plans(Request $request)
@@ -481,6 +480,9 @@ class PurchaseController extends Controller
             ->unique('business_id')
             ->keyBy('business_id');
         $orders->each(function (PurchaseOrder $order) use ($taskMap) {
+            if ($order->purchase_status === 'draft') {
+                $order->setAttribute('expected_version', PurchaseOrderDraftApplicationService::version($order));
+            }
             $task = $taskMap->get($order->id);
             $order->setAttribute('approval_task_id', $task?->id);
             $order->setAttribute('approval_task_status', $task?->task_status);
@@ -491,11 +493,11 @@ class PurchaseController extends Controller
 
     public function storeOrder(Request $request, DocumentNumberService $numbers)
     {
-        $this->erpAuthorize($request, 'purchase.order.create');
+        $actor = $this->erpAuthorize($request, 'purchase.order.create');
         $payload = $this->validateOrder($request);
         $this->assertSupplierValid((int) $payload['supplier_id']);
-        $operatorId = app(AuthContextService::class)->currentUser($request)?->legacy_id;
-        $order = app(\App\Services\Erp\PurchaseOrderDraftApplicationService::class)->create($payload, $numbers, $operatorId);
+        $order = app(PurchaseOrderDraftApplicationService::class)->create($payload, $numbers, $actor->legacy_id);
+        $order->setAttribute('expected_version', PurchaseOrderDraftApplicationService::version($order));
         return response()->json(['message' => '采购订单已保存', 'data' => $order], 201);
     }
 
@@ -525,6 +527,9 @@ class PurchaseController extends Controller
             'logs',
         ])->findOrFail($id);
         $order = $receipts->decorateOrder($order);
+        if ($order->purchase_status === 'draft') {
+            $order->setAttribute('expected_version', PurchaseOrderDraftApplicationService::version($order));
+        }
         $order->setAttribute('finance_summary', $financeSummary->forOrder($order));
         $approvalTask = ApprovalTask::query()
             ->with(['nodes.decisions'])
@@ -540,24 +545,21 @@ class PurchaseController extends Controller
 
     public function updateOrder(Request $request, int $id)
     {
-        $this->erpAuthorize($request, 'purchase.order.edit');
-        $order = PurchaseOrder::findOrFail($id);
-        abort_if($order->purchase_status !== 'draft', 422, '只有草稿采购订单可以编辑');
-        $payload = $this->validateOrder($request);
+        $actor = $this->erpAuthorize($request, 'purchase.order.edit');
+        $payload = $this->validateOrder($request, true);
         $this->assertSupplierValid((int) $payload['supplier_id']);
-        $order = app(\App\Services\Erp\PurchaseOrderDraftApplicationService::class)->update($order, $payload);
+        $order = app(PurchaseOrderDraftApplicationService::class)->update($id, $payload, $actor->legacy_id);
+        $order->setAttribute('expected_version', PurchaseOrderDraftApplicationService::version($order));
         return response()->json(['message' => '采购订单已更新', 'data' => $order]);
     }
 
     public function submitOrder(Request $request, int $id, PurchaseWorkflowApplicationService $workflow)
     {
-        $this->erpAuthorize($request, 'purchase.order.edit');
-        return DB::transaction(function () use ($request, $id, $workflow) {
-            $user = app(AuthContextService::class)->currentUser($request);
-            $order = $workflow->submitOrder($id, $this->operatorName($request), $user);
-            $task = $order->getAttribute('approval_task');
-            return response()->json(['message' => $order->purchase_status === 'processing' ? '采购订单已确认，待到货' : ($task ? '采购订单已提交审核中心' : '采购订单已提交'), 'data' => $order]);
-        });
+        $user = $this->erpAuthorize($request, 'purchase.order.edit');
+        $payload = $request->validate(['expected_version' => 'required|string|size:64']);
+        $order = $workflow->submitOrder($id, $this->operatorName($request), $user, $payload['expected_version']);
+        $task = $order->getAttribute('approval_task');
+        return response()->json(['message' => $order->purchase_status === 'processing' ? '采购订单已确认，待到货' : ($task ? '采购订单已提交审核中心' : '采购订单已提交'), 'data' => $order]);
     }
     public function approveOrder(Request $request, int $id, PurchaseWorkflowApplicationService $workflow)
     {
@@ -593,18 +595,27 @@ class PurchaseController extends Controller
     public function receipts(Request $request)
     {
         $this->erpAuthorize($request, 'purchase.receipt.view');
-        $query = PurchaseReceipt::with(['supplier', 'order', 'items.item.unit', 'items.orderItem', 'items.receipt:id,settlement_mode', 'items.warehouse', 'items.location', 'items.defectHandlings'])->latest('updated_at');
+        $query = PurchaseReceipt::with(['supplier', 'order', 'items.item.unit', 'items.orderItem', 'items.receipt:id,settlement_mode,stock_post_status,confirm_status', 'items.warehouse', 'items.location', 'items.defectHandlings'])->latest('updated_at');
         $this->keyword($query, $request, ['receipt_no'], ['supplier' => ['supplier_code', 'supplier_name']]);
         if ($request->filled('status')) $query->where('confirm_status', $request->input('status'));
         $this->filterManagementScope($query, $request);
-        return response()->json($query->paginate($this->perPage($request)));
+        $page = $query->paginate($this->perPage($request));
+        $page->getCollection()->each(fn (PurchaseReceipt $receipt) => $this->includePendingDefectQuantities($receipt));
+        return response()->json($page);
+    }
+
+    private function includePendingDefectQuantities(PurchaseReceipt $receipt): void
+    {
+        foreach ($receipt->items as $line) {
+            $line->setAttribute('pending_defect_base_qty', PurchaseDefectApplicationService::quantityFacts($line)['remaining_qty']);
+        }
     }
 
     public function storeReceipt(Request $request)
     {
-        $this->erpAuthorize($request, 'purchase.receipt.create');
+        $actor = $this->erpAuthorize($request, 'purchase.receipt.create');
         $payload = $this->validateReceipt($request);
-        $payload['_operator_id'] = app(AuthContextService::class)->currentUser($request)?->legacy_id;
+        $payload['_operator_id'] = $actor->legacy_id;
         $receipt = app(\App\Services\Erp\PurchaseReceiptDraftApplicationService::class)->save($payload, null);
         return response()->json(['message' => '到货单已保存', 'data' => $receipt], 201);
     }
@@ -612,11 +623,23 @@ class PurchaseController extends Controller
     public function showReceipt(Request $request, int $id)
     {
         $this->erpAuthorize($request, 'purchase.receipt.view');
-        return response()->json(PurchaseReceipt::with([
-            'supplier', 'order', 'items.item.unit', 'items.orderItem', 'items.receipt:id,settlement_mode', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries', 'items.defectHandlings',
+        if ($request->boolean('order_item_candidates')) {
+            $this->erpAuthorize($request, 'purchase.receipt.edit');
+            $filters = $request->validate([
+                'keyword' => 'nullable|string|max:255',
+                'category_id' => 'nullable|integer|min:1',
+            ]);
+            return response()->json(app(PurchaseReceiptApplicationService::class)->orderItemCandidates(
+                PurchaseReceipt::findOrFail($id), $filters, $this->perPage($request),
+            ));
+        }
+        $receipt = PurchaseReceipt::with([
+            'supplier', 'order', 'items.item.unit', 'items.orderItem', 'items.receipt:id,settlement_mode,stock_post_status,confirm_status', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries', 'items.defectHandlings',
             'attachments' => fn ($query) => $query->where('status', 'active')->latest('id'),
             'logs' => fn ($query) => $query->withoutCostDetails(),
-        ])->findOrFail($id));
+        ])->findOrFail($id);
+        $this->includePendingDefectQuantities($receipt);
+        return response()->json($receipt);
     }
 
     public function uploadAttachment(Request $request, PurchaseAttachmentApplicationService $attachments)
@@ -629,7 +652,7 @@ class PurchaseController extends Controller
             'attachment_type' => ['nullable', Rule::in(['contract', 'quotation', 'delivery_note', 'inspection_report', 'invoice', 'technical', 'other'])],
         ]);
         abort_if(empty($payload['document_id']) && empty($payload['draft_token']), 422, '采购附件必须关联单据或当前新增草稿');
-        $this->erpAuthorize($request, match ($payload['document_type']) {
+        $actor = $this->erpAuthorize($request, match ($payload['document_type']) {
             'order' => ['purchase.order.create', 'purchase.order.edit'],
             'receipt' => ['purchase.receipt.create', 'purchase.receipt.edit'],
             'exchange' => ['purchase.exchange.manage'],
@@ -649,7 +672,7 @@ class PurchaseController extends Controller
 
         $file = $payload['file'];
         unset($payload['file']);
-        $attachment = $attachments->upload($file, $payload + ['attachment_type' => 'other'], app(AuthContextService::class)->currentUser($request));
+        $attachment = $attachments->upload($file, $payload + ['attachment_type' => 'other'], $actor);
         if (!empty($payload['document_id'])) {
             $this->log('purchase_'.$payload['document_type'], (int) $payload['document_id'], 'upload_attachment', '上传采购附件：'.$attachment->original_name);
         }
@@ -676,25 +699,14 @@ class PurchaseController extends Controller
     public function deleteAttachment(Request $request, int $id, PurchaseAttachmentApplicationService $attachments)
     {
         $attachment = $this->visibleAttachment($request, $id);
-        $permission = match ($attachment->document_type) {
-            'receipt' => 'purchase.receipt.delete',
+        // 仅草稿的附件允许编辑岗维护，整单删除仍由各自的 delete 权限控制。
+        $actor = $this->erpAuthorize($request, match ($attachment->document_type) {
+            'order' => ['purchase.order.edit', 'purchase.order.delete'],
+            'receipt' => ['purchase.receipt.edit', 'purchase.receipt.delete'],
             'exchange' => 'purchase.exchange.manage',
-            default => 'purchase.order.delete',
-        };
-        $this->authorizePermission($request, $permission);
-        if ($attachment->document_id) {
-            $document = match ($attachment->document_type) {
-                'order' => PurchaseOrder::findOrFail($attachment->document_id),
-                'receipt' => PurchaseReceipt::findOrFail($attachment->document_id),
-                'exchange' => PurchaseExchangeOrder::findOrFail($attachment->document_id),
-            };
-            $editable = $attachment->document_type === 'order'
-                ? $document->purchase_status === 'draft'
-                : ($attachment->document_type === 'receipt' ? $document->confirm_status === 'draft' : $document->exchange_status === 'processing');
-            abort_unless($editable, 422, '只有可编辑状态的采购单据允许删除附件');
-        }
-        $attachments->softDelete($attachment, $this->operatorName($request) ?: '系统');
-        if ($attachment->document_id) $this->log('purchase_'.$attachment->document_type, (int) $attachment->document_id, 'delete_attachment', '删除采购附件：'.$attachment->original_name);
+            default => abort(403, '不支持该采购附件类型'),
+        });
+        $attachments->softDelete($attachment, $actor);
 
         return response()->json(['message' => '采购附件已删除', 'data' => ['id' => $attachment->id]]);
     }
@@ -784,15 +796,6 @@ class PurchaseController extends Controller
         $paginator = $query->paginate($this->perPage($request));
         $paginator->setCollection($paginator->getCollection()->map(function (PurchaseReceiptItem $line) {
             $receipt = $line->receipt;
-            $receiptQty = (float) ($line->actual_base_qty ?? $line->standard_base_qty ?? $line->receipt_qty);
-            $qualifiedQty = (float) ($line->qualified_base_qty ?? $line->qualified_qty);
-            $unqualifiedQty = (float) ($line->unqualified_base_qty ?? $line->unqualified_qty);
-            $pendingQty = max(0, $receiptQty - $qualifiedQty - $unqualifiedQty);
-            $handledQty = (float) $line->defectHandlings
-                ->filter(fn ($handling) => $handling->handling_status !== 'cancelled'
-                    && $handling->handling_method !== 'pending')
-                ->sum('handling_qty');
-            $remainingQty = max(0, $unqualifiedQty + $pendingQty - $handledQty);
 
             return [
                 'id' => "{$receipt->id}-{$line->id}",
@@ -808,12 +811,7 @@ class PurchaseController extends Controller
                 'item_code' => $line->item?->item_code ?: '',
                 'item_name' => $line->item?->item_name ?: '',
                 'unit_name' => $line->base_unit_name_snapshot ?: $line->item?->unit?->unit_name ?: '',
-                'receipt_qty' => $receiptQty,
-                'qualified_qty' => $qualifiedQty,
-                'unqualified_qty' => $unqualifiedQty,
-                'pending_qty' => $pendingQty,
-                'handled_qty' => $handledQty,
-                'remaining_qty' => $remainingQty,
+                ...PurchaseDefectApplicationService::quantityFacts($line),
                 'handlings' => $line->defectHandlings->sortByDesc('created_at')->values(),
                 'latest_handling' => $line->defectHandlings->sortByDesc('created_at')->first(),
             ];
@@ -824,24 +822,26 @@ class PurchaseController extends Controller
 
     public function storeDefectHandling(Request $request, PurchaseDefectApplicationService $service)
     {
-        $this->authorizePermission($request, 'purchase.quality.handle');
+        $operator = $this->authorizePermission($request, 'purchase.quality.handle');
         $data = $request->validate([
-            'receipt_item_id' => 'required|exists:erp_purchase_receipt_items,id',
+            'client_command_id' => 'required|string|max:120',
+            'receipt_item_id' => 'required|integer|exists:erp_purchase_receipt_items,id',
             'handling_method' => 'required|in:return_supplier,exchange,concession,repair,scrap,pending',
-            'handling_qty' => 'required|numeric|min:0.0001',
+            'handling_qty' => 'required|numeric|min:0.0001|max:9999999999.9999|multiple_of:0.0001',
             'defect_reason' => 'required|string|max:120',
             'defect_description' => 'nullable|string',
             'responsible_party' => 'required|string|max:80',
             'remark' => 'nullable|string',
+        ], [
+            'client_command_id.required' => '缺少本次处置的请求标识，请重新打开处理单。',
+            'handling_qty.multiple_of' => '处理数量最多支持 4 位小数。',
         ]);
 
-        $operator = app(AuthContextService::class)->currentUser($request);
         $handling = $service->create(
             $data,
-            $operator?->legacy_id,
-            $operator?->nickname ?: $operator?->username,
+            $operator->legacy_id,
+            $operator->nickname ?: $operator->username,
         );
-        $this->log('purchase_receipt', $handling->receipt_id, 'defect_handling', "不合格品处理 {$handling->handling_no}");
         return response()->json(['message' => '不合格品处理单已创建，请按状态继续执行后续动作', 'data' => $handling], 201);
     }
 
@@ -988,7 +988,11 @@ class PurchaseController extends Controller
             $prior = $prior->splits()->findOrFail($line['split_id']);
         }
         if (!$prior && !empty($line['request_item_id'])) $prior = PurchaseRequestItem::findOrFail($line['request_item_id']);
-        $sourceRequired = $prior instanceof PurchasePlanItem && $prior->request_item_id && empty($line['split_id']) && empty($line['is_split']) ? (float) $prior->required_qty : null;
+        $sourceRequired = null;
+        if ($prior instanceof PurchasePlanItem && $prior->request_item_id && empty($line['split_id']) && empty($line['is_split'])) {
+            $sourceRequired = app(\App\Services\Erp\PurchasePlanSourceAllocationService::class)
+                ->availableBase($prior->requestItem()->firstOrFail(), $prior);
+        }
         return isset($line['purchase_quantity'])
             ? $service->fromPurchaseQuantity($line, $prior?->purchase_conversion_snapshot, $sourceRequired)
             : $service->calculate($line, $prior?->purchase_conversion_snapshot);
@@ -1011,7 +1015,7 @@ class PurchaseController extends Controller
             'items.*.item_id' => 'required|exists:erp_items,id',
             'items.*.spec_model' => 'nullable|string|max:255',
             'items.*.unit_id' => 'nullable|exists:erp_units,id',
-            'items.*.id' => 'nullable|integer',
+            'items.*.id' => 'nullable|integer|distinct',
             'items.*.purchase_unit_id' => 'nullable|exists:erp_units,id',
             'items.*.expected_conversion_fingerprint' => 'nullable|string|size:64',
             'items.*.required_qty' => 'required_without:items.*.purchase_quantity|numeric|min:0.0001|decimal:0,4',
@@ -1045,9 +1049,10 @@ class PurchaseController extends Controller
         ]);
     }
 
-    private function validateOrder(Request $request): array
+    private function validateOrder(Request $request, bool $editing = false): array
     {
         return $request->validate([
+            'expected_version' => $editing ? 'required|string|size:64' : 'exclude',
             'purchase_order_no' => 'nullable|string|max:80',
             'management_scope' => 'sometimes|required|string|in:factory,office',
             'reservation_token' => 'nullable|uuid',
@@ -1093,6 +1098,7 @@ class PurchaseController extends Controller
     {
         return $request->validate([
             'receipt_no' => 'nullable|string|max:80',
+            'attachment_draft_token' => $request->isMethod('post') ? 'nullable|string|max:120' : 'prohibited',
             'management_scope' => 'sometimes|required|string|in:factory,office',
             'reservation_token' => 'nullable|uuid',
             'creation_session_id' => 'nullable|uuid',

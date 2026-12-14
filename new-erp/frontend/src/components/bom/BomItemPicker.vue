@@ -40,8 +40,9 @@
         >全部分类</el-button>
         <div class="picker-category-scroll">
           <el-tree
+            :key="picker.mode"
             ref="pickerCategoryTree"
-            :data="categories"
+            :data="masterData ? factoryCategories : categories"
             :props="{ label: 'category_name', children: 'children' }"
             :filter-node-method="filterCategory"
             :current-node-key="picker.category_id || null"
@@ -220,17 +221,31 @@
 
 <script>
 import { ossImageThumbUrl } from '@/utils/legacyMedia'
+import { getItemCategoryTree, listEntity } from '@/api/erp/master'
+
+export function createBomItemPicker(mode) {
+  return {
+    visible: false, mode, index: -1, multiple: false, selected: [],
+    keyword: '', category_id: '', item_type: '', rows: [],
+    page: 1, perPage: 10, total: 0, loading: false
+  }
+}
+
 export default {
   name: 'BomItemPicker',
   props: {
     picker: { type: Object, required: true },
+    masterData: Boolean,
     categories: { type: Array, default: () => [] },
     canEdit: Boolean,
     currentSinglePickedItemId: { default: null },
     disabledReason: Function
   },
-  data: () => ({ categoryKeyword: '' }),
+  data: () => ({ categoryKeyword: '', factoryCategories: [], categorySeq: 0, itemSeq: 0 }),
   computed: {
+    activeMasterPicker() {
+      return this.masterData && this.picker.visible ? this.picker : null
+    },
     selectablePickerPageRows() {
       return (this.picker.rows || []).filter(row => !this.isItemDisabled(row))
     },
@@ -245,10 +260,23 @@ export default {
     }
   },
   watch: {
+    activeMasterPicker(picker) {
+      // 关闭、切换用途时同时作废分类和物料请求，避免旧的失败提示或结果落到下一次选择。
+      this.categorySeq += 1
+      this.itemSeq += 1
+      if (!picker) return
+      if (!this.factoryCategories.length) this.loadFactoryCategories()
+      this.loadItems()
+    },
+    'picker.mode'() { this.categoryKeyword = '' },
     categoryKeyword(value) {
       if (this.$refs.pickerCategoryTree) this.$refs.pickerCategoryTree.filter(value)
     },
     'picker.selected.length'() { this.layoutTable() }
+  },
+  beforeDestroy() {
+    this.categorySeq += 1
+    this.itemSeq += 1
   },
   methods: {
     ossImageThumbUrl,
@@ -334,7 +362,54 @@ export default {
     },
     itemDisableReason(item) { return this.disabledReason ? this.disabledReason(item) : (['disabled', 'inactive'].includes(item.status) ? '停用物料不能选择' : '') },
     isItemDisabled(item) { return Boolean(this.itemDisableReason(item)) },
-    loadItems() { this.$emit('load') },
+    async loadFactoryCategories() {
+      const seq = this.categorySeq
+      try {
+        const { data } = await getItemCategoryTree({ management_scope: 'factory' })
+        if (seq !== this.categorySeq || !this.activeMasterPicker) return
+        this.factoryCategories = data.data || []
+        this.$nextTick(() => {
+          if (seq === this.categorySeq && this.categoryKeyword && this.$refs.pickerCategoryTree) {
+            this.$refs.pickerCategoryTree.filter(this.categoryKeyword)
+          }
+        })
+      } catch (error) {
+        // 分类权限与物料查询权限独立，分类不可读时保留分页检索。
+        if (seq === this.categorySeq && this.activeMasterPicker && error.response?.status !== 403) {
+          this.$message.error(error.userMessage || '物料分类加载失败')
+        }
+      }
+    },
+    async loadItems() {
+      // 定制工艺使用生产专用候选接口，由调用方按工单权限加载。
+      if (!this.masterData) return this.$emit('load')
+      const picker = this.activeMasterPicker
+      if (!picker) return
+      const seq = ++this.itemSeq
+      picker.loading = true
+      try {
+        const { data } = await listEntity('items', {
+          management_scope: 'factory',
+          status: 'enabled',
+          is_production_item: picker.mode === 'output' ? 1 : undefined,
+          keyword: picker.keyword,
+          category_id: picker.category_id,
+          item_type: picker.item_type,
+          page: picker.page,
+          per_page: picker.perPage
+        })
+        if (seq !== this.itemSeq || picker !== this.activeMasterPicker) return
+        picker.rows = data.data || []
+        picker.total = data.total || 0
+      } catch (error) {
+        if (seq !== this.itemSeq || picker !== this.activeMasterPicker) return
+        picker.rows = []
+        picker.total = 0
+        this.$message.error(error.userMessage || '物料加载失败，请重试')
+      } finally {
+        if (seq === this.itemSeq) picker.loading = false
+      }
+    },
     selectItem(item) { if (this.canEdit && !this.isItemDisabled(item)) this.$emit('select', item) },
     confirmPickerItems() { if (this.canEdit && this.picker.selected.length) this.$emit('confirm') }
   }

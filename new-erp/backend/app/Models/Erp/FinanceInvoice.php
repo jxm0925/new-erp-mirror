@@ -12,4 +12,10 @@ class FinanceInvoice extends MasterModel
     public function logs() { return $this->hasMany(FinanceOperationLog::class, 'document_id')->where('document_type', 'finance_invoice'); }
     public function originalBlueInvoice() { return $this->belongsTo(self::class, 'red_invoice_of_id'); }
     public function redInvoices() { return $this->hasMany(self::class, 'red_invoice_of_id'); }
+
+    public function redDraftToken(): string
+    {
+        // 票表时间戳只有秒精度。同秒改金额、备注或税率明细也必须使此前的预览失效。
+        return hash('sha256', json_encode($this->getRawOriginal(), JSON_THROW_ON_ERROR));
+    }
 }

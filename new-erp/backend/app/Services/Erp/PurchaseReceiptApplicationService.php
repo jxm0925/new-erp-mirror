@@ -2,6 +2,9 @@
 
 namespace App\Services\Erp;
 
+use App\Domain\Finance\Money;
+use App\Models\Erp\Item;
+use App\Models\Erp\ItemCategory;
 use App\Models\Erp\PurchaseLog;
 use App\Models\Erp\PurchaseOrder;
 use App\Models\Erp\PurchaseOrderItem;
@@ -90,8 +93,8 @@ class PurchaseReceiptApplicationService
                     'receipt_qty' => $quantity,
                     'qualified_qty' => $quantity,
                     ...$amountFacts,
-                    'inventory_posting_status' => $stockManaged ? 'pending' : 'not_required',
                     ...$conversion,
+                    'inventory_posting_status' => $stockManaged ? 'pending' : 'not_required',
                     'is_stock_item_snapshot' => $stockManaged,
                     'data_source' => 'manual',
                 ]);
@@ -109,6 +112,45 @@ class PurchaseReceiptApplicationService
 
             return $receipt->fresh(['items.item.unit', 'items.orderItem', 'items.receipt:id,settlement_mode', 'order', 'supplier']);
         }, 5);
+    }
+
+    /** 仅从正在编辑的到货单反查来源。已从本单删去的行也能重新选回，同物料的不同订单行分别选。 */
+    public function orderItemCandidates(PurchaseReceipt $receipt, array $filters, int $perPage): array
+    {
+        abort_unless($receipt->confirm_status === 'draft' && $receipt->order_id
+            && $receipt->settlement_mode !== 'replacement_no_charge', 422, '仅普通订单到货草稿可选择来源明细');
+        $order = $receipt->order()->firstOrFail();
+        $this->assertOrderCanGenerate($order);
+        $scope = app(PurchaseManagementScopeService::class)->assertScope($receipt->management_scope);
+        abort_if($scope !== $order->management_scope || (int) $receipt->supplier_id !== (int) $order->supplier_id,
+            422, '到货单与来源订单的管理类型或供应商不一致');
+
+        $query = PurchaseOrderItem::query()->where('order_id', $order->id)->where('remaining_qty', '>', 0)
+            ->whereHas('item', fn ($item) => $item->where('management_scope', $scope));
+        $categories = ItemCategory::query()->whereIn('id', Item::query()->select('category_id')
+            ->whereIn('id', (clone $query)->select('item_id')))->orderBy('sort_order')->get(['id', 'category_name as name']);
+        if (!empty($filters['category_id'])) {
+            $query->whereHas('item', fn ($item) => $item->where('category_id', $filters['category_id']));
+        }
+        $keyword = trim((string) ($filters['keyword'] ?? ''));
+        if ($keyword !== '') {
+            $query->where(fn ($lines) => $lines->where('spec_model', 'like', "%{$keyword}%")
+                ->orWhereHas('item', fn ($item) => $item->where('item_code', 'like', "%{$keyword}%")
+                    ->orWhere('item_name', 'like', "%{$keyword}%")->orWhere('spec', 'like', "%{$keyword}%")
+                    ->orWhere('model', 'like', "%{$keyword}%")));
+        }
+        $page = $query->with('item.unit')->orderBy('id')->paginate($perPage);
+        // 价格仅供回显。正式保存仍在订单锁内按剩余成交金额、税额及运费重新分摊。
+        $page->through(fn (PurchaseOrderItem $line) => [
+            ...$line->only(['id', 'order_id', 'item_id', 'spec_model', 'remaining_qty', 'purchase_unit_id',
+                'purchase_unit_name_snapshot', 'base_unit_id', 'base_unit_name_snapshot', 'conversion_factor_snapshot',
+                'allow_actual_conversion_snapshot', 'unit_price', 'tax_rate', 'tax_amount_snapshot',
+                'freight_allocated_amount', 'expected_arrival_date']),
+            'item' => $line->item,
+            'receipt_qty' => (float) $line->purchase_qty > 0 ? $line->purchase_qty : $line->order_qty,
+            'receipt_cost' => Money::sub((string) $line->amount, (string) $line->discount_allocated_amount),
+        ]);
+        return ['data' => $page->items(), 'total' => $page->total(), 'categories' => $categories];
     }
 
     public function assertDraftAllocation(array $payload, ?PurchaseReceipt $currentReceipt = null): void

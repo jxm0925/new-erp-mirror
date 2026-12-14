@@ -30,19 +30,19 @@ class MaterialPolicyApplicationService
             $lockedItem = Item::query()->lockForUpdate()->findOrFail($item->id);
             $this->assertConsistent($attributes, $lockedItem);
 
-            $draft = ItemMaterialPolicy::query()
-                ->where('item_id', $lockedItem->id)->where('status', 'draft')
-                ->lockForUpdate()->latest('id')->first();
+            $draft = $this->lockedDraft($lockedItem->id);
 
             $payload = $this->payload($attributes, $operatorLegacyId);
             if ($draft) {
+                unset($payload['created_by_legacy_id']);
                 $draft->update($payload);
                 return $draft->fresh();
             }
 
             return ItemMaterialPolicy::create($payload + [
                 'item_id' => $lockedItem->id,
-                'version_no' => 0,
+                // 唯一键也覆盖历史行。旧系统可能已归档 V0，不能再把 0 当成可反复占用的草稿位。
+                'version_no' => $this->nextVersion($lockedItem->id),
                 'status' => 'draft',
             ]);
         });
@@ -57,6 +57,7 @@ class MaterialPolicyApplicationService
             $current = ItemMaterialPolicy::query()
                 ->where('item_id', $lockedItem->id)->where('status', 'active')
                 ->lockForUpdate()->latest('effective_at')->first();
+            $draft = $this->lockedDraft($lockedItem->id);
 
             // 仅修改物料基础资料时复用生效策略，避免制造无意义版本。
             if ($current && blank($attributes['change_reason'] ?? null)) {
@@ -69,6 +70,8 @@ class MaterialPolicyApplicationService
                     'remark' => null,
                 ], Arr::only($attributes, $keys)));
                 if ($incoming->only($keys) === $current->only($keys)) {
+                    // 保留草稿快照，但不能让已结束的草稿在下次打开时覆盖生效策略。
+                    $draft?->update(['status' => 'historical', 'expired_at' => now()]);
                     $this->syncOperationalItemAttributes($lockedItem, $current);
                     return $current;
                 }
@@ -78,16 +81,19 @@ class MaterialPolicyApplicationService
             $now = now();
             if ($current) $current->update(['status' => 'historical', 'expired_at' => $now]);
 
-            ItemMaterialPolicy::query()->where('item_id', $lockedItem->id)->where('status', 'draft')->lockForUpdate()
-                ->update(['status' => 'historical', 'expired_at' => $now]);
-
-            $policy = ItemMaterialPolicy::create($this->payload($attributes, $operatorLegacyId) + [
+            // 在同一物料行锁内原位发布草稿，保留创建人。旧版 V0 草稿发布时才改用新版本号，
+            // 历史版本（包括已归档 V0）不改号、不覆盖。直接发布时也使用相同的分配规则。
+            $policy = $draft ?? new ItemMaterialPolicy();
+            $payload = $this->payload($attributes, $operatorLegacyId);
+            if ($draft) unset($payload['created_by_legacy_id']);
+            $policy->fill($payload + [
                 'item_id' => $lockedItem->id,
-                'version_no' => $this->nextVersion($lockedItem->id),
+                'version_no' => $draft?->version_no ?: $this->nextVersion($lockedItem->id),
                 'status' => 'active',
                 'enabled_by_legacy_id' => $operatorLegacyId,
                 'effective_at' => $now,
-            ]);
+                'expired_at' => null,
+            ])->save();
 
             $this->syncOperationalItemAttributes($lockedItem, $policy);
             return $policy->fresh();
@@ -113,9 +119,18 @@ class MaterialPolicyApplicationService
         ];
     }
 
+    private function lockedDraft(int $itemId): ?ItemMaterialPolicy
+    {
+        return ItemMaterialPolicy::query()->where('item_id', $itemId)->where('status', 'draft')
+            ->latest('id')->lockForUpdate()->first();
+    }
+
     private function nextVersion(int $itemId): int
     {
-        return (int) ItemMaterialPolicy::query()->where('item_id', $itemId)->max('version_no') + 1;
+        // 集成保存的外层事务可能已有一致性读快照，等待物料锁后必须读取最新已提交的版本号。
+        $latest = ItemMaterialPolicy::query()->where('item_id', $itemId)
+            ->orderByDesc('version_no')->lockForUpdate()->value('version_no');
+        return (int) $latest + 1;
     }
 
     private function syncOperationalItemAttributes(Item $item, ItemMaterialPolicy $policy): void
@@ -137,6 +152,8 @@ class MaterialPolicyApplicationService
 
     private function assertConsistent(array &$attributes, Item $item): void
     {
+        // 新建和升格使用相同默认值，避免省略可选字段时沿用旧草稿的策略，造成快照与生效行不一致。
+        $attributes += ['template_code' => null, 'production_execution_mode' => 'unit'];
         $stockManaged = (bool) $attributes['is_stock_managed'];
         $route = (string) $attributes['future_route'];
         $action = (string) $attributes['post_purchase_action'];

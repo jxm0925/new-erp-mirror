@@ -42,12 +42,17 @@ class MfgTaskController extends Controller
         $input = $request->validate(['action' => 'required|in:claim,start,pause,stop,pass,prepare,reject,collaborators,assign,semi_order,repair_return',
             'lane' => 'nullable|in:normal,rework']);
         $action = $input['action'];
-        $lane = TaskService::lane($input['lane'] ?? null);
         [$user, $codes] = $this->user($request, $action === 'prepare' ? ['production.task.execute', 'production.work_order.edit']
             : [in_array($action, ['assign', 'stop'], true) ? 'production.task.assign' : 'production.task.execute']);
+        // 旧客户端省略 lane 时，由服务在锁内判断。回查详情必须沿用实际写入的产线。
+        $lane = match ($action) {
+            'claim' => $tasks->claim($id, $user, $input['lane'] ?? null),
+            'assign' => $tasks->assign($id, (int) $request->validate(['employee_legacy_id' => 'required|integer|min:1'])['employee_legacy_id'], $user, $input['lane'] ?? null),
+            default => TaskService::lane($input['lane'] ?? null, $id),
+        };
         $reminders = [];
         $message = match ($action) {
-            'claim' => $this->run(fn () => $tasks->claim($id, $user, $lane), $lane === 'rework' ? '已接下返工。' : '接单成功。'),
+            'claim' => $lane === 'rework' ? '已接下返工。' : '接单成功。',
             'start' => $this->run(function () use ($tasks, $id, $user, $lane, $request, &$reminders) {
                 $tasks->start($id, $user, $lane, $request->validate(['unit_ids' => 'sometimes|array|min:1|max:1000', 'unit_ids.*' => 'integer|min:1|distinct'])['unit_ids'] ?? null);
                 // 开工已提交，提醒只读计算；出错不能把成功的开工报成失败。
@@ -57,7 +62,7 @@ class MfgTaskController extends Controller
             }, $lane === 'rework' ? '返工开始计时（返工工时单独记，不算提成）。' : '开始计时。'),
             'pause' => $this->run(fn () => $tasks->pause($id, $user), '已暂停计时。'),
             'stop' => $this->run(fn () => $tasks->stopTiming($id, (int) $request->validate(['employee_legacy_id' => 'required|integer|min:1'])['employee_legacy_id'], $user), '已停止这个人的计时。'),
-            'assign' => $this->run(fn () => $tasks->assign($id, (int) $request->validate(['employee_legacy_id' => 'required|integer|min:1'])['employee_legacy_id'], $user, $lane), '已派工。'),
+            'assign' => '已派工。',
             'collaborators' => $this->collaborators($request, $id, $tasks, $user, $lane),
             'pass' => $this->pass($request, $id, $user, $lane),
             'prepare' => $this->prepare($request, $id, $user),

@@ -11,6 +11,48 @@ final class PurchaseOrderDraftApplicationService
 {
     public function __construct(private readonly PurchaseDocumentApplicationService $documents) {}
 
+    public static function version(PurchaseOrder $order): string
+    {
+        // 同一秒内也可能只改明细单价。只取读到的数据库原值，排除列表附加的可到货量、审批信息和访问器。
+        $header = $order->getRawOriginal();
+        ksort($header);
+        $lines = [];
+        foreach ($order->items as $item) {
+            $line = $item->getRawOriginal();
+            ksort($line);
+            $lines[$item->id] = $line;
+        }
+        ksort($lines);
+        return hash('sha256', json_encode([$header, $lines], JSON_THROW_ON_ERROR));
+    }
+
+    /** 编辑与提交都在调用方事务内按单头、行号顺序加锁，比较后才允许改写或冻结。 */
+    public function lockForVersion(int $id, string $expectedVersion, ?array $submittedItems = null): PurchaseOrder
+    {
+        $order = PurchaseOrder::query()->lockForUpdate()->findOrFail($id);
+        $order->setRelation('items', $order->items()->orderBy('id')->lockForUpdate()->get());
+        if (hash_equals(self::version($order), $expectedVersion)) return $order;
+
+        $difference = "最新订单共 {$order->items->count()} 行，合计 ¥{$order->total_amount}";
+        if ($order->purchase_status !== 'draft') {
+            $difference = '最新订单已不在草稿状态';
+        } elseif ($submittedItems !== null) {
+            $submitted = collect($submittedItems)->keyBy('id');
+            foreach ($order->items as $item) {
+                $line = $submitted->get($item->id);
+                if (!$line) {
+                    $difference .= "，当前页面缺少明细 #{$item->id}";
+                    break;
+                }
+                if (isset($line['unit_price']) && bccomp((string) $line['unit_price'], (string) $item->purchase_unit_price, 8) !== 0) {
+                    $difference .= "，明细 #{$item->id} 最新单价为 {$item->purchase_unit_price}";
+                    break;
+                }
+            }
+        }
+        abort(409, "采购订单已变更，{$difference}。请核对最新单据后再操作。");
+    }
+
     public function create(array $payload, DocumentNumberService $numbers, ?int $operatorId): PurchaseOrder
     {
         return DB::transaction(function () use ($payload, $numbers, $operatorId) {
@@ -32,22 +74,22 @@ final class PurchaseOrderDraftApplicationService
                 'remark' => $payload['remark'] ?? null,
                 'data_source' => $payload['data_source'] ?? 'manual',
             ]);
-            $this->saveItems($order, $payload['items']);
-            app(PurchaseAttachmentApplicationService::class)->bindDraft('order', $order->id, $payload['attachment_draft_token'] ?? null);
+            $savedIds = $this->saveItems($order, $payload['items']);
+            app(PurchaseAttachmentApplicationService::class)->bindDraft('order', $order->id, $payload['attachment_draft_token'] ?? null, $operatorId);
             if (!empty($payload['reservation_token'])) {
                 $numbers->consume($payload['reservation_token'], 'purchase_order', $order->purchase_order_no, $operatorId, 'purchase_order', $order->id);
             }
             $this->documents->log('purchase_order', $order->id, 'create', '手工新增采购订单');
-            return $order->fresh(['items.item.unit', 'supplier']);
+            return $order->fresh(['items.item.unit', 'supplier'])->setAttribute('saved_item_ids', $savedIds);
         });
     }
 
-    public function update(PurchaseOrder $order, array $payload): PurchaseOrder
+    public function update(int $id, array $payload, int $operatorId): PurchaseOrder
     {
-        return DB::transaction(function () use ($order, $payload) {
-            $order = PurchaseOrder::lockForUpdate()->findOrFail($order->id);
+        return DB::transaction(function () use ($id, $payload, $operatorId) {
+            $order = $this->lockForVersion($id, $payload['expected_version'], $payload['items']);
             abort_if($order->purchase_status !== 'draft', 422, '只有草稿采购订单可以编辑');
-            $priorItems = $order->items()->lockForUpdate()->get()->keyBy('id');
+            $priorItems = $order->items->keyBy('id');
             app(\App\Services\Erp\PurchasePlanningConversionService::class)->assertOrderEdit($order, $payload, $priorItems);
             $order->update([
                 'management_scope' => app(PurchaseManagementScopeService::class)->resolveDocumentScope($payload['items'], $payload, $order,
@@ -65,16 +107,17 @@ final class PurchaseOrderDraftApplicationService
             ]);
             $retainedIds = array_filter(array_column($payload['items'], 'id'));
             PurchaseOrderItem::where('order_id', $order->id)->whereNotIn('id', $retainedIds)->delete();
-            $this->saveItems($order, $payload['items'], $priorItems);
-            app(PurchaseAttachmentApplicationService::class)->bindDraft('order', $order->id, $payload['attachment_draft_token'] ?? null);
+            $savedIds = $this->saveItems($order, $payload['items'], $priorItems);
+            app(PurchaseAttachmentApplicationService::class)->bindDraft('order', $order->id, $payload['attachment_draft_token'] ?? null, $operatorId);
             $this->documents->log('purchase_order', $order->id, 'update', '编辑采购订单');
-            return $order->fresh(['items.item.unit', 'supplier']);
+            return $order->fresh(['items.item.unit', 'supplier'])->setAttribute('saved_item_ids', $savedIds);
         });
     }
 
-    private function saveItems(PurchaseOrder $order, array $items, $priorItems = null): void
+    private function saveItems(PurchaseOrder $order, array $items, $priorItems = null): array
     {
         $finance = app(\App\Services\Erp\PurchaseFinancialFactService::class);
+        $savedIds = [];
         foreach ($items as $line) {
             $this->documents->assertRecommendationOverride($line, (int) $order->supplier_id);
             $item = app(PurchaseManagementScopeService::class)->assertItemScope((int) $line['item_id'], $order->management_scope)->load('activeMaterialPolicy');
@@ -94,7 +137,7 @@ final class PurchaseOrderDraftApplicationService
             $taxRate = (float) ($line['tax_rate'] ?? 0);
             $conversion = app(\App\Services\Erp\PurchaseConversionApplicationService::class)->orderLineSnapshot($line, $priorItems?->get($line['id'] ?? 0));
             $finance->assertUnitPrice($conversion['base_unit_price']);
-            PurchaseOrderItem::updateOrCreate(['id' => $priorItems?->get($line['id'] ?? 0)?->id], [
+            $saved = PurchaseOrderItem::updateOrCreate(['id' => $prior?->id], [
                 'order_id' => $order->id,
                 'plan_id' => $order->plan_id,
                 'item_id' => $line['item_id'],
@@ -124,7 +167,9 @@ final class PurchaseOrderDraftApplicationService
                     ? $priorItems->get($line['id'])->only(['material_policy_id_snapshot', 'material_policy_version_snapshot', 'material_policy_snapshot'])
                     : $this->documents->materialPolicySnapshotForOrderLine($item, $line)),
             ]);
+            $savedIds[] = $saved->id;
         }
         $finance->refreshOrder($order);
+        return $savedIds;
     }
 }

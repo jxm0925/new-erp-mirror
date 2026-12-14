@@ -105,7 +105,8 @@ class FinanceBusinessSourceQueryService
     public function withBalances(array $source): array
     {
         $source['amount'] = Money::settle($source['amount']);
-        $allocated = $this->allocated($source['type'], (int) $source['id']);
+        // 单笔采购投影已用本次读取的付款核销额计算可付状态，余额沿用同一笔数额。
+        $allocated = $source['allocatedAmount'] ?? $this->allocated($source['type'], (int) $source['id']);
         if ($source['type'] === FinanceConstants::SOURCE_SALES_ORDER_REFUND && SalesOrder::whereKey($source['id'])->where('order_status', 'cancelled')->exists()) {
             $reserved = app(SalesCancellationService::class)->reservedRefunds((int) $source['id']);
             return [...$source, 'allocatedAmount' => $allocated, 'reservedAmount' => $reserved,

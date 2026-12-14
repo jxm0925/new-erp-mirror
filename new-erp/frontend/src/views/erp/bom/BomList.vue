@@ -389,8 +389,8 @@
     <!-- 复制为新版本居中弹窗 (严格遵循 2026-09-24 居中遮罩规范) -->
     <el-dialog
       :visible.sync="versionDialog.visible"
-      title="复制为新版本 BOM"
-      width="480px"
+      title="复制 BOM 版本"
+      width="560px"
       top="15vh"
       custom-class="erp-themed-dialog bom-list-dialog"
       append-to-body
@@ -399,8 +399,17 @@
       <div class="dialog-header-banner">
         <div class="dialog-banner-icon"><i class="el-icon-document-copy" /></div>
         <div class="dialog-banner-text">
-          <span class="dialog-banner-title">基于已有方案创建新版本草稿</span>
-          <span class="dialog-banner-desc">将完整继承原用料结构与工艺参数，新版本将初始化为草稿状态。</span>
+          <template v-if="versionDialog.target === 'other'">
+            <span class="dialog-banner-title">跨物料复制，为目标物料创建草稿</span>
+            <span class="dialog-banner-desc">保留用料结构、下料要求、适用的用料工序和图纸关联。</span>
+            <span class="dialog-banner-desc">清空关联商品 / SKU、默认路线、工时、提成参数和失效日期。</span>
+          </template>
+          <template v-else>
+            <span class="dialog-banner-title">同物料创建新版本草稿</span>
+            <span class="dialog-banner-desc">保留关联商品 / SKU、用料结构、下料要求、适用的用料工序、图纸关联、默认路线、工时和提成参数。</span>
+            <span class="dialog-banner-desc">清空失效日期，重置提交和审核状态。</span>
+          </template>
+          <span class="dialog-banner-desc">新草稿不设为默认版本，原方案不变。</span>
         </div>
       </div>
       <el-form label-width="90px" size="small" class="dialog-form">
@@ -408,13 +417,13 @@
           <span class="code-mono fw-bold">{{ versionDialog.row ? versionDialog.row.bom_no : '-' }}</span>
         </el-form-item>
         <el-form-item v-if="versionDialog.row && versionDialog.row.bom_type !== 'custom'" label="复制到">
-          <el-radio-group v-model="versionDialog.target" @change="versionDialog.version = versionDialog.target === 'other' ? 'V1.0' : nextVersion(versionDialog.row.version)">
-            <el-radio label="same">本物料新版本</el-radio>
-            <el-radio label="other">其他物料（同类其他规格）</el-radio>
+          <el-radio-group v-model="versionDialog.target" class="copy-modes" @change="versionDialog.version = versionDialog.target === 'other' ? 'V1.0' : nextVersion(versionDialog.row.version)">
+            <el-radio label="same">同物料新版本</el-radio>
+            <el-radio label="other">跨物料复制</el-radio>
           </el-radio-group>
         </el-form-item>
         <el-form-item v-if="versionDialog.target === 'other'" label="目标物料" required>
-          <paged-record-select v-model="versionDialog.output_item_id" size="small" clearable placeholder="选择要复制到的物料" entity="items" title="选择目标物料" :params="{ management_scope: 'factory' }" category-type="item" />
+          <paged-record-select v-model="versionDialog.output_item_id" size="small" clearable placeholder="选择已启用且可生产的物料" entity="items" title="选择目标物料" :params="{ management_scope: 'factory', status: 'enabled', is_production_item: 1 }" category-type="item" />
         </el-form-item>
         <el-form-item label="新版本号" required>
           <el-input v-model.trim="versionDialog.version" placeholder="例如：V1.1 / V2.0" />
@@ -811,11 +820,11 @@
               <el-radio-button label="bom">来源 BOM</el-radio-button>
             </el-radio-group>
           </div>
-          <div v-if="batchDialog.source_type === 'template'" class="batch-row">
+          <div v-if="batchDialog.source_type === 'template'" key="template" class="batch-row">
             <span class="batch-label">提成模板</span>
             <paged-record-select v-model="batchDialog.template_id" size="small" placeholder="选择提成模板" class="batch-select" title="选择提成模板" :request="requestTemplates" :label="templateLabel" :columns="templateColumns" />
           </div>
-          <div v-else class="batch-row">
+          <div v-else key="bom" class="batch-row">
             <span class="batch-label">来源 BOM</span>
             <paged-record-select v-model="batchDialog.source_bom_id" size="small" placeholder="选择来源 BOM" class="batch-select" title="选择来源 BOM" :request="requestSourceBoms" :label="sourceBomLabel" :columns="sourceBomColumns" />
           </div>
@@ -908,13 +917,18 @@
 </template>
 
 <script>
+import { routeSearchKeyword } from '../../../utils/routeAccess'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import TechnicalDrawingSourcePanel from '@/components/technical-drawings/TechnicalDrawingSourcePanel.vue'
-import { listEntity } from '@/api/erp/master'
 import { listBoms, getBom, deleteBom, restoreBom, submitBom, approveBom, rejectBom, activateBom, deactivateBom, setDefaultBom, copyBomVersion, exportBomOperationStandards, batchPreviewBomOperationStandards, batchApplyBomOperationStandards, importPreviewBomOperationStandards, importApplyBomOperationStandards } from '@/api/erp/bom'
 import { executeProductionDecision, pendingProductionDecision } from '@/api/erp/production-decisions'
 import { listPerformanceTemplates, getPerformanceTemplate } from '@/api/erp/production'
 import { cuttingQuantityBasis, totalLengthMetres } from '@/utils/cutting-quantity.mjs'
+
+const createBatchDialog = (visible = false) => ({
+  visible, step: 1, loading: false, source_type: 'template', template_id: null, source_bom_id: null,
+  scopeMinutes: true, scopeRates: true, overwrite: false, preview: [], previewPayload: null, summary: {}
+})
 
 export default {
   components: { PagedRecordSelect, TechnicalDrawingSourcePanel },
@@ -950,7 +964,7 @@ export default {
     exporting: false,
     sourceBomColumns: [{ prop: 'bom_no', label: 'BOM编号' }, { prop: 'bom_name', label: 'BOM名称' }, { prop: 'version', label: '版本' }],
     templateColumns: [{ prop: 'template_name', label: '模板名称' }, { prop: 'is_default', label: '默认模板', format: row => row.is_default ? '是' : '否' }],
-    batchDialog: { visible: false, step: 1, loading: false, source_type: 'template', template_id: null, source_bom_id: null, scopeMinutes: true, scopeRates: true, overwrite: false, preview: [], summary: {} },
+    batchDialog: createBatchDialog(),
     importDialog: { visible: false, step: 1, loading: false, rows: [], preview: [], summary: null, error: '' }
   }),
   computed: {
@@ -1007,6 +1021,7 @@ export default {
     }
   },
   created() {
+    this.query.keyword = routeSearchKeyword(this.$route)
     this.load()
     const viewId = this.$route.query.view_id || this.$route.query.bom_id
     const deleted = this.$route.query.deleted === 'only'
@@ -1045,7 +1060,7 @@ export default {
     // ── 批量设置工时提成 ──
     openBatch() {
       if (!this.selected.length) return
-      Object.assign(this.batchDialog, { visible: true, step: 1, source_type: 'template', template_id: null, source_bom_id: null, scopeMinutes: true, scopeRates: true, overwrite: false, preview: [], summary: {} })
+      this.batchDialog = createBatchDialog(true)
     },
     async requestTemplates(params) {
       if (!params.ids) return listPerformanceTemplates({ per_page: 10, ...params })
@@ -1059,30 +1074,42 @@ export default {
       const scope = []
       if (this.batchDialog.source_type === 'bom' && this.batchDialog.scopeMinutes) scope.push('minutes')
       if (this.batchDialog.scopeRates) scope.push('rates')
-      return { bom_ids: this.selected.map(r => r.id), source_type: this.batchDialog.source_type, template_id: this.batchDialog.template_id, source_bom_id: this.batchDialog.source_bom_id, scope, overwrite: this.batchDialog.overwrite }
+      const source = this.batchDialog.source_type === 'template'
+        ? { template_id: this.batchDialog.template_id }
+        : { source_bom_id: this.batchDialog.source_bom_id }
+      return { bom_ids: this.selected.map(r => r.id), source_type: this.batchDialog.source_type, ...source, scope, overwrite: this.batchDialog.overwrite }
     },
     async previewBatch() {
+      const dialog = this.batchDialog
+      if (dialog.loading) return
       const payload = this.batchPayload()
       if (!payload.scope.length) return this.$message.warning('请至少勾选一项范围')
       if (payload.source_type === 'template' && !payload.template_id) return this.$message.warning('请选择提成模板')
       if (payload.source_type === 'bom' && !payload.source_bom_id) return this.$message.warning('请选择来源 BOM')
-      this.batchDialog.loading = true
+      dialog.loading = true
       try {
         const { data } = await batchPreviewBomOperationStandards(payload)
-        this.batchDialog.preview = data.data || []
-        this.batchDialog.summary = data.summary || {}
-        this.batchDialog.step = 2
-      } catch (e) { this.$message.error(e.userMessage || '批量预览失败') } finally { this.batchDialog.loading = false }
+        if (dialog !== this.batchDialog || !dialog.visible) return
+        // 保存生成本次预览的完整请求，应用时不重读可能已经刷新的列表勾选和来源。
+        dialog.previewPayload = payload
+        dialog.preview = data.data || []
+        dialog.summary = data.summary || {}
+        dialog.step = 2
+      } catch (e) {
+        if (dialog === this.batchDialog && dialog.visible) this.$message.error(e.userMessage || '批量预览失败')
+      } finally { dialog.loading = false }
     },
     async applyBatch() {
-      this.batchDialog.loading = true
+      const dialog = this.batchDialog
+      if (dialog.loading || dialog.step !== 2 || !dialog.previewPayload) return
+      dialog.loading = true
       try {
-        const { data } = await batchApplyBomOperationStandards(this.batchPayload())
+        const { data } = await batchApplyBomOperationStandards(dialog.previewPayload)
         const s = data.summary || {}
         this.$message.success(`批量设置完成：${s.boms_changed || 0} 个 BOM、${s.nodes_changed || 0} 道节点有改动`)
-        this.batchDialog.visible = false
+        dialog.visible = false
         this.load()
-      } catch (e) { this.$message.error(e.userMessage || '批量设置失败') } finally { this.batchDialog.loading = false }
+      } catch (e) { this.$message.error(e.userMessage || '批量设置失败') } finally { dialog.loading = false }
     },
     batchFieldText(f) { return { setup_minutes: '准备工时', unit_minutes: '单件工时', performance: '提成' }[f] || f },
     batchValueText(f, v) {
@@ -1173,7 +1200,7 @@ export default {
             return rec
           })
         if (!this.importDialog.rows.length) this.importDialog.error = '文件里没有可导入的数据行'
-      } catch (e) {
+      } catch {
         this.importDialog.error = '文件解析失败，请使用导出的 xlsx 模板'
       }
     },
@@ -1241,7 +1268,7 @@ export default {
             draft: this.rows.filter(x => x.status === 'draft' && x.audit_status !== 'approved' && !x.submitted_at).length
           }
         }
-      } catch (error) {
+      } catch {
         this.$message.error('加载 BOM 列表失败')
       } finally {
         this.loading = false
@@ -1524,7 +1551,7 @@ export default {
       try {
         const { data } = await getBom(id)
         this.detailDialog.data = data
-      } catch (e) {
+      } catch {
         this.$message.error('切换版本失败')
       } finally {
         this.detailDialog.loading = false
@@ -1612,6 +1639,7 @@ export default {
       if (!row || !this.$can('bom.manage.create') || this.versionDialog.loading) return
       if (!version) return this.$message.error('请输入新版本号')
       if (target === 'other' && !outputItemId) return this.$message.error('请选择目标物料')
+      if (target === 'other' && Number(outputItemId) === Number(row.output_item_id)) return this.$message.error('跨物料复制请选择与原产出物料不同的目标物料')
       this.versionDialog.loading = true
       try {
         const { data } = await copyBomVersion(row.id, target === 'other' ? { version, output_item_id: outputItemId } : { version })
@@ -2211,13 +2239,13 @@ export default {
 
 </style>
 
-<style>
-.bom-list-dialog {
+<style scoped>
+::v-deep .bom-list-dialog {
   max-width: calc(100vw - 32px);
   box-sizing: border-box;
   min-width: 0;
 }
-.bom-detail-dialog.el-dialog:not(.is-fullscreen) {
+::v-deep .bom-detail-dialog.el-dialog:not(.is-fullscreen) {
   display: flex;
   flex-direction: column;
   max-height: 88vh;
@@ -2225,28 +2253,28 @@ export default {
   margin-bottom: 6vh;
   overflow: hidden;
 }
-.bom-detail-dialog .el-dialog__header,
-.bom-detail-dialog .el-dialog__footer {
+::v-deep .bom-detail-dialog .el-dialog__header,
+::v-deep .bom-detail-dialog .el-dialog__footer {
   flex-shrink: 0;
 }
-.bom-detail-dialog .el-dialog__body {
+::v-deep .bom-detail-dialog .el-dialog__body {
   min-height: 0;
   overflow-y: auto;
 }
-.bom-list-dialog .info-grid-4,
-.bom-list-dialog .info-item,
-.bom-list-dialog .version-log-layout,
-.bom-list-dialog .version-section,
-.bom-list-dialog .log-section {
+::v-deep .bom-list-dialog .info-grid-4,
+::v-deep .bom-list-dialog .info-item,
+::v-deep .bom-list-dialog .version-log-layout,
+::v-deep .bom-list-dialog .version-section,
+::v-deep .bom-list-dialog .log-section {
   min-width: 0;
   box-sizing: border-box;
 }
-.bom-list-dialog .detail-position-block {
+::v-deep .bom-list-dialog .detail-position-block {
   min-width: 0;
   margin-bottom: 16px;
 }
-.bom-list-dialog .detail-position-head,
-.bom-list-dialog .detail-performance-summary {
+::v-deep .bom-list-dialog .detail-position-head,
+::v-deep .bom-list-dialog .detail-performance-summary {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2254,14 +2282,14 @@ export default {
   padding: 10px 0;
   color: #475569;
 }
-.bom-list-dialog .detail-performance-summary {
+::v-deep .bom-list-dialog .detail-performance-summary {
   border-top: 1px solid #e2e8f0;
 }
-.bom-list-dialog .detail-performance-summary strong {
+::v-deep .bom-list-dialog .detail-performance-summary strong {
   color: #008b4b;
   font-variant-numeric: tabular-nums;
 }
-.bom-list-dialog .performance-source-tag {
+::v-deep .bom-list-dialog .performance-source-tag {
   display: inline-block;
   padding: 2px 8px;
   border-radius: 10px;
@@ -2269,30 +2297,30 @@ export default {
   color: #475569;
   white-space: normal;
 }
-.bom-list-dialog .batch-form .el-checkbox__input.is-checked .el-checkbox__inner,
-.bom-list-dialog .batch-form .el-checkbox__input.is-indeterminate .el-checkbox__inner {
+::v-deep .bom-list-dialog .batch-form .el-checkbox__input.is-checked .el-checkbox__inner,
+::v-deep .bom-list-dialog .batch-form .el-checkbox__input.is-indeterminate .el-checkbox__inner {
   background-color: #008b4b;
   border-color: #008b4b;
 }
-.bom-list-dialog .batch-form .el-checkbox__inner:hover,
-.bom-list-dialog .batch-form .el-checkbox__input.is-focus .el-checkbox__inner {
+::v-deep .bom-list-dialog .batch-form .el-checkbox__inner:hover,
+::v-deep .bom-list-dialog .batch-form .el-checkbox__input.is-focus .el-checkbox__inner {
   border-color: #008b4b;
 }
-.bom-list-dialog .batch-form .el-checkbox__input.is-checked + .el-checkbox__label,
-.bom-list-dialog .el-upload__text em {
+::v-deep .bom-list-dialog .batch-form .el-checkbox__input.is-checked + .el-checkbox__label,
+::v-deep .bom-list-dialog .el-upload__text em {
   color: #008b4b;
 }
-.bom-list-dialog .batch-form .el-radio-button__inner:hover {
+::v-deep .bom-list-dialog .batch-form .el-radio-button__inner:hover {
   color: #008b4b;
 }
-.bom-list-dialog .batch-form .el-radio-button__orig-radio:checked + .el-radio-button__inner {
+::v-deep .bom-list-dialog .batch-form .el-radio-button__orig-radio:checked + .el-radio-button__inner {
   color: #fff;
   background-color: #008b4b;
   border-color: #008b4b;
   box-shadow: -1px 0 0 0 #008b4b;
 }
 
-.bom-list-dialog .recycle-dialog-title {
+::v-deep .bom-list-dialog .recycle-dialog-title {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -2300,10 +2328,10 @@ export default {
   padding-right: 40px;
   color: #1e293b;
 }
-.bom-list-dialog .recycle-dialog-title i {
+::v-deep .bom-list-dialog .recycle-dialog-title i {
   color: #64748b;
 }
-.bom-list-dialog .recycle-filter-bar {
+::v-deep .bom-list-dialog .recycle-filter-bar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -2311,17 +2339,17 @@ export default {
   min-width: 0;
   margin-bottom: 12px;
 }
-.bom-list-dialog .recycle-filter-bar .el-input {
+::v-deep .bom-list-dialog .recycle-filter-bar .el-input {
   flex: 0 1 320px;
   max-width: 100%;
   min-width: 0;
 }
-.bom-list-dialog .recycle-filter-bar .el-button + .el-button {
+::v-deep .bom-list-dialog .recycle-filter-bar .el-button + .el-button {
   margin-left: 0;
 }
 
 /* 居中弹窗样式 (完全对齐 ERP 规范) */
-.bom-list-dialog .dialog-header-banner {
+::v-deep .bom-list-dialog .dialog-header-banner {
   background: #f0fdf4;
   border: 1px solid #bbf7d0;
   border-radius: 6px;
@@ -2331,7 +2359,7 @@ export default {
   gap: 12px;
   margin-bottom: 18px;
 }
-.bom-list-dialog .dialog-banner-icon {
+::v-deep .bom-list-dialog .dialog-banner-icon {
   width: 36px;
   height: 36px;
   background: #dcfce7;
@@ -2343,54 +2371,65 @@ export default {
   font-size: 20px;
   flex-shrink: 0;
 }
-.bom-list-dialog .dialog-banner-icon.warning {
+::v-deep .bom-list-dialog .dialog-banner-icon.warning {
   background: #fef3c7;
   color: #d97706;
 }
-.bom-list-dialog .dialog-banner-text {
+::v-deep .bom-list-dialog .dialog-banner-text {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
-.bom-list-dialog .dialog-banner-title {
+::v-deep .bom-list-dialog .dialog-banner-title {
   font-size: 14px;
   font-weight: 700;
   color: #0f172a;
 }
-.bom-list-dialog .dialog-banner-desc {
+::v-deep .bom-list-dialog .dialog-banner-desc {
   font-size: 12px;
   color: #008b4b;
+  line-height: 1.5;
 }
-.bom-list-dialog .dialog-banner-icon.warning + .dialog-banner-text .dialog-banner-desc {
+.copy-modes ::v-deep .el-radio__input.is-checked .el-radio__inner {
+  background-color: #008b4b;
+  border-color: #008b4b;
+}
+.copy-modes ::v-deep .el-radio__inner:hover {
+  border-color: #008b4b;
+}
+.copy-modes ::v-deep .el-radio__input.is-checked + .el-radio__label {
+  color: #008b4b;
+}
+::v-deep .bom-list-dialog .dialog-banner-icon.warning + .dialog-banner-text .dialog-banner-desc {
   color: #b45309;
 }
-.bom-list-dialog .dialog-target-card {
+::v-deep .bom-list-dialog .dialog-target-card {
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
   padding: 12px 16px;
   margin-bottom: 14px;
 }
-.bom-list-dialog .target-row {
+::v-deep .bom-list-dialog .target-row {
   display: flex;
   align-items: center;
   padding: 4px 0;
   font-size: 13px;
 }
-.bom-list-dialog .target-label {
+::v-deep .bom-list-dialog .target-label {
   color: #64748b;
   width: 90px;
 }
-.bom-list-dialog .target-val {
+::v-deep .bom-list-dialog .target-val {
   color: #0f172a;
   font-weight: 600;
 }
 
 
-.bom-list-dialog .tag-bold {
+::v-deep .bom-list-dialog .tag-bold {
   font-weight: 700;
 }
-.bom-list-dialog .detail-actions-bar {
+::v-deep .bom-list-dialog .detail-actions-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -2400,54 +2439,54 @@ export default {
   border-bottom: 1px solid #e2e8f0;
   flex-wrap: wrap;
 }
-.bom-list-dialog .actions-hint {
+::v-deep .bom-list-dialog .actions-hint {
   font-size: 12px;
   color: #64748b;
   display: flex;
   align-items: center;
   gap: 5px;
 }
-.bom-list-dialog .actions-right {
+::v-deep .bom-list-dialog .actions-right {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
 }
-.bom-list-dialog .detail-tabs .el-tabs__header {
+::v-deep .bom-list-dialog .detail-tabs .el-tabs__header {
   margin: 0;
   background: #fff;
   padding: 0 20px;
   border-bottom: 1px solid #e2e8f0;
 }
-.bom-list-dialog .detail-tabs .el-tabs__item {
+::v-deep .bom-list-dialog .detail-tabs .el-tabs__item {
   font-size: 13px;
   height: 40px;
   line-height: 40px;
 }
-.bom-list-dialog .detail-tabs .el-tabs__item.is-active,
-.bom-list-dialog .detail-tabs .el-tabs__item:hover {
+::v-deep .bom-list-dialog .detail-tabs .el-tabs__item.is-active,
+::v-deep .bom-list-dialog .detail-tabs .el-tabs__item:hover {
   color: #008b4b;
   font-weight: 700;
 }
-.bom-list-dialog .detail-tabs .el-tabs__active-bar {
+::v-deep .bom-list-dialog .detail-tabs .el-tabs__active-bar {
   background-color: #008b4b;
 }
-.bom-list-dialog .detail-pane-content {
+::v-deep .bom-list-dialog .detail-pane-content {
   padding: 16px 20px;
   max-height: 60vh;
   overflow-y: auto;
 }
-.bom-list-dialog .detail-grid-section {
+::v-deep .bom-list-dialog .detail-grid-section {
   background: #fff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   padding: 14px 16px;
   margin-bottom: 14px;
 }
-.bom-list-dialog .custom-section {
+::v-deep .bom-list-dialog .custom-section {
   background: #f0fdf4;
   border-color: #bbf7d0;
 }
-.bom-list-dialog .section-badge-title {
+::v-deep .bom-list-dialog .section-badge-title {
   margin: 0 0 12px;
   font-size: 14px;
   font-weight: 700;
@@ -2456,36 +2495,36 @@ export default {
   align-items: center;
   gap: 6px;
 }
-.bom-list-dialog .section-badge-title i {
+::v-deep .bom-list-dialog .section-badge-title i {
   color: #008b4b;
   font-size: 15px;
 }
-.bom-list-dialog .info-grid-4 {
+::v-deep .bom-list-dialog .info-grid-4 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px 16px;
 }
-.bom-list-dialog .info-item {
+::v-deep .bom-list-dialog .info-item {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
-.bom-list-dialog .info-k {
+::v-deep .bom-list-dialog .info-k {
   font-size: 12px;
   color: #64748b;
 }
-.bom-list-dialog .info-v {
+::v-deep .bom-list-dialog .info-v {
   font-size: 13px;
   color: #1e293b;
   word-break: break-all;
 }
-.bom-list-dialog .info-item.span-2 {
+::v-deep .bom-list-dialog .info-item.span-2 {
   grid-column: span 2;
 }
-.bom-list-dialog .font-bold {
+::v-deep .bom-list-dialog .font-bold {
   font-weight: 600;
 }
-.bom-list-dialog .unit-tag {
+::v-deep .bom-list-dialog .unit-tag {
   color: #008b4b;
   font-weight: 600;
   background: #f0fdf4;
@@ -2495,7 +2534,7 @@ export default {
   display: inline-block;
   width: fit-content;
 }
-.bom-list-dialog .desc-box {
+::v-deep .bom-list-dialog .desc-box {
   background: #f8fafc;
   border-radius: 6px;
   padding: 10px 14px;
@@ -2503,75 +2542,75 @@ export default {
   color: #334155;
   line-height: 1.6;
 }
-.bom-list-dialog .desc-box p {
+::v-deep .bom-list-dialog .desc-box p {
   margin: 4px 0;
 }
-.bom-list-dialog .items-head-bar {
+::v-deep .bom-list-dialog .items-head-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 10px;
 }
-.bom-list-dialog .items-count {
+::v-deep .bom-list-dialog .items-count {
   font-size: 13px;
   color: #475569;
 }
-.bom-list-dialog .items-count strong {
+::v-deep .bom-list-dialog .items-count strong {
   color: #008b4b;
   font-size: 15px;
 }
-.bom-list-dialog .detail-items-table {
+::v-deep .bom-list-dialog .detail-items-table {
   border-radius: 6px;
   overflow: hidden;
 }
-.bom-list-dialog .detail-items-table th {
+::v-deep .bom-list-dialog .detail-items-table th {
   background: #f8fafc !important;
   color: #1e293b;
   font-weight: 700;
 }
-.bom-list-dialog .line-badge {
+::v-deep .bom-list-dialog .line-badge {
   background: #e2e8f0;
   color: #334155;
   padding: 2px 6px;
   border-radius: 3px;
   font-size: 12px;
 }
-.bom-list-dialog .cut-info-cell {
+::v-deep .bom-list-dialog .cut-info-cell {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 2px;
 }
-.bom-list-dialog .cut-main {
+::v-deep .bom-list-dialog .cut-main {
   font-size: 12px;
   color: #1e293b;
 }
-.bom-list-dialog .cut-stock {
+::v-deep .bom-list-dialog .cut-stock {
   font-size: 11px;
   color: #64748b;
 }
-.bom-list-dialog .qty-highlight {
+::v-deep .bom-list-dialog .qty-highlight {
   color: #008b4b;
   font-size: 13px;
 }
-.bom-list-dialog .version-log-layout {
+::v-deep .bom-list-dialog .version-log-layout {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);
   gap: 16px;
 }
-.bom-list-dialog .version-section,
-.bom-list-dialog .log-section {
+::v-deep .bom-list-dialog .version-section,
+::v-deep .bom-list-dialog .log-section {
   background: #fff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   padding: 14px 16px;
 }
-.bom-list-dialog .version-list {
+::v-deep .bom-list-dialog .version-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-.bom-list-dialog .version-card-item {
+::v-deep .bom-list-dialog .version-card-item {
   border: 1px solid #e2e8f0;
   border-left: 4px solid #94a3b8;
   border-radius: 6px;
@@ -2580,34 +2619,34 @@ export default {
   background: #f8fafc;
   transition: all 0.2s;
 }
-.bom-list-dialog .version-card-item:hover {
+::v-deep .bom-list-dialog .version-card-item:hover {
   border-color: #008b4b;
   background: #f0fdf4;
 }
-.bom-list-dialog .version-card-item.current {
+::v-deep .bom-list-dialog .version-card-item.current {
   border-left-color: #008b4b;
   background: #f0fdf4;
 }
-.bom-list-dialog .version-card-item.readonly {
+::v-deep .bom-list-dialog .version-card-item.readonly {
   cursor: default;
   pointer-events: none;
 }
-.bom-list-dialog .version-head {
+::v-deep .bom-list-dialog .version-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 4px;
 }
-.bom-list-dialog .version-no {
+::v-deep .bom-list-dialog .version-no {
   font-size: 12px;
   color: #475569;
 }
-.bom-list-dialog .version-sub {
+::v-deep .bom-list-dialog .version-sub {
   font-size: 11px;
   color: #64748b;
   margin-top: 2px;
 }
-.bom-list-dialog .dialog-log-list {
+::v-deep .bom-list-dialog .dialog-log-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -2615,143 +2654,143 @@ export default {
   flex-direction: column;
   gap: 10px;
 }
-.bom-list-dialog .log-item {
+::v-deep .bom-list-dialog .log-item {
   border-left: 3px solid #008b4b;
   background: #f8fafc;
   border-radius: 0 6px 6px 0;
   padding: 8px 12px;
 }
-.bom-list-dialog .log-top {
+::v-deep .bom-list-dialog .log-top {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 4px;
 }
-.bom-list-dialog .log-time {
+::v-deep .bom-list-dialog .log-time {
   font-size: 11px;
   color: #94a3b8;
 }
-.bom-list-dialog .log-msg {
+::v-deep .bom-list-dialog .log-msg {
   font-size: 12px;
   color: #334155;
   line-height: 1.5;
 }
-.bom-list-dialog .empty-log {
+::v-deep .bom-list-dialog .empty-log {
   color: #94a3b8;
   font-size: 13px;
   text-align: center;
   padding: 24px 0;
 }
 @media (max-width: 900px) {
-  .bom-list-dialog .info-grid-4 {
+  ::v-deep .bom-list-dialog .info-grid-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .bom-list-dialog .version-log-layout {
+  ::v-deep .bom-list-dialog .version-log-layout {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 600px) {
-  .bom-list-dialog .info-grid-4 {
+  ::v-deep .bom-list-dialog .info-grid-4 {
     grid-template-columns: minmax(0, 1fr);
   }
-  .bom-list-dialog .detail-actions-bar {
+  ::v-deep .bom-list-dialog .detail-actions-bar {
     flex-direction: column;
     align-items: flex-start;
   }
 }
-.bom-list-dialog .small {
+::v-deep .bom-list-dialog .small {
   font-size: 12px;
 }
-.bom-list-dialog .batch-form {
+::v-deep .bom-list-dialog .batch-form {
   display: grid;
   gap: 14px;
 }
-.bom-list-dialog .batch-row {
+::v-deep .bom-list-dialog .batch-row {
   display: flex;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
 }
-.bom-list-dialog .batch-label {
+::v-deep .bom-list-dialog .batch-label {
   width: 80px;
   flex: none;
   color: #6b7280;
   font-size: 13px;
 }
-.bom-list-dialog .batch-select {
+::v-deep .bom-list-dialog .batch-select {
   width: 320px;
   max-width: 100%;
 }
-.bom-list-dialog .batch-preview {
+::v-deep .bom-list-dialog .batch-preview {
   max-height: 55vh;
   overflow: auto;
 }
-.bom-list-dialog .batch-bom-block {
+::v-deep .bom-list-dialog .batch-bom-block {
   border: 1px solid #e5e7eb;
   border-radius: 8px;
   padding: 8px 12px;
   margin-bottom: 8px;
 }
-.bom-list-dialog .batch-bom-block.skipped {
+::v-deep .bom-list-dialog .batch-bom-block.skipped {
   background: #f9fafb;
   color: #9ca3af;
 }
-.bom-list-dialog .batch-bom-head {
+::v-deep .bom-list-dialog .batch-bom-head {
   display: flex;
   gap: 8px;
   align-items: baseline;
 }
-.bom-list-dialog .batch-changes-table {
+::v-deep .bom-list-dialog .batch-changes-table {
   width: 100%;
   margin-top: 6px;
   border-collapse: collapse;
   font-size: 12px;
 }
-.bom-list-dialog .batch-changes-table th,
-.bom-list-dialog .batch-changes-table td {
+::v-deep .bom-list-dialog .batch-changes-table th,
+::v-deep .bom-list-dialog .batch-changes-table td {
   border: 1px solid #e5e7eb;
   padding: 4px 8px;
   text-align: left;
 }
-.bom-list-dialog .batch-changes-table th {
+::v-deep .bom-list-dialog .batch-changes-table th {
   background: #f9fafb;
   color: #6b7280;
   font-weight: 500;
 }
-.bom-list-dialog .batch-summary,
-.bom-list-dialog .import-summary {
+::v-deep .bom-list-dialog .batch-summary,
+::v-deep .bom-list-dialog .import-summary {
   margin-top: 10px;
   font-size: 13px;
   color: #374151;
 }
-.bom-list-dialog .import-summary {
+::v-deep .bom-list-dialog .import-summary {
   margin: 0 0 10px;
 }
-.bom-list-dialog .import-error {
+::v-deep .bom-list-dialog .import-error {
   margin-top: 10px;
   color: #b45309;
   font-size: 13px;
 }
 
-.bom-list-tools-menu .el-dropdown-menu__item:not(.is-disabled):hover,
-.bom-list-tools-menu .el-dropdown-menu__item:focus,
-.bom-list-row-menu .el-dropdown-menu__item:not(.is-disabled):hover,
-.bom-list-row-menu .el-dropdown-menu__item:focus {
+.bom-list-tools-menu ::v-deep .el-dropdown-menu__item:not(.is-disabled):hover,
+.bom-list-tools-menu ::v-deep .el-dropdown-menu__item:focus,
+.bom-list-row-menu ::v-deep .el-dropdown-menu__item:not(.is-disabled):hover,
+.bom-list-row-menu ::v-deep .el-dropdown-menu__item:focus {
   background: #f0fdf4;
   color: #008b4b;
 }
-.bom-list-row-menu .el-dropdown-menu__item.is-danger {
+.bom-list-row-menu ::v-deep .el-dropdown-menu__item.is-danger {
   color: #ef4444;
 }
-.bom-list-row-menu .el-dropdown-menu__item.is-danger:hover,
-.bom-list-row-menu .el-dropdown-menu__item.is-danger:focus {
+.bom-list-row-menu ::v-deep .el-dropdown-menu__item.is-danger:hover,
+.bom-list-row-menu ::v-deep .el-dropdown-menu__item.is-danger:focus {
   background: #fef2f2;
   color: #dc2626;
 }
-.bom-list-row-menu .el-dropdown-menu__item.is-warning {
+.bom-list-row-menu ::v-deep .el-dropdown-menu__item.is-warning {
   color: #d97706;
 }
-.bom-recycle-dialog {
+::v-deep .bom-recycle-dialog {
   display: flex;
   flex-direction: column;
   max-width: calc(100vw - 32px);
@@ -2759,19 +2798,19 @@ export default {
   box-sizing: border-box;
   overflow: hidden;
 }
-.bom-recycle-dialog .el-dialog__header,
-.bom-recycle-dialog .el-dialog__footer {
+::v-deep .bom-recycle-dialog .el-dialog__header,
+::v-deep .bom-recycle-dialog .el-dialog__footer {
   flex-shrink: 0;
 }
-.bom-recycle-dialog .el-dialog__body {
+::v-deep .bom-recycle-dialog .el-dialog__body {
   min-height: 0;
   overflow-y: auto;
 }
-.bom-recycle-dialog .el-table__empty-block {
+::v-deep .bom-recycle-dialog .el-table__empty-block {
   width: 100% !important;
   min-width: 0;
 }
-.bom-recycle-dialog .el-pagination {
+::v-deep .bom-recycle-dialog .el-pagination {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -2779,21 +2818,21 @@ export default {
   max-width: 100%;
   white-space: normal;
 }
-/* 针对 append-to-body 的 BOM 详情弹窗全局层样式 */
-.bom-detail-dialog .el-dialog__header {
+/* 以弹窗根节点的作用域限定挂载到 body 的 BOM 详情样式 */
+::v-deep .bom-detail-dialog .el-dialog__header {
   padding: 0 !important;
   border-bottom: 0 !important;
 }
-.bom-detail-dialog .el-dialog__body {
+::v-deep .bom-detail-dialog .el-dialog__body {
   padding: 0 !important;
   background: #f8fafc !important;
 }
-.bom-detail-dialog .el-dialog__footer {
+::v-deep .bom-detail-dialog .el-dialog__footer {
   padding: 12px 20px !important;
   background: #fff !important;
   border-top: 1px solid #e2e8f0 !important;
 }
-.bom-detail-dialog .dialog-header-banner {
+::v-deep .bom-detail-dialog .dialog-header-banner {
   background: #ffffff !important;
   padding: 16px 20px 14px !important;
   color: #0f172a !important;
@@ -2805,18 +2844,18 @@ export default {
   align-items: stretch !important;
   gap: 4px !important;
 }
-.bom-detail-dialog .banner-title-row {
+::v-deep .bom-detail-dialog .banner-title-row {
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
 }
-.bom-detail-dialog .banner-title-left {
+::v-deep .bom-detail-dialog .banner-title-left {
   display: flex !important;
   align-items: center !important;
   gap: 8px !important;
   flex-wrap: wrap !important;
 }
-.bom-detail-dialog .banner-title-left i {
+::v-deep .bom-detail-dialog .banner-title-left i {
   width: 28px !important;
   height: 28px !important;
   border-radius: 6px !important;
@@ -2828,13 +2867,13 @@ export default {
   font-size: 15px !important;
   border: 1px solid #bbf7d0 !important;
 }
-.bom-detail-dialog .dialog-main-title {
+::v-deep .bom-detail-dialog .dialog-main-title {
   color: #0f172a !important;
   font-size: 16px !important;
   font-weight: 700 !important;
   letter-spacing: -0.2px !important;
 }
-.bom-detail-dialog .dialog-bom-no {
+::v-deep .bom-detail-dialog .dialog-bom-no {
   background: #f1f5f9 !important;
   color: #1e293b !important;
   border: 1px solid #cbd5e1 !important;
@@ -2843,15 +2882,15 @@ export default {
   font-size: 12px !important;
   font-weight: 600 !important;
 }
-.bom-detail-dialog .dialog-subtitle {
+::v-deep .bom-detail-dialog .dialog-subtitle {
   color: #64748b !important;
   font-size: 12px !important;
   margin: 4px 0 0 !important;
 }
 
 /* 详情弹窗与确认弹窗高对比度显眼关闭按钮 */
-.bom-detail-dialog .el-dialog__headerbtn,
-.bom-list-dialog .el-dialog__headerbtn {
+::v-deep .bom-detail-dialog .el-dialog__headerbtn,
+::v-deep .bom-list-dialog .el-dialog__headerbtn {
   top: 16px !important;
   right: 18px !important;
   width: 32px !important;
@@ -2867,22 +2906,22 @@ export default {
   z-index: 10 !important;
 }
 
-.bom-detail-dialog .el-dialog__headerbtn .el-dialog__close,
-.bom-list-dialog .el-dialog__headerbtn .el-dialog__close {
+::v-deep .bom-detail-dialog .el-dialog__headerbtn .el-dialog__close,
+::v-deep .bom-list-dialog .el-dialog__headerbtn .el-dialog__close {
   color: #334155 !important;
   font-size: 16px !important;
   font-weight: 700 !important;
   transition: color 0.2s !important;
 }
 
-.bom-detail-dialog .el-dialog__headerbtn:hover,
-.bom-list-dialog .el-dialog__headerbtn:hover {
+::v-deep .bom-detail-dialog .el-dialog__headerbtn:hover,
+::v-deep .bom-list-dialog .el-dialog__headerbtn:hover {
   background: #fee2e2 !important;
   border-color: #fca5a5 !important;
 }
 
-.bom-detail-dialog .el-dialog__headerbtn:hover .el-dialog__close,
-.bom-list-dialog .el-dialog__headerbtn:hover .el-dialog__close {
+::v-deep .bom-detail-dialog .el-dialog__headerbtn:hover .el-dialog__close,
+::v-deep .bom-list-dialog .el-dialog__headerbtn:hover .el-dialog__close {
   color: #dc2626 !important;
 }
 </style>

@@ -55,7 +55,8 @@
         <div v-for="r in rows" :key="r.operation_id" class="m-row">
           <div class="m-head">
             <div class="m-title-wrap">
-              <span class="lk mono wo-link" @click="openWorkOrder(r.work_order_id)">{{ r.work_order_no }}</span>
+              <span v-if="r.work_order_id && $can('production.work_order.view')" class="lk mono wo-link" @click="openWorkOrder(r.work_order_id)">{{ r.work_order_no }}</span>
+              <span v-else class="mono wo-text">{{ r.work_order_no }}</span>
               <span v-if="r.priority === 1" class="chip c-r">特急</span>
               <span v-else-if="r.is_urgent" class="chip c-r">加急</span>
               <span v-else-if="r.priority === 4" class="chip">可延后</span>
@@ -84,7 +85,8 @@
           <div class="m-head">
             <div class="m-title-wrap">
               <b class="mono doc-no">{{ d.delivery_no }}</b>
-              <span class="lk mono wo-link" @click="openWorkOrder(d.work_order_id)">{{ d.work_order_no }}</span>
+              <span v-if="d.work_order_id && $can('production.work_order.view')" class="lk mono wo-link" @click="openWorkOrder(d.work_order_id)">{{ d.work_order_no }}</span>
+              <span v-else class="mono wo-text">{{ d.work_order_no }}</span>
               <span class="op-badge">{{ d.operation_name }}</span>
               <span class="prod-name">{{ d.item_name }}</span>
               <span v-if="d.unit_qty" class="unit-tag-pill">本次配 {{ qty(d.unit_qty) }} 台用量</span>
@@ -126,7 +128,8 @@
                 size="mini"
                 type="success"
                 class="btn-theme-create"
-                @click="act(d, 'dispatch', `确认已照单拣好 ${d.delivery_no} 的料并发出？发出后按拣货单的库位、批次扣库存。`)"
+                :disabled="saving"
+                @click="act(d, 'dispatch', `确认已照单拣好 ${d.delivery_no} 的料并发出？发出后按拣货单的库位、批次扣库存。`, { expected_source_revision: d.source_revision })"
               >确认发出</el-button>
               <el-button size="mini" plain @click="act(d, 'repick', `按先入先用给 ${d.delivery_no} 重新分配拣货库位？已拣出的料请放回原位，按新拣货单取料。`)">重新拣货</el-button>
               <el-button size="mini" type="text" class="lk muted" @click="act(d, 'cancel', `取消配料单 ${d.delivery_no}？不动库存。`)">取消配料单</el-button>
@@ -201,7 +204,7 @@ import StocktakeFreezeAlert from '@/components/common/StocktakeFreezeAlert.vue'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import { pendingWarehouseCommands, submitWarehouseCommand, getWarehouseLocators } from '@/api/erp/warehouse'
 
-const CHIP = { prepared: 'c-o', dispatched: 'c-b', signed: 'c-g', rejected: 'c-r', recalled: 'c-n', cancelled: 'c-n' }
+const CHIP = { prepared: 'c-o', dispatched: 'c-n', signed: 'c-g', rejected: 'c-r', recalled: 'c-n', cancelled: 'c-n' }
 
 export default {
   name: 'ProductionMaterialDeliveryList',
@@ -305,21 +308,24 @@ export default {
         this.load()
       } catch (e) {
         this.$message.error(errorText(e, '配料失败'))
+        if (e.response?.status === 409 && this.prep === p && p.visible) await this.loadPreview()
       } finally {
         this.saving = false
       }
     },
     async act(d, action, confirmText, data) {
+      if (this.saving) return
       if (confirmText) {
-        try { await this.$confirm(confirmText, '确认', { type: 'warning' }) } catch (e) { return }
+        try { await this.$confirm(confirmText, '确认', { type: 'warning' }) } catch { return }
       }
       this.saving = true
       try {
         const res = await materialDeliveryAction(d.id, action, data)
         this.$message.success(res.data.message || '已处理')
-        this.load()
+        await this.load()
       } catch (e) {
         this.$message.error(errorText(e, '操作失败'))
+        if (e.response?.status === 409) await this.load()
       } finally {
         this.saving = false
       }
@@ -328,7 +334,7 @@ export default {
       let remark
       try {
         remark = (await this.$prompt(`车间拒收原因：${d.reject_reason || '-'}。补齐或换对后重新送达，写一下怎么处理的。`, '重新送达', { inputPlaceholder: '如：已补 2 个' })).value
-      } catch (e) { return }
+      } catch { return }
       this.act(d, 'redeliver', null, { remark: remark || undefined })
     },
     recall(d) { this.recallForm = { visible: true, row: d, reason: '', confirmInbound: false, warehouse_id: null, warehouse_name: '', location_id: null, location_name: '' }; this.recallChecked = {}; this.recallSerialCode = '' },
@@ -382,6 +388,10 @@ export default {
 .m-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .doc-no { font-size: 14px; color: #111827; }
 .wo-link { color: #008b4b !important; font-weight: 600; cursor: pointer; }
+.wo-text {
+  cursor: text;
+  user-select: text;
+}
 .op-badge { background: #f0f9f4; color: #008b4b; border: 1px solid #cce8d8; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; }
 .prod-name { color: #374151; font-weight: 600; }
 .unit-tag-pill { background: #f3f4f6; color: #4b5563; padding: 2px 8px; border-radius: 999px; font-size: 11px; }
@@ -404,7 +414,11 @@ export default {
 .audit-trail { display: flex; flex-wrap: wrap; gap: 6px 18px; color: #6b7280; font-size: 12px; }
 .alert-strip { padding: 7px 10px; border-radius: 6px; font-size: 12px; }
 .danger-strip { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; }
-.info-strip { background: #f0f9ff; border: 1px solid #bae6fd; color: #0369a1; }
+.info-strip {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #00763f;
+}
 .m-foot { justify-content: flex-end; padding-top: 6px; border-top: 1px solid #f1f5f9; }
 .lk.muted { color: #6b7280; }
 
@@ -418,6 +432,20 @@ export default {
 .warn { color: #b54708; background: #fffaeb; border: 1px solid #fed7aa; border-radius: 6px; padding: 8px 10px; font-size: 12px; }
 .remark { margin-top: 4px; }
 .pg { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px solid #eef2f6; color: #6b7280; font-size: 12px; flex-wrap: wrap; gap: 8px; }
+
+.delivery-page, .main-card, .m-row, .m-title-wrap, .picks, .pick-line, .pick-badges, .pick-pill {
+  min-width: 0;
+  box-sizing: border-box;
+}
+.m-row, .picks {
+  grid-template-columns: minmax(0, 1fr);
+}
+.m-row, .prep-lines-box {
+  overflow-wrap: anywhere;
+}
+.page-head {
+  flex-wrap: wrap;
+}
 
 @media (max-width: 767px) {
   .delivery-page { padding: 12px; }

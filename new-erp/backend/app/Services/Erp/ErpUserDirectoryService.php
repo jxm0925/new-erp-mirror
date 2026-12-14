@@ -11,7 +11,7 @@ use Illuminate\Support\Collection;
  */
 class ErpUserDirectoryService
 {
-    public function users(array $filters = [], ?object $actor = null)
+    private function directoryQuery(array $filters, ?object $actor): \Illuminate\Database\Query\Builder
     {
         $query = DB::table('erp_legacy_admin_users')->whereNull('deleted_at')->orderByDesc('sort')->orderBy('legacy_id');
         if ($filters['admin_list'] ?? false) {
@@ -125,6 +125,65 @@ class ErpUserDirectoryService
         }
 
         if (isset($filters['ids'])) $query->whereIn('legacy_id', $filters['ids']);
+        return $query;
+    }
+
+    public function approvalHandlers(string $nodePermission, string $keyword = ''): \Illuminate\Database\Query\Builder
+    {
+        // 与 AuthContextService 相同，允许跨角色凑齐查看、处理与节点权限。先过滤再分页，
+        // 避免把无权接单的员工列为候选，也不返回手机号、邮箱及角色明细。
+        $required = array_unique(['approval.task.view', 'approval.task.decide', $nodePermission]);
+        $keyword = trim($keyword);
+        return $this->directoryQuery([], null)
+            ->select(['legacy_id as id', 'nickname', 'username', 'department_names'])
+            ->when($keyword !== '', fn ($users) => $users->where(fn ($match) => $match
+                ->where('nickname', 'like', "%{$keyword}%")->orWhere('username', 'like', "%{$keyword}%")))
+            ->where(function ($eligible) use ($required) {
+                $eligible->whereRaw("BINARY username = 'admin'")->orWhereJsonContains('auth_group_names', 'Admin group')
+                    ->orWhereExists(function ($roles) {
+                        $roles->selectRaw('1')->from('erp_rbac_user_roles as ur')
+                            ->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
+                            ->whereColumn('ur.user_legacy_id', 'erp_legacy_admin_users.legacy_id')
+                            ->where('r.enabled', true)->where('r.code', 'admin');
+                    })
+                    ->orWhereIn('legacy_id', function ($grants) use ($required) {
+                        $grants->select('ur.user_legacy_id')->from('erp_rbac_user_roles as ur')
+                            ->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
+                            ->join('erp_rbac_role_permissions as rp', 'rp.role_id', '=', 'r.id')
+                            ->join('erp_rbac_permissions as p', 'p.id', '=', 'rp.permission_id')
+                            ->where('r.enabled', true)->where('p.enabled', true)->whereIn('p.code', $required)
+                            ->groupBy('ur.user_legacy_id')->havingRaw('COUNT(DISTINCT p.code) = ?', [count($required)]);
+                    });
+            });
+    }
+
+    public function adminStats(): array
+    {
+        // 概览始终统计全部未删除账号，筛选结果总量由分页返回。多部门成员只计一次。
+        $assigned = DB::table('erp_department_users as du')
+            ->join('erp_departments as d', 'd.legacy_id', '=', 'du.department_legacy_id')
+            ->whereNull('d.deleted_at')
+            ->distinct()->select('du.user_legacy_id');
+        $stats = $this->directoryQuery(['status' => 'all'], null)->reorder()
+            ->leftJoinSub($assigned, 'assigned', 'assigned.user_legacy_id', '=', 'erp_legacy_admin_users.legacy_id')
+            ->selectRaw('COUNT(*) AS total, COUNT(assigned.user_legacy_id) AS assigned_department')
+            ->selectRaw("COUNT(CASE WHEN status IN ('normal', 'active') THEN 1 END) AS enabled")
+            ->first();
+
+        return [
+            'total' => (int) $stats->total,
+            'enabled' => (int) $stats->enabled,
+            'disabled' => (int) $stats->total - (int) $stats->enabled,
+            'assigned_department' => (int) $stats->assigned_department,
+        ];
+    }
+
+    public function users(array $filters = [], ?object $actor = null)
+    {
+        $query = $this->directoryQuery($filters, $actor);
+        $warehouseScope = ($filters['scope'] ?? null) === 'warehouse';
+        $salesScope = ($filters['scope'] ?? null) === 'sales';
+        $shareScope = ($filters['scope'] ?? null) === 'sales_share';
         $productionScope = ($filters['scope'] ?? 'system') === 'production';
         $columns = $productionScope
             ? ['legacy_id as user_id', 'nickname as display_name', 'department_names as department_name', 'status']

@@ -65,7 +65,7 @@ final class TradePlatformController extends Controller
     {
         $auth = app(AuthContextService::class);
         $user = $auth->currentUser($request);
-        abort_unless($user && ($auth->isSuperAdmin($user) || in_array('master.base_archive', $auth->permissionCodes($user), true)), 403, '没有基础档案维护权限。');
+        abort_unless($user && ($auth->isSuperAdmin($user) || array_intersect(['master.base_archive', 'master.base_archive.view'], $auth->permissionCodes($user))), 403, '没有成交平台查看权限。');
         return $user;
     }
 }

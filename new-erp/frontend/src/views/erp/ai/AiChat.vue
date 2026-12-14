@@ -1,46 +1,55 @@
 <template>
   <div class="ai-workspace" :class="{ 'history-visible': historyOpen }">
     <transition name="toast"><div v-if="toast.text" class="capsule-toast" role="status"><i class="el-icon-circle-check" aria-hidden="true"></i><span>{{ toast.text }}</span></div></transition>
-    <aside v-show="historyOpen" class="history-panel" aria-label="会话历史">
-      <div class="history-top">
-        <button class="ai-button primary new-chat" :disabled="generating || loadingSession" @click="newConversation">+ 开启新对话</button>
-        <form class="search-row" @submit.prevent="searchSessions">
-          <div class="history-search"><input v-model="sessionKeyword" class="ai-input" maxlength="160" placeholder="搜索历史对话 / 关联单据" aria-label="搜索历史对话"><button v-if="sessionKeyword" type="button" class="icon-button search-clear" aria-label="清空搜索" @click="clearSessionSearch">×</button></div>
-          <button class="icon-button" aria-label="查询会话" :disabled="sessionsLoading" title="查询" type="submit"><i class="el-icon-search"></i></button>
-        </form>
-      </div>
-      <div class="history-list" :aria-busy="sessionsLoading">
-        <p v-if="sessionsLoading" class="empty-note"><i class="green-spinner"></i> 加载会话…</p>
-        <p v-else-if="sessionError" class="error-text">{{ sessionError }} <button class="text-button" @click="loadSessions">重试</button></p>
-        <p v-else-if="!sessions.length" class="empty-note">暂无历史对话</p>
-        <section v-for="group in sessionGroups" :key="group.label" class="history-group">
-          <h2>{{ group.label }}</h2>
-          <article v-for="session in group.sessions" :key="session.id" class="history-item" :class="{ selected: currentSession && currentSession.id === session.id }">
-          <form v-if="renamingId === session.id" class="inline-rename" @submit.prevent="saveRename(session)">
-            <input ref="renameInput" v-model="renameTitle" class="ai-input" maxlength="160" aria-label="重命名会话，回车保存，Esc 取消" :disabled="renameBusy" @keydown.esc.stop.prevent="cancelRename" @keydown.enter="ignoreComposingEnter" @blur="cancelRename">
-            <small>{{ renameBusy ? '保存中…' : 'Enter 保存 · Esc 取消' }}</small>
+    <div id="ai-history" class="history-track" :inert="historyOpen ? null : ''" :aria-hidden="String(!historyOpen)">
+      <aside class="history-panel" aria-label="会话历史">
+        <div class="history-top">
+          <button v-if="narrow" ref="historyClose" class="icon-button" title="收起会话历史" aria-label="收起会话历史" @click="toggleHistory"><i class="el-icon-close" aria-hidden="true"></i></button>
+          <button class="ai-button primary new-chat" :disabled="generating || loadingSession" @click="newConversation">+ 开启新对话</button>
+          <form class="search-row" @submit.prevent="searchSessions">
+            <div class="history-search"><input v-model="sessionKeyword" class="ai-input" maxlength="160" placeholder="搜索历史对话 / 关联单据" aria-label="搜索历史对话"><button v-if="sessionKeyword" type="button" class="icon-button search-clear" aria-label="清空搜索" @click="clearSessionSearch">×</button></div>
+            <button class="icon-button" aria-label="查询会话" :disabled="sessionsLoading" title="查询" type="submit"><i class="el-icon-search"></i></button>
           </form>
-          <button v-else class="history-open" :disabled="generating || loadingSession || renameBusy" @click="openSession(session)">
-            <strong :title="session.title">{{ session.title }}</strong>
-            <span>{{ session.agent_name_snapshot }}</span>
-          </button>
-          <div v-if="renamingId !== session.id" class="history-actions">
-            <button class="icon-button" :disabled="generating || loadingSession || renameBusy" title="重命名" aria-label="重命名会话" @click="startRename(session)"><i class="el-icon-edit"></i></button>
-            <button class="icon-button danger-text" :disabled="generating || loadingSession || renameBusy" title="删除" aria-label="删除会话" @click="showAction('deleteSession', session)"><i class="el-icon-delete"></i></button>
+        </div>
+        <div class="history-list" :aria-busy="sessionsLoading">
+          <div v-if="sessionsLoading" role="status" aria-label="正在加载会话">
+            <div v-for="n in 6" :key="n" class="skeleton history-skeleton" aria-hidden="true">
+              <span></span><span></span>
+            </div>
           </div>
-        </article>
-        </section>
-      </div>
-      <div class="history-foot">
-        <span>共 {{ sessionTotal }} 条 · 10 条/页</span>
-        <el-pagination small background layout="prev, pager, next" :pager-count="5" :page-size="10" :total="sessionTotal" :current-page="sessionPage" :disabled="sessionsLoading" @current-change="changeSessionPage" />
-      </div>
-    </aside>
+          <p v-else-if="sessionError" class="error-text">{{ sessionError }} <button class="text-button" @click="loadSessions">重试</button></p>
+          <p v-else-if="!sessions.length" class="empty-note">暂无历史对话</p>
+          <template v-if="!sessionsLoading">
+            <section v-for="group in sessionGroups" :key="group.label" class="history-group">
+              <h2>{{ group.label }}</h2>
+              <article v-for="session in group.sessions" :key="session.id" class="history-item" :class="{ selected: currentSession && currentSession.id === session.id }">
+                <form v-if="renamingId === session.id" class="inline-rename" @submit.prevent="saveRename(session)">
+                  <input ref="renameInput" v-model="renameTitle" class="ai-input" maxlength="160" aria-label="重命名会话，回车保存，Esc 取消" :disabled="renameBusy" @keydown.esc.stop.prevent="cancelRename" @keydown.enter="ignoreComposingEnter" @blur="cancelRename">
+                  <small>{{ renameBusy ? '保存中…' : 'Enter 保存 · Esc 取消' }}</small>
+                </form>
+                <button v-else class="history-open" :disabled="generating || loadingSession || renameBusy" @click="openSession(session)">
+                  <strong :title="session.title">{{ session.title }}</strong>
+                  <span>{{ session.agent_name_snapshot }}</span>
+                </button>
+                <div v-if="renamingId !== session.id" class="history-actions">
+                  <button class="icon-button" :disabled="generating || loadingSession || renameBusy" title="重命名" aria-label="重命名会话" @click="startRename(session)"><i class="el-icon-edit"></i></button>
+                  <button class="icon-button danger-text" :disabled="generating || loadingSession || renameBusy" title="删除" aria-label="删除会话" @click="showAction('deleteSession', session)"><i class="el-icon-delete"></i></button>
+                </div>
+              </article>
+            </section>
+          </template>
+        </div>
+        <div class="history-foot">
+          <span>共 {{ sessionTotal }} 条 · 10 条/页</span>
+          <el-pagination small background layout="prev, pager, next" :pager-count="5" :page-size="10" :total="sessionTotal" :current-page="sessionPage" :disabled="sessionsLoading" @current-change="changeSessionPage" />
+        </div>
+      </aside>
+    </div>
 
-    <main class="chat-shell">
-      <header class="chat-topbar">
+    <section class="chat-shell" @focusin="dismissHistory" @click="dismissHistory">
+      <header class="chat-topbar" :inert="narrow && historyOpen ? '' : null">
         <div class="topbar-identity">
-          <button class="icon-button history-toggle" :aria-expanded="String(historyOpen)" :title="historyOpen ? '收起会话历史' : '展开会话历史'" aria-label="切换会话历史" @click="historyOpen = !historyOpen"><i class="el-icon-s-fold"></i></button>
+          <button ref="historyToggle" class="icon-button history-toggle" aria-controls="ai-history" :aria-expanded="String(historyOpen)" :title="historyOpen ? '收起会话历史' : '展开会话历史'" aria-label="切换会话历史" @click="toggleHistory"><i :class="historyOpen ? 'el-icon-s-fold' : 'el-icon-s-unfold'" aria-hidden="true"></i></button>
           <strong class="agent-title">{{ activeAgent.name }}</strong>
           <span v-if="activeAgent.security_level" class="level-badge">{{ activeAgent.security_level }}</span>
           <button ref="modelTrigger" class="model-picker" :disabled="generating || !providers.length" aria-haspopup="dialog" :aria-expanded="String(modelOpen)" aria-controls="ai-model-panel" aria-label="选择模型服务商与具体型号" @click.stop="toggleModelPanel" @keydown.down.prevent="openModelPanel">
@@ -50,6 +59,7 @@
         <div class="topbar-actions">
           <button v-if="!historyOpen" class="ai-button" :disabled="generating || loadingSession" @click="newConversation">+ 新对话</button>
           <button class="ai-button" :disabled="!bootReady" @click="openManager">管理智能体</button>
+          <button v-if="permissions.tools_manage || permissions.token_manage" class="ai-button accent" @click="$router.push('/ai/tools-mcp')"><i class="el-icon-connection" aria-hidden="true"></i>工具与 MCP</button>
           <button v-if="permissions.audit_view" class="ai-button" @click="openAudit">调用审计</button>
           <button v-if="bootReady && !runtime.configured && $can('system.third_party_service.view')" class="ai-button" @click="configureModel">配置模型</button>
         </div>
@@ -68,93 +78,104 @@
       </div>
 
       <div class="stream-area">
-      <section ref="stream" class="chat-stream" aria-label="对话消息" :aria-busy="generating || loadingSession" @scroll="onStreamScroll">
-        <div v-if="loadingSession || bootLoading && !bootReady" class="empty-note"><i class="green-spinner"></i> 加载中…</div>
-        <button v-if="messagePage < messageLastPage" class="text-button load-earlier" :disabled="loadingEarlier || generating" @click="loadEarlier">{{ loadingEarlier ? '正在加载…' : '加载更早消息' }}</button>
-        <div v-if="!loadingSession && !messages.length && !generating" class="welcome">
-          <div class="avatar assistant welcome-avatar"><i :class="agentIcon(activeAgent.code)" aria-hidden="true"></i></div>
-          <h1>{{ activeAgent.name }}</h1>
-          <p>{{ activeAgent.description || '直接说出你的问题，或上传文档一起分析。' }}</p>
-          <div class="welcome-capabilities">
-            <span class="capability-label">当前可实时查询的 ERP 数据</span>
-            <div v-if="activeTools.length" class="capability-pills"><span v-for="tool in activeTools" :key="tool.code"><i class="el-icon-connection" aria-hidden="true"></i>{{ tool.name }}</span></div>
-            <small v-else>{{ selectedAgentCode === 'agent_builder' ? '通过对话配置智能体，确认发布后使用挂载能力' : '当前智能体暂无可用的 ERP 查询工具，可直接对话或分析文档' }}</small>
-          </div>
-          <div class="quick-prompts">
-            <button v-for="(prompt, index) in quickPrompts" :key="prompt" class="prompt-pill" :disabled="!canStartTurn" @click="quickSend(prompt)"><i :class="['prompt-icon', ['el-icon-document', 'el-icon-chat-line-round', 'el-icon-data-analysis', 'el-icon-connection'][index % 4]]" aria-hidden="true"></i><span>{{ prompt }}</span><i class="el-icon-top-right prompt-arrow" aria-hidden="true"></i></button>
-          </div>
+        <div v-if="streamLoading" class="stream-skeleton" role="status" aria-label="正在加载对话">
+          <div class="skeleton question-skeleton" aria-hidden="true"><span></span></div>
+          <div class="skeleton answer-skeleton" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
         </div>
-        <article v-for="row in conversation" :key="row.message._key" class="message-row" :class="[row.message.role, { 'last-assistant': row.message._key === lastAssistantKey, editing: editingKey === row.message._key }]">
-          <div class="avatar" :class="row.message.role">{{ row.message.role === 'user' ? '我' : 'AI' }}</div>
-          <div class="bubble-wrap">
-            <div class="bubble-meta"><strong>{{ row.message.role === 'user' ? '我' : row.message.agent_name_snapshot || 'AI 助手' }}</strong><span v-if="row.message.role === 'assistant' && row.message.model_name" class="model-badge">{{ row.message.model_name }}</span><time>{{ formatTime(row.message.created_at) }}</time></div>
-            <div class="bubble">
-              <template v-if="row.message.role === 'user'">
-                <div v-if="row.message.attachments_json.length" class="attachment-list">
-                  <span v-for="(file, index) in row.message.attachments_json" :key="index" class="attachment-pill">📎 {{ file.name }}</span>
-                </div>
-                <div v-if="editingKey === row.message._key" class="message-editor">
-                  <textarea ref="messageEditor" v-model="editContent" class="ai-input" rows="4" maxlength="12000" :disabled="generating" aria-label="编辑用户消息" @keydown.esc.stop.prevent="cancelEdit"></textarea>
-                  <p v-if="row.message.attachments_json.length" class="muted">原文档仅参与原轮次，请在下方输入盒重新上传后发送。</p>
-                  <div class="edit-actions"><button class="ai-button" :disabled="generating" @click="cancelEdit">取消</button><button class="ai-button primary" :disabled="!canStartTurn || !editContent.trim() && !attachments.length" @click="submitEdit(row.message)">保存并重新发送</button></div>
-                </div>
-                <div v-else class="user-content">{{ row.message.content }}</div>
-              </template>
-              <template v-else>
-                <details v-if="row.message.tool_trace_json.length" class="tool-traces">
-                  <summary><i :class="hasRunningTool(row.message) ? 'green-spinner' : 'el-icon-connection'" aria-hidden="true"></i><span>{{ hasRunningTool(row.message) ? '正在查询业务资料' : '业务查询记录' }} · {{ row.message.tool_trace_json.length }} 步</span><i class="el-icon-arrow-down" aria-hidden="true"></i></summary>
-                  <div class="tool-timeline"><div v-for="(trace, index) in row.message.tool_trace_json" :key="index" class="tool-step" :class="{ 'error-text': trace.ok === false }"><strong>{{ trace.name || trace.tool }}</strong><span>{{ toolSummary(trace) }}</span></div></div>
-                </details>
-                <details v-if="row.message.reasoning_content" class="reasoning" open>
-                  <summary>深度思考过程</summary><div>{{ row.message.reasoning_content }}</div>
-                </details>
-                <div v-if="isConnecting(row.message)" class="connecting" role="status"><span class="breathing-dots" aria-hidden="true"><i></i><i></i><i></i></span>正在连接 {{ selectedModelName || '模型' }}…</div>
-                <div class="markdown-body" @click="copyMarkdown($event)" v-html="messageHtml(row.message)"></div>
-                <span v-if="row.message.streaming && !isConnecting(row.message)" class="stream-cursor" aria-label="正在生成"></span>
-                <div v-if="row.message.structured_card_json && row.message.structured_card_json.type === 'agent_draft'" class="agent-draft-card">
-                  <template v-if="drafts[row.message._key]">
-                    <div class="draft-heading"><strong>新智能体配置确认卡</strong><span class="level-badge">{{ drafts[row.message._key].security_level }}</span></div>
-                    <h3>{{ drafts[row.message._key].name }}</h3>
-                    <p>{{ drafts[row.message._key].description }}</p>
-                    <div class="draft-tools"><span>挂载工具</span><span v-for="code in drafts[row.message._key].tool_codes" :key="code" class="context-chip">{{ toolName(code) }}</span><span v-if="!drafts[row.message._key].tool_codes.length" class="muted">无业务查询工具</span></div>
-                    <div v-if="drafts[row.message._key].missing_capabilities.length" class="draft-warning"><strong>以下能力尚未挂载</strong><ul><li v-for="capability in drafts[row.message._key].missing_capabilities" :key="capability">{{ capability }}</li></ul></div>
-                    <details class="draft-instructions"><summary>查看 / 微调系统指引</summary><textarea v-model="drafts[row.message._key].system_prompt" class="ai-input prompt-editor" rows="5" maxlength="12000" :disabled="publishingKey === row.message._key || !!publishedCards[row.message._key]" aria-label="智能体系统指引"></textarea></details>
-                    <div class="draft-footer">
-                      <div v-if="permissions.studio_manage" class="scope-field"><span>发布范围</span><div class="segmented" role="group" aria-label="发布范围"><button v-for="scope in scopeOptions" :key="scope.value" type="button" :class="{ selected: drafts[row.message._key].scope_type === scope.value }" :aria-pressed="String(drafts[row.message._key].scope_type === scope.value)" :disabled="publishingKey === row.message._key || !!publishedCards[row.message._key]" @click="drafts[row.message._key].scope_type = scope.value">{{ scope.label }}</button></div></div>
-                      <span v-else class="muted">个人智能体 · 仅本人可用</span>
-                      <button class="ai-button primary" :disabled="!!publishingKey || !!publishedCards[row.message._key] || row.message.streaming" @click="publishDraft(row.message)">{{ publishedCards[row.message._key] ? '已发布，已加入智能体 Tag' : publishingKey === row.message._key ? '正在发布…' : '确认发布，加到智能体 Tag' }}</button>
-                    </div>
-                  </template>
-                  <p v-else class="error-text">{{ row.message.structured_card_json.message || '草稿格式无效，请让助手重新生成。' }}</p>
-                </div>
-                <p v-if="row.message.error_message" class="error-text" role="alert">{{ row.message.error_message }}</p>
-                <p v-if="row.message.status === 'stopped'" class="muted">已停止生成，以上内容已保留。</p>
-              </template>
+        <section ref="stream" class="chat-stream" :class="{ 'is-loading': streamLoading }" aria-label="对话消息" :aria-busy="generating || streamLoading" @scroll="onStreamScroll">
+          <button v-if="messagePage < messageLastPage" class="text-button load-earlier" :disabled="loadingEarlier || generating" @click="loadEarlier">{{ loadingEarlier ? '正在加载…' : '加载更早消息' }}</button>
+          <transition v-if="!streamLoading && !messages.length && !generating" name="welcome-fade" mode="out-in" appear @before-leave="disableLeavingControls">
+            <div :key="selectedAgentCode" class="welcome">
+              <div class="avatar assistant welcome-avatar"><i :class="agentIcon(activeAgent.code)" aria-hidden="true"></i></div>
+              <h1>{{ activeAgent.name }}</h1>
+              <p>{{ activeAgent.description || '直接说出你的问题，或上传文档一起分析。' }}</p>
+              <div class="welcome-capabilities">
+                <span class="capability-label">当前可实时查询的 ERP 数据</span>
+                <div v-if="activeTools.length" class="capability-pills"><span v-for="tool in activeTools" :key="tool.code"><i class="el-icon-connection" aria-hidden="true"></i>{{ tool.name }}</span></div>
+                <small v-else>{{ selectedAgentCode === 'agent_builder' ? '通过对话配置智能体，确认发布后使用挂载能力' : '当前智能体暂无可用的 ERP 查询工具，可直接对话或分析文档' }}</small>
+              </div>
+              <div class="quick-prompts">
+                <button v-for="(prompt, index) in quickPrompts" :key="prompt" class="prompt-pill" :disabled="!canStartTurn" @click="quickSend(prompt)"><i :class="['prompt-icon', ['el-icon-document', 'el-icon-chat-line-round', 'el-icon-data-analysis', 'el-icon-connection'][index % 4]]" aria-hidden="true"></i><span>{{ prompt }}</span><i class="el-icon-top-right prompt-arrow" aria-hidden="true"></i></button>
+              </div>
             </div>
-                <div v-if="editingKey !== row.message._key" class="message-actions">
-                  <div class="action-group">
-                    <button class="text-button" :disabled="!row.message.content" :aria-label="row.message.role === 'user' ? '复制用户消息' : '复制全文'" @click="copyMessage(row.message)"><i :class="copiedKey === row.message._key ? 'el-icon-check' : 'el-icon-document-copy'" aria-hidden="true"></i>{{ copiedKey === row.message._key ? '已复制' : row.message.role === 'user' ? '复制' : '复制全文' }}</button>
-                    <button v-if="row.message.role === 'user' && isServerId(row.message.id)" class="text-button" :disabled="!canStartTurn" @click="startEdit(row.message)"><i class="el-icon-edit" aria-hidden="true"></i>编辑</button>
-                    <button v-if="row.message.role === 'assistant'" class="text-button" :disabled="!canStartTurn || !isServerId(row.message.parent_id)" @click="regenerate(row.message)"><i class="el-icon-refresh-right" aria-hidden="true"></i>重新生成</button>
-                    <div v-if="row.message.role === 'assistant'" class="handoff-picker" @click.stop>
-                      <button class="text-button" :disabled="generating || loadingSession || !!pendingTurn || !messageText(row.message).trim()" aria-haspopup="true" :aria-expanded="String(handoffKey === row.message._key)" @click="toggleHandoff(row.message, $event)"><i class="el-icon-position" aria-hidden="true"></i>带结论问其他智能体</button>
+          </transition>
+          <article v-for="row in conversation" :key="row.message._key" class="message-row" :class="[row.message.role, { 'last-assistant': row.message._key === lastAssistantKey, editing: editingKey === row.message._key }]">
+            <div class="avatar" :class="row.message.role">{{ row.message.role === 'user' ? '我' : 'AI' }}</div>
+            <div class="bubble-wrap">
+              <div class="bubble-meta"><strong>{{ row.message.role === 'user' ? '我' : row.message.agent_name_snapshot || 'AI 助手' }}</strong><span v-if="row.message.role === 'assistant' && row.message.model_name" class="model-badge">{{ row.message.model_name }}</span><time>{{ formatTime(row.message.created_at) }}</time></div>
+              <div class="bubble">
+                <template v-if="row.message.role === 'user'">
+                  <div v-if="row.message.attachments_json.length" class="attachment-list">
+                    <span v-for="(file, index) in row.message.attachments_json" :key="index" class="attachment-pill">📎 {{ file.name }}</span>
+                  </div>
+                  <div v-if="editingKey === row.message._key" class="message-editor">
+                    <textarea ref="messageEditor" v-model="editContent" class="ai-input" rows="4" maxlength="12000" :disabled="generating" aria-label="编辑用户消息" @keydown.esc.stop.prevent="cancelEdit"></textarea>
+                    <p v-if="row.message.attachments_json.length" class="muted">原文档仅参与原轮次，请在下方输入盒重新上传后发送。</p>
+                    <div class="edit-actions"><button class="ai-button" :disabled="generating" @click="cancelEdit">取消</button><button class="ai-button primary" :disabled="!canStartTurn || !editContent.trim() && !attachments.length" @click="submitEdit(row.message)">保存并重新发送</button></div>
+                  </div>
+                  <div v-else class="user-content">{{ row.message.content }}</div>
+                </template>
+                <template v-else>
+                  <details v-if="row.message.tool_trace_json.length" class="tool-traces">
+                    <summary><i :class="hasRunningTool(row.message) ? 'green-spinner' : 'el-icon-connection'" aria-hidden="true"></i><span>{{ hasRunningTool(row.message) ? '正在查询业务资料' : '业务查询记录' }} · {{ row.message.tool_trace_json.length }} 步</span><i class="el-icon-arrow-down" aria-hidden="true"></i></summary>
+                    <div class="tool-timeline"><div v-for="(trace, index) in row.message.tool_trace_json" :key="index" class="tool-step" :class="{ 'error-text': trace.ok === false }"><strong>{{ trace.name || trace.tool }}</strong><span>{{ toolSummary(trace) }}</span></div></div>
+                  </details>
+                  <details v-if="row.message.reasoning_content" class="reasoning" open>
+                    <summary><i class="el-icon-magic-stick" aria-hidden="true"></i>深度思考过程<i class="el-icon-arrow-down" aria-hidden="true"></i></summary>
+                    <div>{{ row.message.reasoning_content }}</div>
+                  </details>
+                  <div v-if="isConnecting(row.message)" class="connecting" role="status"><span class="breathing-dots" aria-hidden="true"><i></i><i></i><i></i></span>正在连接 {{ selectedModelName || '模型' }}…</div>
+                  <div v-copy-feedback="copiedBlock && copiedBlock.key === row.message._key ? copiedBlock : null" class="markdown-body" @click="copyMarkdown($event, row.message._key)" v-html="messageHtml(row.message)"></div>
+                  <span v-if="row.message.streaming && !isConnecting(row.message)" class="stream-cursor" aria-label="正在生成"></span>
+                  <div v-if="row.message.structured_card_json && row.message.structured_card_json.type === 'agent_draft'" class="agent-draft-card">
+                    <template v-if="drafts[row.message._key]">
+                      <div class="draft-heading"><strong>新智能体配置确认卡</strong><span class="level-badge">{{ drafts[row.message._key].security_level }}</span></div>
+                      <h3>{{ drafts[row.message._key].name }}</h3>
+                      <p>{{ drafts[row.message._key].description }}</p>
+                      <div class="draft-tools"><span>挂载工具</span><span v-for="code in drafts[row.message._key].tool_codes" :key="code" class="context-chip">{{ toolName(code) }}</span><span v-if="!drafts[row.message._key].tool_codes.length" class="muted">无业务查询工具</span></div>
+                      <div v-if="drafts[row.message._key].missing_capabilities.length" class="draft-warning"><strong>以下能力尚未挂载</strong><ul><li v-for="capability in drafts[row.message._key].missing_capabilities" :key="capability">{{ capability }}</li></ul></div>
+                      <details class="draft-instructions">
+                        <summary><i class="el-icon-document" aria-hidden="true"></i>查看 / 微调系统指引<i class="el-icon-arrow-down" aria-hidden="true"></i></summary>
+                        <textarea v-model="drafts[row.message._key].system_prompt" class="ai-input prompt-editor" rows="5" maxlength="12000" :disabled="publishingKey === row.message._key || !!publishedCards[row.message._key]" aria-label="智能体系统指引"></textarea>
+                      </details>
+                      <div class="draft-footer">
+                        <div v-if="permissions.studio_manage" class="scope-field"><span>发布范围</span><div class="segmented" role="group" aria-label="发布范围"><button v-for="scope in scopeOptions" :key="scope.value" type="button" :class="{ selected: drafts[row.message._key].scope_type === scope.value }" :aria-pressed="String(drafts[row.message._key].scope_type === scope.value)" :disabled="publishingKey === row.message._key || !!publishedCards[row.message._key]" @click="drafts[row.message._key].scope_type = scope.value">{{ scope.label }}</button></div></div>
+                        <span v-else class="muted">个人智能体 · 仅本人可用</span>
+                        <button class="ai-button primary" :disabled="!!publishingKey || !!publishedCards[row.message._key] || row.message.streaming" @click="publishDraft(row.message)">{{ publishedCards[row.message._key] ? '已发布，已加入智能体 Tag' : publishingKey === row.message._key ? '正在发布…' : '确认发布，加到智能体 Tag' }}</button>
+                      </div>
+                    </template>
+                    <p v-else class="error-text">{{ row.message.structured_card_json.message || '草稿格式无效，请让助手重新生成。' }}</p>
+                  </div>
+                  <p v-if="row.message.error_message" class="error-text" role="alert">{{ row.message.error_message }}</p>
+                  <p v-if="row.message.status === 'stopped'" class="muted">已停止生成，以上内容已保留。</p>
+                </template>
+              </div>
+              <div v-if="editingKey !== row.message._key" class="message-actions" :class="{ 'show-feedback': copiedKey === row.message._key || handoffKey === row.message._key }">
+                <div class="action-group">
+                  <button class="text-button copy-message" :class="{ 'is-copied': copiedKey === row.message._key }" :disabled="!row.message.content" :aria-label="row.message.role === 'user' ? '复制用户消息' : '复制全文'" @click="copyMessage(row.message)"><i :class="copiedKey === row.message._key ? 'el-icon-check' : 'el-icon-document-copy'" aria-hidden="true"></i>{{ copiedKey === row.message._key ? '已复制' : row.message.role === 'user' ? '复制' : '复制全文' }}</button>
+                  <button v-if="row.message.role === 'user' && isServerId(row.message.id)" class="text-button" :disabled="!canStartTurn" @click="startEdit(row.message)"><i class="el-icon-edit" aria-hidden="true"></i>编辑</button>
+                  <button v-if="row.message.role === 'assistant'" class="text-button" :disabled="!canStartTurn || !isServerId(row.message.parent_id)" @click="regenerate(row.message)"><i class="el-icon-refresh-right" aria-hidden="true"></i>重新生成</button>
+                  <div v-if="row.message.role === 'assistant'" class="handoff-picker" @click.stop>
+                    <button class="text-button" :disabled="generating || loadingSession || !!pendingTurn || !messageText(row.message).trim()" aria-haspopup="true" :aria-expanded="String(handoffKey === row.message._key)" @click="toggleHandoff(row.message, $event)"><i class="el-icon-position" aria-hidden="true"></i>带结论问其他智能体</button>
+                    <transition name="popover-scale" @before-leave="disableLeavingControls">
                       <div v-if="handoffKey === row.message._key" class="handoff-options" :style="handoffPosition" role="group" aria-label="选择接力智能体">
                         <span class="handoff-heading">带上结论，开始新对话</span>
                         <button v-for="agent in handoffAgents(row.message)" :key="agent.code" class="at-option" @click="handoffConclusion(row.message, agent)">{{ agent.name }}</button>
                         <span v-if="!handoffAgents(row.message).length" class="empty-note">暂无其他可用智能体</span>
                         <button v-if="agentPage < agentLastPage" class="at-option" :disabled="loadingMoreAgents" @click="loadMoreAgents">{{ loadingMoreAgents ? '加载中…' : '更多智能体' }}</button>
                       </div>
-                    </div>
-                  </div>
-                  <div v-if="row.branches.length > 1" class="branch-controls" :aria-label="row.message.role === 'user' ? '提问分支' : '回答分支'">
-                    <button class="icon-button" :disabled="generating || !!pendingTurn || row.branchIndex === 0" aria-label="上一分支" @click="selectBranch(row, -1)">‹</button><span>{{ row.branchIndex + 1 }} / {{ row.branches.length }}</span><button class="icon-button" :disabled="generating || !!pendingTurn || row.branchIndex === row.branches.length - 1" aria-label="下一分支" @click="selectBranch(row, 1)">›</button>
+                    </transition>
                   </div>
                 </div>
-          </div>
-        </article>
-        <div v-if="preparingTurn" class="connecting initial-connection" role="status"><span class="breathing-dots" aria-hidden="true"><i></i><i></i><i></i></span>正在连接 {{ selectedModelName || '模型' }}…</div>
-      </section>
-      <transition name="float"><button v-if="showScrollBottom" class="scroll-bottom" title="回到底部" aria-label="回到底部" @click="scrollToBottom(true, true)"><i class="el-icon-bottom" aria-hidden="true"></i><span class="sr-only">回到底部</span></button></transition>
+                <div v-if="row.branches.length > 1" class="branch-controls" :aria-label="row.message.role === 'user' ? '提问分支' : '回答分支'">
+                  <button class="icon-button" :disabled="generating || !!pendingTurn || row.branchIndex === 0" aria-label="上一分支" @click="selectBranch(row, -1)">‹</button><span>{{ row.branchIndex + 1 }} / {{ row.branches.length }}</span><button class="icon-button" :disabled="generating || !!pendingTurn || row.branchIndex === row.branches.length - 1" aria-label="下一分支" @click="selectBranch(row, 1)">›</button>
+                </div>
+              </div>
+            </div>
+          </article>
+          <div v-if="preparingTurn" class="connecting initial-connection" role="status"><span class="breathing-dots" aria-hidden="true"><i></i><i></i><i></i></span>正在连接 {{ selectedModelName || '模型' }}…</div>
+        </section>
+        <transition name="float"><button v-if="showScrollBottom && !streamLoading && messages.length" class="scroll-bottom" title="回到底部" aria-label="回到底部" @click="scrollToBottom(true, true)"><i class="el-icon-bottom" aria-hidden="true"></i><span class="sr-only">回到底部</span></button></transition>
       </div>
 
       <footer class="composer-area">
@@ -166,47 +187,83 @@
             <button class="agent-pill create" :class="{ selected: selectedAgentCode === 'agent_builder' }" :disabled="generating || loadingSession || !bootReady" @click="chooseAgent(builderAgent)">+ 对话创建智能体</button>
           </div>
           <div class="input-box" :class="{ dragging: dragDepth > 0 }" @dragenter.prevent="onDragEnter" @dragover.prevent="onDragOver" @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
-            <div v-if="dragDepth > 0" class="drop-overlay"><i class="el-icon-upload" aria-hidden="true"></i><span>松开即可解析 Word / Excel / TXT 文档</span></div>
-            <div v-if="atOpen" class="at-popover" role="listbox" aria-label="智能体快捷选择">
-              <div class="at-heading"><span>选择智能体</span><button class="icon-button" aria-label="关闭智能体选择" @click="atOpen = false">×</button></div>
-              <button v-for="(agent, index) in atAgents" :key="agent.code" class="at-option" :class="{ selected: selectedAgentCode === agent.code, highlighted: atIndex === index }" role="option" :aria-selected="String(selectedAgentCode === agent.code)" @mouseenter="atIndex = index" @click="pickAtAgent(agent)"><strong>{{ agent.name }}</strong><span>{{ agent.security_level }}</span></button>
-              <p v-if="!atAgents.length" class="empty-note">没有匹配的智能体</p>
-            </div>
-            <div class="input-context-row">
-              <span class="context-chip">当前智能体：{{ activeAgent.name }}</span>
-              <span v-for="file in attachments" :key="file.extraction_id" class="context-chip">📎 {{ file.metadata.name }}<button class="chip-remove" :disabled="generating" :aria-label="'移除 ' + file.metadata.name" @click="removeAttachment(file)">×</button></span>
-            </div>
+            <transition name="fade">
+              <div v-if="dragDepth > 0" class="drop-overlay"><i class="el-icon-upload" aria-hidden="true"></i><span>松开以解析文档</span></div>
+            </transition>
+            <transition name="popover-scale" @before-leave="disableLeavingControls">
+              <div v-if="atOpen" class="at-popover" role="listbox" aria-label="智能体快捷选择">
+                <div class="at-heading"><span>选择智能体</span><button class="icon-button" aria-label="关闭智能体选择" @click="atOpen = false">×</button></div>
+                <button v-for="(agent, index) in atAgents" :key="agent.code" class="at-option" :class="{ selected: selectedAgentCode === agent.code, highlighted: atIndex === index }" role="option" :aria-selected="String(selectedAgentCode === agent.code)" @mouseenter="atIndex = index" @click="pickAtAgent(agent)"><strong>{{ agent.name }}</strong><span>{{ agent.security_level }}</span></button>
+                <p v-if="!atAgents.length" class="empty-note">没有匹配的智能体</p>
+              </div>
+            </transition>
+            <transition-group name="chip-pop" tag="div" class="input-context-row">
+              <span key="agent" class="context-chip">当前智能体：{{ activeAgent.name }}</span>
+              <span v-for="file in attachments" :key="'file-' + file.extraction_id" class="context-chip">
+                <i class="el-icon-paperclip" aria-hidden="true"></i>{{ file.metadata.name }}
+                <button class="chip-remove" :disabled="generating" :aria-label="'移除 ' + file.metadata.name" @click="removeAttachment(file)">×</button>
+              </span>
+            </transition-group>
             <textarea ref="composer" v-model="input" class="chat-textarea" rows="2" maxlength="12000" :readonly="generating" aria-label="对话输入框" placeholder="直接打字提问、粘贴客户回复，或上传文档… 输入 @ 可切换智能体" @input="onInput" @keydown="onComposerKeydown" @click="updateMention"></textarea>
             <div class="input-toolbar">
               <div class="input-tools">
-                <input ref="fileInput" class="file-input" type="file" accept=".txt,.md,.csv,.json,.docx,.xlsx,.xls,.jpg,.jpeg,.png,.webp" @change="uploadAttachment">
-                <button class="ai-button" :disabled="generating || uploading || attachments.length >= 3 || !bootReady" @click="$refs.fileInput.click()"><i v-if="uploading" class="green-spinner"></i>{{ uploading ? '正在解析…' : '📎 传文档' }}</button>
+                <input ref="fileInput" class="file-input" type="file" :accept="documentExtensions.join(',')" @change="uploadAttachment">
+                <button class="ai-button" :title="documentHint" :disabled="generating || uploading || attachments.length >= 3 || !bootReady" @click="$refs.fileInput.click()"><i :class="uploading ? 'green-spinner' : 'el-icon-paperclip'" aria-hidden="true"></i>{{ uploading ? '正在解析…' : '传文档' }}</button>
                 <button class="ai-button" :disabled="generating || !bootReady" :aria-expanded="String(atOpen)" @click="toggleAt">@ 选智能体</button>
               </div>
-              <div class="send-actions"><span class="input-hint">Enter 发送 · Shift+Enter 换行</span><button v-if="generating" class="send-button stop-button" title="停止生成" aria-label="停止生成" @click="stopGeneration"><span aria-hidden="true"></span></button><button v-else class="send-button" title="发送消息" aria-label="发送消息" :disabled="!canStartTurn || !!editingKey || !input.trim() && !attachments.length" @click="sendMessage"><i class="el-icon-top" aria-hidden="true"></i></button></div>
+              <div class="send-actions">
+                <span class="input-hint">Enter 发送 · Shift+Enter 换行</span>
+                <div class="send-slot">
+                  <transition name="send-switch" @before-leave="disableLeavingControls">
+                    <button v-if="generating" key="stop" class="send-button stop-button" title="停止生成" aria-label="停止生成" @click="stopGeneration"><span aria-hidden="true"></span></button>
+                    <button v-else key="send" class="send-button" title="发送消息" aria-label="发送消息" :disabled="!canStartTurn || !!editingKey || !input.trim() && !attachments.length" @click="sendMessage"><i class="el-icon-top" aria-hidden="true"></i></button>
+                  </transition>
+                </div>
+              </div>
             </div>
           </div>
         </div>
       </footer>
-    </main>
+    </section>
 
-    <el-dialog class="ai-dialog" title="管理智能体" :visible.sync="managerOpen" width="960px" append-to-body :close-on-click-modal="false">
+    <el-dialog class="ai-dialog list-dialog manager-dialog" modal-class="ai-chat-mask" title="管理智能体" :visible.sync="managerOpen" width="960px" append-to-body :close-on-click-modal="false">
       <div class="dialog-content">
         <form class="dialog-filters" @submit.prevent="searchAgents"><input v-model="managerKeyword" class="ai-input" placeholder="按名称搜索智能体" maxlength="160" aria-label="搜索智能体"><button class="ai-button primary" :disabled="managerLoading">查询</button></form>
         <p v-if="managerError" class="error-text" role="alert">{{ managerError }}</p>
-        <p v-if="managerLoading" class="empty-note"><i class="green-spinner"></i> 加载智能体…</p>
-        <div class="table-scroll">
-          <table class="management-table"><thead><tr><th>名称</th><th>归属</th><th>安全级</th><th>版本</th><th>状态</th><th>操作</th></tr></thead><tbody>
-            <tr v-for="agent in managedAgents" :key="agent.id"><td>{{ agent.name }}</td><td>{{ agent.scope_type === 'system' ? '系统' : agent.is_mine ? '个人 · 我创建的' : '个人 · ' + (agent.created_by_name || '其他用户') }}</td><td><span class="level-badge">{{ agent.security_level }}</span></td><td>v{{ agent.published_version ? agent.published_version.version_no : '—' }}</td><td>{{ agent.status === 'published' ? '启用' : '停用' }}</td><td><div v-if="agent.can_manage" class="table-actions"><button class="text-button" :disabled="!!managerBusy || generating" @click="toggleAgent(agent)">{{ agent.status === 'published' ? '停用' : '启用' }}</button><button class="text-button" :disabled="!!managerBusy || generating" @click="showAction('editAgent', agent)">编辑</button><button class="text-button danger-text" :disabled="!!managerBusy || generating" @click="showAction('deleteAgent', agent)">删除</button></div><span v-else class="muted">只读</span></td></tr>
-            <tr v-if="!managedAgents.length && !managerLoading"><td colspan="6" class="empty-cell">暂无智能体</td></tr>
-          </tbody></table>
+        <div class="table-scroll" :aria-busy="managerLoading">
+          <table class="management-table">
+            <thead><tr><th>名称</th><th>归属</th><th>安全级</th><th>版本</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody v-if="managerLoading" aria-label="正在加载智能体">
+              <tr v-for="n in 6" :key="n" aria-hidden="true">
+                <td colspan="6"><div class="skeleton table-skeleton"><span v-for="bar in 6" :key="bar"></span></div></td>
+              </tr>
+            </tbody>
+            <tbody v-else>
+              <tr v-for="agent in managedAgents" :key="agent.id">
+                <td>{{ agent.name }}</td>
+                <td>{{ agent.scope_type === 'system' ? '系统' : agent.is_mine ? '个人 · 我创建的' : '个人 · ' + (agent.created_by_name || '其他用户') }}</td>
+                <td><span class="level-badge">{{ agent.security_level }}</span></td>
+                <td>v{{ agent.published_version ? agent.published_version.version_no : '—' }}</td>
+                <td><span class="status-pill" :class="{ ok: agent.status === 'published' }">{{ agent.status === 'published' ? '启用' : '停用' }}</span></td>
+                <td>
+                  <div v-if="agent.can_manage" class="table-actions">
+                    <button class="text-button" :disabled="!!managerBusy || generating" @click="toggleAgent(agent)">{{ agent.status === 'published' ? '停用' : '启用' }}</button>
+                    <button class="text-button" :disabled="!!managerBusy || generating" @click="showAction('editAgent', agent)">编辑</button>
+                    <button class="text-button danger-text" :disabled="!!managerBusy || generating" @click="showAction('deleteAgent', agent)">删除</button>
+                  </div>
+                  <span v-else class="muted">只读</span>
+                </td>
+              </tr>
+              <tr v-if="!managedAgents.length"><td colspan="6" class="empty-cell">暂无智能体</td></tr>
+            </tbody>
+          </table>
         </div>
         <div class="dialog-pager"><span>共 {{ managerTotal }} 条 · 10 条/页</span><el-pagination small background layout="prev, pager, next" :pager-count="5" :page-size="10" :current-page="managerPage" :total="managerTotal" :disabled="managerLoading" @current-change="changeManagerPage" /></div>
       </div>
       <div slot="footer"><button class="ai-button" @click="managerOpen = false">关闭</button></div>
     </el-dialog>
 
-    <el-dialog v-if="permissions.audit_view" class="ai-dialog" title="调用审计" :visible.sync="auditOpen" width="1100px" append-to-body :close-on-click-modal="false">
+    <el-dialog v-if="permissions.audit_view" class="ai-dialog list-dialog" modal-class="ai-chat-mask" title="调用审计" :visible.sync="auditOpen" width="1100px" append-to-body :close-on-click-modal="false">
       <div class="dialog-content">
         <form class="dialog-filters" @submit.prevent="searchAudit">
           <div class="segmented audit-status" role="group" aria-label="调用状态"><button v-for="option in auditStatusOptions" :key="option.value" type="button" :class="{ selected: auditStatus === option.value }" :aria-pressed="String(auditStatus === option.value)" @click="auditStatus = option.value">{{ option.label }}</button></div>
@@ -214,17 +271,50 @@
           <input v-model="auditKeyword" class="ai-input" placeholder="输入关键词（精确匹配）" maxlength="64" aria-label="审计关键词"><button class="ai-button primary" :disabled="auditLoading">查询</button>
         </form>
         <p v-if="auditError" class="error-text" role="alert">{{ auditError }}</p>
-        <p v-if="auditLoading" class="empty-note"><i class="green-spinner"></i> 加载审计…</p>
-        <div class="table-scroll"><table class="audit-table"><thead><tr><th>时间</th><th>操作人</th><th>智能体</th><th>等级</th><th>调用工具</th><th>模型</th><th>Tokens</th><th>耗时</th><th>状态</th></tr></thead><tbody>
-          <tr v-for="log in auditRows" :key="log.id"><td>{{ formatTime(log.created_at) }}</td><td>{{ log.user_name }}<small>#{{ log.user_legacy_id }}</small></td><td>{{ agentName(log.agent_code) }}<small>{{ log.agent_code }}</small></td><td><span class="level-badge">{{ log.security_level }}</span></td><td><div v-for="code in log.tool_codes_used || []" :key="code">{{ toolName(code) }}</div><span v-if="!log.tool_codes_used || !log.tool_codes_used.length">—</span></td><td>{{ log.model_name || '—' }}</td><td class="numeric">{{ log.total_tokens || 0 }}</td><td class="numeric">{{ log.latency_ms }}ms</td><td><span :class="{ 'error-text': log.status === 'failed' || log.status === 'denied' }">{{ auditStatusText(log.status) }}</span><small v-if="log.error_message">{{ log.error_message }}</small></td></tr>
-          <tr v-if="!auditRows.length && !auditLoading"><td colspan="9" class="empty-cell">暂无调用记录</td></tr>
-        </tbody></table></div>
+        <div class="table-scroll" :aria-busy="auditLoading">
+          <table class="audit-table">
+            <thead><tr><th>时间 / 调用追踪号</th><th>操作人</th><th>智能体</th><th>等级</th><th>调用工具</th><th>模型</th><th class="numeric">Tokens</th><th class="numeric">耗时</th><th>状态</th></tr></thead>
+            <tbody v-if="auditLoading" aria-label="正在加载审计记录">
+              <tr v-for="n in 6" :key="n" aria-hidden="true">
+                <td colspan="9"><div class="skeleton table-skeleton"><span v-for="bar in 9" :key="bar"></span></div></td>
+              </tr>
+            </tbody>
+            <tbody v-else>
+              <tr v-for="log in auditRows" :key="log.id">
+                <td>
+                  <div class="audit-time">
+                    <span>{{ formatTime(log.created_at) }}</span>
+                    <button v-if="log.trace_id" type="button" class="text-button" title="复制调用追踪号" aria-label="复制调用追踪号" @click="copyText(log.trace_id, '调用追踪号已复制')">
+                      <i class="el-icon-document-copy" aria-hidden="true"></i> 复制
+                    </button>
+                  </div>
+                  <code class="audit-trace">{{ log.trace_id || '—' }}</code>
+                </td>
+                <td>{{ log.user_name }}<small>#{{ log.user_legacy_id }}</small></td>
+                <td>{{ agentName(log.agent_code) }}<small>{{ log.agent_code }}</small></td>
+                <td><span class="level-badge">{{ log.security_level }}</span></td>
+                <td>
+                  <div v-for="code in log.tool_codes_used || []" :key="code">{{ toolName(code) }}</div>
+                  <span v-if="!log.tool_codes_used || !log.tool_codes_used.length">—</span>
+                </td>
+                <td>{{ log.model_name || '—' }}</td>
+                <td class="numeric">{{ log.total_tokens || 0 }}</td>
+                <td class="numeric">{{ log.latency_ms }}ms</td>
+                <td>
+                  <span class="status-pill" :class="log.status">{{ auditStatusText(log.status) }}</span>
+                  <small v-if="log.error_message">{{ log.error_message }}</small>
+                </td>
+              </tr>
+              <tr v-if="!auditRows.length"><td colspan="9" class="empty-cell">暂无调用记录</td></tr>
+            </tbody>
+          </table>
+        </div>
         <div class="dialog-pager"><span>共 {{ auditTotal }} 条 · 10 条/页</span><el-pagination small background layout="prev, pager, next" :pager-count="5" :page-size="10" :current-page="auditPage" :total="auditTotal" :disabled="auditLoading" @current-change="changeAuditPage" /></div>
       </div>
       <div slot="footer"><button class="ai-button" @click="auditOpen = false">关闭</button></div>
     </el-dialog>
 
-    <el-dialog class="ai-dialog action-dialog" :title="actionTitle" :visible.sync="actionOpen" width="560px" append-to-body :close-on-click-modal="false" :before-close="closeAction">
+    <el-dialog class="ai-dialog action-dialog" modal-class="ai-chat-action-mask" :title="actionTitle" :visible.sync="actionOpen" width="560px" append-to-body :close-on-click-modal="false" :before-close="closeAction">
       <form class="action-form" @submit.prevent="submitAction">
         <template v-if="actionType === 'editAgent'"><label>名称<input v-model="actionForm.name" class="ai-input" maxlength="100" :disabled="actionBusy" required></label></template>
         <label v-if="actionType === 'editAgent'">系统指引<textarea v-model="actionForm.system_prompt" class="ai-input prompt-editor" rows="10" maxlength="12000" :disabled="actionBusy" required></textarea></label>
@@ -234,24 +324,26 @@
       </form>
       <div slot="footer" class="action-group"><button class="ai-button" :disabled="actionBusy" @click="actionOpen = false">取消</button><button class="ai-button" :class="actionType.startsWith('delete') ? 'danger-outline' : 'primary'" :disabled="actionBusy" @click="submitAction">{{ actionBusy ? '正在保存…' : actionType.startsWith('delete') ? '确认删除' : '保存' }}</button></div>
     </el-dialog>
-    <div v-if="modelOpen" id="ai-model-panel" ref="modelPanel" class="model-panel" :style="modelPosition" role="dialog" aria-label="选择模型" @click.stop @keydown="onModelKeydown">
-      <div class="model-panel-columns">
-        <div class="provider-list" role="group" aria-label="主要模型 / 服务商">
-          <span class="panel-label">主要模型 / 服务商</span>
-          <button v-for="provider in providers" :key="provider.service_code" type="button" :class="{ selected: hoveredProviderCode === provider.service_code }" :aria-pressed="String(hoveredProviderCode === provider.service_code)" @mouseenter="hoveredProviderCode = provider.service_code" @focus="hoveredProviderCode = provider.service_code" @click="hoveredProviderCode = provider.service_code">
-            <span>{{ provider.name }}<small v-if="provider.service_code === runtime.service_code" class="default-badge">默认</small></span><small>{{ provider.models.length }} 个型号</small>
-          </button>
+    <transition name="popover-scale" @before-leave="disableLeavingControls">
+      <div v-if="modelOpen" id="ai-model-panel" ref="modelPanel" class="model-panel" :style="modelPosition" role="dialog" aria-label="选择模型" @click.stop @keydown="onModelKeydown">
+        <div class="model-panel-columns">
+          <div class="provider-list" role="group" aria-label="主要模型 / 服务商">
+            <span class="panel-label">主要模型 / 服务商</span>
+            <button v-for="provider in providers" :key="provider.service_code" type="button" :class="{ selected: hoveredProviderCode === provider.service_code }" :aria-pressed="String(hoveredProviderCode === provider.service_code)" @mouseenter="hoveredProviderCode = provider.service_code" @focus="hoveredProviderCode = provider.service_code" @click="hoveredProviderCode = provider.service_code">
+              <span>{{ provider.name }}<small v-if="provider.service_code === runtime.service_code" class="default-badge">默认</small></span><small>{{ provider.models.length }} 个型号</small>
+            </button>
+          </div>
+          <div class="model-list" role="group" aria-label="次要模型 / 具体型号">
+            <span class="panel-label">次要模型 / 具体型号</span>
+            <button v-for="model in hoveredProviderModels" :key="model" type="button" :class="{ selected: hoveredProviderCode === selectedServiceCode && model === selectedModelName }" :aria-pressed="String(hoveredProviderCode === selectedServiceCode && model === selectedModelName)" @click="chooseModel(model)">
+              <span><strong>{{ model }}</strong><small>{{ modelDescription(model) }}</small></span><small v-if="hoveredProvider && hoveredProvider.default_model === model" class="default-badge">默认</small><i v-if="hoveredProviderCode === selectedServiceCode && model === selectedModelName" class="el-icon-check" aria-label="已选中"></i>
+            </button>
+            <p v-if="!hoveredProviderModels.length" class="empty-note">该服务商暂无可用型号</p>
+          </div>
         </div>
-        <div class="model-list" role="group" aria-label="次要模型 / 具体型号">
-          <span class="panel-label">次要模型 / 具体型号</span>
-          <button v-for="model in hoveredProviderModels" :key="model" type="button" :class="{ selected: hoveredProviderCode === selectedServiceCode && model === selectedModelName }" :aria-pressed="String(hoveredProviderCode === selectedServiceCode && model === selectedModelName)" @click="chooseModel(model)">
-            <span><strong>{{ model }}</strong><small>{{ modelDescription(model) }}</small></span><small v-if="hoveredProvider && hoveredProvider.default_model === model" class="default-badge">默认</small><i v-if="hoveredProviderCode === selectedServiceCode && model === selectedModelName" class="el-icon-check" aria-label="已选中"></i>
-          </button>
-          <p v-if="!hoveredProviderModels.length" class="empty-note">该服务商暂无可用型号</p>
-        </div>
+        <div class="model-panel-foot"><button v-if="$can('system.third_party_service.view')" class="text-button" @click="configureModel">配置更多厂商请前往第三方服务 <i class="el-icon-top-right" aria-hidden="true"></i></button><span v-else>配置更多厂商请联系管理员</span><button class="icon-button" aria-label="关闭模型选择" @click="closeModelPanel(true)">×</button></div>
       </div>
-      <div class="model-panel-foot"><button v-if="$can('system.third_party_service.view')" class="text-button" @click="configureModel">配置更多厂商请前往第三方服务 <i class="el-icon-top-right" aria-hidden="true"></i></button><span v-else>配置更多厂商请联系管理员</span><button class="icon-button" aria-label="关闭模型选择" @click="closeModelPanel(true)">×</button></div>
-    </div>
+    </transition>
     <textarea ref="copyBuffer" class="copy-buffer" tabindex="-1" aria-hidden="true" readonly></textarea>
   </div>
 </template>
@@ -269,18 +361,39 @@ const promptSuggestions = {
   agent_builder: ['帮我创建一个整理客户跟进记录的助手', '创建一个关注工单交期与缺件的生产助手', '我想把团队日报汇总成明日行动清单', '创建一个根据现有商品配置起草客户回复的助手']
 }
 const builtinOrder = ['general', 'water_config', 'crm_reply', 'daily_report', 'mfg_insight']
+const documentExtensions = ['.txt', '.md', '.csv', '.json', '.docx', '.xlsx', '.xls']
 const unwrap = response => response.data.data
+
+// SSE 会替换 v-html 内的按钮。只记录消息、按钮类型和序号，每次渲染后在当前消息内定位。
+function syncCopyFeedback(el, { value, oldValue }) {
+  if (!value && !oldValue) return
+  const previous = el.querySelector('button.is-copied')
+  const current = value && el.querySelectorAll(value.selector)[value.index]
+  if (previous === current) return
+  if (previous) {
+    previous.classList.remove('is-copied')
+    previous.textContent = previous.getAttribute('aria-label')
+  }
+  if (current) {
+    current.classList.add('is-copied')
+    current.textContent = '✓ 已复制'
+  }
+}
 
 export default {
   name: 'AiChat',
+  directives: {
+    copyFeedback: { inserted: syncCopyFeedback, componentUpdated: syncCopyFeedback }
+  },
   data() {
     return {
       historyOpen: window.innerWidth > 1180, narrow: window.innerWidth <= 1180,
+      documentExtensions, documentHint: '支持 ' + documentExtensions.join('、') + ' 文档，单份不超过 5MB。',
       bootLoading: false, bootReady: false, bootError: '', runtime: { configured: false, providers: [] }, permissions: {}, agents: [], tools: [],
       selectedAgentCode: 'general', selectedServiceCode: '', selectedModelName: '', agentPage: 1, agentLastPage: 1, loadingMoreAgents: false,
       modelOpen: false, hoveredProviderCode: '', modelPosition: {},
       sessions: [], sessionPage: 1, sessionTotal: 0, sessionKeyword: '', sessionQuery: '', sessionError: '', sessionsLoading: false,
-      renamingId: null, renameTitle: '', renameBusy: false, editingKey: '', editContent: '', copiedKey: '',
+      renamingId: null, renameTitle: '', renameBusy: false, editingKey: '', editContent: '', copiedKey: '', copiedBlock: null,
       currentSession: null, messages: [], branches: {}, branchAnchorId: null, messagePage: 1, messageLastPage: 1, messageTotal: 0, loadingSession: false, loadingEarlier: false,
       input: '', attachments: [], uploading: false, atOpen: false, atIndex: 0, mention: null, handoffKey: '', handoffPosition: {}, stickToBottom: true,
       generating: false, preparingTurn: false, pendingTurn: null, syncingTurn: false, notice: { text: '', error: false },
@@ -295,6 +408,7 @@ export default {
     }
   },
   computed: {
+    streamLoading() { return this.loadingSession || (this.bootLoading && !this.bootReady) },
     builderAgent() {
       return { code: 'agent_builder', name: '对话创建智能体', security_level: 'L2', description: '告诉我想创建的智能体做什么、需要哪些信息，我会在对话中生成配置确认卡。' }
     },
@@ -433,6 +547,7 @@ export default {
     this.streamObserver?.disconnect()
     clearTimeout(this.toastTimer)
     clearTimeout(this.copyTimer)
+    clearTimeout(this.blockCopyTimer)
   },
   methods: {
     isServerId(id) { return /^\d+$/.test(String(id)) && Number(id) > 0 },
@@ -461,6 +576,19 @@ export default {
       if (narrow !== this.narrow) this.historyOpen = !narrow
       this.narrow = narrow
     },
+    toggleHistory() {
+      this.historyOpen = !this.historyOpen
+      if (this.narrow) {
+        this.atOpen = false
+        this.$nextTick(() => {
+          const target = this.historyOpen ? this.$refs.historyClose : this.$refs.historyToggle
+          target?.focus({ preventScroll: true })
+        })
+      }
+    },
+    dismissHistory(event) {
+      if (this.narrow && this.historyOpen && !event.target.closest('.history-toggle')) this.historyOpen = false
+    },
     configureModel() { if (this.$can('system.third_party_service.view')) { this.closeModelPanel(); this.$router.push('/system/third-party-services') } },
     agentIcon(code) {
       return { general: 'el-icon-magic-stick', water_config: 'el-icon-water-cup', crm_reply: 'el-icon-chat-dot-round', daily_report: 'el-icon-data-analysis', mfg_insight: 'el-icon-setting', agent_builder: 'el-icon-circle-plus-outline' }[code] || 'el-icon-user'
@@ -479,6 +607,7 @@ export default {
       const above = anchor.top - 24
       const opensBelow = below >= Math.min(380, above)
       this.modelPosition = {
+        transformOrigin: opensBelow ? 'top left' : 'bottom left',
         width: `${width}px`, left: `${Math.max(16, Math.min(anchor.left, window.innerWidth - width - 16))}px`,
         maxHeight: `${Math.max(0, Math.min(440, opensBelow ? below : above))}px`,
         ...(opensBelow ? { top: `${anchor.bottom + 8}px` } : { bottom: `${window.innerHeight - anchor.top + 8}px` })
@@ -497,7 +626,10 @@ export default {
       this.selectedModelName = model
       this.closeModelPanel(true)
     },
+    // Vue 在离场动画完成前仍保留旧按钮，阻止快速按键触发已经关闭的选项。
+    disableLeavingControls(el) { el.setAttribute('inert', '') },
     onModelKeydown(event) {
+      if (!this.modelOpen || !this.$refs.modelPanel) return
       const list = event.target.closest('.provider-list, .model-list')
       if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key) && list) {
         event.preventDefault()
@@ -522,7 +654,13 @@ export default {
     },
     onGlobalKeydown(event) {
       if (event.isComposing || event.keyCode === 229) return
-      if (event.key === 'Escape') { this.closeHandoff(); this.closeModelPanel(true); this.atOpen = false; this.dragDepth = 0 }
+      if (event.key === 'Escape') {
+        if (this.narrow && this.historyOpen && event.target.closest?.('.history-track')) this.toggleHistory()
+        this.closeHandoff()
+        this.closeModelPanel(true)
+        this.atOpen = false
+        this.dragDepth = 0
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         if (this.generating || this.loadingSession || this.pendingTurn || this.managerOpen || this.auditOpen || this.actionOpen || this.renameBusy) return
@@ -741,6 +879,7 @@ export default {
       const above = anchor.top - 16
       const opensBelow = below >= Math.min(240, above)
       this.handoffPosition = {
+        transformOrigin: opensBelow ? 'top left' : 'bottom left',
         width: `${width}px`, left: `${Math.max(16, Math.min(anchor.left, window.innerWidth - width - 16))}px`,
         maxHeight: `${Math.max(0, Math.min(240, opensBelow ? below : above))}px`,
         ...(opensBelow ? { top: `${anchor.bottom + 6}px` } : { bottom: `${window.innerHeight - anchor.top + 6}px` })
@@ -842,7 +981,7 @@ export default {
       const file = source instanceof File ? source : source.target.files[0]
       if (!(source instanceof File)) source.target.value = ''
       if (!file || this.uploading || this.generating || !this.bootReady || this.attachments.length >= 3) return
-      if (!/\.(txt|md|csv|json|docx|xlsx|xls|jpg|jpeg|png|webp)$/i.test(file.name)) { this.notify('请选择 Word、Excel、TXT 等支持的文档或图片。', true); return }
+      if (!this.documentExtensions.some(ext => file.name.toLowerCase().endsWith(ext))) { this.notify(this.documentHint, true); return }
       if (file.size > 5 * 1024 * 1024 || !file.size) { this.notify('请选择不超过 5MB 的有效文件。', true); return }
       const detailVersion = this.requests.detail
       this.uploading = true
@@ -1094,26 +1233,39 @@ export default {
         }
         this.notify(feedback)
         return true
-      } catch (error) { this.notify('复制失败，请选中文字后手动复制。', true); return false }
+      } catch (error) {
+        const message = '复制失败，请选中文字后手动复制。'
+        if (this.auditOpen) this.$message.error(message)
+        else this.notify(message, true)
+        return false
+      }
     },
     async copyMessage(message) {
-      if (!await this.copyText(this.messageText(message))) return
+      if (!await this.copyText(this.messageText(message)) || !this.alive) return
       clearTimeout(this.copyTimer)
       this.copiedKey = message._key
-      this.copyTimer = setTimeout(() => { this.copiedKey = '' }, 1500)
+      this.copyTimer = setTimeout(() => { this.copiedKey = '' }, 1600)
     },
-    copyMarkdown(event) {
+    async copyMarkdown(event, key) {
       const button = event.target.closest('[data-copy-code], [data-copy-table]')
       if (!button || !event.currentTarget.contains(button)) return
-      if (button.hasAttribute('data-copy-table')) {
+      const isTable = button.hasAttribute('data-copy-table')
+      const selector = isTable ? '[data-copy-table]' : '[data-copy-code]'
+      const index = Array.from(event.currentTarget.querySelectorAll(selector)).indexOf(button)
+      let text
+      if (isTable) {
         const table = button.closest('.ai-table-card')?.querySelector('table')
         if (!table) return
-        const text = Array.from(table.rows).map(row => Array.from(row.cells).map(cell => (cell.innerText || cell.textContent).replace(/[\t\r\n]+/g, ' ').trim()).join('\t')).join('\n')
-        this.copyText(text, '表格已复制，可直接粘贴到 Excel')
+        text = Array.from(table.rows).map(row => Array.from(row.cells).map(cell => (cell.innerText || cell.textContent).replace(/[\t\r\n]+/g, ' ').trim()).join('\t')).join('\n')
       } else {
         const code = button.closest('.ai-code-block')?.querySelector('pre code')
-        if (code) this.copyText(code.textContent, '代码已复制')
+        if (!code) return
+        text = code.textContent
       }
+      if (!await this.copyText(text, isTable ? '表格已复制，可直接粘贴到 Excel' : '代码已复制') || !this.alive) return
+      clearTimeout(this.blockCopyTimer)
+      this.copiedBlock = { key, selector, index }
+      this.blockCopyTimer = setTimeout(() => { this.copiedBlock = null }, 1600)
     },
     hasRunningTool(message) { return message.tool_trace_json.some(trace => trace.running) },
     toolSummary(trace) {
@@ -1227,20 +1379,37 @@ export default {
 </script>
 
 <style scoped>
+/* Element 弹窗挂载在 body 下，和工作台各自提供同一组变量。 */
+.ai-workspace,
+.ai-dialog {
+  --chat-green: #008b4b;
+  --chat-hover: #00763f;
+  --chat-soft: #f0fdf4;
+  --chat-tint: #edf7f0;
+  --chat-green-border: #bbf7d0;
+  --chat-border: #e2ebe6;
+  --chat-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --chat-spring: cubic-bezier(.34, 1.45, .64, 1);
+  --chat-control: transform .18s var(--chat-ease), box-shadow .16s, color .16s,
+    border-color .16s, background-color .16s, opacity .16s;
+  --chat-popover-shadow: 0 14px 42px rgba(20, 54, 36, .13), 0 2px 6px rgba(20, 54, 36, .04);
+}
 .ai-workspace,
 .ai-workspace *,
 .ai-workspace *::before,
 .ai-workspace *::after,
 .ai-dialog,
-.ai-dialog >>> *,
-.ai-dialog >>> *::before,
-.ai-dialog >>> *::after {
+.ai-dialog ::v-deep *,
+.ai-dialog ::v-deep *::before,
+.ai-dialog ::v-deep *::after {
   box-sizing: border-box;
 }
 .ai-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  --history-width: 264px;
+  grid-template-columns: 0px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
   width: 100%;
   min-width: 0;
   height: calc(100vh - 172px);
@@ -1248,9 +1417,25 @@ export default {
   color: #1e293b;
   font-size: 13px;
   line-height: 1.6;
+  transition: grid-template-columns .28s var(--chat-ease), gap .28s var(--chat-ease);
 }
 .ai-workspace.history-visible {
-  grid-template-columns: 264px minmax(0, 1fr);
+  grid-template-columns: var(--history-width) minmax(0, 1fr);
+  gap: 14px;
+}
+/* 固定内部排版，只改变外层占位，收起途中标题、搜索框与分页不参与挤压换行。 */
+.history-track {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity .16s, visibility 0s .28s;
+}
+.history-visible .history-track {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity .22s var(--chat-ease);
 }
 .history-panel,
 .chat-shell {
@@ -1259,10 +1444,21 @@ export default {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border: 1px solid #e2e8f0;
-  border-radius: 10px;
+  border: 1px solid var(--chat-border);
+  border-radius: 12px;
   background: #ffffff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+  box-shadow: 0 2px 4px rgba(17, 55, 35, .025), 0 6px 22px rgba(17, 55, 35, .035);
+}
+.history-panel {
+  width: var(--history-width);
+  height: 100%;
+  background: #fbfdfb;
+}
+.ai-workspace ::v-deep button,
+.ai-dialog ::v-deep button,
+.ai-workspace ::v-deep .el-pager li,
+.ai-dialog ::v-deep .el-pager li {
+  transition: var(--chat-control);
 }
 .ai-button,
 .icon-button,
@@ -1282,32 +1478,47 @@ export default {
   justify-content: center;
   gap: 5px;
   padding: 6px 12px;
-  border: 1px solid #cbd5e1;
-  border-radius: 6px;
+  border: 1px solid #d5e1da;
+  border-radius: 7px;
   background: #ffffff;
   color: #334155;
   font-size: 12px;
   line-height: 20px;
   white-space: nowrap;
 }
-.ai-button:hover,
-.icon-button:hover,
-.agent-pill:hover,
-.prompt-pill:hover {
-  border-color: #008b4b;
-  background: #f0fdf4;
-  color: #00763f;
+.ai-button.accent {
+  border-color: #a7daba;
+  color: var(--chat-hover);
+  background: #f8fdf9;
+}
+.ai-button > i,
+.history-toggle > i {
+  font-size: 15px;
+}
+.ai-button:enabled:hover,
+.icon-button:enabled:hover,
+.agent-pill:enabled:hover,
+.prompt-pill:enabled:hover {
+  border-color: var(--chat-green);
+  background: var(--chat-soft);
+  color: var(--chat-hover);
+}
+.ai-button:enabled:hover,
+.agent-pill:enabled:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 3px 8px rgba(0, 116, 63, .09);
 }
 .ai-button.primary,
 .agent-pill.selected {
-  border-color: #008b4b;
-  background: #008b4b;
+  border-color: var(--chat-green);
+  background: var(--chat-green);
   color: #ffffff;
 }
-.ai-button.primary:hover,
-.agent-pill.selected:hover {
-  border-color: #00763f;
-  background: #00763f;
+.ai-button.primary:enabled:hover,
+.agent-pill.selected:enabled:hover {
+  box-shadow: 0 4px 12px rgba(0, 139, 75, .2);
+  border-color: var(--chat-hover);
+  background: var(--chat-hover);
   color: #ffffff;
 }
 .ai-button.danger-outline {
@@ -1315,7 +1526,8 @@ export default {
   background: #fef2f2;
   color: #dc2626;
 }
-.ai-button.danger-outline:hover {
+.ai-button.danger-outline:enabled:hover {
+  box-shadow: 0 3px 9px rgba(185, 28, 28, .09);
   border-color: #ef4444;
   background: #fef2f2;
   color: #b91c1c;
@@ -1328,14 +1540,14 @@ export default {
 .ai-workspace button:focus-visible,
 .ai-dialog button:focus-visible,
 .ai-workspace summary:focus-visible {
-  outline: 2px solid #008b4b;
+  outline: 2px solid var(--chat-green);
   outline-offset: 2px;
 }
 .ai-input {
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--chat-border);
   border-radius: 6px;
   padding: 7px 10px;
   background: #ffffff;
@@ -1344,10 +1556,11 @@ export default {
   font-size: 12px;
   line-height: 20px;
   outline: none;
-  accent-color: #008b4b;
+  accent-color: var(--chat-green);
+  transition: border-color .16s, background-color .16s, box-shadow .16s;
 }
 .ai-input:focus {
-  border-color: #008b4b;
+  border-color: var(--chat-green);
   box-shadow: 0 0 0 2px rgba(0, 139, 75, 0.08);
 }
 .ai-input:disabled {
@@ -1371,13 +1584,13 @@ export default {
   padding: 2px 0;
   border: 0;
   background: transparent;
-  color: #008b4b;
+  color: var(--chat-green);
   font-size: 12px;
   line-height: 20px;
   white-space: nowrap;
 }
-.text-button:hover {
-  color: #00763f;
+.text-button:enabled:hover {
+  color: var(--chat-hover);
   text-decoration: underline;
 }
 .danger-text,
@@ -1385,8 +1598,10 @@ export default {
   color: #dc2626;
   overflow-wrap: anywhere;
 }
-.danger-text:hover {
+.danger-text:enabled:hover {
   color: #b91c1c;
+  border-color: #fecaca;
+  background: #fef2f2;
 }
 .muted,
 .empty-note {
@@ -1418,7 +1633,7 @@ export default {
 }
 .search-row .ai-input {
   flex: 1;
-  background: #f8fafc;
+  background: #fff;
   padding-right: 28px;
 }
 .history-search {
@@ -1433,9 +1648,9 @@ export default {
 }
 .history-group h2 {
   margin: 12px 10px 6px;
-  color: #8a9690;
+  color: #6c8074;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
 }
 .history-group:first-of-type h2 {
   margin-top: 2px;
@@ -1452,14 +1667,17 @@ export default {
   min-width: 0;
   margin-bottom: 5px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 9px;
+  transition: background-color .16s, border-color .16s, box-shadow .16s;
 }
-.history-item:hover {
-  background: #f8fafc;
+.history-item:hover,
+.history-item:focus-within {
+  background: var(--chat-tint);
 }
 .history-item.selected {
-  border-color: #bbf7d0;
-  background: #f0fdf4;
+  border-color: #ccebd7;
+  background: var(--chat-soft);
+  box-shadow: inset 3px 0 var(--chat-green), 0 2px 6px rgba(0, 100, 51, .04);
 }
 .history-open {
   display: flex;
@@ -1484,7 +1702,7 @@ export default {
   white-space: nowrap;
 }
 .history-item.selected .history-open strong {
-  color: #00763f;
+  color: var(--chat-hover);
 }
 .history-actions {
   position: absolute;
@@ -1513,6 +1731,11 @@ export default {
   margin-top: 4px;
   color: #809087;
   font-size: 10px;
+}
+.history-foot ::v-deep .el-pagination.is-background.el-pagination--small .el-pager li,
+.history-foot ::v-deep .el-pagination.is-background.el-pagination--small button {
+  margin-inline: 1px;
+  padding-inline: 2px;
 }
 .history-foot {
   display: flex;
@@ -1548,12 +1771,21 @@ export default {
   justify-content: space-between;
   gap: 8px 12px;
   padding: 12px 16px;
-  border-bottom: 1px solid #e6ece9;
-  background: #ffffff;
+  position: relative;
+  border-bottom: 1px solid var(--chat-border);
+  background: linear-gradient(180deg, #fff, #fcfefc);
+  box-shadow: 0 3px 12px rgba(22, 62, 40, .035);
 }
 .topbar-identity,
 .topbar-actions {
+  max-width: 100%;
   flex-wrap: wrap;
+}
+.topbar-actions .ai-button {
+  flex: none;
+}
+.topbar-actions {
+  margin-left: auto;
 }
 .agent-title {
   font-size: 14px;
@@ -1563,10 +1795,10 @@ export default {
   display: inline-flex;
   flex: none;
   padding: 0 8px;
-  border: 1px solid #bbf7d0;
+  border: 1px solid var(--chat-green-border);
   border-radius: 12px;
-  background: #f0fdf4;
-  color: #00763f;
+  background: var(--chat-soft);
+  color: var(--chat-hover);
   font-size: 11px;
   line-height: 20px;
   white-space: nowrap;
@@ -1586,11 +1818,10 @@ export default {
   font: inherit;
   font-size: 12px;
   cursor: pointer;
-  transition: border-color 0.18s, box-shadow 0.18s;
 }
 .model-picker:hover:not(:disabled),
 .model-picker[aria-expanded="true"] {
-  border-color: #008b4b;
+  border-color: var(--chat-green);
   box-shadow: 0 0 0 3px rgba(0, 139, 75, 0.07);
 }
 .provider-name,
@@ -1602,9 +1833,13 @@ export default {
 }
 .model-picker > i {
   flex: none;
-  color: #008b4b;
+  color: var(--chat-green);
   font-size: 10px;
   pointer-events: none;
+  transition: transform .22s var(--chat-ease);
+}
+.model-picker[aria-expanded="true"] > i {
+  transform: rotate(180deg);
 }
 .model-divider {
   flex: none;
@@ -1621,7 +1856,7 @@ export default {
   border: 1px solid #dde9e1;
   border-radius: 16px;
   background: #ffffff;
-  box-shadow: 0 16px 50px rgba(20, 54, 36, 0.16), 0 2px 6px rgba(20, 54, 36, 0.04);
+  box-shadow: var(--chat-popover-shadow);
 }
 .model-panel-columns {
   display: grid;
@@ -1698,18 +1933,26 @@ export default {
 }
 .model-list button > i {
   flex: none;
-  color: #008b4b;
+  color: var(--chat-green);
   font-weight: 700;
 }
 .provider-list button.selected,
 .model-list button.selected,
 .model-list button:hover,
 .provider-list button:hover {
-  background: #edf7f0;
+  background: var(--chat-tint);
   color: #006c3c;
 }
+.model-list button:hover,
+.provider-list button:hover,
+.model-list button:focus-visible,
+.provider-list button:focus-visible {
+  transform: translateX(2px);
+}
+.provider-list button.selected,
 .model-list button.selected {
-  border-color: #d3e9db;
+  border-color: #cde9d7;
+  box-shadow: inset 0 0 12px rgba(0, 139, 75, .045), 0 2px 6px rgba(0, 103, 54, .055);
 }
 .default-badge {
   flex: none;
@@ -1753,7 +1996,7 @@ export default {
   color: #92400e;
 }
 .notice {
-  border-bottom: 1px solid #e2e8f0;
+  border-bottom: 1px solid var(--chat-border);
   background: #fff8f4;
 }
 .notice > span {
@@ -1782,14 +2025,65 @@ export default {
 }
 .capsule-toast > i {
   flex: none;
-  color: #008b4b;
+  color: var(--chat-green);
   font-size: 17px;
 }
 .toast-enter-active,
 .toast-leave-active,
-.float-enter-active,
+.popover-scale-enter-active,
+.welcome-fade-enter-active {
+  transition: opacity .18s, transform .24s var(--chat-ease);
+}
+.popover-scale-leave-active,
+.welcome-fade-leave-active,
+.chip-pop-leave-active {
+  pointer-events: none;
+  transition: opacity .13s, transform .14s ease-in;
+}
+.popover-scale-enter,
+.popover-scale-leave-to {
+  opacity: 0;
+  transform: scale(.96);
+}
+.welcome-fade-enter {
+  opacity: 0;
+  transform: translateY(6px);
+}
+.welcome-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-3px);
+}
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity .16s;
+}
+.fade-enter,
+.fade-leave-to {
+  opacity: 0;
+}
+.chip-pop-enter-active,
+.chip-pop-move {
+  transition: opacity .14s, transform .22s var(--chat-spring);
+}
+.chip-pop-enter,
+.chip-pop-leave-to {
+  opacity: 0;
+  transform: scale(.92) translateY(3px);
+}
+.send-slot {
+  display: grid;
+  flex: none;
+  width: 36px;
+  height: 36px;
+}
+.send-slot .send-button.send-switch-enter,
+.send-slot .send-button.send-switch-leave-to {
+  transform: scale(.76);
+  opacity: 0;
+}
+.send-switch-leave-active,
 .float-leave-active {
-  transition: opacity 0.22s, transform 0.22s;
+  pointer-events: none;
 }
 .toast-enter,
 .toast-leave-to {
@@ -1800,6 +2094,110 @@ export default {
 .float-leave-to {
   opacity: 0;
   transform: translateY(8px);
+}
+/* 同一束高光扫过每行，避免给每个占位条分别创建动画。 */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: 9px;
+}
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 15%, rgba(0, 139, 75, .05) 38%,
+    rgba(255, 255, 255, .88) 52%, transparent 80%);
+  animation: chat-shimmer 1.4s ease-in-out infinite;
+}
+@keyframes chat-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+.skeleton > span {
+  display: block;
+  height: 11px;
+  border-radius: 8px;
+  background: #e5f1ea;
+}
+.history-skeleton {
+  margin-bottom: 6px;
+  padding: 13px 12px;
+  background: #f6faf7;
+  border: 1px solid #edf5ef;
+}
+.history-skeleton > span:first-child {
+  width: 76%;
+  background: #dceee3;
+}
+.history-skeleton:nth-child(even) > span:first-child {
+  width: 61%;
+}
+.history-skeleton > span + span {
+  width: 42%;
+  height: 9px;
+  margin-top: 9px;
+}
+.table-skeleton {
+  display: grid;
+  grid-template-columns: 2fr 1.4fr repeat(3, .7fr) 1fr;
+  align-items: center;
+  gap: 4%;
+  min-height: 25px;
+}
+.audit-table .table-skeleton {
+  grid-template-columns: 1fr .9fr 1.3fr .5fr 1.3fr 1fr .7fr .8fr .8fr;
+  min-height: 38px;
+  gap: 3%;
+}
+.table-skeleton span:first-child {
+  background: #dceee3;
+}
+.stream-skeleton {
+  position: absolute;
+  inset: 0;
+  max-width: 908px;
+  margin: 0 auto;
+  padding: 28px 24px;
+  overflow: hidden;
+}
+.question-skeleton {
+  width: 38%;
+  padding: 16px 18px;
+  margin: 0 0 32px auto;
+  background: var(--chat-tint);
+  border-radius: 18px 5px 18px 18px;
+}
+.question-skeleton > span {
+  background: #cbe7d6;
+}
+.answer-skeleton {
+  width: 84%;
+  padding: 4px 0 4px 44px;
+}
+.answer-skeleton::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 32px;
+  height: 32px;
+  background: #d3ecdd;
+  border-radius: 9px;
+}
+.answer-skeleton > span:first-child {
+  width: 26%;
+  margin-bottom: 20px;
+  background: #dceee3;
+}
+.answer-skeleton > span + span {
+  margin-top: 13px;
+}
+.answer-skeleton > span:last-child {
+  width: 64%;
 }
 .stream-area {
   position: relative;
@@ -1815,12 +2213,16 @@ export default {
   gap: 24px;
   min-height: 0;
   min-width: 0;
-  padding: 26px 24px;
+  padding: 20px 24px;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
   background: #ffffff;
   scrollbar-gutter: stable;
+}
+/* 保留原消息滚动容器，切换失败时恢复先前的阅读位置与折叠状态。 */
+.chat-stream.is-loading {
+  visibility: hidden;
 }
 .scroll-bottom {
   position: absolute;
@@ -1840,38 +2242,43 @@ export default {
   cursor: pointer;
 }
 .scroll-bottom:hover {
-  color: #008b4b;
+  color: var(--chat-green);
+  background: var(--chat-soft);
   border-color: #b3d8c1;
+  transform: translateY(-2px);
+  box-shadow: 0 6px 18px rgba(0, 112, 60, .18);
 }
 .load-earlier {
   flex: none;
   align-self: center;
 }
 .welcome {
+  flex: none;
   width: 100%;
   max-width: 640px;
   min-width: 0;
   margin: auto;
-  padding: 24px 8px;
+  padding: 12px 8px;
   text-align: center;
 }
 .welcome h1 {
-  margin: 16px 0 10px;
-  font-size: 24px;
+  margin: 12px 0 6px;
+  font-size: 23px;
+  line-height: 1.4;
   font-weight: 600;
   letter-spacing: 0.5px;
   overflow-wrap: anywhere;
 }
 .welcome p {
   max-width: 480px;
-  margin: 0 auto 18px;
+  margin: 0 auto 14px;
   color: #64748b;
   line-height: 1.8;
   overflow-wrap: anywhere;
 }
 .welcome-capabilities {
-  margin: 0 0 24px;
-  color: #7a8d80;
+  margin: 0 0 18px;
+  color: #65796c;
   font-size: 11px;
 }
 .capability-label {
@@ -1893,8 +2300,14 @@ export default {
   border: 1px solid #e2eee6;
   border-radius: 16px;
   background: #f5faf7;
-  color: #5a7f68;
+  color: #467058;
   overflow-wrap: anywhere;
+  transition: var(--chat-control);
+}
+.capability-pills > span:hover {
+  border-color: #c7ead5;
+  color: var(--chat-hover);
+  background: var(--chat-soft);
 }
 .quick-prompts {
   display: grid;
@@ -1908,7 +2321,7 @@ export default {
   gap: 10px;
   min-width: 0;
   max-width: 100%;
-  padding: 16px 14px;
+  padding: 13px 14px;
   border: 1px solid #e6ece9;
   border-radius: 12px;
   background: #ffffff;
@@ -1918,7 +2331,16 @@ export default {
   text-align: left;
   overflow-wrap: anywhere;
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.025);
-  transition: transform 0.18s, border-color 0.18s, box-shadow 0.18s;
+  animation: chat-rise .3s var(--chat-ease) backwards;
+}
+.prompt-pill:nth-child(2) {
+  animation-delay: .045s;
+}
+.prompt-pill:nth-child(3) {
+  animation-delay: .09s;
+}
+.prompt-pill:nth-child(4) {
+  animation-delay: .135s;
 }
 .prompt-pill:not(:disabled):hover {
   transform: translateY(-2px);
@@ -1929,19 +2351,39 @@ export default {
   flex: 1;
   min-width: 0;
 }
+.prompt-icon,
+.prompt-arrow {
+  transition: transform .22s var(--chat-ease), color .16s;
+}
+.prompt-pill:enabled:hover .prompt-icon {
+  transform: scale(1.12);
+}
+.prompt-pill:enabled:hover .prompt-arrow {
+  transform: translate(2px, -2px);
+  color: var(--chat-green);
+}
 .prompt-icon {
   flex: none;
   margin-top: 3px;
-  color: #008b4b;
+  color: var(--chat-green);
   font-size: 17px;
 }
 .prompt-arrow {
   flex: none;
-  align-self: flex-end;
-  color: #94a3b8;
+  align-self: flex-start;
+  margin-top: 4px;
+  color: #8da297;
   font-size: 12px;
 }
+@keyframes chat-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
 .message-row {
+  /* 只在稳定的消息节点首次挂载时播放，结束后不保留影响 fixed 接力菜单定位的 transform。 */
+  animation: chat-rise .22s var(--chat-ease);
   display: flex;
   gap: 10px;
   align-items: flex-start;
@@ -1966,20 +2408,44 @@ export default {
   font-weight: 700;
 }
 .avatar.assistant {
-  background: linear-gradient(135deg, #008b4b 0%, #059669 100%);
+  background: linear-gradient(135deg, var(--chat-green) 0%, #059669 100%);
   color: #ffffff;
 }
 .avatar.user {
-  background: #e2e8f0;
+  background: var(--chat-border);
   color: #334155;
 }
 .welcome-avatar {
+  position: relative;
   width: 52px;
   height: 52px;
   margin: 0 auto;
   border-radius: 16px;
-  box-shadow: 0 6px 18px rgba(0, 139, 75, 0.16);
-  font-size: 18px;
+  box-shadow: 0 6px 18px rgba(0, 139, 75, .16);
+  font-size: 23px;
+  transition: transform .28s var(--chat-spring);
+}
+.welcome-avatar::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: 21px;
+  box-shadow: 0 0 0 4px rgba(0, 139, 75, .055), 0 0 24px rgba(0, 139, 75, .15);
+  pointer-events: none;
+  animation: chat-glow 3.4s ease-in-out infinite;
+}
+@keyframes chat-glow {
+  0%, 100% {
+    opacity: .4;
+    transform: scale(.94);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+}
+.welcome-avatar:hover {
+  transform: translateY(-2px) scale(1.06);
 }
 .bubble-wrap {
   display: flex;
@@ -2050,7 +2516,7 @@ export default {
   padding: 12px 18px;
   border-color: transparent;
   border-radius: 18px 5px 18px 18px;
-  background: linear-gradient(135deg, #008b4b 0%, #059669 100%);
+  background: linear-gradient(135deg, var(--chat-green) 0%, #059669 100%);
   color: #ffffff;
   box-shadow: 0 3px 10px rgba(0, 139, 75, 0.1);
 }
@@ -2121,21 +2587,15 @@ export default {
 .reasoning {
   min-width: 0;
   margin-bottom: 10px;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  background: #f8fafc;
-  color: #64748b;
+  border: 1px solid var(--chat-border);
+  border-radius: 10px;
+  background: #fafcfb;
+  color: #596d60;
   font-size: 12px;
 }
-.reasoning summary {
-  padding: 6px 9px;
-  cursor: pointer;
-  color: #00763f;
-}
 .reasoning > div {
-  padding: 6px 10px 10px;
-}
-.reasoning > div {
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--chat-border);
   max-height: 260px;
   overflow-y: auto;
 }
@@ -2146,31 +2606,46 @@ export default {
   margin-bottom: 14px;
   font-size: 12px;
 }
-.tool-traces summary {
-  display: inline-flex;
+.chat-stream summary {
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  color: var(--chat-hover);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+  transition: var(--chat-control);
+}
+.chat-stream summary:hover {
+  background: var(--chat-tint);
+}
+.chat-stream summary::-webkit-details-marker {
+  display: none;
+}
+.chat-stream summary > i {
+  flex: none;
+}
+.chat-stream summary > .el-icon-arrow-down {
+  margin-left: auto;
+  font-size: 11px;
+  transition: transform .2s var(--chat-ease);
+}
+.chat-stream details[open] > summary > .el-icon-arrow-down {
+  transform: rotate(180deg);
+}
+.tool-traces summary {
   width: fit-content;
   max-width: 100%;
   padding: 4px 10px;
   border: 1px solid #d6ebdf;
   border-radius: 20px;
   background: #f0f9f3;
-  color: #00763f;
-  cursor: pointer;
-  list-style: none;
-}
-.tool-traces summary::-webkit-details-marker {
-  display: none;
 }
 .tool-traces summary > span {
   min-width: 0;
-}
-.tool-traces summary > i {
-  flex: none;
-}
-.tool-traces[open] summary > .el-icon-arrow-down {
-  transform: rotate(180deg);
 }
 .tool-timeline {
   margin: 12px 0 4px 10px;
@@ -2217,8 +2692,8 @@ export default {
   width: 13px;
   height: 13px;
   margin-right: 5px;
-  border: 2px solid #bbf7d0;
-  border-top-color: #008b4b;
+  border: 2px solid var(--chat-green-border);
+  border-top-color: var(--chat-green);
   border-radius: 50%;
   vertical-align: -2px;
   animation: ai-spin 0.8s linear infinite;
@@ -2233,7 +2708,7 @@ export default {
   width: 6px;
   height: 15px;
   margin-left: 3px;
-  background: #008b4b;
+  background: var(--chat-green);
   vertical-align: -2px;
   animation: ai-blink 1s step-end infinite;
 }
@@ -2251,6 +2726,7 @@ export default {
   opacity: 0.42;
   transition: opacity 0.18s;
 }
+.message-actions.show-feedback,
 .message-row:hover .message-actions,
 .message-row:focus-within .message-actions,
 .message-row.last-assistant .message-actions,
@@ -2265,6 +2741,7 @@ export default {
   pointer-events: none;
   transition: opacity 0.18s;
 }
+.user .message-actions.show-feedback .action-group,
 .user:hover .message-actions .action-group,
 .user:focus-within .message-actions .action-group {
   opacity: 1;
@@ -2280,8 +2757,29 @@ export default {
   text-align: left;
 }
 .message-actions .text-button:not(:disabled):hover {
-  color: #008b4b;
+  color: var(--chat-green);
   text-decoration: none;
+}
+.message-actions .copy-message {
+  justify-content: center;
+  min-width: 78px;
+  padding: 3px 7px;
+  border-radius: 7px;
+}
+.user .message-actions .copy-message {
+  min-width: 68px;
+}
+.message-actions .copy-message.is-copied,
+.message-actions .copy-message.is-copied:hover,
+.markdown-body ::v-deep button.is-copied,
+.markdown-body ::v-deep button.is-copied:hover {
+  color: var(--chat-hover);
+  background: #e3f7eb;
+  box-shadow: inset 0 0 0 1px #c3ebd3;
+}
+.copy-message.is-copied:not(:active),
+.markdown-body ::v-deep button.is-copied:not(:active) {
+  transform: scale(1.025);
 }
 .message-actions .text-button > i {
   flex: none;
@@ -2303,7 +2801,7 @@ export default {
   border: 1px solid #d6ebdf;
   border-radius: 10px;
   background: #ffffff;
-  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.12);
+  box-shadow: var(--chat-popover-shadow);
 }
 .handoff-heading {
   display: block;
@@ -2324,9 +2822,9 @@ export default {
   min-width: 0;
   margin-top: 12px;
   padding: 12px 14px;
-  border: 1px solid #bbf7d0;
+  border: 1px solid var(--chat-green-border);
   border-radius: 8px;
-  background: #f0fdf4;
+  background: var(--chat-soft);
 }
 .draft-heading,
 .draft-footer {
@@ -2334,7 +2832,7 @@ export default {
   flex-wrap: wrap;
 }
 .draft-heading strong {
-  color: #00763f;
+  color: var(--chat-hover);
 }
 .agent-draft-card h3 {
   margin: 8px 0 4px;
@@ -2368,9 +2866,11 @@ export default {
   margin-top: 10px;
 }
 .draft-instructions summary {
-  margin-bottom: 6px;
-  color: #00763f;
-  cursor: pointer;
+  border: 1px solid #d6ebdf;
+  background: rgba(255, 255, 255, .72);
+}
+.draft-instructions[open] summary {
+  margin-bottom: 8px;
 }
 .prompt-editor {
   resize: vertical;
@@ -2381,7 +2881,7 @@ export default {
   gap: 10px;
   padding-top: 10px;
   margin-top: 10px;
-  border-top: 1px solid #bbf7d0;
+  border-top: 1px solid var(--chat-green-border);
 }
 .draft-footer label {
   display: flex;
@@ -2421,14 +2921,17 @@ export default {
   font-size: 12px;
   cursor: pointer;
 }
-.segmented button:hover,
-.segmented button.selected {
-  background: #eaf5ee;
-  color: #00763f;
+.segmented button:enabled:hover {
+  background: #edf5f0;
+  color: var(--chat-hover);
 }
-.segmented button.selected {
-  border-color: #d6e9dd;
-  box-shadow: 0 1px 3px rgba(0, 99, 52, 0.06);
+.segmented button.selected,
+.segmented button.selected:hover {
+  color: #006c3c;
+  font-weight: 600;
+  border-color: #cde6d6;
+  background: #eaf5ee;
+  box-shadow: 0 1px 3px rgba(0, 94, 49, .1), 0 1px 1px rgba(0, 94, 49, .05);
 }
 .composer-area {
   min-width: 0;
@@ -2471,28 +2974,28 @@ export default {
   font-size: 11px;
   text-align: left;
   overflow-wrap: anywhere;
-  transition: border-color 0.18s, background 0.18s, box-shadow 0.18s;
 }
 .agent-pill.selected {
   color: #ffffff;
-  box-shadow: 0 3px 8px rgba(0, 139, 75, 0.16);
+  box-shadow: 0 3px 8px rgba(0, 139, 75, .18), inset 0 1px 0 rgba(255, 255, 255, .16);
 }
 .agent-pill.mine {
-  border-color: #bbf7d0;
-  background: #f0fdf4;
-  color: #00763f;
+  border-color: var(--chat-green-border);
+  background: var(--chat-soft);
+  color: var(--chat-hover);
 }
 .agent-pill.create {
   border-style: dashed;
-  border-color: #008b4b;
-  background: #f0fdf4;
-  color: #008b4b;
+  border-color: var(--chat-green);
+  background: var(--chat-soft);
+  color: var(--chat-green);
   font-weight: 600;
 }
 .agent-pill.mine.selected,
 .agent-pill.create.selected {
   border-style: solid;
-  background: #008b4b;
+  border-color: var(--chat-green);
+  background: var(--chat-green);
   color: #ffffff;
 }
 .pill-sub {
@@ -2500,7 +3003,7 @@ export default {
   padding: 0 5px;
   border-radius: 8px;
   background: rgba(0, 139, 75, 0.12);
-  color: #00763f;
+  color: var(--chat-hover);
   font-size: 10px;
 }
 .agent-pill.selected .pill-sub {
@@ -2518,8 +3021,21 @@ export default {
   transition: border-color 0.18s, box-shadow 0.18s;
 }
 .input-box:focus-within {
-  border-color: #008b4b;
+  border-color: var(--chat-green);
   box-shadow: 0 0 0 3px rgba(0, 139, 75, 0.07), 0 5px 22px rgba(0, 139, 75, 0.06);
+}
+.input-box.dragging {
+  border-style: dashed;
+  border-color: var(--chat-green);
+  animation: chat-drop-pulse 1.15s ease-in-out infinite;
+}
+@keyframes chat-drop-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(0, 139, 75, .08);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(0, 139, 75, .16);
+  }
 }
 .drop-overlay {
   position: absolute;
@@ -2530,10 +3046,9 @@ export default {
   justify-content: center;
   gap: 10px;
   padding: 16px;
-  border: 2px dashed #76b590;
   border-radius: 12px;
   background: rgba(240, 253, 244, 0.96);
-  color: #00763f;
+  color: var(--chat-hover);
   text-align: center;
   pointer-events: none;
 }
@@ -2546,28 +3061,39 @@ export default {
   flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
-  margin-bottom: 6px;
+  max-height: 84px;
+  overflow-y: auto;
+  margin: -2px -2px 4px;
+  padding: 2px;
 }
 .context-chip {
   display: inline-flex;
+  line-height: 18px;
   align-items: center;
   gap: 5px;
   min-width: 0;
   max-width: 100%;
   padding: 2px 8px;
-  border: 1px solid #bbf7d0;
-  border-radius: 4px;
-  background: #f0fdf4;
-  color: #00763f;
+  border: 1px solid var(--chat-green-border);
+  border-radius: 12px;
+  background: var(--chat-soft);
+  color: var(--chat-hover);
   font-size: 11px;
   overflow-wrap: anywhere;
 }
 .chip-remove {
   flex: none;
+  width: 18px;
+  height: 18px;
   border: 0;
-  padding: 0 2px;
+  border-radius: 50%;
+  padding: 0;
   background: transparent;
-  color: #00763f;
+  color: var(--chat-hover);
+  font-size: 14px;
+}
+.chip-remove:enabled:hover {
+  background: #d5f1df;
 }
 .chat-textarea {
   display: block;
@@ -2603,6 +3129,7 @@ export default {
   margin-left: auto;
 }
 .send-button {
+  grid-area: 1 / 1;
   display: grid;
   place-items: center;
   flex: none;
@@ -2611,14 +3138,14 @@ export default {
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: #008b4b;
+  background: var(--chat-green);
   color: #ffffff;
   font-size: 22px;
   cursor: pointer;
-  transition: background 0.18s, box-shadow 0.18s;
 }
-.send-button:hover:not(:disabled) {
-  background: #00763f;
+.send-button:not(.stop-button):enabled:hover:not(:active) {
+  transform: translateY(-2px);
+  background: var(--chat-hover);
   box-shadow: 0 3px 10px rgba(0, 139, 75, 0.16);
 }
 .ai-workspace .send-button:disabled {
@@ -2629,6 +3156,15 @@ export default {
 .stop-button {
   border-radius: 12px;
   background: #f9e8e4;
+  animation: chat-stop-pulse 1.8s ease-in-out infinite;
+}
+@keyframes chat-stop-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(183, 94, 80, .04);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(183, 94, 80, .13);
+  }
 }
 .stop-button > span {
   width: 12px;
@@ -2638,7 +3174,7 @@ export default {
 }
 .stop-button:hover:not(:disabled) {
   background: #f3d9d2;
-  box-shadow: none;
+  animation-play-state: paused;
 }
 .input-hint {
   font-size: 11px;
@@ -2649,6 +3185,7 @@ export default {
 }
 .at-popover {
   position: absolute;
+  transform-origin: bottom left;
   left: 0;
   bottom: calc(100% + 6px);
   z-index: 20;
@@ -2657,10 +3194,10 @@ export default {
   max-height: min(320px, 45vh);
   overflow-y: auto;
   padding: 6px;
-  border: 1px solid #bbf7d0;
+  border: 1px solid var(--chat-green-border);
   border-radius: 8px;
   background: #ffffff;
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+  box-shadow: var(--chat-popover-shadow);
 }
 .at-heading,
 .at-option {
@@ -2686,11 +3223,14 @@ export default {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
-.at-option:hover,
+.at-option:enabled:hover,
 .at-option.selected,
 .at-option.highlighted {
-  background: #f0fdf4;
-  color: #00763f;
+  background: var(--chat-soft);
+  color: var(--chat-hover);
+}
+.at-option.highlighted {
+  box-shadow: inset 3px 0 var(--chat-green);
 }
 .at-option span {
   flex: none;
@@ -2704,47 +3244,47 @@ export default {
   font-size: 14px;
   line-height: 1.85;
 }
-.markdown-body >>> * {
+.markdown-body ::v-deep * {
   box-sizing: border-box;
   min-width: 0;
 }
-.markdown-body >>> p {
+.markdown-body ::v-deep p {
   margin: 0 0 12px;
 }
-.markdown-body >>> p:last-child {
+.markdown-body ::v-deep p:last-child {
   margin-bottom: 0;
 }
-.markdown-body >>> h1,
-.markdown-body >>> h2,
-.markdown-body >>> h3,
-.markdown-body >>> h4 {
+.markdown-body ::v-deep h1,
+.markdown-body ::v-deep h2,
+.markdown-body ::v-deep h3,
+.markdown-body ::v-deep h4 {
   margin: 18px 0 8px;
   line-height: 1.5;
   font-weight: 600;
 }
-.markdown-body >>> h1 {
+.markdown-body ::v-deep h1 {
   font-size: 22px;
 }
-.markdown-body >>> h2 {
+.markdown-body ::v-deep h2 {
   font-size: 18px;
 }
-.markdown-body >>> h3 {
+.markdown-body ::v-deep h3 {
   font-size: 16px;
 }
-.markdown-body >>> h4 {
+.markdown-body ::v-deep h4 {
   font-size: 14px;
 }
-.markdown-body >>> h2,
-.markdown-body >>> h3 {
+.markdown-body ::v-deep h2,
+.markdown-body ::v-deep h3 {
   padding-left: 10px;
-  border-left: 3px solid #008b4b;
+  border-left: 3px solid var(--chat-green);
   color: #0f172a;
 }
-.markdown-body >>> strong {
+.markdown-body ::v-deep strong {
   color: #0f172a;
   font-weight: 600;
 }
-.markdown-body >>> p.ai-subhead {
+.markdown-body ::v-deep p.ai-subhead {
   position: relative;
   margin: 18px 0 10px;
   padding: 7px 10px 8px 20px;
@@ -2753,7 +3293,7 @@ export default {
   background: #f6faf7;
   line-height: 1.65;
 }
-.markdown-body >>> .ai-subhead::before {
+.markdown-body ::v-deep .ai-subhead::before {
   content: '';
   position: absolute;
   top: 15px;
@@ -2761,29 +3301,29 @@ export default {
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: #008b4b;
+  background: var(--chat-green);
 }
-.markdown-body >>> .ai-kv-key,
-.markdown-body >>> .ai-kv-key strong,
-.markdown-body >>> .ai-kv-sep {
+.markdown-body ::v-deep .ai-kv-key,
+.markdown-body ::v-deep .ai-kv-key strong,
+.markdown-body ::v-deep .ai-kv-sep {
   color: #64748b;
   font-weight: 400;
 }
-.markdown-body >>> .ai-kv-val {
+.markdown-body ::v-deep .ai-kv-val {
   color: #0f172a;
 }
-.markdown-body >>> :first-child {
+.markdown-body ::v-deep :first-child {
   margin-top: 0;
 }
-.markdown-body >>> ul,
-.markdown-body >>> ol {
+.markdown-body ::v-deep ul,
+.markdown-body ::v-deep ol {
   padding-left: 24px;
   margin: 8px 0;
 }
-.markdown-body >>> li > p {
+.markdown-body ::v-deep li > p {
   margin: 3px 0;
 }
-.markdown-body >>> blockquote {
+.markdown-body ::v-deep blockquote {
   margin: 12px 0;
   padding: 10px 14px;
   border-left: 3px solid #a6c9b5;
@@ -2791,74 +3331,75 @@ export default {
   background: #f2f7f4;
   color: #475569;
 }
-.markdown-body >>> .ai-callout {
+.markdown-body ::v-deep .ai-callout {
   border: 1px solid #d4ebdc;
-  border-left: 3px solid #008b4b;
+  border-left: 3px solid var(--chat-green);
   border-radius: 9px;
 }
-.markdown-body >>> .ai-callout.success {
-  background: #f0fdf4;
+.markdown-body ::v-deep .ai-callout.success {
+  background: var(--chat-soft);
   color: #006334;
 }
-.markdown-body >>> .ai-callout.warn {
+.markdown-body ::v-deep .ai-callout.warn {
   border-color: #f3dfb5;
   border-left-color: #d59a39;
   background: #fffbeb;
   color: #92400e;
 }
-.markdown-body >>> hr {
+.markdown-body ::v-deep hr {
   border: 0;
-  border-top: 1px solid #e2e8f0;
+  border-top: 1px solid var(--chat-border);
   margin: 14px 0;
 }
-.markdown-body >>> code {
+.markdown-body ::v-deep code {
   padding: 1px 5px;
   border: 1px solid rgba(0, 99, 52, 0.18);
   border-radius: 4px;
-  background: #f0fdf4;
+  background: var(--chat-soft);
   color: #006334;
   font: 12px/1.6 Consolas, monospace;
 }
-.markdown-body >>> .ai-code-block {
+.markdown-body ::v-deep .ai-code-block {
   max-width: 100%;
   margin: 10px 0;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--chat-border);
   border-radius: 7px;
   overflow: hidden;
   background: #f8fafc;
 }
-.markdown-body >>> .ai-code-head,
-.markdown-body >>> .ai-table-head {
+.markdown-body ::v-deep .ai-code-head,
+.markdown-body ::v-deep .ai-table-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 5px 10px;
-  border-bottom: 1px solid #e2e8f0;
+  border-bottom: 1px solid var(--chat-border);
   color: #64748b;
   font-size: 11px;
 }
-.markdown-body >>> [data-copy-code],
-.markdown-body >>> [data-copy-table] {
+.markdown-body ::v-deep [data-copy-code],
+.markdown-body ::v-deep [data-copy-table] {
   flex: none;
-  padding: 2px 5px;
+  min-width: 64px;
+  padding: 3px 7px;
   border: 0;
   border-radius: 4px;
-  background: #f0fdf4;
-  color: #008b4b;
+  background: var(--chat-soft);
+  color: var(--chat-green);
   cursor: pointer;
   font: inherit;
 }
-.markdown-body >>> [data-copy-code]:hover,
-.markdown-body >>> [data-copy-table]:hover {
-  color: #00763f;
+.markdown-body ::v-deep [data-copy-code]:hover,
+.markdown-body ::v-deep [data-copy-table]:hover {
+  color: var(--chat-hover);
 }
-.markdown-body >>> [data-copy-code]:focus-visible,
-.markdown-body >>> [data-copy-table]:focus-visible {
-  outline: 2px solid #008b4b;
+.markdown-body ::v-deep [data-copy-code]:focus-visible,
+.markdown-body ::v-deep [data-copy-table]:focus-visible {
+  outline: 2px solid var(--chat-green);
   outline-offset: 2px;
 }
-.markdown-body >>> pre {
+.markdown-body ::v-deep pre {
   max-width: 100%;
   margin: 0;
   padding: 10px 12px;
@@ -2867,69 +3408,69 @@ export default {
   white-space: pre;
   overflow-wrap: normal;
 }
-.markdown-body >>> pre code {
+.markdown-body ::v-deep pre code {
   padding: 0;
   border: 0;
   background: transparent;
-  color: #e2e8f0;
+  color: var(--chat-border);
 }
-.markdown-body >>> .ai-table-scroll {
+.markdown-body ::v-deep .ai-table-scroll {
   max-width: 100%;
   overflow-x: auto;
 }
-.markdown-body >>> .ai-table-card {
+.markdown-body ::v-deep .ai-table-card {
   max-width: 100%;
   margin: 14px 0;
   border: 1px solid #e0e9e3;
   border-radius: 10px;
   overflow: hidden;
 }
-.markdown-body >>> .ai-table-head {
+.markdown-body ::v-deep .ai-table-head {
   padding: 5px 10px;
   border-color: #edf2ee;
   background: #ffffff;
 }
-.markdown-body >>> [data-copy-table] {
+.markdown-body ::v-deep [data-copy-table] {
   background: transparent;
 }
-.markdown-body >>> [data-copy-table]:hover {
+.markdown-body ::v-deep [data-copy-table]:hover {
   background: #f0f8f3;
 }
-.markdown-body >>> table {
+.markdown-body ::v-deep table {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
-.markdown-body >>> th,
-.markdown-body >>> td {
+.markdown-body ::v-deep th,
+.markdown-body ::v-deep td {
   padding: 9px 12px;
   border-bottom: 1px solid #edf2ee;
   vertical-align: top;
   overflow-wrap: normal;
 }
-.markdown-body >>> th {
+.markdown-body ::v-deep th {
   background: #f4f7f5;
   color: #475569;
   white-space: nowrap;
 }
-.markdown-body >>> tbody tr:last-child td {
+.markdown-body ::v-deep tbody tr:last-child td {
   border-bottom: 0;
 }
-.markdown-body >>> tbody tr:hover {
+.markdown-body ::v-deep tbody tr:hover {
   background: #f5fbf7;
 }
-.markdown-body >>> .ai-numeric {
+.markdown-body ::v-deep .ai-numeric {
   color: #0f172a;
   white-space: nowrap;
 }
-.markdown-body >>> .ai-align-left {
+.markdown-body ::v-deep .ai-align-left {
   text-align: left;
 }
-.markdown-body >>> .ai-align-center {
+.markdown-body ::v-deep .ai-align-center {
   text-align: center;
 }
-.markdown-body >>> .ai-align-right {
+.markdown-body ::v-deep .ai-align-right {
   text-align: right;
 }
 .ai-dialog {
@@ -2939,51 +3480,97 @@ export default {
   padding: 24px;
   overflow: hidden;
 }
-.ai-dialog >>> .el-dialog:not(.is-fullscreen) {
+.ai-dialog.dialog-fade-enter-active,
+.ai-dialog.dialog-fade-leave-active {
+  animation: none;
+  transition: opacity .2s;
+}
+.ai-dialog.dialog-fade-enter,
+.ai-dialog.dialog-fade-leave-to {
+  opacity: 0;
+}
+.ai-dialog.dialog-fade-leave-active {
+  pointer-events: none;
+}
+.ai-dialog ::v-deep .el-dialog:not(.is-fullscreen) {
   display: flex;
   flex-direction: column;
   max-width: 100%;
   max-height: min(85vh, calc(100vh - 48px));
   margin: 0 !important;
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
+  box-shadow: 0 20px 60px rgba(15, 23, 42, .24);
+  animation: chat-dialog-in .22s var(--chat-ease);
 }
-.ai-dialog >>> .el-dialog__header {
+@keyframes chat-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(.96) translateY(8px);
+  }
+}
+.ai-dialog.list-dialog ::v-deep .el-dialog {
+  height: min(680px, 85vh, calc(100vh - 48px));
+}
+.ai-dialog.manager-dialog ::v-deep .el-dialog {
+  height: min(524px, 85vh, calc(100vh - 48px));
+}
+.ai-dialog ::v-deep .el-dialog__header {
   flex: none;
   padding: 16px 48px 16px 20px;
-  border-bottom: 1px solid #e2e8f0;
+  border-bottom: 1px solid var(--chat-border);
 }
-.ai-dialog >>> .el-dialog__title {
+.ai-dialog ::v-deep .el-dialog__title {
   color: #1e293b;
   font-size: 16px;
   font-weight: 600;
 }
-.ai-dialog >>> .el-dialog__headerbtn:hover .el-dialog__close,
-.ai-dialog >>> .el-dialog__headerbtn:focus .el-dialog__close {
-  color: #008b4b;
+.ai-dialog ::v-deep .el-dialog__headerbtn {
+  top: 14px;
+  right: 16px;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
 }
-.ai-dialog >>> .el-dialog__body {
+.ai-dialog ::v-deep .el-dialog__headerbtn:hover,
+.ai-dialog ::v-deep .el-dialog__headerbtn:focus-visible {
+  background: var(--chat-soft);
+}
+.ai-dialog ::v-deep .el-dialog__headerbtn:hover .el-dialog__close,
+.ai-dialog ::v-deep .el-dialog__headerbtn:focus .el-dialog__close {
+  color: var(--chat-green);
+}
+.ai-dialog ::v-deep .el-dialog__body {
   flex: 1;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px 20px;
   color: #1e293b;
   font-size: 13px;
   line-height: 1.6;
 }
-.ai-dialog >>> .el-dialog__footer {
+.ai-dialog ::v-deep .el-dialog__footer {
   flex: none;
   padding: 12px 20px;
-  border-top: 1px solid #e2e8f0;
+  border-top: 1px solid var(--chat-border);
   background: #f8fafc;
 }
-.ai-dialog >>> .el-dialog__footer .action-group {
+.ai-dialog ::v-deep .el-dialog__footer .action-group {
   justify-content: flex-end;
 }
 .dialog-content,
 .action-form {
   min-width: 0;
+}
+.dialog-content {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.dialog-content > :not(.table-scroll) {
+  flex: none;
 }
 .dialog-filters {
   display: flex;
@@ -2996,17 +3583,17 @@ export default {
 .dialog-filters > input {
   flex: 1 1 180px;
 }
-.audit-status {
-  flex-basis: 100%;
-  width: fit-content;
-}
 .table-scroll {
+  flex: 1;
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  overflow-x: auto;
-  border: 1px solid #e2e8f0;
-  border-radius: 7px;
+  min-height: 120px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  border: 1px solid var(--chat-border);
+  border-radius: 10px;
 }
 .management-table,
 .audit-table {
@@ -3018,37 +3605,104 @@ export default {
 .management-table td,
 .audit-table th,
 .audit-table td {
-  padding: 9px 10px;
-  border-bottom: 1px solid #f1f5f9;
+  padding: 10px;
+  border-bottom: 1px solid #edf2ee;
   text-align: left;
-  vertical-align: top;
+  vertical-align: middle;
 }
 .management-table th,
 .audit-table th {
-  background: #f8fafc;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f6f9f7;
+  box-shadow: inset 0 -1px var(--chat-border);
   color: #475569;
   font-weight: 600;
   white-space: nowrap;
 }
-.management-table td:first-child,
-.audit-table td {
+.table-scroll tbody tr {
+  transition: background-color .16s;
+}
+.table-scroll tbody tr:not([aria-hidden]):hover {
+  background: #f5fbf7;
+}
+.table-scroll td {
   overflow-wrap: anywhere;
 }
-.audit-table td {
-  min-width: 80px;
+.audit-table th:first-child {
+  width: 19%;
 }
-.audit-table td:first-child {
-  min-width: 110px;
+.audit-time {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
 }
-.audit-table td:nth-child(3),
-.audit-table td:nth-child(5) {
-  min-width: 140px;
+.audit-trace {
+  display: block;
+  margin-top: 3px;
+  color: #475569;
+  font: 11px/1.45 Consolas, "SFMono-Regular", monospace;
+  overflow-wrap: anywhere;
+  user-select: all;
 }
-.management-table td:first-child {
-  min-width: 150px;
+.audit-table th:nth-child(3),
+.audit-table th:nth-child(5) {
+  width: 13%;
 }
-.management-table td:nth-child(2) {
-  min-width: 110px;
+.audit-table th:nth-child(6) {
+  width: 11%;
+}
+.audit-table th:last-child {
+  width: 12%;
+}
+.management-table th:first-child {
+  width: 27%;
+}
+.management-table th:nth-child(2) {
+  width: 22%;
+}
+.management-table th:last-child {
+  width: 16%;
+}
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #f1f5f9;
+  color: #586578;
+  font-size: 11px;
+  line-height: 17px;
+  font-weight: 600;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.status-pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.status-pill.ok {
+  color: var(--chat-hover);
+  background: var(--chat-soft);
+  border-color: #ccebd7;
+}
+.status-pill.denied {
+  color: #99550f;
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+.status-pill.failed {
+  color: #b91c1c;
+  background: #fef2f2;
+  border-color: #fecaca;
 }
 .management-table td small,
 .audit-table td small {
@@ -3060,6 +3714,9 @@ export default {
   text-align: right;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+.audit-table td.numeric {
+  font-family: Consolas, "SFMono-Regular", monospace;
 }
 .table-actions {
   display: flex;
@@ -3090,34 +3747,42 @@ export default {
 .action-form p {
   overflow-wrap: anywhere;
 }
-.ai-workspace >>> .el-pagination,
-.ai-dialog >>> .el-pagination {
+.ai-workspace ::v-deep .el-pagination,
+.ai-dialog ::v-deep .el-pagination {
   max-width: 100%;
   padding: 2px 0;
   color: #475569;
 }
-.ai-workspace >>> .el-pagination.is-background .el-pager li:not(.disabled).active,
-.ai-dialog >>> .el-pagination.is-background .el-pager li:not(.disabled).active {
-  background: #008b4b;
+.ai-workspace ::v-deep .el-pagination.is-background .el-pager li:not(.disabled).active,
+.ai-dialog ::v-deep .el-pagination.is-background .el-pager li:not(.disabled).active {
+  background: var(--chat-green);
   color: #ffffff;
 }
-.ai-workspace >>> .el-pagination.is-background .el-pager li:not(.disabled):hover,
-.ai-dialog >>> .el-pagination.is-background .el-pager li:not(.disabled):hover,
-.ai-workspace >>> .el-pagination button:hover,
-.ai-dialog >>> .el-pagination button:hover {
-  color: #008b4b;
+.ai-workspace ::v-deep .el-pagination.is-background .el-pager li:not(.disabled):hover,
+.ai-dialog ::v-deep .el-pagination.is-background .el-pager li:not(.disabled):hover,
+.ai-workspace ::v-deep .el-pagination button:hover,
+.ai-dialog ::v-deep .el-pagination button:hover {
+  color: var(--chat-green);
 }
-.ai-workspace >>> .el-pagination.is-background .el-pager li:not(.disabled).active:hover,
-.ai-dialog >>> .el-pagination.is-background .el-pager li:not(.disabled).active:hover {
-  background: #00763f;
+.ai-workspace ::v-deep .el-pagination.is-background .el-pager li:not(.disabled).active:hover,
+.ai-dialog ::v-deep .el-pagination.is-background .el-pager li:not(.disabled).active:hover {
+  background: var(--chat-hover);
   color: #ffffff;
 }
-.ai-workspace >>> .el-pagination button:focus-visible,
-.ai-dialog >>> .el-pagination button:focus-visible,
-.ai-workspace >>> .el-pager li:focus-visible,
-.ai-dialog >>> .el-pager li:focus-visible {
-  outline: 2px solid #008b4b;
+.ai-workspace ::v-deep .el-pagination button:focus-visible,
+.ai-dialog ::v-deep .el-pagination button:focus-visible,
+.ai-workspace ::v-deep .el-pager li:focus-visible,
+.ai-dialog ::v-deep .el-pager li:focus-visible {
+  outline: 2px solid var(--chat-green);
   outline-offset: 1px;
+}
+.ai-workspace ::v-deep button:active:not(:disabled),
+.ai-dialog ::v-deep button:active:not(:disabled),
+.ai-workspace ::v-deep .el-pager li:active:not(.disabled),
+.ai-dialog ::v-deep .el-pager li:active:not(.disabled) {
+  transform: scale(.97);
+  box-shadow: none;
+  transition-duration: .08s;
 }
 .sr-only,
 .copy-buffer {
@@ -3131,28 +3796,116 @@ export default {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
 }
+@media (max-height: 920px) {
+  .chat-stream {
+    padding-top: 14px;
+    padding-bottom: 14px;
+  }
+  .welcome {
+    padding-block: 8px;
+  }
+  .welcome-capabilities {
+    margin-bottom: 14px;
+  }
+  .composer-area {
+    padding-block: 8px 14px;
+  }
+}
+@media (max-height: 820px), (max-width: 1180px) {
+  .chat-topbar {
+    padding-block: 9px;
+  }
+  .chat-stream {
+    padding-block: 10px;
+  }
+  .welcome-avatar {
+    width: 40px;
+    height: 40px;
+    border-radius: 13px;
+    font-size: 19px;
+  }
+  .welcome-avatar::before {
+    border-radius: 17px;
+  }
+  .welcome h1 {
+    margin: 9px 0 3px;
+    font-size: 20px;
+  }
+  .welcome p {
+    max-width: 580px;
+    margin-bottom: 8px;
+    line-height: 1.55;
+  }
+  .capability-label {
+    margin-bottom: 5px;
+  }
+  .capability-pills > span {
+    padding-block: 2px;
+  }
+  .welcome-capabilities {
+    margin-bottom: 10px;
+  }
+  .quick-prompts {
+    gap: 9px;
+  }
+  .prompt-pill {
+    padding: 10px 12px;
+    line-height: 1.55;
+  }
+  .composer-area {
+    padding: 6px 18px 12px;
+  }
+  .agent-tag-bar {
+    margin-bottom: 6px;
+  }
+  .input-box {
+    padding-block: 9px;
+  }
+}
 @media (max-width: 1180px) {
   .ai-workspace,
   .ai-workspace.history-visible {
     grid-template-columns: minmax(0, 1fr);
-    height: auto;
+    gap: 0;
+    height: calc(100vh - 112px);
     min-height: 0;
   }
+  /* 历史与聊天共用一格，只覆盖上方消息区，不为历史额外占用一行。 */
+  .history-track,
+  .chat-shell {
+    grid-area: 1 / 1;
+  }
+  .history-track {
+    z-index: 10;
+    align-self: start;
+    justify-self: center;
+    width: calc(100% - 24px);
+    height: min(40%, 260px);
+    margin-top: 8px;
+    border-radius: 12px;
+    box-shadow: var(--chat-popover-shadow);
+    transition: opacity .16s, visibility 0s .16s;
+  }
   .history-panel {
-    max-height: 260px;
+    width: 100%;
   }
   .history-top {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 180px) minmax(0, 1fr);
+    align-items: center;
+    padding: 8px 12px;
   }
   .history-foot {
     flex-direction: row;
     flex-wrap: wrap;
     justify-content: space-between;
   }
-  .chat-shell {
-    height: calc(100vh - 172px);
-    min-height: 520px;
+  .stream-area {
+    min-height: 0;
+  }
+  .agent-tag-bar,
+  .input-context-row {
+    max-height: 68px;
   }
   .topbar-identity {
     flex: 1 1 100%;
@@ -3160,11 +3913,18 @@ export default {
   .topbar-actions {
     margin-left: 36px;
   }
+  .audit-table th,
+  .audit-table td {
+    padding: 9px 6px;
+  }
+  .audit-table .status-pill {
+    padding-inline: 6px;
+  }
+  .audit-table td.numeric {
+    font-size: 11px;
+  }
 }
 @media (max-width: 780px) {
-  .ai-workspace {
-    gap: 10px;
-  }
   .chat-topbar,
   .notice,
   .configuration-notice {
@@ -3177,7 +3937,10 @@ export default {
     padding-right: 12px;
   }
   .history-top {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .history-top .search-row {
+    grid-column: 1 / -1;
   }
   .model-picker {
     flex: 1 1 260px;
@@ -3220,13 +3983,13 @@ export default {
   .ai-dialog {
     padding: 16px;
   }
-  .ai-dialog >>> .el-dialog__header,
-  .ai-dialog >>> .el-dialog__body,
-  .ai-dialog >>> .el-dialog__footer {
+  .ai-dialog ::v-deep .el-dialog__header,
+  .ai-dialog ::v-deep .el-dialog__body,
+  .ai-dialog ::v-deep .el-dialog__footer {
     padding-left: 14px;
     padding-right: 14px;
   }
-  .ai-dialog >>> .el-dialog__header {
+  .ai-dialog ::v-deep .el-dialog__header {
     padding-right: 40px;
   }
   .dialog-filters {
@@ -3278,27 +4041,61 @@ export default {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .green-spinner,
-  .stream-cursor,
-  .breathing-dots i {
-    animation: none;
+  .ai-workspace,
+  .ai-dialog,
+  .ai-workspace ::v-deep *,
+  .ai-workspace ::v-deep *::before,
+  .ai-workspace ::v-deep *::after,
+  .ai-dialog ::v-deep *,
+  .ai-dialog ::v-deep *::before,
+  .ai-dialog ::v-deep *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
-  .prompt-pill,
-  .model-picker,
-  .agent-pill,
-  .input-box,
-  .history-actions,
-  .message-actions,
-  .user .message-actions .action-group,
-  .send-button,
-  .toast-enter-active,
-  .toast-leave-active,
-  .float-enter-active,
-  .float-leave-active {
-    transition: none;
+  .skeleton::after {
+    display: none;
   }
-  .prompt-pill:not(:disabled):hover {
-    transform: none;
+  .ai-workspace ::v-deep button,
+  .ai-dialog ::v-deep button,
+  .ai-workspace ::v-deep .el-pager li,
+  .ai-dialog ::v-deep .el-pager li,
+  .welcome-avatar,
+  .prompt-icon,
+  .prompt-arrow,
+  .popover-scale-enter,
+  .popover-scale-leave-to,
+  .welcome-fade-enter,
+  .welcome-fade-leave-to,
+  .chip-pop-enter,
+  .chip-pop-leave-to {
+    transform: none !important;
+  }
+  .toast-enter,
+  .toast-leave-to {
+    transform: translateX(-50%);
+  }
+}
+</style>
+
+<style>
+/* Element 的遮罩是 body 的直接子元素。确认框与列表分用类名，关闭上层时保留下层遮罩。 */
+.v-modal.ai-chat-mask,
+.v-modal.ai-chat-action-mask,
+body:has(> .ai-dialog.dialog-fade-leave-active) > .v-modal.v-modal-leave {
+  background-color: #142e23;
+  opacity: .34;
+}
+@media (prefers-reduced-motion: reduce) {
+  .v-modal.ai-chat-mask,
+  .v-modal.ai-chat-action-mask {
+    animation: none !important;
+  }
+  /* 末层关闭时 Element 先移除 modal-class，遮罩还会保留 200ms。 */
+  body:has(> .ai-dialog) > .v-modal.v-modal-leave {
+    animation: none !important;
+    opacity: 0;
+    pointer-events: none;
   }
 }
 </style>

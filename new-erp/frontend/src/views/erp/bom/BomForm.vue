@@ -41,9 +41,6 @@
         <strong class="alert-title">{{ !hasEditPermission ? '当前账号仅可查看 BOM 方案。' : `当前 BOM 方案已处于【${displayStatusText} / ${displayAuditText}】状态，已被系统锁定为只读。` }}</strong>
         <span class="alert-desc">{{ !hasEditPermission ? '查看方案信息和物料明细；修改方案需要对应的 BOM 编辑权限。' : '已提交审核或已启用的 BOM 配方不能直接就地修改。如需调整配方定额或下料要求，请在列表中复制新版本后进行修改。' }}</span>
       </div>
-      <div class="alert-action">
-        <el-button size="mini" type="success" plain @click="$router.push('/bom/boms')">返回列表查看</el-button>
-      </div>
     </div>
 
     <!-- 按建档顺序分组，切换 Tab 保留未保存内容。 -->
@@ -547,16 +544,14 @@
             {{ form.version }}
           </span>
         </div>
-        <button type="button" class="footer-status-pill" :class="isFormReady ? 'is-valid' : 'is-pending'" @click="showValidationTab">
+        <div role="status" class="footer-status" :class="isFormReady ? 'is-valid' : 'is-pending'">
           <i :class="isFormReady ? 'el-icon-circle-check' : 'el-icon-warning-outline'" />
           <span>{{ formValidationTip }}</span>
-        </button>
+        </div>
       </div>
-      <div class="footer-actions">
-        <el-button size="small" @click="$router.push('/bom/boms')">返回列表</el-button>
+      <div v-if="canEdit" class="footer-actions">
         <el-checkbox v-if="canSubmit && $can('bom.manage.toggle_status')" v-model="setDefaultAfterApproval" :disabled="saving">生效后设为默认版本</el-checkbox>
         <el-button
-          v-if="canEdit"
           size="small"
           icon="el-icon-folder"
           class="btn-save-draft"
@@ -579,7 +574,7 @@
       </div>
     </footer>
 
-    <bom-item-picker :picker="picker" :categories="categories" :can-edit="canEdit" :current-single-picked-item-id="currentSinglePickedItemId" :disabled-reason="itemDisableReason" @load="loadItems" @select="selectItem" @confirm="confirmPickerItems" />
+    <bom-item-picker master-data :picker="picker" :can-edit="canEdit" :current-single-picked-item-id="currentSinglePickedItemId" :disabled-reason="itemDisableReason" @select="selectItem" @confirm="confirmPickerItems" />
     <el-dialog
       :visible.sync="routingDialog.visible"
       :title="routingDialog.create ? '新建工艺路线' : '查看工艺路线'"
@@ -607,10 +602,10 @@
 
 <script>
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
-import BomItemPicker from '@/components/bom/BomItemPicker.vue'
+import BomItemPicker, { createBomItemPicker } from '@/components/bom/BomItemPicker.vue'
 import ProductionRoutingForm from '@/views/erp/production/ProductionRoutingForm.vue'
 import TechnicalDrawingSourcePanel from '@/components/technical-drawings/TechnicalDrawingSourcePanel.vue'
-import { getItemCategoryTree, listEntity } from '@/api/erp/master'
+import { listEntity } from '@/api/erp/master'
 import { listBoms, getBom, saveBom, getBomOperationOptions } from '@/api/erp/bom'
 import { listProductionRoutings, getProductionRouting } from '@/api/erp/production'
 import { clearCreatePageReservation, reserveForCreatePage } from '@/utils/documentNumberReservation'
@@ -657,7 +652,6 @@ export default {
     hydratingDetail: false,
     pageLoadSeq: 0,
     routingLoadSeq: 0,
-    pickerLoadSeq: 0,
     skuLinkSeq: 0,
     skuLinkLoading: false,
     selectedSku: null,
@@ -692,7 +686,6 @@ export default {
       items: [emptyLine(0)]
     },
     units: [],
-    categories: [],
     routingCheckSeq: 0,
     routingColumns: [{ prop: 'routing_no', label: '路线编码' }, { prop: 'routing_name', label: '路线名称' }, { prop: 'version', label: '版本' }, { prop: 'status', label: '状态', format: row => ({ draft: '草稿', active: '已生效', retired: '已退役' })[row.status] || row.status }],
     lastRoutingId: null,
@@ -705,21 +698,8 @@ export default {
     numberReservation: null,
     setDefaultAfterApproval: false,
     saving: false,
-    picker: {
-      visible: false,
-      mode: 'component',
-      index: -1,
-      multiple: false,
-      selected: [],
-      keyword: '',
-      category_id: '',
-      item_type: '',
-      rows: [],
-      page: 1,
-      perPage: 10,
-      total: 0,
-      loading: false
-    }
+    pickerMode: 'component',
+    pickers: { output: createBomItemPicker('output'), component: createBomItemPicker('component') }
   }),
   watch: {
     $route(to, from) {
@@ -888,6 +868,7 @@ export default {
       const d = String(now.getDate()).padStart(2, '0')
       return `${y}-${m}-${d}`
     },
+    picker() { return this.pickers[this.pickerMode] },
     currentSinglePickedItemId() {
       if (this.picker.multiple) return null
       if (this.picker.mode === 'output') return this.form.output_item_id || null
@@ -903,20 +884,17 @@ export default {
     this.routingLoadSeq += 1
     this.routingCheckSeq += 1
     this.operationOptionsSeq += 1
-    this.pickerLoadSeq += 1
     this.skuLinkSeq += 1
   },
   methods: {
     async initializePage() {
-      const sequences = Object.fromEntries(['pageLoadSeq', 'routingLoadSeq', 'routingCheckSeq', 'operationOptionsSeq', 'pickerLoadSeq', 'skuLinkSeq'].map(key => [key, this[key] + 1]))
+      const sequences = Object.fromEntries(['pageLoadSeq', 'routingLoadSeq', 'routingCheckSeq', 'operationOptionsSeq', 'skuLinkSeq'].map(key => [key, this[key] + 1]))
       Object.assign(this.$data, this.$options.data.call(this), sequences, { initializing: true })
       const seq = this.pageLoadSeq
       const { params, query } = this.$route
       this.activeTab = formTabs.includes(query.tab) ? query.tab : 'basic'
       this.performancePermissions = { view: this.$can('master.bom.performance.view'), edit: this.$can('master.bom.performance.edit') }
       try {
-        await this.loadRefs()
-        if (seq !== this.pageLoadSeq) return
         if (params.id) await this.loadDetail(params.id)
         else await this.reserveBomNumber()
         if (seq === this.pageLoadSeq) this.pageReady = true
@@ -928,10 +906,7 @@ export default {
       }
       if (seq !== this.pageLoadSeq) return
       if (query.openPicker) {
-        this.picker.keyword = query.pickerKeyword || ''
-        this.picker.item_type = query.pickerType || ''
-        this.picker.page = Number(query.pickerPage || 1)
-        this.openPicker(query.pickerMode || 'component', Number(query.pickerIndex || 0), { keepQuery: true })
+        this.openPicker(query.pickerMode === 'output' ? 'output' : 'component', Number(query.pickerIndex || 0), query)
       }
     },
     syncTabQuery() {
@@ -1022,7 +997,7 @@ export default {
         if (previousOutputId && Number(previousOutputId) !== Number(item.id)) {
           try {
             await this.$confirm(`该 SKU 的默认产出物料为「${item.item_name}」，是否更换当前产出物料？`, '关联产出物料', { type: 'warning', confirmButtonText: '更换产出物料', cancelButtonText: '保留当前物料' })
-          } catch (_) { return }
+          } catch { return }
         }
         if (seq !== this.skuLinkSeq || Number(id) !== Number(this.form.sku_id) || this.form.output_item_id !== previousOutputId || !this.canEdit) return
         this.form.output_item_id = item.id
@@ -1300,21 +1275,6 @@ export default {
     },
     requestBoms: listBoms,
     bomLabel(row) { return [row.bom_no, row.bom_name, row.version].filter(Boolean).join(' / ') },
-    async loadRefs() {
-      await this.loadItemCategories()
-      this.form.items.forEach(row => this.recalculateCutLine(row))
-    },
-    async loadItemCategories() {
-      const seq = this.pageLoadSeq
-      try {
-        const { data } = await getItemCategoryTree({ management_scope: 'factory' })
-        if (seq !== this.pageLoadSeq) return
-        this.categories = data.data || []
-      } catch (error) {
-        // 分类仅辅助筛选，加载失败时仍允许搜索物料，打开选择器时可再次尝试。
-        if (seq === this.pageLoadSeq) this.categories = []
-      }
-    },
     async loadDetail(id = this.form.id || this.$route.params.id) {
       const seq = this.pageLoadSeq
       const { data } = await getBom(id)
@@ -1387,39 +1347,20 @@ export default {
       this.posPerfStale = true
       this.form.items.forEach((line, idx) => { line.line_no = idx + 1 })
     },
-    openPicker(mode, index = -1, options = {}) {
+    openPicker(mode, index = -1, query = null) {
       if (!this.canEdit) return
+      // 两个用途各自保留筛选；只有重新打开时才清空本次选择，翻页和重置筛选均不丢勾选。
+      this.pickerMode = mode
       const target = this.form.items[index]
-      this.picker = { ...this.picker, visible: true, mode, index, multiple: mode === 'component' && (!target || !target.component_item_id), selected: [], rows: [], total: 0, page: options.keepQuery ? this.picker.page : 1, perPage: 10 }
-      if (mode === 'output' && !['finished_product', 'semi_finished'].includes(this.picker.item_type)) this.picker.item_type = ''
-      if (!this.categories.length) this.loadItemCategories()
-      this.loadItems()
-    },
-    async loadItems() {
-      const seq = ++this.pickerLoadSeq
-      this.picker.loading = true
-      try {
-        const { data } = await listEntity('items', {
-          management_scope: 'factory',
-          keyword: this.picker.keyword,
-          category_id: this.picker.category_id,
-          item_type: this.picker.item_type,
-          status: 'enabled',
-          is_production_item: this.picker.mode === 'output' ? 1 : undefined,
-          page: this.picker.page,
-          per_page: this.picker.perPage
-        })
-        if (seq !== this.pickerLoadSeq) return
-        this.picker.rows = data.data || []
-        this.picker.total = data.total || 0
-      } catch (error) {
-        if (seq === this.pickerLoadSeq) {
-          this.picker.rows = []
-          this.picker.total = 0
-          this.$message.error(error.userMessage || '物料加载失败，请重试')
-        }
-      } finally {
-        if (seq === this.pickerLoadSeq) this.picker.loading = false
+      Object.assign(this.picker, {
+        visible: true, index, multiple: mode === 'component' && (!target || !target.component_item_id),
+        selected: [], rows: [], total: 0, page: 1, perPage: 10
+      })
+      if (query) {
+        this.picker.keyword = query.pickerKeyword || ''
+        this.picker.item_type = query.pickerType || ''
+        this.picker.page = Number(query.pickerPage || 1)
+        if (mode === 'output' && !['finished_product', 'semi_finished'].includes(this.picker.item_type)) this.picker.item_type = ''
       }
     },
     isItemDisabled(item) {
@@ -1869,9 +1810,6 @@ export default {
   font-size: 12px;
   color: #b45309;
   line-height: 1.4;
-}
-.alert-action {
-  flex-shrink: 0;
 }
 
 /* 表单卡片容器 */
@@ -2491,26 +2429,25 @@ export default {
   font-weight: 700;
 }
 
-.footer-status-pill {
+.footer-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px;
-  border-radius: 12px;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 4px;
   font-size: 12px;
   font-weight: 500;
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
+  overflow-wrap: anywhere;
 }
 
-.footer-status-pill.is-valid {
+.footer-status.is-valid {
   background: #f0fdf4;
   color: #008b4b;
   border: 1px solid #bbf7d0;
 }
 
-.footer-status-pill.is-pending {
+.footer-status.is-pending {
   background: #fffbeb;
   color: #b45309;
   border: 1px solid #fde68a;

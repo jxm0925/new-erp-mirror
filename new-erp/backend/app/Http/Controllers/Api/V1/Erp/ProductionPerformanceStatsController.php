@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\Manufacturing\PerformanceLedgerService;
 use App\Services\Erp\Manufacturing\PerformanceStatsService;
+use App\Services\Erp\Manufacturing\WorkOrderReadAccessService;
 use Illuminate\Http\Request;
 
 /** 订单提成与工时统计（只读）：订单列表、订单明细（含库存半成品按用量追溯）、备货批次去向。 */
@@ -71,6 +72,6 @@ class ProductionPerformanceStatsController extends Controller
         $super = $auth->isSuperAdmin($user);
         if (! $super && ! array_intersect(['production.performance_stats', 'production.performance.manage'], $codes))
             throw new WorkOrderDomainException('permission_denied', '当前账号没有提成统计权限。', 403);
-        return $super || array_intersect(['sales_order.amount.view', 'production.performance.manage'], $codes) !== [];
+        return WorkOrderReadAccessService::canViewSalesAmounts($super, $codes);
     }
 }

@@ -142,11 +142,11 @@
                 <span v-if="hasField('contact_name')" class="text-strong">{{ row.contact_name || row.customer_name || '—' }}<span v-if="row.contact_role" class="role-text">（{{ row.contact_role }}）</span>
                 </span>
                 <template v-if="hasField('mobile')">
-                  <button v-if="row.mobile || row.contact_value2" type="button" class="copy-link" :title="'复制电话：' + (row.mobile || row.contact_value2)" @click.stop="copyText(row.mobile || row.contact_value2, '电话')">{{ row.mobile || row.contact_value2 }}<i class="el-icon-document-copy" />
+                  <button v-if="row.mobile || row.contact_value2" type="button" class="copy-link" :title="'复制电话：' + (row.mobile || row.contact_value2)" @click.stop="copyText(row.mobile || row.contact_value2, '电话', $event.currentTarget)">{{ row.mobile || row.contact_value2 }}<i class="el-icon-document-copy" />
                   </button>
-                  <button v-if="row.mobile && row.contact_value2 && row.mobile !== row.contact_value2" type="button" class="copy-link" :title="'复制电话：' + row.contact_value2" @click.stop="copyText(row.contact_value2, '电话')">{{ row.contact_value2 }}<i class="el-icon-document-copy" />
+                  <button v-if="row.mobile && row.contact_value2 && row.mobile !== row.contact_value2" type="button" class="copy-link" :title="'复制电话：' + row.contact_value2" @click.stop="copyText(row.contact_value2, '电话', $event.currentTarget)">{{ row.contact_value2 }}<i class="el-icon-document-copy" />
                   </button>
-                  <button v-if="row.wechat" type="button" class="copy-link" :title="'复制微信：' + row.wechat" @click.stop="copyText(row.wechat, '微信')">微信：{{ row.wechat }}<i class="el-icon-document-copy" />
+                  <button v-if="row.wechat" type="button" class="copy-link" :title="'复制微信：' + row.wechat" @click.stop="copyText(row.wechat, '微信', $event.currentTarget)">微信：{{ row.wechat }}<i class="el-icon-document-copy" />
                   </button>
                   <span v-if="!row.mobile && !row.contact_value2 && !row.wechat">未填联系方式</span>
                 </template>
@@ -154,7 +154,7 @@
                   <i class="el-icon-location-outline" />{{ regionText(row) }}</span>
               </div>
               <div v-if="hasField('lead_no')" class="cell-sub-line">
-                <button type="button" class="copy-link mono-no" :title="'复制线索编号：' + row.lead_no" @click.stop="copyText(row.lead_no, '线索编号')">{{ row.lead_no }}<i class="el-icon-document-copy" />
+                <button type="button" class="copy-link mono-no" :title="'复制线索编号：' + row.lead_no" @click.stop="copyText(row.lead_no, '线索编号', $event.currentTarget)">{{ row.lead_no }}<i class="el-icon-document-copy" />
                 </button>
                 <template v-if="row.customer && row.customer.customer_code">
                   <el-button v-if="row.customer.visible !== false && (!$can || $can('sales.customer'))" type="text" size="mini" class="cust-code-link" @click.stop="openCustomer(row.customer_id)">{{ row.customer.customer_code }}</el-button>
@@ -290,11 +290,11 @@
                     <span v-if="hasField('contact_name')" class="text-strong">{{ row.contact_name || row.customer_name || '—' }}<span v-if="row.contact_role" class="role-text">（{{ row.contact_role }}）</span>
                     </span>
                     <template v-if="hasField('mobile')">
-                      <button v-if="row.mobile || row.contact_value2" type="button" class="copy-link" :title="'复制电话：' + (row.mobile || row.contact_value2)" @click.stop="copyText(row.mobile || row.contact_value2, '电话')">{{ row.mobile || row.contact_value2 }}<i class="el-icon-document-copy" />
+                      <button v-if="row.mobile || row.contact_value2" type="button" class="copy-link" :title="'复制电话：' + (row.mobile || row.contact_value2)" @click.stop="copyText(row.mobile || row.contact_value2, '电话', $event.currentTarget)">{{ row.mobile || row.contact_value2 }}<i class="el-icon-document-copy" />
                       </button>
-                      <button v-if="row.mobile && row.contact_value2 && row.mobile !== row.contact_value2" type="button" class="copy-link" :title="'复制电话：' + row.contact_value2" @click.stop="copyText(row.contact_value2, '电话')">{{ row.contact_value2 }}<i class="el-icon-document-copy" />
+                      <button v-if="row.mobile && row.contact_value2 && row.mobile !== row.contact_value2" type="button" class="copy-link" :title="'复制电话：' + row.contact_value2" @click.stop="copyText(row.contact_value2, '电话', $event.currentTarget)">{{ row.contact_value2 }}<i class="el-icon-document-copy" />
                       </button>
-                      <button v-if="row.wechat" type="button" class="copy-link" :title="'复制微信：' + row.wechat" @click.stop="copyText(row.wechat, '微信')">微信：{{ row.wechat }}<i class="el-icon-document-copy" />
+                      <button v-if="row.wechat" type="button" class="copy-link" :title="'复制微信：' + row.wechat" @click.stop="copyText(row.wechat, '微信', $event.currentTarget)">微信：{{ row.wechat }}<i class="el-icon-document-copy" />
                       </button>
                       <span v-if="!row.mobile && !row.contact_value2 && !row.wechat">未填联系方式</span>
                     </template>
@@ -302,7 +302,7 @@
                       <i class="el-icon-location-outline" />{{ regionText(row) }}</span>
                   </div>
                   <div v-if="hasField('lead_no')" class="cell-sub-line">
-                    <button type="button" class="copy-link mono-no" :title="'复制线索编号：' + row.lead_no" @click.stop="copyText(row.lead_no, '线索编号')">{{ row.lead_no }}<i class="el-icon-document-copy" />
+                    <button type="button" class="copy-link mono-no" :title="'复制线索编号：' + row.lead_no" @click.stop="copyText(row.lead_no, '线索编号', $event.currentTarget)">{{ row.lead_no }}<i class="el-icon-document-copy" />
                     </button>
                     <template v-if="row.customer && row.customer.customer_code">
                       <el-button v-if="row.customer.visible !== false && (!$can || $can('sales.customer'))" type="text" size="mini" class="cust-code-link" @click.stop="openCustomer(row.customer_id)">{{ row.customer.customer_code }}</el-button>
@@ -433,6 +433,7 @@ import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { getCrmLeadMetadata, listCrmLeads, crmError, crmDate } from '@/api/erp/crm'
 import { poolNames, stageLabel } from '@/utils/crmProgress'
 import { crmDepartmentTree } from '@/utils/crmDepartmentTree'
+import { copyPlainText } from '@/utils/clipboard'
 import CrmLeadFormDialog from '@/components/crm/CrmLeadFormDialog.vue'
 
 import CrmLeadActionDialog from '@/components/crm/CrmLeadActionDialog.vue'
@@ -803,24 +804,23 @@ export default {
       this.load()
       if (row && row.id && (!row.abilities || row.abilities.view !== false)) this.$refs.opportunityDetail.open(row.id)
     },
-    copyText(text, label = '内容') {
+    async copyText(text, label, button) {
       if (!text) return
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(() => {
-          this.$message.success(`${label}已复制：${text}`)
-        }).catch(() => this.fallbackCopy(text, label))
-      } else {
-        this.fallbackCopy(text, label)
+      const copied = await copyPlainText(text).catch(() => false)
+      if (copied === true) {
+        this.$message.success(`${label}已复制：${text}`)
+        return
       }
-    },
-    fallbackCopy(text, label) {
-      const input = document.createElement('input')
-      input.value = text
-      document.body.appendChild(input)
-      input.select()
-      document.execCommand('copy')
-      document.body.removeChild(input)
-      this.$message.success(`${label}已复制：${text}`)
+      this.$message.warning(`${label}复制失败，请选中原文手动复制`)
+      // 兼容分支可能返回 false。重新选中原字段，排除微信前缀，避免误选翻页后复用的单元格。
+      const node = button && button.isConnected && button.firstChild
+      const selection = window.getSelection && window.getSelection()
+      if (!selection || !node || node.nodeType !== Node.TEXT_NODE || !node.data.endsWith(text)) return
+      const range = document.createRange()
+      range.setStart(node, node.length - String(text).length)
+      range.setEnd(node, node.length)
+      selection.removeAllRanges()
+      selection.addRange(range)
     },
     switchTab(tabValue) {
       if (this.query.tab === tabValue) return
@@ -1405,6 +1405,8 @@ export default {
   white-space: normal;
 }
 .copy-link {
+  -webkit-user-select: text;
+  user-select: text;
   display: inline;
   max-width: 100%;
   padding: 0;

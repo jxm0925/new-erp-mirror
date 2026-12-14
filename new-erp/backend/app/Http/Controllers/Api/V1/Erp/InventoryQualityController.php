@@ -9,6 +9,7 @@ use App\Models\Erp\InventoryQualityEvent;
 use App\Models\Erp\InventoryTransactionItem;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\InventoryQualityApplicationService;
+use App\Services\Erp\PurchaseExchangeApplicationService;
 use Illuminate\Http\Request;
 
 class InventoryQualityController extends Controller
@@ -58,6 +59,7 @@ class InventoryQualityController extends Controller
 
         return response()->json([
             'balance' => $balance,
+            'exchange_block_reason' => PurchaseExchangeApplicationService::inventoryExchangeBlockReason($balance->item),
             'source' => [
                 'receipt_id' => $receipt?->id,
                 'receipt_no' => $receipt?->receipt_no,

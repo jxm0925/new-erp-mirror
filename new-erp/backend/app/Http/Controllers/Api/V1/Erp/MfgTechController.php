@@ -15,6 +15,7 @@ use Throwable;
 class MfgTechController extends Controller
 {
     private const DRAWING_EXT = ['pdf', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'dwg', 'dxf', 'step', 'stp', 'zip'];
+    private const TECH_VERSION = 'required|string|size:64|regex:/^[a-f0-9]{64}$/';
 
     public function index(Request $request, TechService $tech)
     {
@@ -36,8 +37,8 @@ class MfgTechController extends Controller
     public function selectRouting(Request $request, int $id, TechService $tech)
     {
         [$user] = $this->user($request, ['production.tech.manage']);
-        $data = $request->validate(['routing_id' => 'required|integer|min:1']);
-        $tech->selectRouting($id, (int) $data['routing_id'], $user);
+        $data = $request->validate(['routing_id' => 'required|integer|min:1', 'tech_version' => self::TECH_VERSION]);
+        $tech->selectRouting($id, (int) $data['routing_id'], $user, $data['tech_version']);
         return response()->json(['message' => '工艺路线已保存，请核对并确认定制 BOM。', 'data' => $tech->detail($id, ...$this->perfPerms($user))]);
     }
 
@@ -45,14 +46,21 @@ class MfgTechController extends Controller
     {
         [$user] = $this->user($request, ['production.tech.manage']);
         [$canView, $canEdit] = $this->perfPerms($user);
-        $data = $request->validate(['lines' => 'required|array|min:1|max:300', 'lines.*.component_item_id' => 'required|integer|min:1',
+        if ($request->input('scope') === 'standards') {
+            $data = $request->validate(['tech_version' => self::TECH_VERSION,
+                'lines' => 'missing', 'confirmed' => 'missing', 'remark' => 'missing',
+                'operation_standards' => 'present|array|max:200', 'operation_standards.*.routing_operation_id' => 'required|integer|min:1',
+                'operation_standards.*.setup_minutes' => 'nullable|numeric|min:0|max:999999', 'operation_standards.*.unit_minutes' => 'nullable|numeric|min:0|max:999999',
+                'operation_standards.*.performance_mode' => 'sometimes|nullable|in:inherit,override,zero', 'operation_standards.*.performance_rate' => 'sometimes|nullable|numeric|min:0|max:1']);
+            $tech->saveStandards($id, $data['operation_standards'], $canEdit, $user, $data['tech_version']);
+            return response()->json(['message' => '工时提成已保存。', 'data' => $tech->detail($id, $canView, $canEdit)]);
+        }
+        $data = $request->validate(['tech_version' => self::TECH_VERSION, 'scope' => 'sometimes|in:materials', 'operation_standards' => 'missing',
+            'lines' => 'required|array|min:1|max:300', 'lines.*.component_item_id' => 'required|integer|min:1',
             'lines.*.base_line_id' => 'nullable|integer|min:1', 'lines.*.qty' => 'required|numeric|min:0', 'lines.*.loss_rate' => 'nullable|numeric|min:0|max:99.99',
             'lines.*.fixed_qty' => 'nullable|numeric|min:0', 'lines.*.target_routing_operation_id' => 'nullable|integer|min:1', 'lines.*.remark' => 'nullable|string|max:200',
-            'operation_standards' => 'sometimes|array|max:200', 'operation_standards.*.routing_operation_id' => 'required|integer|min:1',
-            'operation_standards.*.setup_minutes' => 'nullable|numeric|min:0|max:999999', 'operation_standards.*.unit_minutes' => 'nullable|numeric|min:0|max:999999',
-            'operation_standards.*.performance_mode' => 'sometimes|nullable|in:inherit,override,zero', 'operation_standards.*.performance_rate' => 'sometimes|nullable|numeric|min:0|max:1',
             'confirmed' => 'nullable|boolean', 'remark' => 'nullable|string|max:500']);
-        $tech->saveBom($id, $data['lines'], (bool) ($data['confirmed'] ?? false), $data['remark'] ?? null, $user, $data['operation_standards'] ?? null, $canEdit);
+        $tech->saveBom($id, $data['lines'], (bool) ($data['confirmed'] ?? false), $data['remark'] ?? null, $user, $data['tech_version']);
         return response()->json(['message' => ! empty($data['confirmed']) ? '定制 BOM 已确认。' : '定制 BOM 已保存。', 'data' => $tech->detail($id, $canView, $canEdit)]);
     }
 
@@ -86,9 +94,9 @@ class MfgTechController extends Controller
     public function release(Request $request, int $id, TechService $tech)
     {
         [$user] = $this->user($request, ['production.tech.manage']);
-        $remark = $request->validate(['remark' => 'nullable|string|max:500'])['remark'] ?? null;
-        $tech->release($id, $remark, $user);
-        return response()->json(['message' => '已下发车间，工单已下达、已按设备生成序列号。', 'data' => $tech->detail($id, ...$this->perfPerms($user))]);
+        $data = $request->validate(['tech_version' => self::TECH_VERSION, 'remark' => 'nullable|string|max:500']);
+        $tech->release($id, $data['remark'] ?? null, $user, $data['tech_version']);
+        return response()->json(['message' => '已下发车间，工单已下达。', 'data' => $tech->detail($id, ...$this->perfPerms($user))]);
     }
 
     /** 提成权限：超级管理员照常拥有；编辑同时要求查看。 */

@@ -13,6 +13,9 @@ use App\Models\Erp\PurchaseReceiptItem;
 use App\Models\Erp\PurchaseReceiptItemAllocation;
 use App\Models\Erp\PurchaseReturnItem;
 use App\Models\Erp\PurchaseReturnItemPhysical;
+use App\Services\Erp\Inventory\StockMeasureService;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -269,6 +272,89 @@ final class MaterialPhysicalService
         $entry->update(['inventory_transaction_item_id' => $transactionItem->id]);
     }
 
+    /** 实物按原到货行与当前持有位置共同筛选；不能把同物料、同批次的其他来源算进来。 */
+    private function purchaseReturnCandidates(PurchaseReceiptItem $source, InventoryBalance $balance, ?int $exceptReturnId = null): Builder
+    {
+        return DB::table('erp_material_physicals as physical')
+            ->join('erp_material_holdings as holding', 'holding.id', '=', 'physical.current_holding_id')
+            ->join('erp_inventory_transaction_items as origin', 'origin.id', '=', 'physical.source_transaction_item_id')
+            ->where('origin.source_type', 'purchase_receipt')
+            ->where('origin.source_id', $source->receipt_id)
+            ->where('origin.source_item_id', $source->id)
+            ->where('origin.item_id', $source->item_id)
+            ->where('origin.warehouse_id', $balance->warehouse_id)
+            ->where('origin.location_id', $balance->location_id)
+            ->where('origin.batch_no', $balance->batch_no)
+            ->where('origin.change_qty', '>', 0)
+            ->where('physical.item_id', $source->item_id)
+            ->where('physical.status', 'AVAILABLE')
+            ->where('holding.inventory_balance_id', $balance->id)
+            ->where('holding.position_type', 'WAREHOUSE')
+            ->where('holding.status', 'ACTIVE')
+            ->whereNull('holding.quantity')
+            ->whereNull('holding.total_cost')
+            ->whereNotExists($this->openAdjustmentLinks()->whereColumn('link.physical_material_id', 'physical.id'))
+            ->whereNotExists($this->openPurchaseReturnLinks($exceptReturnId)->whereColumn('link.physical_material_id', 'physical.id'));
+    }
+
+    public function purchaseReturnAvailableQuantity(PurchaseReceiptItem $source, InventoryBalance $balance, ?int $exceptReturnId = null): float
+    {
+        // 通用出库量对实物管理物料一律返回零。按张、根直接计数，按面积、长度汇总实际尺寸，沿用入库精度。
+        $query = $this->purchaseReturnCandidates($source, $balance, $exceptReturnId);
+        $profile = app(StockMeasureService::class)->profile($source->item);
+        $quantity = in_array($profile['kind'] ?? null, ['sheet', 'root'], true)
+            ? $query->count()
+            : $query->select(['physical.shape', 'physical.dimensions'])->cursor()
+                ->reduce(fn ($total, $physical) => bcadd($total, $this->inventoryQuantity($source->item, $physical), 8), '0');
+
+        // 同一余额可能由多条到货明细形成。实物池排除了其他单据选走的身份，余额上限也要扣除尚未出库的退货量。
+        $reserved = PurchaseReturnItem::query()
+            ->where('item_id', $balance->item_id)
+            ->where('warehouse_id', $balance->warehouse_id)
+            ->where('location_id', $balance->location_id)
+            ->where('batch_no', $balance->batch_no)
+            ->when($exceptReturnId, fn ($query) => $query->where('return_id', '<>', $exceptReturnId))
+            ->whereHas('purchaseReturn', fn ($query) => $query->whereIn('return_status', ['draft', 'submitted', 'pending_outbound']))
+            ->sum('requested_base_qty');
+
+        return max(0, min((float) $quantity, round($this->purchaseReturnBalanceLimit($balance) - (float) $reserved, 8)));
+    }
+
+    public function purchaseReturnBalanceLimit(InventoryBalance $balance): float
+    {
+        $available = app(InventoryAvailabilityService::class)->calculate(
+            (float) $balance->quantity_on_hand, (float) $balance->quantity_locked,
+            (float) $balance->quantity_defective, (float) $balance->quantity_pending
+        );
+
+        return max(0, min((float) $balance->quantity_available, round($available, 4)));
+    }
+
+    public function purchaseReturnPhysicalPage(
+        PurchaseReceiptItem $source,
+        InventoryBalance $balance,
+        string $keyword,
+        int $perPage,
+    ): LengthAwarePaginator {
+        $item = $source->item;
+        $this->assertPhysicalItem($item);
+        return $this->purchaseReturnCandidates($source, $balance)
+            ->when($keyword !== '', fn (Builder $query) => $query->where('physical.physical_no', 'like', "%{$keyword}%"))
+            ->orderBy('physical.id')
+            ->paginate($perPage, ['physical.id', 'physical.physical_no', 'physical.shape', 'physical.dimensions'])
+            ->through(function ($physical) use ($item): array {
+                $dimensions = json_decode($physical->dimensions, true, 512, JSON_THROW_ON_ERROR);
+                return [
+                    'id' => $physical->id,
+                    'physical_no' => $physical->physical_no,
+                    'dimensions' => $dimensions,
+                    'inventory_qty' => $this->inventoryQuantity($item, $physical),
+                    'area_m2' => $item->cuttingMode() === 'sheet' ? $this->areaQuantity($physical) : null,
+                    'length_m' => $item->cuttingMode() === 'length' ? bcdiv($dimensions['length_mm'], '1000', 8) : null,
+                ];
+            });
+    }
+
     public function replacePurchaseReturnLinks(PurchaseReturnItem $line, array $physicalIds): void
     {
         $line->physicalLinks()->delete();
@@ -282,6 +368,9 @@ final class MaterialPhysicalService
         }
         $this->assertPhysicalItem($item);
         $ids = array_values(array_unique(array_map('intval', $physicalIds)));
+        if (!$ids) {
+            throw ValidationException::withMessages(['physical_material_ids' => '请选择本次退货的板材或管材实物。']);
+        }
         if (count($ids) !== count($physicalIds)) {
             throw ValidationException::withMessages(['physical_material_ids' => '采购退货选择的实物存在重复。']);
         }
@@ -291,23 +380,28 @@ final class MaterialPhysicalService
             'location_id' => $line->location_id,
             'batch_no' => $line->batch_no,
         ])->lockForUpdate()->firstOrFail();
+        // 按实物 ID 顺序锁定候选及仓库持有关系。锁前的页面数量仅用于展示，不能替代锁内的来源与实测量核对。
+        $selected = $this->purchaseReturnCandidates($line->sourceReceiptItem, $balance)
+            ->whereIn('physical.id', $ids)->orderBy('physical.id')->lockForUpdate()
+            ->get(['physical.id', 'physical.shape', 'physical.dimensions']);
+        if ($selected->count() !== count($ids)) {
+            throw ValidationException::withMessages(['physical_material_ids' => '所选实物已被占用、发生流转或不属于原到货明细的仓库、库位及批次，请重新选择。']);
+        }
+        // 等待实物锁后，用当前读复查占用，避免沿用事务开始时的旧快照。
+        if ($this->openAdjustmentLinks()->whereIn('link.physical_material_id', $ids)->lockForUpdate()->exists()
+            || $this->openPurchaseReturnLinks()->whereIn('link.physical_material_id', $ids)->lockForUpdate()->exists()) {
+            throw ValidationException::withMessages(['physical_material_ids' => '所选实物已被其他调整单或采购退货单占用。']);
+        }
         $actualQuantity = '0';
-        foreach ($ids as $physicalId) {
-            $physical = $this->assertWarehousePhysical($physicalId, (int) $line->item_id, (int) $balance->id);
+        foreach ($selected as $physical) {
             $actualQuantity = bcadd($actualQuantity, $this->inventoryQuantity($item, $physical), 8);
-            $sourceTransactionLine = DB::table('erp_inventory_transaction_items')->where('id', $physical->source_transaction_item_id)->first();
-            if (!$sourceTransactionLine || $sourceTransactionLine->source_type !== 'purchase_receipt'
-                || (int) $sourceTransactionLine->source_item_id !== (int) $line->source_receipt_item_id) {
-                throw ValidationException::withMessages(['physical_material_ids' => '采购退货实物必须来源于当前采购到货明细。']);
-            }
-            $this->assertPhysicalNotInOpenDocument($physicalId, null, (int) $line->return_id);
             PurchaseReturnItemPhysical::create([
                 'purchase_return_item_id' => $line->id,
-                'physical_material_id' => $physicalId,
+                'physical_material_id' => $physical->id,
             ]);
         }
         if (bccomp($actualQuantity, (string) $line->requested_base_qty, 8) !== 0) {
-            throw ValidationException::withMessages(['physical_material_ids' => '采购退货数量必须等于所选逐张实物的实际库存数量合计。']);
+            throw ValidationException::withMessages(['physical_material_ids' => '采购退货数量必须等于所选实物的实际库存数量合计。']);
         }
     }
 
@@ -536,22 +630,28 @@ final class MaterialPhysicalService
         return $movementId;
     }
 
-    public function assertPhysicalNotInOpenDocument(int $physicalId, ?int $ignoreAdjustmentId = null, ?int $ignoreReturnId = null): void
+    private function openAdjustmentLinks(?int $ignoreAdjustmentId = null): Builder
     {
-        $adjustment = DB::table('erp_inventory_adjustment_item_physicals as link')
+        return DB::table('erp_inventory_adjustment_item_physicals as link')
             ->join('erp_inventory_adjustment_items as line', 'line.id', '=', 'link.adjustment_item_id')
             ->join('erp_inventory_adjustments as doc', 'doc.id', '=', 'line.adjustment_id')
-            ->where('link.physical_material_id', $physicalId)
             ->whereIn('doc.adjustment_status', ['draft', 'submitted'])
-            ->when($ignoreAdjustmentId, fn ($query) => $query->where('doc.id', '<>', $ignoreAdjustmentId))
-            ->exists();
-        $purchaseReturn = DB::table('erp_purchase_return_item_physicals as link')
+            ->when($ignoreAdjustmentId, fn ($query) => $query->where('doc.id', '<>', $ignoreAdjustmentId));
+    }
+
+    private function openPurchaseReturnLinks(?int $ignoreReturnId = null): Builder
+    {
+        return DB::table('erp_purchase_return_item_physicals as link')
             ->join('erp_purchase_return_items as line', 'line.id', '=', 'link.purchase_return_item_id')
             ->join('erp_purchase_returns as doc', 'doc.id', '=', 'line.return_id')
-            ->where('link.physical_material_id', $physicalId)
             ->whereIn('doc.return_status', ['draft', 'submitted', 'pending_outbound'])
-            ->when($ignoreReturnId, fn ($query) => $query->where('doc.id', '<>', $ignoreReturnId))
-            ->exists();
+            ->when($ignoreReturnId, fn ($query) => $query->where('doc.id', '<>', $ignoreReturnId));
+    }
+
+    public function assertPhysicalNotInOpenDocument(int $physicalId, ?int $ignoreAdjustmentId = null, ?int $ignoreReturnId = null): void
+    {
+        $adjustment = $this->openAdjustmentLinks($ignoreAdjustmentId)->where('link.physical_material_id', $physicalId)->exists();
+        $purchaseReturn = $this->openPurchaseReturnLinks($ignoreReturnId)->where('link.physical_material_id', $physicalId)->exists();
         if ($adjustment || $purchaseReturn) {
             throw ValidationException::withMessages(['physical_material_id' => '该实物已被另一张未完成的调整单或采购退货单占用。']);
         }

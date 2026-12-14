@@ -9,7 +9,7 @@
             <div class="title-row">
               <h1 class="page-title">管理员管理</h1>
               <el-tag size="small" type="success" effect="plain" class="total-tag">
-                共 {{ total }} 位管理员
+                共 {{ stats ? stats.total : '—' }} 位管理员
               </el-tag>
             </div>
           </div>
@@ -46,7 +46,7 @@
           <div class="metric-icon-box"><i class="el-icon-user" /></div>
           <div class="metric-info">
             <span class="metric-label">全部管理员档案</span>
-            <strong class="metric-val code-mono">{{ total }}</strong>
+            <strong class="metric-val code-mono">{{ stats ? stats.total : '—' }}</strong>
           </div>
         </div>
 
@@ -59,7 +59,7 @@
           <div class="metric-icon-box"><i class="el-icon-circle-check" /></div>
           <div class="metric-info">
             <span class="metric-label">正常启用状态</span>
-            <strong class="metric-val code-mono text-success">{{ normalCount }}</strong>
+            <strong class="metric-val code-mono text-success">{{ stats ? stats.enabled : '—' }}</strong>
           </div>
         </div>
 
@@ -72,7 +72,7 @@
           <div class="metric-icon-box"><i class="el-icon-circle-close" /></div>
           <div class="metric-info">
             <span class="metric-label">停用 / 禁用状态</span>
-            <strong class="metric-val code-mono text-danger">{{ hiddenCount }}</strong>
+            <strong class="metric-val code-mono text-danger">{{ stats ? stats.disabled : '—' }}</strong>
           </div>
         </div>
 
@@ -83,7 +83,7 @@
           <div class="metric-icon-box"><i class="el-icon-office-building" /></div>
           <div class="metric-info">
             <span class="metric-label">已归属部门管理员</span>
-            <strong class="metric-val code-mono">{{ withDepartmentCount }}</strong>
+            <strong class="metric-val code-mono">{{ stats ? stats.assigned_department : '—' }}</strong>
           </div>
         </div>
       </section>
@@ -128,11 +128,11 @@
                   :value="filters.group_name"
                   size="small"
                   readonly
-                  placeholder="选择角色..."
+                  placeholder="选择角色"
                   class="role-filter-input"
                   @click.native="openRoleFilter"
                 >
-                  <el-button slot="append" icon="el-icon-search" @click="openRoleFilter" />
+                  <el-button slot="append" icon="el-icon-search" aria-label="选择角色" @click.stop="openRoleFilter" />
                 </el-input>
                 <el-button
                   v-if="filters.group_name"
@@ -210,13 +210,13 @@
               </template>
             </el-table-column>
 
-            <el-table-column prop="username" label="登录账号" min-width="100">
+            <el-table-column prop="username" label="登录账号" min-width="96">
               <template slot-scope="{ row }">
                 <span class="account-badge code-mono">{{ row.username }}</span>
               </template>
             </el-table-column>
 
-            <el-table-column label="所属部门" min-width="120" show-overflow-tooltip>
+            <el-table-column label="所属部门" min-width="110" show-overflow-tooltip>
               <template slot-scope="{ row }">
                 <span v-if="firstJsonLabel(row.department_names) !== '-'" class="dept-badge">
                   <i class="el-icon-office-building" />
@@ -226,15 +226,15 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="岗位/主要角色" min-width="120" show-overflow-tooltip>
+            <el-table-column label="岗位/主要角色" min-width="114" show-overflow-tooltip>
               <template slot-scope="{ row }">
-                <el-tag size="mini" effect="plain" class="role-tag">
+                <el-tag size="mini" type="info" effect="plain" class="role-tag">
                   {{ primaryRole(row) }}
                 </el-tag>
               </template>
             </el-table-column>
 
-            <el-table-column label="数据范围" width="100" align="center">
+            <el-table-column label="数据范围" width="90" align="center">
               <template slot-scope="{ row }">
                 <el-tag size="mini" :type="scopeType(userScope(row))" effect="light" class="scope-tag">
                   {{ scopeText(userScope(row)) }}
@@ -242,7 +242,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="组织身份" width="95" align="center">
+            <el-table-column label="组织身份" width="82" align="center">
               <template slot-scope="{ row }">
                 <el-tag size="mini" :type="identityType(row)" effect="plain" class="identity-tag">
                   {{ departmentIdentity(row) }}
@@ -250,7 +250,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="账号状态" width="85" align="center">
+            <el-table-column label="账号状态" width="78" align="center">
               <template slot-scope="{ row }">
                 <el-tag size="mini" :type="activeAccount(row) ? 'success' : 'danger'" effect="light" class="status-tag">
                   <i :class="activeAccount(row) ? 'el-icon-circle-check' : 'el-icon-circle-close'" />
@@ -259,14 +259,14 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="最近登录" width="132" align="center">
+            <el-table-column label="最近登录" width="106" align="center">
               <template slot-scope="{ row }">
-                <span v-if="row.last_login_at">{{ erpDateTime(row.last_login_at, 16) }}</span>
+                <time v-if="row.last_login_at" :datetime="row.last_login_at" class="last-login">{{ erpDateTime(row.last_login_at, 16) }}</time>
                 <span v-else class="text-muted">暂无记录</span>
               </template>
             </el-table-column>
 
-            <el-table-column label="操作" width="240" fixed="right" align="center">
+            <el-table-column label="操作" width="224" fixed="right" align="center">
               <template slot-scope="{ row }">
                 <div class="row-actions">
                   <el-button type="text" size="mini" class="btn-action-view" icon="el-icon-view" @click.stop="selectUser(row)">详情</el-button>
@@ -300,7 +300,7 @@
         </div>
 
         <footer class="table-pagination-footer">
-          <span class="total-text">共 <strong>{{ total }}</strong> 位管理员</span>
+          <span class="total-text">查询结果 <strong>{{ total }}</strong> 位管理员</span>
           <el-pagination
             background
             layout="total, sizes, prev, pager, next, jumper"
@@ -385,7 +385,7 @@
                   </div>
                 </div>
                 <div class="tag-list mb-12">
-                  <el-tag v-for="role in userRoles(selected)" :key="role" size="small" effect="plain" class="role-tag-item">
+                  <el-tag v-for="role in userRoles(selected)" :key="role" size="small" type="success" effect="plain" class="role-tag-item">
                     {{ role }}
                   </el-tag>
                   <span v-if="!userRoles(selected).length" class="text-muted text-xs">暂无配置角色</span>
@@ -475,10 +475,9 @@
                 type="password"
                 show-password
                 autocomplete="new-password"
-                maxlength="128"
-                :placeholder="form.id ? '留空保持原密码不变' : '请输入初始登录密码（至少8位）'"
+                :placeholder="form.id ? '留空保持原密码不变' : '请输入初始登录密码'"
               />
-              <div class="field-note">{{ form.id ? '留空保持原密码；如填写新密码，保存后原登录会话将失效。' : '初始密码长度不少于 8 个字符。' }}</div>
+              <div class="field-note">密码须为 8 至 128 个字符。{{ form.id ? '修改密码后原登录会话将失效。' : '' }}</div>
             </el-form-item>
 
             <el-form-item label="确认密码" prop="password_confirmation">
@@ -487,7 +486,6 @@
                 type="password"
                 show-password
                 autocomplete="new-password"
-                maxlength="128"
                 placeholder="请再次输入密码以确认"
               />
             </el-form-item>
@@ -520,6 +518,7 @@
                 <el-tag
                   v-for="role in manualRoles"
                   :key="role.id"
+                  type="success"
                   closable
                   effect="plain"
                   class="role-picker-tag"
@@ -607,6 +606,7 @@ export default {
     page: 1,
     pageSize: 10,
     total: 0,
+    stats: null,
     filters: {
       keyword: '',
       department_name: '',
@@ -619,18 +619,6 @@ export default {
   computed: {
     departmentOptions() {
       return departmentTree(this.departments)
-    },
-    normalCount() {
-      return this.users.filter(u => this.activeAccount(u)).length
-    },
-    hiddenCount() {
-      return this.users.filter(u => !this.activeAccount(u)).length
-    },
-    withDepartmentCount() {
-      return this.users.filter(u => {
-        const depts = this.parseJson(u.department_names)
-        return depts && depts.length > 0
-      }).length
     },
     formRules() {
       return {
@@ -647,8 +635,9 @@ export default {
         password: [
           {
             validator: (_, value, done) => {
+              const length = Array.from(value || '').length
               if (!value && !this.form.id) done(new Error('请输入初始密码'))
-              else if (value && value.length < 8) done(new Error('密码至少需要8个字符'))
+              else if (value && (length < 8 || length > 128)) done(new Error('密码须为 8 至 128 个字符'))
               else done()
             },
             trigger: 'blur'
@@ -689,6 +678,7 @@ export default {
         })
         if (serial !== this.loadSerial) return
         this.users = userResponse.data || userResponse
+        this.stats = userResponse.stats || null
         this.total = userResponse.meta ? userResponse.meta.total : this.users.length
         if (!this.users.length && this.page > 1) {
           this.page -= 1
@@ -698,6 +688,7 @@ export default {
         if (serial !== this.loadSerial) return
         this.users = []
         this.total = 0
+        this.stats = null
         this.selected = null
         this.$message.error(error.userMessage || '管理员目录加载失败')
       } finally {
@@ -934,16 +925,16 @@ export default {
     },
     identityType(row) {
       const identity = this.departmentIdentity(row)
-      return ({ 销售人员: 'success', 生产人员: 'primary', 仓储人员: 'warning', 采购人员: 'primary' })[identity] || 'info'
+      return ({ 销售人员: 'success', 生产人员: 'success', 仓储人员: 'warning', 采购人员: 'success' })[identity] || 'info'
     },
     scopeText(scope) {
       return ({ all: '全部数据', department: '本部门数据', self: '仅本人数据' })[scope] || '仅本人数据'
     },
     scopeType(scope) {
-      return ({ all: 'success', department: 'primary', self: 'warning' })[scope] || 'info'
+      return ({ all: 'success', department: 'info', self: 'warning' })[scope] || 'info'
     },
     avatarColor(row) {
-      const colors = ['#008b4b', '#059669', '#0d9488', '#2563eb', '#7c3aed']
+      const colors = ['#008b4b', '#059669', '#0d9488', '#00763f', '#475569']
       return colors[(Number(row && row.id) || 0) % colors.length]
     }
   }
@@ -959,6 +950,7 @@ export default {
 }
 
 .admin-workspace {
+  min-width: 0;
   max-width: 100%;
 }
 
@@ -1070,7 +1062,7 @@ export default {
 /* 顶部概览统计指标卡片 */
 .metric-overview-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 16px;
 }
@@ -1160,6 +1152,7 @@ export default {
 
 .filter-fields {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
@@ -1198,7 +1191,13 @@ export default {
 }
 
 .role-filter-input {
-  width: 110px;
+  width: 164px;
+  min-width: 164px;
+}
+
+.role-filter-input ::v-deep .el-input-group__append {
+  padding: 0 14px;
+  color: #008b4b;
 }
 
 .clear-role-btn {
@@ -1252,6 +1251,19 @@ export default {
 .enterprise-table ::v-deep td {
   padding: 8px 0;
   font-size: 13px;
+}
+
+.enterprise-table ::v-deep .el-table__cell .cell {
+  padding-right: 6px;
+  padding-left: 6px;
+}
+
+.last-login {
+  display: block;
+  white-space: normal;
+  word-break: keep-all;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
 }
 
 .enterprise-table ::v-deep .el-table__row:hover > td {
@@ -1367,18 +1379,21 @@ export default {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 0 4px;
+  gap: 10px;
 }
 
 .row-actions .el-button--text {
-  padding: 4px 4px !important;
+  padding: 4px 0 !important;
   font-size: 12px !important;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: 2px;
   margin-left: 0 !important;
+}
+
+.row-actions ::v-deep .el-button i + span {
+  margin-left: 0;
 }
 
 .btn-action-view {
@@ -1390,11 +1405,11 @@ export default {
 }
 
 .btn-action-edit {
-  color: #0d9488 !important;
+  color: #008b4b !important;
 }
 
 .btn-action-edit:hover {
-  color: #0f766e !important;
+  color: #00763f !important;
 }
 
 .btn-action-enable {
@@ -1748,7 +1763,22 @@ export default {
 /* 响应式媒体查询适配（遵循 2026-09-08 强制响应式规则） */
 @media (max-width: 1200px) {
   .metric-overview-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .filter-fields {
+    flex-basis: 100%;
+  }
+
+  .filter-actions {
+    margin-left: auto;
+  }
+
+  .table-pagination-footer ::v-deep .el-pagination {
+    display: flex;
+    flex-wrap: wrap;
+    row-gap: 6px;
+    min-width: 0;
   }
 }
 

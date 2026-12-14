@@ -16,7 +16,7 @@
           </div>
         </div>
         <div class="head-actions">
-          <el-button v-if="$can('master.import') || $can('master.import.upload')" size="small" icon="el-icon-upload2" class="btn-import" @click="$router.push({ path: '/master/imports', query: { type: 'Supplier' } })">导入供应商</el-button>
+          <el-button v-if="$can('master.import') || $can('master.import.upload')" size="small" :icon="$can('master.import.upload') ? 'el-icon-upload2' : 'el-icon-download'" class="btn-import" @click="$router.push({ path: '/master/imports', query: { type: 'Supplier' } })">{{ $can('master.import.upload') ? '导入供应商' : '供应商模板' }}</el-button>
           <el-button v-if="$can('master.supplier.create')" size="small" type="success" icon="el-icon-plus" class="btn-theme-create" @click="openCreate">新增供应商</el-button>
         </div>
       </header>
@@ -77,125 +77,105 @@
 
         <div class="table-wrap">
           <el-table
-            ref="table"
             v-loading="loading"
             :data="suppliers"
+            row-key="id"
             size="small"
             border
             :row-class-name="rowClass"
-            empty-text="暂无供应商数据，请先新增供应商或批量导入。"
+            empty-text="暂无供应商数据"
             class="enterprise-table"
             @row-click="openDetail"
           >
-            <el-table-column prop="supplier_code" label="供应商编码" width="130">
+            <el-table-column label="供应商" min-width="170">
               <template slot-scope="{ row }">
-                <span class="sup-code-link" @click.stop="openDetail(row)">
-                  <i class="el-icon-office-building" />
-                  {{ row.supplier_code }}
-                </span>
+                <div class="supplier-name-cell">
+                  <span class="supplier-name-text">{{ row.supplier_name }}</span>
+                  <el-tag size="mini" :type="supplierTypeTagType(row.supplier_type)" effect="plain">
+                    {{ typeText(row.supplier_type) }}
+                  </el-tag>
+                </div>
+                <div class="supplier-name-cell">
+                  <span class="sup-code-link">
+                    <i class="el-icon-office-building" />
+                    {{ row.supplier_code }}
+                  </span>
+                  <span v-if="row.short_name" class="short-badge">{{ row.short_name }}</span>
+                </div>
+                <div v-if="row.address" class="supplier-address">{{ row.address }}</div>
               </template>
             </el-table-column>
 
-            <el-table-column prop="supplier_name" label="供应商名称" min-width="190" show-overflow-tooltip>
+            <el-table-column label="联系人 / 电话" min-width="106">
               <template slot-scope="{ row }">
-                <div class="supplier-name-cell" @click.stop="openDetail(row)">
-                  <span class="supplier-name-text" title="点击查看详情">{{ row.supplier_name }}</span>
+                <div>{{ row.contact_name || '-' }}</div>
+                <div class="font-tabular text-phone">{{ maskPhone(row.contact_phone || row.phone) }}</div>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="供货情况" width="80" align="right">
+              <template slot-scope="{ row }">
+                <div class="supply-count">
+                  具体物料
+                  <span class="font-tabular stat-count" :class="{ 'has-val': Number(row.active_item_relation_count || 0) > 0 }">
+                    {{ Number(row.active_item_relation_count || 0).toLocaleString() }}
+                  </span>
+                </div>
+                <div class="supply-count">
+                  有效报价
+                  <span class="font-tabular stat-count" :class="{ 'has-val': Number(row.enabled_quotation_count || 0) > 0 }">
+                    {{ Number(row.enabled_quotation_count || 0).toLocaleString() }}
+                  </span>
                 </div>
               </template>
             </el-table-column>
 
-            <el-table-column prop="short_name" label="简称" width="90" show-overflow-tooltip>
+            <el-table-column label="采购与状态" width="94" align="center">
               <template slot-scope="{ row }">
-                <span v-if="row.short_name" class="short-badge">{{ row.short_name }}</span>
-                <span v-else class="text-muted">-</span>
+                <div class="supplier-status">
+                  <el-tag size="mini" :type="eligible(row) ? 'success' : 'danger'">
+                    <i :class="eligible(row) ? 'el-icon-circle-check' : 'el-icon-warning-outline'" />
+                    {{ eligible(row) ? '正常采购' : '采购受限' }}
+                  </el-tag>
+                  <el-tag size="mini" :type="row.status === 'enabled' ? 'success' : 'info'">
+                    {{ statusText(row.status) }}
+                  </el-tag>
+                </div>
               </template>
             </el-table-column>
 
-            <el-table-column label="类型" width="105" align="center">
+            <el-table-column label="更新时间" width="88" align="center">
               <template slot-scope="{ row }">
-                <el-tag size="mini" :type="supplierTypeTagType(row.supplier_type)" effect="plain" class="type-tag">
-                  {{ typeText(row.supplier_type) }}
-                </el-tag>
+                <span class="font-tabular date-text">{{ formatDate(row.updated_at) }}</span>
               </template>
             </el-table-column>
 
-            <el-table-column prop="contact_name" label="联系人" width="95">
+            <el-table-column label="操作" width="162" fixed="right" align="center">
               <template slot-scope="{ row }">
-                <span>{{ row.contact_name || '-' }}</span>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="手机号" width="120">
-              <template slot-scope="{ row }">
-                <span class="font-tabular text-phone">{{ maskPhone(row.contact_phone || row.phone) }}</span>
-              </template>
-            </el-table-column>
-
-            <el-table-column prop="active_item_relation_count" label="具体物料" width="85" align="right">
-              <template slot-scope="{ row }">
-                <span class="font-tabular stat-count" :class="{ 'has-val': Number(row.active_item_relation_count || 0) > 0 }">
-                  {{ Number(row.active_item_relation_count || 0).toLocaleString() }}
-                </span>
-              </template>
-            </el-table-column>
-
-            <el-table-column prop="enabled_quotation_count" label="有效报价" width="85" align="right">
-              <template slot-scope="{ row }">
-                <span class="font-tabular stat-count" :class="{ 'has-val': Number(row.enabled_quotation_count || 0) > 0 }">
-                  {{ Number(row.enabled_quotation_count || 0).toLocaleString() }}
-                </span>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="采购资格" width="95" align="center">
-              <template slot-scope="{ row }">
-                <el-tag size="mini" :type="eligible(row) ? 'success' : 'danger'" effect="light" class="eligible-tag">
-                  <i :class="eligible(row) ? 'el-icon-circle-check' : 'el-icon-warning-outline'" />
-                  {{ eligible(row) ? '正常采购' : '采购受限' }}
-                </el-tag>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="状态" width="80" align="center">
-              <template slot-scope="{ row }">
-                <el-tag size="mini" :type="row.status === 'enabled' ? 'success' : 'info'" effect="light" class="status-tag">
-                  <i :class="row.status === 'enabled' ? 'el-icon-circle-check' : 'el-icon-circle-close'" />
-                  {{ statusText(row.status) }}
-                </el-tag>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="更新时间" width="135">
-              <template slot-scope="{ row }">
-                <span class="font-tabular text-muted date-text">{{ formatDate(row.updated_at) }}</span>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="操作" width="230" :fixed="isActionFixed ? 'right' : false" align="center">
-              <template slot-scope="{ row }">
-                <div class="row-actions">
-                  <el-button type="text" size="mini" class="btn-action-detail" icon="el-icon-view" @click.stop="openDetail(row)">详情</el-button>
-                  <el-button v-if="$can('master.supplier.edit')" type="text" size="mini" class="btn-action-edit" icon="el-icon-edit" @click.stop="openEdit(row)">编辑</el-button>
-                  <el-button
-                    v-if="$can('master.supplier.edit')"
-                    type="text"
-                    size="mini"
-                    :class="row.status === 'enabled' ? 'btn-action-disable' : 'btn-action-enable'"
-                    :icon="row.status === 'enabled' ? 'el-icon-video-pause' : 'el-icon-video-play'"
-                    @click.stop="toggleStatus(row)"
+                <div class="row-actions" @click.stop>
+                  <el-button type="text" size="mini" icon="el-icon-view" @click="openDetail(row)">详情</el-button>
+                  <el-button v-if="canEditSupplier" type="text" size="mini" icon="el-icon-edit" @click="openEdit(row)">编辑</el-button>
+                  <el-dropdown
+                    v-if="canEditSupplier || canDeleteSupplier(row)"
+                    trigger="click"
+                    size="small"
+                    @command="handleSupplierAction($event, row)"
                   >
-                    {{ row.status === 'enabled' ? '停用' : '启用' }}
-                  </el-button>
-                  <el-button
-                    v-if="row.status !== 'enabled' && $can('master.supplier.delete')"
-                    type="text"
-                    size="mini"
-                    class="btn-action-delete"
-                    icon="el-icon-delete"
-                    @click.stop="deleteSupplier(row)"
-                  >
-                    删除
-                  </el-button>
+                    <el-button type="text" size="mini">更多<i class="el-icon-arrow-down" /></el-button>
+                    <el-dropdown-menu slot="dropdown">
+                      <el-dropdown-item
+                        v-if="canEditSupplier"
+                        command="toggle"
+                        :class="{ 'row-op-danger': row.status === 'enabled' }"
+                        :icon="row.status === 'enabled' ? 'el-icon-video-pause' : 'el-icon-video-play'"
+                      >
+                        {{ row.status === 'enabled' ? '停用' : '启用' }}
+                      </el-dropdown-item>
+                      <el-dropdown-item v-if="canDeleteSupplier(row)" command="delete" class="row-op-danger" icon="el-icon-delete">
+                        删除
+                      </el-dropdown-item>
+                    </el-dropdown-menu>
+                  </el-dropdown>
                 </div>
               </template>
             </el-table-column>
@@ -222,6 +202,7 @@
     <!-- 供应商全景详情居中双栏弹窗（严格遵循 UI_OPTIMIZATION_RULES.md 3.3 节双栏规范，按子权限独立按需加载） -->
     <el-dialog
       :visible.sync="detailDialogVisible"
+      class="supplier-detail-wrapper"
       width="1080px"
       top="5vh"
       append-to-body
@@ -295,7 +276,7 @@
         </aside>
 
         <!-- 右侧纯白宽屏工作区 -->
-        <main class="sup-workspace-main">
+        <section class="sup-workspace-main">
           <header class="sup-workspace-head">
             <nav class="sup-tabs-nav">
               <button
@@ -647,13 +628,14 @@
             <span>供应商编码：{{ selectedSupplier.supplier_code }} · 最近更新：{{ formatDate(selectedSupplier.updated_at) }}</span>
             <el-button size="small" @click="closeDetailDialog">关闭</el-button>
           </footer>
-        </main>
+        </section>
       </div>
     </el-dialog>
 
     <!-- 弹窗 1：新增 / 编辑供应商主档案 -->
     <el-dialog
       :visible.sync="supplierDialogVisible"
+      class="supplier-edit-wrapper"
       :title="supplierDialogTitle"
       width="880px"
       top="8vh"
@@ -807,6 +789,7 @@
 
     <!-- 弹窗 2：新增 / 编辑物料供货关系 -->
     <el-dialog
+      v-if="canEditCapability"
       :visible.sync="relationDialogVisible"
       :title="relationForm.id ? '编辑物料供货关系' : '新增物料供货关系'"
       width="580px"
@@ -992,15 +975,14 @@
 </template>
 
 <script>
+import { routeSearchKeyword } from '../../../utils/routeAccess'
 import { formatPurchasePrice, purchaseDecimal, purchasePriceRatio } from '@/utils/purchaseLineAmount'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
-import {
-  listEntity, saveEntity, disableEntity, enableEntity, deleteEntity, getItemCategoryTree,
-  getSupplierCapabilities, listSupplierItemRelations, saveSupplierItemRelation, disableSupplierItemRelation,
-  listSupplierQuotations, saveSupplierQuotation, disableSupplierQuotation, listSupplierPurchaseHistory,
-  listSupplierRelationHistory, listSupplierQuotationHistory, listItemPurchaseConversionOptions
-} from '../../../api/erp/master'
+import { listEntity, saveEntity, disableEntity, enableEntity, deleteEntity, getItemCategoryTree } from '../../../api/erp/master'
+import { getSupplierCapabilities, listSupplierItemRelations, saveSupplierItemRelation, disableSupplierItemRelation } from '../../../api/erp/master'
+import { listSupplierQuotations, saveSupplierQuotation, disableSupplierQuotation, listSupplierPurchaseHistory } from '../../../api/erp/master'
+import { listSupplierRelationHistory, listSupplierQuotationHistory, listItemPurchaseConversionOptions } from '../../../api/erp/master'
 import { reserveForCreatePage, clearCreatePageReservation } from '../../../utils/documentNumberReservation'
 import ItemCategoryTreePicker from '../../../components/master/ItemCategoryTreePicker.vue'
 
@@ -1028,9 +1010,10 @@ const emptyForm = () => ({
   quality_status: 'normal',
   quality_frozen_until: null,
   status: 'enabled',
-  remark: '',
-  category_ids: []
+  remark: ''
 })
+
+const categoryIds = ids => Array.from(new Set(ids.map(Number))).sort((a, b) => a - b)
 
 const emptyRelation = () => ({
   id: null,
@@ -1067,7 +1050,6 @@ export default {
   components: { PagedRecordSelect, ItemCategoryTreePicker },
   data () {
     return {
-      compact: typeof window !== 'undefined' ? window.innerWidth <= 1400 : false,
       loading: false,
       saving: false,
       detailDialogVisible: false,
@@ -1101,6 +1083,7 @@ export default {
       reservation: null,
       quoteConversions: [],
       selectedCategoryIds: [],
+      originalCategoryIds: [],
       categoryTree: [],
       form: emptyForm(),
       relationForm: emptyRelation(),
@@ -1136,7 +1119,7 @@ export default {
   },
   computed: {
     canEditCapability () {
-      return this.$can('supplier_capability.edit') || this.$can('master.supplier.edit')
+      return this.$can('supplier_capability.edit')
     },
     canEditQuotation () {
       return this.$can('supplier_quotation.edit')
@@ -1179,27 +1162,23 @@ export default {
       const tax = this.quoteForm.tax_mode === 'tax_included' ? `含税 ${Number(this.quoteForm.tax_rate || 0)}%` : '未税'
       return `${price} ${this.quoteForm.currency}/${this.quotePurchaseUnit} ÷ ${factor} ${this.quoteBaseUnit}/${this.quotePurchaseUnit} = ${this.quoteBaseUnitPrice} ${this.quoteForm.currency}/${this.quoteBaseUnit}（${tax}）`
     },
-    isActionFixed () {
-      return !this.compact
+    canEditSupplier () {
+      return this.$can('master.supplier.edit')
     }
   },
   created () {
+    this.filters.keyword = routeSearchKeyword(this.$route)
     this.fetchOptions()
     this.fetchAll()
   },
-  mounted () {
-    this.handleResize = () => {
-      this.compact = window.innerWidth <= 1400
-      this.$nextTick(() => {
-        if (this.$refs.table) this.$refs.table.doLayout()
-      })
-    }
-    window.addEventListener('resize', this.handleResize)
-  },
-  beforeDestroy () {
-    if (this.handleResize) window.removeEventListener('resize', this.handleResize)
-  },
   methods: {
+    canDeleteSupplier (row) {
+      return row.status !== 'enabled' && this.$can('master.supplier.delete')
+    },
+    handleSupplierAction (command, row) {
+      if (command === 'toggle' && this.canEditSupplier) this.toggleStatus(row)
+      if (command === 'delete' && this.canDeleteSupplier(row)) this.deleteSupplier(row)
+    },
     closeDetailDialog () {
       this.detailDialogVisible = false
     },
@@ -1385,6 +1364,7 @@ export default {
       this.form = form
       this.reservation = null
       this.selectedCategoryIds = []
+      this.originalCategoryIds = []
       this.activeTab = 'basic'
       this.supplierDialogMode = 'create'
       this.supplierDialogVisible = true
@@ -1401,19 +1381,23 @@ export default {
       this.$nextTick(() => { if (this.$refs.form) this.$refs.form.clearValidate() })
     },
     async openEdit (row, initialTab = 'basic') {
-      this.selectedSupplier = { ...row }
-      if (!row.category_capabilities) {
+      let supplier = row
+      if (!Array.isArray(row.category_capabilities)) {
         try {
           const cap = await getSupplierCapabilities(row.id)
-          if (cap.data && cap.data.data) {
-            this.selectedSupplier = cap.data.data
-            this.categoryCapabilities = this.selectedSupplier.category_capabilities || []
-          }
-        } catch (_) {}
+          supplier = cap.data.data
+          if (!supplier || !Array.isArray(supplier.category_capabilities)) return this.$message.error('供货类目加载失败，请刷新后重试')
+        } catch (e) {
+          return this.$message.error(e.userMessage || '供货类目加载失败，请刷新后重试')
+        }
       }
-      this.form = { ...emptyForm(), ...this.selectedSupplier }
-      const ids = (this.selectedSupplier.category_capabilities || []).map(scope => scope.item_category_id)
-      this.selectedCategoryIds = ids.map(Number)
+      this.selectedSupplier = { ...supplier }
+      this.categoryCapabilities = supplier.category_capabilities.filter(scope => scope.status === 'active')
+      this.originalCategoryIds = categoryIds(this.categoryCapabilities.map(scope => scope.item_category_id))
+      this.selectedCategoryIds = [...this.originalCategoryIds]
+      this.form = { ...emptyForm(), ...supplier }
+      delete this.form.category_capabilities
+      delete this.form.category_ids
       this.activeTab = initialTab
       this.supplierDialogMode = 'edit'
       this.supplierDialogVisible = true
@@ -1435,7 +1419,12 @@ export default {
         this.saving = true
         try {
           const reservation = this.reservation
-          const payload = { ...this.form, category_ids: Array.from(new Set(this.selectedCategoryIds.map(Number))) }
+          const payload = { ...this.form }
+          const selected = categoryIds(this.selectedCategoryIds)
+          if (!payload.id || selected.join(',') !== this.originalCategoryIds.join(',')) {
+            payload.category_ids = selected
+            if (payload.id) payload.expected_category_ids = this.originalCategoryIds
+          }
           if (!payload.id && reservation) {
             payload.reservation_token = reservation.reservation_token
             payload.creation_session_id = reservation.creation_session_id
@@ -1457,12 +1446,14 @@ export default {
       })
     },
     openRelation () {
+      if (!this.canEditCapability) return
       this.selectedItems = []
       this.relationForm = emptyRelation()
       this.relationDialogVisible = true
       this.$nextTick(() => { if (this.$refs.relationForm) this.$refs.relationForm.clearValidate() })
     },
     openEditRelation (row) {
+      if (!this.canEditCapability || row.relation_status !== 'active') return
       this.selectedItems = row.item ? [row.item] : []
       this.relationForm = {
         id: row.id,
@@ -1478,6 +1469,7 @@ export default {
       this.$nextTick(() => { if (this.$refs.relationForm) this.$refs.relationForm.clearValidate() })
     },
     saveRelation () {
+      if (!this.canEditCapability || this.saving) return
       this.$refs.relationForm.validate(async valid => {
         if (!valid) return
         this.saving = true
@@ -1608,6 +1600,7 @@ export default {
       })
     },
     async disableRelation (row) {
+      if (!this.canEditCapability || row.relation_status !== 'active') return
       try {
         const result = await this.$prompt('停用后不会删除历史。请输入停用原因：', '停用物料供货关系', {
           inputPattern: /\S+/,
@@ -1729,6 +1722,8 @@ export default {
 
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
   justify-content: space-between;
   align-items: center;
   padding: 16px 20px;
@@ -1741,6 +1736,7 @@ export default {
 
 .head-left {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 12px;
 }
@@ -1778,16 +1774,23 @@ export default {
 
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
 
 .table-container-card {
+  min-width: 0;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
   overflow: hidden;
+}
+
+.table-wrap {
+  min-width: 0;
+  overflow-x: auto;
 }
 
 .filter-toolbar {
@@ -1829,20 +1832,26 @@ export default {
   font-variant-numeric: tabular-nums;
 }
 
+.enterprise-table ::v-deep .el-table__cell > .cell {
+  padding: 0 6px;
+  line-height: 21px;
+}
+
 .sup-code-link {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
   gap: 5px;
-  padding: 3px 8px;
+  padding: 1px 5px;
   background: #f0fdf4;
   border: 1px solid #bbf7d0;
   border-radius: 4px;
   color: #00763f;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   line-height: 1.4;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   transition: all 0.15s ease;
 }
 
@@ -1859,10 +1868,18 @@ export default {
 
 .supplier-name-cell {
   cursor: pointer;
-  display: inline-block;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+}
+
+.supplier-name-cell + .supplier-name-cell {
+  margin-top: 3px;
 }
 
 .supplier-name-text {
+  min-width: 0;
   font-size: 13px;
   font-weight: 600;
   color: #0f172a;
@@ -1874,7 +1891,8 @@ export default {
 
 .short-badge {
   display: inline-block;
-  padding: 1px 6px;
+  min-width: 0;
+  padding: 0 6px;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 4px;
@@ -1886,9 +1904,32 @@ export default {
 .date-text {
   font-size: 12px;
   color: #334155;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.supplier-address,
+.supply-count {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.supply-count {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 3px;
+}
+
+.supplier-status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
 }
 
 .stat-count {
+  margin-left: auto;
   font-size: 12px;
   color: #94a3b8;
 }
@@ -1906,22 +1947,21 @@ export default {
 
 .row-actions {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .row-actions .el-button--text {
-  padding: 4px 6px !important;
-  font-size: 13px !important;
-  margin-left: 0 !important;
+  padding: 4px 0;
+  font-size: 12px;
+  color: #008b4b;
 }
 
-.btn-action-detail,
-.btn-action-edit,
-.btn-action-enable { color: #008b4b !important; }
-.btn-action-disable { color: #d97706 !important; }
-.btn-action-delete { color: #ef4444 !important; }
+.row-actions .el-button--text:hover {
+  color: #00763f;
+}
 
 .pager-row {
   display: flex;
@@ -1938,6 +1978,23 @@ export default {
 .total-info strong { color: #0f172a; }
 
 /* 编辑表单弹窗 */
+.supplier-edit-wrapper ::v-deep .erp-supplier-dialog {
+  max-width: calc(100vw - 32px);
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.supplier-edit-wrapper ::v-deep .el-dialog__body {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.supplier-edit-wrapper ::v-deep .el-dialog__header,
+.supplier-edit-wrapper ::v-deep .el-dialog__footer {
+  flex-shrink: 0;
+}
+
 .form-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 16px; }
 .form-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
 .col-span-2 { grid-column: span 2; }
@@ -2035,17 +2092,22 @@ export default {
   .form-grid-3, .form-grid-2, .tab-qualification-grid { grid-template-columns: 1fr; }
   .col-span-2 { grid-column: span 1; }
 }
-</style>
 
-<style>
 /* Section 3.3 双栏供应商全景详情弹窗样式 */
-.sup-detail-dialog {
+.supplier-detail-wrapper ::v-deep .sup-detail-dialog {
   border-radius: 12px !important;
   overflow: hidden !important;
   max-width: calc(100vw - 32px);
 }
-.sup-detail-dialog .el-dialog__header { display: none; }
-.sup-detail-dialog .el-dialog__body { padding: 0 !important; }
+.supplier-detail-wrapper ::v-deep .sup-detail-dialog > .el-dialog__header {
+  display: none;
+}
+.supplier-detail-wrapper ::v-deep .sup-detail-dialog > .el-dialog__body {
+  padding: 0 !important;
+}
+.supplier-detail-wrapper ::v-deep .el-table__body-wrapper {
+  overflow-x: auto;
+}
 .sup-detail-dialog .sup-detail-shell {
   display: grid;
   grid-template-columns: 276px minmax(0, 1fr);
@@ -2260,6 +2322,8 @@ export default {
 .sup-detail-dialog .detail-link { color: #008b4b !important; }
 .sup-detail-dialog .detail-row-actions { display: flex; align-items: center; justify-content: center; gap: 10px; }
 .sup-detail-dialog .detail-table-footer {
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 12px;
   display: flex;
   align-items: center;
@@ -2281,7 +2345,7 @@ export default {
 
 @media (max-width: 960px) {
   .sup-detail-dialog .sup-detail-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     height: auto;
     max-height: calc(100vh - 64px);
     overflow-y: auto;

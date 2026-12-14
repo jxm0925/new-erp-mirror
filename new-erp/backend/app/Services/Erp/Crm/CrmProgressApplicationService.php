@@ -97,13 +97,18 @@ final class CrmProgressApplicationService
         if ($type === 'opportunity' && $target->status === 'won') {
             $target->win_probability = '100%｜已成交';
         }
-        if ($type === 'opportunity' && array_key_exists('expected_close_date', $data)) {
-            $target->expected_close_date = $data['expected_close_date'];
+        $fileId = null;
+        if ($type === 'opportunity') {
+            if (array_key_exists('expected_close_date', $data)) $target->expected_close_date = $data['expected_close_date'];
+            if (array_key_exists('expected_amount', $data)) $target->expected_amount = $data['expected_amount'];
+            if (isset($data['file_id'])) $fileId = (int) $data['file_id'];
         }
-        $this->authorizeChanges($type, $target, $actor);
-        if (! $target->isDirty()) {
+        $this->authorizeChanges($type, $target, $actor, $fileId);
+        // 附件引用保存在阶段日志。只选附件也要校验归属、递增版本并留痕，避免当作无变更跳过。
+        if (! $target->isDirty() && $fileId === null) {
             return ['before' => $before, 'after' => $before];
         }
+        $fileSummary = $fileId === null ? '' : '，关联附件 '.app(CrmOpportunityApplicationService::class)->stageFileLabelLocked($target, $fileId);
         $version = $type === 'customer' ? 'crm_version' : 'version';
         $target->$version++;
         $target->save();
@@ -111,17 +116,17 @@ final class CrmProgressApplicationService
         $reason = trim((string) ($data['reason'] ?? '')) ?: '更新客户池与九步进度';
         match ($type) {
             'lead' => app(CrmLeadApplicationService::class)->log($target, 'progress', '更新线索跟进进度', $before, $after, $reason, $actor),
-            'opportunity' => app(CrmOpportunityApplicationService::class)->log($target, 'progress', '更新商机跟进进度', $before, $after, $reason, $actor),
+            'opportunity' => app(CrmOpportunityApplicationService::class)->log($target, 'progress', '更新商机跟进进度'.$fileSummary, $before, $after, $reason, $actor, $fileId),
             default => app(CrmCustomerLogService::class)->write($target->id, 'progress', '更新客户维系进度', $before, $after, $reason, $actor),
         };
 
         return ['before' => $before, 'after' => $after];
     }
 
-    private function authorizeChanges(string $type, Model $target, object $actor): void
+    private function authorizeChanges(string $type, Model $target, object $actor, ?int $fileId): void
     {
         $changed = array_keys($target->getDirty());
-        if (! $changed) {
+        if (! $changed && $fileId === null) {
             return;
         }
         if ($type === 'lead') {
@@ -134,6 +139,12 @@ final class CrmProgressApplicationService
             }
         } elseif ($type === 'opportunity') {
             $abilities = app(CrmOpportunityApplicationService::class)->abilities($target, $actor, true);
+            if (in_array('expected_amount', $changed, true)) {
+                abort_unless($abilities['stage_amount'], 403, '无权在推进阶段时修改该商机的预计金额。');
+            }
+            if ($fileId !== null) {
+                abort_unless($abilities['stage_file'], 403, '无权在推进阶段时关联该商机的附件。');
+            }
             // 成交概率由正式生效事实固定，普通跟进兼容历史空值不能被视作人工调阶段。
             $stageFields = $target->status === 'won' ? ['stage', 'customer_pool', 'expected_close_date'] : ['stage', 'win_probability', 'customer_pool', 'expected_close_date'];
             if (array_intersect($changed, $stageFields)) {

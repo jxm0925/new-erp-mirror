@@ -17,6 +17,7 @@ const packingCommand = (kind, id, path, payload) => commands.execute(`${kind}:${
   send: job => api.post(job.path, job.payload)
 })
 export const listShipments = params => api.get('/v1/erp/sales/shipments', { params })
+export const listShipmentOrderSources = params => api.get('/v1/erp/sales/shipments/order-sources', { params })
 export const getShipment = id => api.get(`/v1/erp/sales/shipments/${id}`)
 export const listShipmentOutboundApplications = params => api.get('/v1/erp/inventory/shipment-outbound-applications', { params })
 export const getShipmentOutboundApplication = id => api.get(`/v1/erp/inventory/shipment-outbound-applications/${id}`)

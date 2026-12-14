@@ -12,12 +12,15 @@ use Illuminate\Validation\ValidationException;
 
 class ApprovalFlowApplicationService
 {
+    private const TEMPLATE_FIELDS = ['flow_code', 'flow_name', 'business_module', 'business_type', 'business_scene', 'applicable_scope', 'description'];
+
     public function __construct(
         private readonly ApprovalConfigurationCatalog $catalog,
         private readonly ApprovalBusinessObjectRegistry $objects,
         private readonly ApprovalBusinessEventRegistry $events,
         private readonly ApprovalExpressionEngine $expressions,
         private readonly ApprovalBusinessObjectAccessService $access,
+        private readonly ApprovalAssigneeResolver $assignees,
     ) {}
 
     public function paginate(array $filters): LengthAwarePaginator
@@ -104,7 +107,7 @@ class ApprovalFlowApplicationService
                 ['value' => 'initiator_department', 'label' => '发起人所属部门', 'help' => '按发起人的所属部门自动适用'],
                 ['value' => 'departments', 'label' => '指定部门', 'help' => '仅选中的部门可以使用此流程'],
             ],
-            'departments' => DB::table('erp_departments')->where('status', 'normal')
+            'departments' => DB::table('erp_departments')->whereNull('deleted_at')->where('status', 'normal')
                 ->orderBy('sort')->orderBy('legacy_id')->get(['legacy_id as value', 'name as label'])->all(),
             'roles' => DB::table('erp_rbac_roles')->where('enabled', true)
                 ->orderBy('id')->get(['code as value', 'name as label'])->all(),
@@ -173,12 +176,12 @@ class ApprovalFlowApplicationService
                     && !in_array((int) $departmentId, array_map('intval', (array) ($scope['department_ids'] ?? [])), true)) return null;
                 $sourceMode = (string) ($definition['source_mode'] ?? 'existing');
                 $object = $sourceMode === 'existing' ? $this->catalog->linkedObject($definition) : null;
-                if ($sourceMode === 'existing') {
-                    $registered = $this->objects->find((string) ($definition['business_object_code'] ?? ''), false);
-                    if (!$registered || !$this->access->canBrowse($registered, $user, $permissionCodes, $isSuperAdmin)) return null;
-                }
+                $objectCode = $sourceMode === 'custom_form' ? 'CUSTOM_FORM_SUBMISSION' : (string) ($definition['business_object_code'] ?? '');
+                $registered = $this->objects->find($objectCode, false);
+                if (!$registered || !$this->access->canBrowse($registered, $user, $permissionCodes, $isSuperAdmin)) return null;
                 $formId = $sourceMode === 'custom_form' ? (int) ($definition['form_template_id'] ?? 0) : 0;
                 $form = $formId ? collect($this->customFormOptions())->firstWhere('value', $formId) : null;
+                if ($sourceMode === 'custom_form' && !$form) return null;
                 return [
                     'id' => (int) $flow->id,
                     'flow_code' => $flow->flow_code,
@@ -255,10 +258,11 @@ class ApprovalFlowApplicationService
     public function launchDefinition(int $flowId, ?object $user = null, array $permissionCodes = [], bool $isSuperAdmin = false, ?int $businessId = null): array
     {
         [$flow, $definition] = $this->publishedFlow($flowId);
-        if ($user && ($definition['source_mode'] ?? 'existing') === 'existing') {
-            $object = $this->objects->find((string) ($definition['business_object_code'] ?? ''));
+        if ($user) {
+            $custom = ($definition['source_mode'] ?? 'existing') === 'custom_form';
+            $object = $this->objects->find($custom ? 'CUSTOM_FORM_SUBMISSION' : (string) ($definition['business_object_code'] ?? ''));
             $this->access->assertCanBrowse($object, $user, $permissionCodes, $isSuperAdmin);
-            if ($businessId) $this->access->assertCanAccessRecord($object, $businessId, $user, $permissionCodes, $isSuperAdmin);
+            if (!$custom && $businessId) $this->access->assertCanAccessRecord($object, $businessId, $user, $permissionCodes, $isSuperAdmin);
         }
         return ['flow' => $flow, 'definition' => $definition, 'object' => $this->catalog->linkedObject($definition)];
     }
@@ -269,6 +273,8 @@ class ApprovalFlowApplicationService
         $draft = $flow->versions->firstWhere('version_status', 'draft');
         $current = $flow->versions->firstWhere('version_no', $flow->current_version);
         $flow->setAttribute('editing_version', $draft ?: $current);
+        // 编辑器按顶层字段回显。只在详情响应中合并草稿基本信息，不影响线上查询。
+        if ($draft) $flow->fill(Arr::only((array) ($draft->definition_snapshot['template_fields'] ?? []), self::TEMPLATE_FIELDS));
         return $flow;
     }
 
@@ -278,26 +284,31 @@ class ApprovalFlowApplicationService
             $flow = $id
                 ? ApprovalFlowTemplate::query()->lockForUpdate()->findOrFail($id)
                 : new ApprovalFlowTemplate();
-            $payload['business_type'] = trim((string) ($payload['business_type'] ?? '')) ?: strtoupper(trim((string) $payload['flow_code']));
-            $payload['business_scene'] = trim((string) ($payload['business_scene'] ?? '')) ?: trim((string) $payload['flow_name']);
-            $flow->fill(Arr::only($payload, ['flow_code', 'flow_name', 'business_module', 'business_type', 'business_scene', 'applicable_scope', 'description']));
+            $fields = Arr::only($payload, self::TEMPLATE_FIELDS);
+            if (isset($fields['flow_code'])) $fields['business_type'] = trim((string) ($fields['business_type'] ?? '')) ?: strtoupper(trim((string) $fields['flow_code']));
+            if (isset($fields['flow_name'])) $fields['business_scene'] = trim((string) ($fields['business_scene'] ?? '')) ?: trim((string) $fields['flow_name']);
             $definition = (array) ($payload['definition'] ?? []);
-            $flow->business_object_code = $definition['business_object_code'] ?? null;
-            $flow->event_code = $definition['event_code'] ?? $definition['trigger_action'] ?? null;
-            $flow->trigger_mode = $definition['trigger_mode'] ?? 'MANUAL_START';
-            $flow->execution_mode = $definition['execution_mode'] ?? 'BEFORE_ACTION';
-            $flow->priority = max(0, (int) ($definition['priority'] ?? 100));
-            $flow->match_strategy = $definition['match_strategy'] ?? 'FIRST_MATCH';
-            if (!$flow->exists) $flow->created_by = $operator;
-            $flow->updated_by = $operator;
-            $flow->status = $flow->status ?: 'draft';
-            $flow->save();
+            unset($definition['template_fields']);
+            // 引擎先查模板主表再读发布版。即使已停用，重新启用时也必须沿用上次发布的整套配置。
+            $hasPublished = (int) $flow->current_version > 0 || $flow->status === 'enabled';
+            if (!$hasPublished) {
+                $flow->fill($fields);
+                $this->applyTriggerFields($flow, $definition);
+                if (!$flow->exists) $flow->created_by = $operator;
+                $flow->updated_by = $operator;
+                $flow->status = $flow->status ?: 'draft';
+                $flow->save();
+            }
 
             $validation = $this->validateDefinition($definition);
             $draft = ApprovalFlowVersion::query()->where('flow_template_id', $flow->id)->where('version_status', 'draft')->lockForUpdate()->first();
             if (!$draft) {
                 $nextVersion = max((int) $flow->current_version, (int) ApprovalFlowVersion::where('flow_template_id', $flow->id)->max('version_no')) + 1;
                 $draft = new ApprovalFlowVersion(['flow_template_id' => $flow->id, 'version_no' => $nextVersion, 'version_status' => 'draft']);
+            }
+            if ($hasPublished) {
+                $prior = Arr::only((array) ($draft->definition_snapshot['template_fields'] ?? []), self::TEMPLATE_FIELDS);
+                $definition['template_fields'] = array_replace($prior, $fields);
             }
             $draft->definition_snapshot = $definition;
             $draft->validation_snapshot = $validation;
@@ -313,10 +324,15 @@ class ApprovalFlowApplicationService
             $flow = ApprovalFlowTemplate::query()->lockForUpdate()->findOrFail($id);
             if (isset($payload['definition'])) $this->saveDraft($id, $payload, $operator);
             $draft = ApprovalFlowVersion::query()->where('flow_template_id', $id)->where('version_status', 'draft')->lockForUpdate()->firstOrFail();
-            $validation = $this->validateDefinition((array) $draft->definition_snapshot);
+            $definition = (array) $draft->definition_snapshot;
+            $fields = Arr::only((array) ($definition['template_fields'] ?? []), self::TEMPLATE_FIELDS);
+            unset($definition['template_fields']);
+            $validation = $this->validateDefinition($definition);
             if (!$validation['valid']) throw ValidationException::withMessages(['definition' => $validation['errors']]);
-            $this->assertNoPublishedConflict($flow, (array) $draft->definition_snapshot);
-            $draft->update(['version_status' => 'published', 'validation_snapshot' => $validation, 'published_by' => $operator, 'published_at' => now(), 'updated_by' => $operator]);
+            $this->assertNoPublishedConflict($flow, $definition);
+            $draft->update(['version_status' => 'published', 'definition_snapshot' => $definition, 'validation_snapshot' => $validation, 'published_by' => $operator, 'published_at' => now(), 'updated_by' => $operator]);
+            $flow->fill($fields);
+            $this->applyTriggerFields($flow, $definition);
             $flow->update(['status' => 'enabled', 'current_version' => $draft->version_no, 'updated_by' => $operator]);
             return $this->show($flow->id);
         });
@@ -375,14 +391,14 @@ class ApprovalFlowApplicationService
             ->exists();
     }
 
-    private function departmentHasActivePrincipal(int $departmentId): bool
+    private function applyTriggerFields(ApprovalFlowTemplate $flow, array $definition): void
     {
-        return DB::table('erp_department_users as du')
-            ->join('erp_legacy_admin_users as u', 'u.legacy_id', '=', 'du.user_legacy_id')
-            ->where('du.department_legacy_id', $departmentId)
-            ->where(fn ($q) => $q->where('du.is_principal', true)->orWhere('du.is_owner', true))
-            ->whereIn(DB::raw('LOWER(u.status)'), ['normal', 'active'])
-            ->exists();
+        $flow->business_object_code = $definition['business_object_code'] ?? null;
+        $flow->event_code = $definition['event_code'] ?? $definition['trigger_action'] ?? null;
+        $flow->trigger_mode = $definition['trigger_mode'] ?? 'MANUAL_START';
+        $flow->execution_mode = $definition['execution_mode'] ?? 'BEFORE_ACTION';
+        $flow->priority = max(0, (int) ($definition['priority'] ?? 100));
+        $flow->match_strategy = $definition['match_strategy'] ?? 'FIRST_MATCH';
     }
 
     public function validateDefinition(array $definition): array
@@ -509,12 +525,12 @@ class ApprovalFlowApplicationService
                 } elseif ($ruleType === 'role' && !$this->roleHasActiveMember((string) $ruleValue)) {
                     // 运行时按角色成员派发任务，角色下没有启用账号时提交单据会直接失败；发布前就拦下来。
                     $errors[] = $prefix.'处理角色下没有启用的账号，提交单据时无法派发审核任务，请先在角色权限中添加成员。';
-                } elseif ($ruleType === 'department_principal' && !trim((string) $ruleValue)) {
-                    $errors[] = $prefix.'未选择负责人所属部门规则。';
-                } elseif ($ruleType === 'department_principal' && $ruleValue !== 'task_department' && !DB::table('erp_departments')->where('legacy_id', (int) $ruleValue)->exists()) {
-                    $errors[] = $prefix.'选择的负责人部门不存在。';
-                } elseif ($ruleType === 'department_principal' && $ruleValue !== 'task_department' && !$this->departmentHasActivePrincipal((int) $ruleValue)) {
-                    $errors[] = $prefix.'选择的部门没有启用的负责人账号，提交单据时无法派发审核任务。';
+                } elseif (in_array($ruleType, ['department_principal', 'department_manager'], true)) {
+                    try {
+                        $this->assignees->validateDepartmentRule((array) $node['approver_rule']);
+                    } catch (ValidationException $exception) {
+                        $errors[] = $prefix.$exception->getMessage();
+                    }
                 } elseif (in_array($ruleType, ['user', 'specified_users'], true) && empty((array) $ruleValue)) {
                     $errors[] = $prefix.'未选择指定处理人。';
                 } elseif (in_array($ruleType, ['user', 'specified_users'], true)) {
@@ -600,13 +616,13 @@ class ApprovalFlowApplicationService
                         $type = $field['type'] ?? 'text';
                         $options = $field['options'] ?? [];
                         if ($type === 'user') {
-                            $options = DB::table('erp_legacy_admin_users')->where('status', 'normal')->orderBy('legacy_id')
+                            $options = DB::table('erp_legacy_admin_users')->whereNull('deleted_at')->where('status', 'normal')->orderBy('legacy_id')
                                 ->get(['legacy_id', 'nickname', 'username'])->map(fn ($user) => [
                                     'value' => (string) $user->legacy_id,
                                     'label' => ($user->nickname ?: $user->username).'（'.$user->username.'）',
                                 ])->all();
                         } elseif ($type === 'department') {
-                            $options = DB::table('erp_departments')->where('status', 'normal')->orderBy('sort')->get(['legacy_id', 'name'])
+                            $options = DB::table('erp_departments')->whereNull('deleted_at')->where('status', 'normal')->orderBy('sort')->get(['legacy_id', 'name'])
                                 ->map(fn ($department) => ['value' => (string) $department->legacy_id, 'label' => $department->name])->all();
                         }
                         return [

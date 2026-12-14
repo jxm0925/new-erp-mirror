@@ -10,8 +10,6 @@ use App\Models\Erp\PurchasePlan;
 use App\Models\Erp\PurchasePlanItem;
 use App\Models\Erp\PurchasePlanSupplierSplit;
 use App\Models\Erp\PurchaseReceipt;
-use App\Models\Erp\PurchaseRequest;
-use App\Models\Erp\PurchaseRequestItem;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
@@ -30,7 +28,7 @@ class PurchaseDraftDeletionApplicationService
         $revision = (int) PurchaseLog::query()->where('target_type', 'purchase_plan')->where('target_id', $id)
             ->orderByDesc('id')->value('id');
         DB::transaction(function () use ($id, $operator, $revision): void {
-            $plan = PurchasePlan::query()->with('items')->lockForUpdate()->findOrFail($id);
+            $plan = PurchasePlan::query()->lockForUpdate()->findOrFail($id);
             $currentRevision = (int) PurchaseLog::query()->where('target_type', 'purchase_plan')->where('target_id', $id)
                 ->orderByDesc('id')->lockForUpdate()->value('id');
             $this->assert($revision === $currentRevision, '采购计划已被其他操作修改，请刷新后重新确认删除。');
@@ -45,19 +43,9 @@ class PurchaseDraftDeletionApplicationService
                 ->where(fn ($query) => $query->whereNotNull('order_id')->orWhere('ordered_qty', '>', 0))->exists(), '该采购计划已有下游订单占用，不能删除。');
             $this->assert(!$this->hasApprovalHistory('purchase_plan', $id), '该采购计划已有提交或审核历史，不能删除。');
 
-            $requestIds = [];
-            foreach ($plan->items as $planItem) {
-                if (!$planItem->request_item_id) continue;
-                $requestItem = PurchaseRequestItem::query()->lockForUpdate()->find($planItem->request_item_id);
-                if (!$requestItem) continue;
-                $released = min((float) $requestItem->converted_qty, (float) ($planItem->required_qty ?: $planItem->plan_qty));
-                $requestItem->update([
-                    'converted_qty' => max(0, (float) $requestItem->converted_qty - $released),
-                    'remaining_qty' => min((float) $requestItem->request_qty, (float) $requestItem->remaining_qty + $released),
-                ]);
-                if ($planItem->request_id) $requestIds[] = (int) $planItem->request_id;
-            }
-            foreach (array_unique($requestIds) as $requestId) $this->refreshRequest($requestId);
+            $priorItems = $plan->items()->lockForUpdate()->get();
+            $allocations = app(PurchasePlanSourceAllocationService::class);
+            $allocations->reconcile($allocations->lockRequests($priorItems), $priorItems, []);
 
             $this->recordDeletion('purchase_plan', $id, '删除从未提交审核的采购计划草稿并释放需求占用', $operator);
             $plan->delete();
@@ -119,19 +107,6 @@ class PurchaseDraftDeletionApplicationService
             $this->recordDeletion('purchase_receipt', $id, '删除未确认且未产生库存事实的采购到货草稿', $operator);
             $receipt->delete();
         }, 5);
-    }
-
-    private function refreshRequest(int $requestId): void
-    {
-        $request = PurchaseRequest::query()->with('items')->lockForUpdate()->find($requestId);
-        if (!$request) return;
-        $planned = (float) $request->items->sum('converted_qty');
-        $total = (float) $request->items->sum('request_qty');
-        // 释放草稿计划仅恢复数量，不撤销人工关闭/取消决定，避免旧需求被重新开放。
-        $status = in_array($request->request_status, ['closed', 'cancelled'], true)
-            ? $request->request_status
-            : ($planned <= 0 ? 'confirmed' : ($planned < $total ? 'partially_planned' : 'planned'));
-        $request->update(['planned_qty' => $planned, 'request_status' => $status, 'status' => $status]);
     }
 
     private function refreshPlanOrderStatus(int $planId): void

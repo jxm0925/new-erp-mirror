@@ -7,7 +7,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
     <sales-order-cancellation-dialog v-if="!order.is_legacy_history" :visible.sync="cancelDialogVisible" :order-id="order.id" @changed="load" />
     <el-alert v-if="order.order_status === 'cancelled' && order.cancellation" :title="'订单已取消 · ' + (order.cancellation.finance_status === 'settled' ? '资金已结清' : '资金待处理') + (order.cancellation.production_pending ? ' · ' + order.cancellation.production_pending + '个编号待生产处理' : '')" type="warning" :closable="false" show-icon />
     <cancellation-dispositions v-if="!order.is_legacy_history && order.id && ($can('production.work_order.view') || $can('production.work_order.edit'))" :sales-order-id="order.id" @changed="load" />
-    <aftersales-case-form v-if="!order.is_legacy_history && ($can('aftersales.view') || $can('aftersales.create'))" ref="caseForm" :order="order" @saved="onAftersalesSaved" />
+    <aftersales-case-form v-if="canCreateAftersales" ref="caseForm" :order="order" @saved="onAftersalesSaved" />
     <!-- 顶部主控导航与操作栏 -->
     <div class="detail-header-card">
       <div class="header-main">
@@ -26,7 +26,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
       <div class="header-actions">
         <el-button size="small" icon="el-icon-back" @click="returnToList">{{ embeddedOrderId ? '关闭' : '返回列表' }}</el-button>
         <el-button v-if="!order.is_legacy_history && $can('sales_order.shipment.view')" size="small" icon="el-icon-truck" @click="openRelatedRoute({ path: '/sales/shipments', query: { sales_order_id: order.id } })">发货单</el-button>
-        <el-button v-if="canCreatePendingShipment" size="small" :loading="creatingPendingShipment" @click="prepareShipment">{{ openShipmentId ? '打开待发单' : '建立待发单' }}</el-button>
+        <el-button v-if="canPrepareShipment" size="small" :loading="creatingPendingShipment" @click="prepareShipment">{{ openShipmentId ? '打开待发单' : '建立待发单' }}</el-button>
         <el-button v-if="canCreateAftersales" size="small" type="success" plain icon="el-icon-service" @click="$refs.caseForm.open()">售后</el-button>
         <el-button v-if="!order.is_legacy_history && order.allowed_actions && order.allowed_actions.edit" size="small" icon="el-icon-edit" @click="openRelatedRoute(`/sales/orders/${order.id}/edit`)">修改订单</el-button>
         <el-button v-if="!order.is_legacy_history && order.allowed_actions && order.allowed_actions.submit_confirmation" size="small" type="success" icon="el-icon-check" @click="doConfirm">确认订单</el-button>
@@ -586,7 +586,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
       </div>
       <div v-if="canViewInvoice" ref="invoiceSection" class="order-invoice-inline">
         <h4 class="sub-section-title">开票信息</h4>
-        <sales-order-invoice-panel v-if="order.id" ref="invoicePanel" :order-id="order.id" @loaded="onInvoiceLoaded" />
+        <sales-order-invoice-panel v-if="order.id" :key="order.id" ref="invoicePanel" :order-id="order.id" @loaded="onInvoiceLoaded" @availability="onInvoiceAvailability" />
       </div>
       </div>
     </section>
@@ -897,6 +897,7 @@ export default {
     pageRoute: this.embeddedOrderId ? { ...this.$route, params: { id: this.embeddedOrderId }, query: { tab: this.initialTab } } : this.$route,
     cancelDialogVisible: false,
     invoicePendingCount: 0,
+    invoiceAvailableFor: null,
     invoiceRequestCount: 0,
     attachmentsOpen: false,
     activeTab: 'info',
@@ -927,32 +928,27 @@ export default {
     initialSectionOpened: false
   } },
   computed: {
-    canViewOperationNotes() {
-      return !this.order.is_legacy_history && this.order.order_status === 'confirmed'
-        && (this.order.lines || []).some(line => !['service', 'no_delivery', 'fee', 'auxiliary', 'deduction'].includes(line.line_type))
-    },
-    canEditOperationNotes() { return this.canViewOperationNotes && this.$can(['sales_order.edit', 'sales_order.production_confirm']) },
+    canViewOperationNotes() { return !!this.order.allowed_actions?.can_view_operation_notes },
+    canEditOperationNotes() { return this.canViewOperationNotes && this.order.allowed_actions.can_edit_operation_notes },
     activeNoteLine() { return this.operationNotes.lines.find(line => line.sales_order_line_id === this.operationNotes.lineId) },
     canEditActiveNotes() { return this.canEditOperationNotes && this.activeNoteLine?.operations.some(op => op.editable) },
     isPageRouteActive() { return !!this.embeddedOrderId || this.$route.path === this.pageRoute.path },
     canViewInvoice() { return !this.order.is_legacy_history && this.$can('sales_order.view') },
     hasShippedQty() { return (this.order.lines || []).some(line => Number(line.shipped_qty || 0) > 0) },
-    canCreateAftersales() { return !this.order.is_legacy_history && this.$can('aftersales.create') && this.hasShippedQty && this.order.order_status !== 'cancelled' },
-    canRequestInvoice() { return this.canViewInvoice && this.$can('sales_order.invoice_request') && ['confirmed', 'closed'].includes(this.order.order_status) && !!this.order.customer_id },
+    canCreateAftersales() { return this.$can('aftersales.create') && !!this.order.allowed_actions?.can_create_aftersales },
+    canRequestInvoice() { return this.canViewInvoice && !!this.order.id && this.invoiceAvailableFor === this.order.id },
     openShipmentId() {
       const open = (this.order.shipments || []).filter(row => ['draft', 'pending_outbound', 'prepared', 'partially_shipped'].includes(row.shipment_status) || (row.shipment_status === 'shipped' && !row.cancel_reason))
       return open.reduce((latest, row) => Math.max(latest, row.id), 0)
     },
-    canCreatePendingShipment() {
-      return !this.order.is_legacy_history && this.order.order_status === 'confirmed' && !this.order.short_closed_at
-        && this.$can('sales_order.shipment.create') && (this.order.lines || []).some(line =>
-          !['service', 'no_delivery', 'fee', 'auxiliary', 'deduction'].includes(line.line_type) && !['cancelled', 'removed'].includes(line.line_status)
-          && Number(line.order_qty) > Number(line.cancelled_qty || 0) + Number(line.shipped_qty || 0))
+    canPrepareShipment() {
+      if (this.order.is_legacy_history) return false
+      if (this.openShipmentId) return this.$can('sales_order.shipment.view')
+      return this.order.allowed_actions?.can_create_shipment && (this.order.lines || []).some(line =>
+        !['service', 'no_delivery', 'fee', 'auxiliary', 'deduction'].includes(line.line_type) && !['cancelled', 'removed', 'replaced'].includes(line.line_status)
+        && Number(line.order_qty) > Number(line.cancelled_qty || 0) + Number(line.shipped_qty || 0))
     },
-    canShortClose() {
-      if (this.order.is_legacy_history || this.order.order_status !== 'confirmed' || this.order.short_closed_at || !this.$can('sales_order.short_close')) return false
-      return (this.order.lines || []).some(line => Number(line.shipped_qty || 0) > 0)
-    },
+    canShortClose() { return !!this.order.allowed_actions?.can_short_close },
     hasStageAction() {
       const actions = this.order.allowed_actions || {}
       return !!(actions.submit_confirmation || actions.production_confirmation)
@@ -1131,7 +1127,7 @@ export default {
     },
     returnToList() { if (this.embeddedOrderId) this.$emit('close'); else this.$router.push('/sales/orders') },
     async prepareShipment() {
-      if (this.creatingPendingShipment) return
+      if (!this.canPrepareShipment || this.creatingPendingShipment) return
       const orderId = this.order.id
       this.creatingPendingShipment = true
       try {
@@ -1143,6 +1139,7 @@ export default {
           id = data.data.id
         }
         if (this.$can('sales_order.shipment.view')) this.openRelatedRoute({ path: '/sales/shipments', query: { sales_order_id: orderId, shipment_id: id } })
+        else await this.load()
       } catch (error) { this.$message.error(error.userMessage || '待发单读取或建立失败') }
       finally { this.creatingPendingShipment = false }
     },
@@ -1169,6 +1166,9 @@ export default {
     asActionLabel: v => ({ refund: '退货退款', exchange: '换货', reship: '补发', compensation: '赔付记录', record: '仅记录' })[v] || v,
     asStatusLabel: v => ({ pending: '待受理', processing: '处理中', ready_to_close: '待关闭', closed: '已关闭', cancelled: '已取消' })[v] || v,
     asStatusTag: v => ({ pending: 'info', processing: 'warning', ready_to_close: '', closed: 'info', cancelled: 'info' })[v] || 'info',
+    onInvoiceAvailability(orderId, available) {
+      if (orderId === this.order.id) this.invoiceAvailableFor = available ? orderId : null
+    },
     onInvoiceLoaded(info) {
       const requests = (info && info.requests) || []
       this.invoiceRequestCount = requests.length
@@ -1197,11 +1197,13 @@ export default {
       return parts.join(' / ') || '0'
     },
     openInvoiceRequest() {
+      if (!this.canRequestInvoice) return
       this.activeTab = 'info'
       this.attachmentsOpen = true
       this.$nextTick(() => {
         const panel = this.$refs.invoicePanel
-        if (panel) panel.openCreate()
+        if (!panel || !this.canRequestInvoice || panel.orderId !== this.order.id) return
+        panel.openCreate()
         const target = this.$refs.invoiceSection || this.$refs.tabSection
         if (target && target.scrollIntoView) target.scrollIntoView({ behavior: 'smooth', block: 'start' })
       })
@@ -1256,6 +1258,8 @@ export default {
       const id = this.pageRoute.params.id
       const { data } = await getSalesOrder(id)
       if (sequence !== this.loadSequence) return
+      this.invoiceAvailableFor = null
+      if (this.$refs.invoicePanel?.orderId === data.id) this.$refs.invoicePanel.load()
       this.order = data
       this.consumeProductionConfirmation()
       if (data.is_legacy_history && (['finance', 'aftersales'].includes(this.activeTab) || (this.activeTab === 'production' && !this.$can('production.work_order.view')))) this.activeTab = 'info'
@@ -1314,16 +1318,18 @@ export default {
       }
       const content = (result.checks || []).map(item => `<li class="${item.status}"><b>${item.status === 'passed' ? '通过' : '阻塞'}</b> ${item.message}</li>`).join('')
       const fallback = '<li class="blocked"><b>阻塞</b> 服务端未返回逐项检查结果，请勿进入下一阶段。</li>'
+      const canEdit = result.can_edit && this.order.allowed_actions?.edit
       try {
         await this.$alert(`<p>${result.message}</p><ul class="sales-precheck-list">${content || fallback}</ul>`, '订单暂不能确认', {
           dangerouslyUseHTMLString: true,
-          confirmButtonText: '返回编辑'
+          confirmButtonText: canEdit ? '返回编辑' : '关闭'
         })
       } catch (error) {
         return
       }
+      if (!canEdit || this.order.id !== orderId) return
       this.openRelatedRoute({
-        path: `/sales/orders/${this.order.id}/edit`,
+        path: `/sales/orders/${orderId}/edit`,
         query: blocked && blocked.field ? { focus: blocked.field } : {}
       })
     },
@@ -1369,7 +1375,7 @@ export default {
       if (this.order.allowed_actions?.cancel) this.cancelDialogVisible = true
     },
     async openShortClose() {
-      if (this.shortClose.loading) return
+      if (!this.canShortClose || this.shortClose.loading) return
       const orderId = this.order.id
       this.shortClose.loading = true
       try {
@@ -1383,6 +1389,7 @@ export default {
       } finally { this.shortClose.loading = false }
     },
     async confirmShortClose() {
+      if (!this.canShortClose) return
       const reason = String(this.shortClose.reason || '').trim()
       if (!reason) return this.$message.warning('请填写短交原因')
       if (this.shortClose.saving) return
@@ -1663,6 +1670,7 @@ export default {
 }
 /* 全局容器与版心 */
 .sales-detail-page {
+  min-width: 0;
   padding: 14px 16px 28px;
   min-height: calc(100vh - 52px);
   overflow-x: hidden;
@@ -1673,6 +1681,7 @@ export default {
 
 /* 顶部主控导航卡片 */
 .detail-header-card {
+  flex-wrap: wrap;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -1744,6 +1753,12 @@ export default {
   font-weight: 600;
 }
 
+.header-main,
+.header-actions,
+.order-no-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .header-actions {
   display: flex;
   gap: 8px;
@@ -1933,6 +1948,7 @@ export default {
 
 /* 通用详情卡片 */
 .detail-card {
+  min-width: 0;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -1944,6 +1960,8 @@ export default {
 
 .card-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 14px;
@@ -1952,6 +1970,8 @@ export default {
 }
 
 .card-title {
+  min-width: 0;
+  flex-wrap: wrap;
   font-size: 15px;
   font-weight: 600;
   color: #0f172a;
@@ -2041,7 +2061,7 @@ export default {
   overflow: hidden;
 }
 
-.clean-order-table :deep(th) {
+.clean-order-table ::v-deep th {
   background: #f8fafc !important;
   color: #334155;
   font-weight: 600;
@@ -2260,7 +2280,7 @@ export default {
 /* 审核进度条卡片 */
 .approval-progress-strip {
   display: grid;
-  grid-template-columns: 380px minmax(360px, 1fr) 180px;
+  grid-template-columns: minmax(0, 380px) minmax(0, 1fr) minmax(0, 180px);
   align-items: center;
   gap: 16px;
 }
@@ -2286,6 +2306,8 @@ export default {
 
 .approval-node-progress {
   display: flex;
+  min-width: 0;
+  overflow-x: auto;
   align-items: flex-start;
   padding-top: 2px;
 }
@@ -2382,18 +2404,18 @@ export default {
   box-shadow: none;
 }
 
-.tracking-console-card--production > .tracking-tabs > :deep(.el-tabs__header) {
+.tracking-console-card--production > .tracking-tabs ::v-deep > .el-tabs__header {
   background: #fff;
   border: 1px solid #e2e8f0;
   border-radius: 5px;
   padding: 0 16px;
 }
 
-.tracking-tabs :deep(.el-tabs__header) {
+.tracking-tabs ::v-deep .el-tabs__header {
   margin-bottom: 16px;
 }
 
-.tracking-tabs :deep(.el-tabs__item) {
+.tracking-tabs ::v-deep .el-tabs__item {
   font-size: 13px;
   font-weight: 500;
   color: #475569;
@@ -2401,12 +2423,12 @@ export default {
   line-height: 44px;
 }
 
-.tracking-tabs :deep(.el-tabs__item.is-active) {
+.tracking-tabs ::v-deep .el-tabs__item.is-active {
   color: #008b4b;
   font-weight: 600;
 }
 
-.tracking-tabs :deep(.el-tabs__active-bar) {
+.tracking-tabs ::v-deep .el-tabs__active-bar {
   background-color: #008b4b;
 }
 
@@ -2424,7 +2446,7 @@ export default {
   vertical-align: middle;
 }
 
-.tracking-tabs :deep(.el-tabs__item.is-active) .tab-badge-num {
+.tracking-tabs ::v-deep .el-tabs__item.is-active .tab-badge-num {
   background: #eaf7ef;
   color: #008b4b;
 }
@@ -2632,7 +2654,7 @@ export default {
   overflow-y: hidden;
 }
 
-.sales-order-version-list__body :deep(.el-table__header-wrapper) {
+.sales-order-version-list__body ::v-deep .el-table__header-wrapper {
   position:sticky;top:0;z-index:2;background:#fff;
 }
 
@@ -2759,28 +2781,28 @@ export default {
 .font-medium { font-weight: 500; }
 .font-semibold { font-weight: 600; }
 
-.sales-detail-page :deep(.el-timeline) {
+.sales-detail-page ::v-deep .el-timeline {
   padding-left: 6px;
 }
 
-.sales-detail-page :deep(.el-timeline-item) {
+.sales-detail-page ::v-deep .el-timeline-item {
   padding-bottom: 14px;
 }
 
-.sales-detail-page :deep(.el-timeline-item__wrapper) {
+.sales-detail-page ::v-deep .el-timeline-item__wrapper {
   padding-left: 20px;
 }
 
-.sales-detail-page :deep(.el-timeline-item__timestamp) {
+.sales-detail-page ::v-deep .el-timeline-item__timestamp {
   font-size: 11px;
   color: #94a3b8;
 }
 
-.sales-detail-page :deep(.el-empty) {
+.sales-detail-page ::v-deep .el-empty {
   padding: 16px 0 12px;
 }
 
-.sales-detail-page :deep(.el-button--success) {
+.sales-detail-page ::v-deep .el-button--success {
   background: #008b4b;
   border-color: #008b4b;
 }
@@ -2793,7 +2815,7 @@ export default {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .approval-progress-strip {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
   .approval-current {
@@ -2808,12 +2830,12 @@ export default {
   }
 }
 
-@media (max-width: 992px) {
+@media (max-width: 1180px) {
   .overview-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .log-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

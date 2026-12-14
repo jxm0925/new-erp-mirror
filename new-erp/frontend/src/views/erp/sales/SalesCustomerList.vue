@@ -2,7 +2,7 @@
   <div class="customer-page">
     <header class="page-head">
       <span class="page-icon"><i class="el-icon-user" /></span>
-      <h1>客户中心</h1>
+      <h1>{{ currentMenuTitle() || '客户管理' }}</h1>
       <div class="head-actions">
         <crm-list-view-controls ref="views" resource="customers" title="客户" :configuration="viewConfiguration" :filters="query" :column-groups="columnGroups" :filter-options="viewFilterOptions" @apply="applyView" />
         <el-button v-if="!$can || $can('sales.customer.create')" size="small" type="success" icon="el-icon-plus" @click="openCreate">新增客户</el-button>
@@ -52,34 +52,34 @@
     </section>
 
     <section class="table-card">
-      <el-table :key="viewTableKey" v-loading="loading" :span-method="viewGroupSpan" :data="rows" size="small" row-key="id" @expand-change="handleExpandChange">
+      <el-table :key="viewTableKey" v-loading="loading && rows.length > 0" class="customer-table" :span-method="viewGroupSpan" :data="rows" size="small" row-key="id" @expand-change="handleExpandChange">
         <el-table-column v-if="canExpand" type="expand" width="36"><template slot-scope="{row}"><crm-customer-list-expansion :customer-id="row.id" @open="openExpanded" /></template></el-table-column>
-        <el-table-column v-if="viewConfiguration.group_by" prop="__view_group" :label="groupTitle" min-width="130"><template slot-scope="{row}">{{ groupValue(row) }}</template></el-table-column>
+        <el-table-column v-if="viewConfiguration.group_by" prop="__view_group" :label="groupTitle" min-width="104"><template slot-scope="{row}">{{ groupValue(row) }}</template></el-table-column>
         <template v-for="column in viewColumns">
-          <el-table-column v-if="column.key === 'identity'" :key="column.key" :label="column.label" min-width="210">
+          <el-table-column v-if="column.key === 'identity'" :key="column.key" :label="column.label" min-width="146">
             <template slot-scope="{row}"><el-button v-if="hasField('customer_name')" type="text" class="name-link" @click="openDetail(row)">{{ row.customer_name }}</el-button><small v-if="hasField('customer_code') || hasField('company_background')" class="cell-sub">{{ [hasField('customer_code') ? row.customer_code : '',hasField('company_background') ? (row.company_background || '未填写背景') : ''].filter(Boolean).join(' · ') }}</small></template>
           </el-table-column>
-          <el-table-column v-else-if="column.key === 'profile'" :key="column.key" :label="column.label" min-width="130">
+          <el-table-column v-else-if="column.key === 'profile'" :key="column.key" :label="column.label" min-width="98">
             <template slot-scope="{row}"><b>{{ [hasField('customer_kind') ? (row.customer_kind === 'enterprise' ? '企业' : '个人') : '',hasField('customer_grade') ? (row.customer_grade || '未填写') : ''].filter(Boolean).join(' · ') }}</b><small v-if="hasField('industry')" class="cell-sub">{{ row.industry || '未填写' }}</small></template>
           </el-table-column>
-          <el-table-column v-else-if="column.key === 'business'" :key="column.key" :label="column.label" min-width="140"><template slot-scope="{row}"><b v-if="hasField('purchasing_power')">{{ row.purchasing_power || '未填写' }}</b><small v-if="hasField('business_lines')" class="cell-sub">{{ (row.business_lines || []).join('、') || '未填写' }}</small></template></el-table-column>
-          <el-table-column v-else-if="column.key === 'contact'" :key="column.key" :label="column.label" min-width="140"><template slot-scope="{row}"><b>{{ defaultContact(row).contact_name || row.contact_name || '—' }}<span v-if="defaultContact(row).position" class="muted">（{{ defaultContact(row).position }}）</span></b><small class="cell-sub">{{ maskPhone(defaultContact(row).mobile || defaultContact(row).phone || row.contact_phone) }}</small></template></el-table-column>
-          <el-table-column v-else-if="column.key === 'owner'" :key="column.key" :label="column.label" min-width="120">
+          <el-table-column v-else-if="column.key === 'business'" :key="column.key" :label="column.label" min-width="102"><template slot-scope="{row}"><b v-if="hasField('purchasing_power')">{{ row.purchasing_power || '未填写' }}</b><small v-if="hasField('business_lines')" class="cell-sub">{{ (row.business_lines || []).join('、') || '未填写' }}</small></template></el-table-column>
+          <el-table-column v-else-if="column.key === 'contact'" :key="column.key" :label="column.label" min-width="94"><template slot-scope="{row}"><b>{{ defaultContact(row).contact_name || row.contact_name || '—' }}<span v-if="defaultContact(row).position" class="muted">（{{ defaultContact(row).position }}）</span></b><small class="cell-sub">{{ maskPhone(defaultContact(row).mobile || defaultContact(row).phone || row.contact_phone) }}</small></template></el-table-column>
+          <el-table-column v-else-if="column.key === 'owner'" :key="column.key" :label="column.label" min-width="72">
             <template slot-scope="{row}">
               <b>{{ row.owner_name || '暂无' }}</b>
               <small v-if="row.owner_department_name" class="cell-sub">{{ row.owner_department_name }}</small>
               <small v-else-if="!row.owner_name" class="cell-sub">{{ row.abilities && row.abilities.select === false ? '由接收线索的销售负责' : '首次使用自动归属' }}</small>
             </template>
           </el-table-column>
-          <el-table-column v-else-if="column.key === 'deal'" :key="column.key" :label="column.label" min-width="145" align="right"><template slot-scope="{row}"><el-button v-if="row.money_abilities && row.money_abilities.view_amounts && row.money_abilities.view_orders" type="text" size="mini" class="amount-link" @click="openOrders(row)"><span v-for="item in (row.money_summary && row.money_summary.currencies) || []" :key="item.currency" class="amount-line" :title="item.verification_count ? '含待核实订单' : ''">{{ orderMoney(item.deal_amount,item.currency) }}</span><span v-if="!row.money_summary">—</span><span v-else-if="!row.money_summary.currencies.length">无生效订单</span></el-button><template v-else-if="row.money_abilities && row.money_abilities.view_amounts"><span v-for="item in (row.money_summary && row.money_summary.currencies) || []" :key="item.currency" class="amount-line">{{ orderMoney(item.deal_amount,item.currency) }}</span><span v-if="!row.money_summary">—</span><span v-else-if="!row.money_summary.currencies.length">无生效订单</span></template><span v-else class="muted">—</span></template></el-table-column>
-          <el-table-column v-else-if="column.key === 'open_opportunity_count'" :key="column.key" :label="column.label" min-width="110" align="right"><template slot-scope="{row}"><el-button v-if="row.opportunity_summary" type="text" size="mini" @click="openOpportunities(row)">{{ row.opportunity_summary.open_count }}</el-button><span v-else>—</span></template></el-table-column>
-          <el-table-column v-else-if="column.key === 'expected_amounts'" :key="column.key" :label="column.label" min-width="145" align="right"><template slot-scope="{row}"><el-button v-if="row.opportunity_summary" type="text" class="amount-link" @click="openOpportunities(row)"><span v-for="item in row.opportunity_summary.currencies || []" :key="item.currency" class="amount-line">{{ orderMoney(item.expected_amount,item.currency) }}</span><span v-if="!(row.opportunity_summary.currencies || []).length">无进行中商机</span></el-button><span v-else>—</span></template></el-table-column>
-          <el-table-column v-else-if="column.key === 'pools'" :key="column.key" label="维系客户池 / 生命周期" min-width="210"><template slot-scope="{row}"><crm-progress-controls scope="customer" :subject="row" @changed="load" @refresh="load" /></template></el-table-column>
-          <el-table-column v-else-if="column.key === 'schedule'" :key="column.key" :label="column.label" min-width="140"><template slot-scope="{row}"><b v-if="hasField('last_contact_at')">{{ date(row.last_contact_at) }}</b><small v-if="hasField('next_contact_at')" :class="['cell-sub',overdue(row) ? 'red' : '']">{{ row.next_contact_at ? date(row.next_contact_at) + (overdue(row) ? ' 已逾期' : '') : '—' }}</small></template></el-table-column>
-          <el-table-column v-else-if="column.key === 'status'" :key="column.key" :label="column.label" width="80"><template slot-scope="{row}"><span :class="['status-dot',row.status]" />{{ statusText(row.status) }}</template></el-table-column>
-          <el-table-column v-else :key="column.key" :label="column.label" min-width="150"><template slot-scope="{row}">{{ extraValue(row,column.key) }}</template></el-table-column>
+          <el-table-column v-else-if="column.key === 'deal'" :key="column.key" :label="column.label" min-width="98" align="right"><template slot-scope="{row}"><el-button v-if="row.money_abilities && row.money_abilities.view_amounts && row.money_abilities.view_orders" type="text" size="mini" class="amount-link" @click="openOrders(row)"><span v-for="item in (row.money_summary && row.money_summary.currencies) || []" :key="item.currency" class="amount-line" :title="item.verification_count ? '含待核实订单' : ''">{{ orderMoney(item.deal_amount,item.currency) }}</span><span v-if="!row.money_summary">—</span><span v-else-if="!row.money_summary.currencies.length">无生效订单</span></el-button><template v-else-if="row.money_abilities && row.money_abilities.view_amounts"><span v-for="item in (row.money_summary && row.money_summary.currencies) || []" :key="item.currency" class="amount-line">{{ orderMoney(item.deal_amount,item.currency) }}</span><span v-if="!row.money_summary">—</span><span v-else-if="!row.money_summary.currencies.length">无生效订单</span></template><span v-else class="muted">—</span></template></el-table-column>
+          <el-table-column v-else-if="column.key === 'open_opportunity_count'" :key="column.key" :label="column.label" min-width="90" align="right"><template slot-scope="{row}"><el-button v-if="row.opportunity_summary" type="text" size="mini" @click="openOpportunities(row)">{{ row.opportunity_summary.open_count }}</el-button><span v-else>—</span></template></el-table-column>
+          <el-table-column v-else-if="column.key === 'expected_amounts'" :key="column.key" :label="column.label" min-width="104" align="right"><template slot-scope="{row}"><el-button v-if="row.opportunity_summary" type="text" class="amount-link" @click="openOpportunities(row)"><span v-for="item in row.opportunity_summary.currencies || []" :key="item.currency" class="amount-line">{{ orderMoney(item.expected_amount,item.currency) }}</span><span v-if="!(row.opportunity_summary.currencies || []).length">无进行中商机</span></el-button><span v-else>—</span></template></el-table-column>
+          <el-table-column v-else-if="column.key === 'pools'" :key="column.key" label="维系客户池 / 生命周期" min-width="128"><template slot-scope="{row}"><crm-progress-controls scope="customer" :subject="row" @changed="load" @refresh="load" /></template></el-table-column>
+          <el-table-column v-else-if="column.key === 'schedule'" :key="column.key" :label="column.label" min-width="116"><template slot-scope="{row}"><b v-if="hasField('last_contact_at')">{{ date(row.last_contact_at) }}</b><small v-if="hasField('next_contact_at')" :class="['cell-sub',overdue(row) ? 'red' : '']">{{ row.next_contact_at ? date(row.next_contact_at) + (overdue(row) ? ' 已逾期' : '') : '—' }}</small></template></el-table-column>
+          <el-table-column v-else-if="column.key === 'status'" :key="column.key" :label="column.label" width="64"><template slot-scope="{row}"><span :class="['status-dot',row.status]" />{{ statusText(row.status) }}</template></el-table-column>
+          <el-table-column v-else :key="column.key" :label="column.label" min-width="116"><template slot-scope="{row}">{{ extraValue(row,column.key) }}</template></el-table-column>
         </template>
-        <el-table-column label="操作" width="210" fixed="right">
+        <el-table-column label="操作" width="160" fixed="right" align="center" class-name="customer-actions">
           <template slot-scope="{row}">
             <el-button type="text" size="mini" icon="el-icon-view" @click="openDetail(row)">查看</el-button>
             <el-button v-if="row.abilities && row.abilities.follow && (!$can || $can('crm.lead.follow'))" type="text" size="mini" icon="el-icon-chat-line-round" @click="openFollowup(row)">跟进</el-button>
@@ -87,9 +87,16 @@
           </template>
         </el-table-column>
         <template slot="empty">
-          <div class="empty">
-            <i class="el-icon-office-building" />
-            <b>{{ query.tab === 'mine' ? '暂无你负责的客户' : query.tab === 'collab' ? '暂无协作客户' : '暂无可见客户' }}</b>
+          <div class="empty" role="status">
+            <template v-if="loading">
+              <i class="el-icon-loading" />
+              <span>正在加载客户</span>
+            </template>
+            <span v-else-if="loadFailed">客户列表加载失败</span>
+            <template v-else>
+              <i class="el-icon-office-building" />
+              <b>{{ query.tab === 'mine' ? '暂无你负责的客户' : query.tab === 'collab' ? '暂无协作客户' : '暂无可见客户' }}</b>
+            </template>
           </div>
         </template>
       </el-table>
@@ -125,6 +132,7 @@ import { customerColumnGroups, orderedColumnGroups, listViewQuery, listViewGroup
 const blankQuery = (perPage = 10, tab = 'mine') => ({ tab, keyword: '', industry: '', customer_grade: '', owner_name: '', status: '', customer_pool: '', page: 1, per_page: perPage })
 
 export default {
+  inject: ['currentMenuTitle'],
   name: 'SalesCustomerList',
   components: { EntityDetailDialogHost, CrmProgressControls, CustomerDrawer, CrmListViewControls, CrmCustomerListExpansion },
   data: () => ({
@@ -137,7 +145,8 @@ export default {
     total: 0,
     tabs: {},
     ownerOptions: [],
-    loading: false,
+    loading: true,
+    loadFailed: false,
     poolMetadata: {},
     query: blankQuery(),
     gradeOptions: ['A级', 'B级', 'C级', 'D级'],
@@ -236,6 +245,7 @@ export default {
     async load() {
       const sequence = ++this.sequence
       this.loading = true
+      this.loadFailed = false
       try {
         const { data } = await listSalesCustomers({ ...this.query, ...listViewQuery(this.viewConfiguration) })
         if (sequence !== this.sequence) return
@@ -247,6 +257,7 @@ export default {
         this.ownerOptions = data.owner_options || []
       } catch (error) {
         if (sequence !== this.sequence) return
+        this.loadFailed = true
         this.rows = []
         this.total = 0
         this.$message.error((error.response && error.response.data && error.response.data.message) || '客户列表加载失败')
@@ -308,13 +319,25 @@ export default {
   margin: 2px 4px 2px 0;
 }
 .customer-page { min-height: calc(100vh - 52px); padding: 16px 20px; background: #f8fafc; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.page-head { display: flex; align-items: center; gap: 12px; }
+.page-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
 .page-icon { width: 40px; height: 40px; border-radius: 10px; background: #f0fdf4; color: #008b4b; display: grid; place-items: center; font-size: 20px; }
 .page-head h1 { margin: 0; font-size: 20px; color: #1e293b; }
-.head-actions { margin-left: auto; display: flex; gap: 10px; }
-.customer-tabs :deep(.el-tabs__header) { margin: 0; }
-.customer-tabs :deep(.el-tabs__item.is-active), .customer-tabs :deep(.el-tabs__item:hover) { color: #008b4b; }
-.customer-tabs :deep(.el-tabs__active-bar) { background-color: #008b4b; }
+.head-actions {
+  margin-left: auto;
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.customer-tabs ::v-deep .el-tabs__header { margin: 0; }
+.customer-tabs ::v-deep .el-tabs__item.is-active, .customer-tabs ::v-deep .el-tabs__item:hover { color: #008b4b; }
+.customer-tabs ::v-deep .el-tabs__active-bar { background-color: #008b4b; }
 .filter-card { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 16px; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; }
 .filter-card .kw { width: 260px; }
 .filter-card label { display: flex; align-items: center; gap: 6px; color: #475569; font-size: 13px; }
@@ -331,8 +354,41 @@ export default {
   flex-shrink: 0;
 }
 .table-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; min-width: 0; }
-.table-card :deep(.el-table th.el-table__cell) { background: #f8fafc; color: #475569; font-weight: 600; }
-.name-link { padding: 0; font-weight: 600; color: #008b4b; }
+.table-card ::v-deep .el-table th.el-table__cell { background: #f8fafc; color: #475569; font-weight: 600; }
+.customer-table ::v-deep .el-table__cell > .cell {
+  padding: 0 6px;
+  overflow-wrap: anywhere;
+}
+.customer-table ::v-deep .customer-actions > .cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+}
+.customer-table ::v-deep .customer-actions .el-button {
+  margin: 0;
+  font-size: 12px;
+}
+.customer-table ::v-deep .crm-progress-controls,
+.customer-table ::v-deep .crm-progress-controls .el-dropdown,
+.amount-link {
+  min-width: 0;
+  max-width: 100%;
+}
+.customer-table ::v-deep .crm-progress-controls .el-tag,
+.name-link {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  text-align: left;
+}
+.name-link {
+  padding: 0;
+  font-weight: 600;
+  color: #008b4b;
+}
 .cell-sub { display: block; margin-top: 2px; color: #64748b; font-size: 12px; font-weight: 400; word-break: break-word; }
 .cell-sub.red { color: #dc2626; }
 .muted { color: #94a3b8; font-weight: 400; }
@@ -340,8 +396,18 @@ export default {
 .status-dot.enabled { background: #00a459; }
 .status-dot.potential { background: #f19b26; }
 .status-dot.blacklisted { background: #e23e45; }
-.empty { padding: 40px 0; display: grid; justify-items: center; gap: 8px; color: #94a3b8; }
+.empty {
+  padding: 40px 0;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  color: #64748b;
+  line-height: 1.5;
+}
+.empty .el-icon-loading {
+  color: #008b4b;
+}
 .empty i { font-size: 32px; }
 .pager { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px; border-top: 1px solid #eef2f7; color: #475569; flex-wrap: wrap; gap: 10px; }
-.pager :deep(.el-pagination.is-background .el-pager li:not(.disabled).active) { background-color: #008b4b; }
+.pager ::v-deep .el-pagination.is-background .el-pager li:not(.disabled).active { background-color: #008b4b; }
 </style>

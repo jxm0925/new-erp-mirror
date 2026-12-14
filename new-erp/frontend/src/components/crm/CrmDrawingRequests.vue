@@ -150,7 +150,7 @@ export default {
     referenceSubject() { return { ...this.formSubject, ...(this.form.id ? { request_id: this.form.id } : {}) } }
   },
   watch: {
-    context: { immediate: true, handler() { this.sequence += 1; this.formSession += 1; this.formVisible = false; this.uploading = false; this.page = 1; this.expandedGroups = []; this.status = this.mine ? 'todo' : ''; if (!this.dialogOnly) this.initialize() } },
+    context: { immediate: true, handler() { this.sequence += 1; this.formSession += 1; this.formVisible = false; this.detailVisible = false; this.uploading = false; this.page = 1; this.expandedGroups = []; this.status = this.mine ? 'todo' : ''; if (!this.dialogOnly) this.initialize() } },
     detailVisible(value) { if (!value) { this.detailSequence += 1; this.previewVisible = false; this.downloadingFile = null; this.$emit('close-entity') } }
   },
   beforeDestroy() { this.sequence += 1; this.formSession += 1; this.detailSequence += 1 },
@@ -303,6 +303,7 @@ export default {
     },
     async open(id, startDelivery = false) {
       const sequence = ++this.detailSequence
+      this.confirming = null
       this.previewVisible = false; this.previewFile = null; this.downloadingFile = null
       this.detailVisible = true; this.detailLoading = true; this.detailError = ''; this.detail = {}
       try { const { data } = await getCrmDrawingRequest(id); if (sequence !== this.detailSequence) return; this.detail = data.data || data; if (startDelivery && (this.detail.abilities || {}).deliver) this.$nextTick(() => { const pending = this.detail.pending_modifications || []; if (pending.length === 1 && pending[0].can_modify) this.modify(pending[0]); else if (!pending.length) this.deliver() }) }
@@ -331,13 +332,37 @@ export default {
       finally { this.requestingChanges = null }
     },
     async confirm(row) {
-      if (this.confirming || this.requestingChanges) return
-      let result
-      try { result = await this.$prompt(`记录客户已确认 ${row.drawing_no} V${row.version_no}，请填写确认依据。`, '客户确认图纸版本', { inputType: 'textarea', inputValidator: value => !!(value && value.trim()) || '请填写客户确认依据', confirmButtonText: '确认此版', cancelButtonText: '取消' }) } catch (_) { return }
+      if (this.confirming || this.requestingChanges || !this.detailVisible || !row.can_confirm || row.confirmed_at) return
+      const { id: requestId, version } = this.detail
+      const context = this.context
+      const sequence = this.detailSequence
+      // 填写依据和提交请求都可能跨越商机切换、主动关闭或同一需求再次打开。
+      const isCurrent = () => sequence === this.detailSequence && context === this.context &&
+        this.detailVisible && this.detail.id === requestId
       this.confirming = row.id
-      try { await confirmCrmDrawingRequestRevision(this.detail.id, row.id, { version: this.detail.version, reason: result.value.trim() }); this.$message.success('客户确认版本已记录'); this.changed(); this.open(this.detail.id) }
-      catch (error) { this.$message.error(crmError(error, '客户确认记录失败')); if (error.response && error.response.status === 409) this.open(this.detail.id) }
-      finally { this.confirming = null }
+      try {
+        let result
+        try {
+          result = await this.$prompt(`记录客户已确认 ${row.drawing_no} V${row.version_no}，请填写确认依据（最多 1000 字）。`, '客户确认图纸版本', {
+            inputType: 'textarea',
+            inputValidator: value => !!(value && value.trim()) && Array.from(value.trim()).length <= 1000 || '请填写 1 至 1000 字的客户确认依据',
+            confirmButtonText: '确认此版',
+            cancelButtonText: '取消'
+          })
+        } catch (_) { return }
+        if (!isCurrent()) return
+        const { data } = await confirmCrmDrawingRequestRevision(requestId, row.id, { version, reason: result.value.trim() })
+        if (!isCurrent()) return
+        this.detail = data.data || data
+        this.$message.success('客户确认版本已记录')
+        this.changed()
+      } catch (error) {
+        if (!isCurrent()) return
+        this.$message.error(crmError(error, '客户确认记录失败'))
+        if (error.response && error.response.status === 409) this.open(requestId)
+      } finally {
+        if (sequence === this.detailSequence) this.confirming = null
+      }
     }
   }
 }

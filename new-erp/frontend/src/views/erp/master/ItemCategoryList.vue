@@ -28,7 +28,7 @@
       <!-- 全局统一页面提示条 -->
       <div class="erp-page-tip">
         <i class="el-icon-info" />
-        <span>维护物料标准多级树形类目体系。左侧树形目录支持按编码或名称即时检索；右侧维护当前类目属性、下级子类目层级，并可直接下钻穿透查看关联物料档案与供货商。</span>
+        <span>按编码或名称检索类目，选中后可维护类目属性和下级类目，查看关联物料与供应商。</span>
       </div>
 
       <!-- 顶部筛选与检索栏 -->
@@ -113,7 +113,7 @@
                   <span class="node-name" :title="data.category_name">{{ data.category_name }}</span>
                 </div>
                 <div class="node-badges">
-                  <el-tag size="mini" :type="categoryScope(data) === 'office' ? 'warning' : 'success'" effect="plain" class="scope-tag">
+                  <el-tag size="mini" :type="categoryScope(data) === 'office' ? 'info' : 'success'" effect="plain" class="scope-tag">
                     {{ scopeName(data) }}
                   </el-tag>
                   <span v-if="data.subtree_item_count !== undefined && data.subtree_item_count !== null" class="count-badge" title="关联物料数">
@@ -127,14 +127,14 @@
         </aside>
 
         <!-- 右侧主体内容 -->
-        <main class="detail-column">
+        <section class="detail-column">
           <!-- 当前选中类目卡片 -->
           <section v-if="selected.id" class="detail-card">
             <div class="detail-head">
               <div class="head-title-box">
                 <div class="title-with-badge">
                   <h2 class="detail-title">{{ selected.category_name }}</h2>
-                  <el-tag size="mini" :type="categoryScope(selected) === 'office' ? 'warning' : 'success'" effect="plain" class="scope-tag">
+                  <el-tag size="mini" :type="categoryScope(selected) === 'office' ? 'info' : 'success'" effect="plain" class="scope-tag">
                     {{ scopeName(selected) }}
                   </el-tag>
                   <el-tag size="mini" :type="selected.status === 'enabled' ? 'success' : 'info'" effect="plain">
@@ -207,7 +207,7 @@
 
           <!-- 三项统计指标卡片 (支持点击快速穿透跳转) -->
           <div v-if="selected.id" class="stat-row">
-            <div class="stat-card linkable" @click="goItems(selected)">
+            <div class="stat-card" :class="{ linkable: canViewItems }" v-on="canViewItems ? { click: () => goItems(selected) } : {}">
               <div class="stat-icon-box item-icon">
                 <i class="el-icon-box" />
               </div>
@@ -218,10 +218,10 @@
                   <span class="stat-unit">款物料</span>
                 </div>
               </div>
-              <i class="el-icon-arrow-right stat-arrow" />
+              <i v-if="canViewItems" class="el-icon-arrow-right stat-arrow" />
             </div>
 
-            <div class="stat-card linkable" @click="goSuppliers(selected)">
+            <div class="stat-card" :class="{ linkable: canViewSuppliers }" v-on="canViewSuppliers ? { click: () => goSuppliers(selected) } : {}">
               <div class="stat-icon-box supplier-icon">
                 <i class="el-icon-truck" />
               </div>
@@ -232,7 +232,7 @@
                   <span class="stat-unit">家供货商</span>
                 </div>
               </div>
-              <i class="el-icon-arrow-right stat-arrow" />
+              <i v-if="canViewSuppliers" class="el-icon-arrow-right stat-arrow" />
             </div>
 
             <div class="stat-card">
@@ -274,7 +274,7 @@
                 class="category-data-table"
                 @row-click="selectCategory"
               >
-                <el-table-column prop="category_code" label="类目编码" min-width="130">
+                <el-table-column prop="category_code" label="类目编码" min-width="124">
                   <template slot-scope="{ row }">
                     <span class="code-mono category-code-badge">
                       <i class="el-icon-postcard" />
@@ -283,7 +283,7 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column prop="category_name" label="类目名称" min-width="160">
+                <el-table-column prop="category_name" label="类目名称" min-width="132">
                   <template slot-scope="{ row }">
                     <span class="category-name-cell">
                       <i :class="row.is_leaf ? 'el-icon-document leaf-icon' : 'el-icon-folder folder-icon'" />
@@ -292,15 +292,15 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="管理范围" width="104" align="center">
+                <el-table-column label="管理范围" width="84" align="center">
                   <template slot-scope="{ row }">
-                    <el-tag size="mini" :type="categoryScope(row) === 'office' ? 'warning' : 'success'" effect="plain" class="scope-tag">
+                    <el-tag size="mini" :type="categoryScope(row) === 'office' ? 'info' : 'success'" effect="plain" class="scope-tag">
                       {{ scopeName(row) }}
                     </el-tag>
                   </template>
                 </el-table-column>
 
-                <el-table-column prop="direct_child_count" label="子类目数" width="100" align="center">
+                <el-table-column prop="direct_child_count" label="子类目数" width="76" align="center">
                   <template slot-scope="{ row }">
                     <span v-if="row.direct_child_count > 0" class="sub-count-tag">
                       {{ row.direct_child_count }} 个
@@ -309,10 +309,10 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column prop="direct_item_count" label="关联物料" width="110" align="center">
+                <el-table-column prop="direct_item_count" label="关联物料" width="84" align="center">
                   <template slot-scope="{ row }">
                     <el-button
-                      v-if="row.direct_item_count > 0"
+                      v-if="canViewItems && row.direct_item_count > 0"
                       type="text"
                       size="small"
                       class="text-link-green code-mono"
@@ -320,26 +320,26 @@
                     >
                       <i class="el-icon-box" /> {{ row.direct_item_count }} 款
                     </el-button>
-                    <span v-else class="text-muted">0</span>
+                    <span v-else class="text-muted">{{ row.direct_item_count || 0 }}</span>
                   </template>
                 </el-table-column>
 
-                <el-table-column prop="direct_supplier_count" label="供应商" width="110" align="center">
+                <el-table-column prop="direct_supplier_count" label="供应商" width="76" align="center">
                   <template slot-scope="{ row }">
                     <el-button
-                      v-if="row.direct_supplier_count > 0"
+                      v-if="canViewSuppliers && row.direct_supplier_count > 0"
                       type="text"
                       size="small"
-                      class="text-link-blue code-mono"
+                      class="text-link-green code-mono"
                       @click.stop="goSuppliers(row)"
                     >
                       <i class="el-icon-truck" /> {{ row.direct_supplier_count }} 家
                     </el-button>
-                    <span v-else class="text-muted">0</span>
+                    <span v-else class="text-muted">{{ row.direct_supplier_count || 0 }}</span>
                   </template>
                 </el-table-column>
 
-                <el-table-column label="状态" width="90" align="center">
+                <el-table-column label="状态" width="84" align="center">
                   <template slot-scope="{ row }">
                     <el-tag size="mini" :type="row.status === 'enabled' ? 'success' : 'info'" effect="plain">
                       {{ row.status === 'enabled' ? '正常启用' : '已停用' }}
@@ -347,11 +347,11 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="操作" width="180" fixed="right" align="center">
+                <el-table-column label="操作" width="146" fixed="right" align="center">
                   <template slot-scope="{ row }">
                     <div class="row-actions">
                       <el-button type="text" size="small" class="text-theme-btn" @click.stop="selectCategory(row)">下钻</el-button>
-                      <el-button v-if="canManage" type="text" size="small" @click.stop="openEdit(row)">编辑</el-button>
+                      <el-button v-if="canManage" type="text" size="small" class="text-theme-btn" @click.stop="openEdit(row)">编辑</el-button>
                       <el-button v-if="canManage" type="text" size="small" class="text-link-green" @click.stop="openCreate(row)">加子类</el-button>
                     </div>
                   </template>
@@ -375,7 +375,7 @@
               />
             </div>
           </section>
-        </main>
+        </section>
       </div>
     </div>
 
@@ -475,21 +475,11 @@
 
 <script>
 import { erpDateTime } from '../../../utils/dateTime'
+import { canViewItemList } from '../../../utils/masterItemAccess'
 import cachedPageRoute from '../../../utils/cachedPageRoute'
 import { routeMaterialScope, materialRecordScope, materialScopeLabel, materialListPath, materialCategoryPath } from '../../../utils/materialManagementScope.mjs'
-import {
-  listItemCategories,
-  getItemCategoryTree,
-  getItemCategory,
-  saveItemCategory,
-  disableItemCategory,
-  enableItemCategory,
-  deleteItemCategory
-} from '../../../api/erp/master'
-import {
-  reserveForCreatePage,
-  clearCreatePageReservation
-} from '../../../utils/documentNumberReservation'
+import { listItemCategories, getItemCategoryTree, getItemCategory, saveItemCategory, disableItemCategory, enableItemCategory, deleteItemCategory } from '../../../api/erp/master'
+import { reserveForCreatePage, clearCreatePageReservation } from '../../../utils/documentNumberReservation'
 
 const validScope = value => ['factory', 'office'].includes(value) ? value : ''
 const initialScope = route => routeMaterialScope(route)
@@ -564,7 +554,10 @@ export default {
       return this.$can('item_category.manage')
     },
     canViewItems() {
-      return this.$can('master.item') || this.$can('master.item.view')
+      return canViewItemList(this.$can)
+    },
+    canViewSuppliers() {
+      return this.$can('master.supplier') || this.$can('master.supplier.view')
     }
   },
   watch: {
@@ -893,6 +886,7 @@ export default {
       this.$router.push({ path: materialListPath(scope), query: { category_id: row.id, management_scope: scope } })
     },
     goSuppliers(row = this.selected) {
+      if (!this.canViewSuppliers) return
       this.$router.push({ path: '/master/suppliers', query: { category_id: row.id } })
     },
     formatDate(v) {
@@ -905,6 +899,7 @@ export default {
 <style scoped>
 .category-page {
   position: relative;
+  min-width: 0;
   min-height: calc(100vh - 52px);
   background: #f5f7fa;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -936,6 +931,8 @@ export default {
 /* 页面头部 */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   justify-content: space-between;
   align-items: center;
   padding: 16px 20px;
@@ -1130,6 +1127,8 @@ export default {
 }
 
 .filter-quick-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 12px;
   color: #6b7280;
 }
@@ -1156,6 +1155,7 @@ export default {
 .tree-card,
 .detail-card,
 .children-card {
+  min-width: 0;
   background: #ffffff;
   border: 1px solid #e5e7eb;
   border-radius: 8px;
@@ -1165,6 +1165,8 @@ export default {
 }
 
 .card-header {
+  flex-wrap: wrap;
+  gap: 8px;
   padding: 12px 16px;
   background: #fafbfc;
   border-bottom: 1px solid #edf1f5;
@@ -1174,6 +1176,8 @@ export default {
 }
 
 .header-main {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1230,6 +1234,7 @@ export default {
 /* 树节点样式定制 */
 .custom-tree-node {
   display: flex;
+  min-width: 0;
   align-items: center;
   justify-content: space-between;
   width: 100%;
@@ -1246,7 +1251,7 @@ export default {
 }
 
 .folder-icon {
-  color: #d97706;
+  color: #64748b;
   font-size: 15px;
 }
 
@@ -1369,12 +1374,14 @@ export default {
 /* 元属性网格 */
 .meta-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px 18px;
   padding-top: 14px;
 }
 
 .meta-item {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1410,11 +1417,12 @@ export default {
 /* 统计指标卡片行 */
 .stat-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
 }
 
 .stat-card {
+  min-width: 0;
   position: relative;
   display: flex;
   align-items: center;
@@ -1448,25 +1456,22 @@ export default {
   flex-shrink: 0;
 }
 
-.item-icon {
+.item-icon,
+.supplier-icon {
   background: #f0fdf4;
   color: #008b4b;
   border: 1px solid #bbf7d0;
 }
 
-.supplier-icon {
-  background: #eff6ff;
-  color: #2563eb;
-  border: 1px solid #bfdbfe;
-}
-
 .child-icon {
-  background: #fefce8;
-  color: #d97706;
-  border: 1px solid #fef08a;
+  background: #f8fafc;
+  color: #64748b;
+  border: 1px solid #e2e8f0;
 }
 
 .stat-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -1480,6 +1485,7 @@ export default {
 }
 
 .stat-value-row {
+  flex-wrap: wrap;
   display: flex;
   align-items: baseline;
   gap: 6px;
@@ -1514,11 +1520,31 @@ export default {
 }
 
 .table-container {
+  min-width: 0;
   overflow-x: auto;
+}
+
+.category-data-table ::v-deep .cell {
+  padding-inline: 6px;
+}
+
+.category-data-table ::v-deep .el-table__body tr.current-row > td.el-table__cell {
+  background-color: #f0fdf4;
+}
+
+.category-data-table ::v-deep .el-loading-spinner .path {
+  stroke: #008b4b;
+}
+
+.category-page .el-tag.el-tag--success {
+  color: #008b4b;
+  border-color: #bbf7d0;
 }
 
 .category-code-badge {
   display: inline-flex;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 4px;
   background: #f8fafc;
@@ -1552,12 +1578,6 @@ export default {
   padding: 0 !important;
 }
 
-.text-link-blue {
-  color: #2563eb !important;
-  font-weight: 600;
-  padding: 0 !important;
-}
-
 .text-theme-btn {
   color: #008b4b !important;
   font-weight: 600;
@@ -1575,6 +1595,8 @@ export default {
 
 .pager-row {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
   padding: 12px 18px;
@@ -1676,6 +1698,18 @@ export default {
   box-shadow: -1px 0 0 0 #008b4b;
 }
 
+.dialog-radio-group ::v-deep .el-radio-button:focus:not(.is-focus):not(:active):not(.is-disabled) {
+  box-shadow: 0 0 0 2px #008b4b;
+}
+
+.dialog-form ::v-deep .el-input-number :is(.el-input-number__increase, .el-input-number__decrease):not(.is-disabled):hover {
+  color: #008b4b;
+}
+
+.dialog-form ::v-deep .el-input-number :is(.el-input-number__increase, .el-input-number__decrease):not(.is-disabled):hover ~ .el-input .el-input__inner {
+  border-color: #008b4b;
+}
+
 .dialog-alert-note {
   display: flex;
   align-items: flex-start;
@@ -1711,16 +1745,22 @@ export default {
 /* 响应式断点适配规则 */
 @media (max-width: 1366px) {
   .meta-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1180px) {
   .content-grid {
-    grid-template-columns: 260px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tree-scroll-container {
+    max-height: min(24vh, 220px);
+  }
+  .node-name {
+    max-width: none;
   }
   .stat-row {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   }
 }
 
@@ -1740,9 +1780,6 @@ export default {
   }
   .head-actions .el-button {
     flex: 1;
-  }
-  .content-grid {
-    grid-template-columns: 1fr;
   }
   .filter-card {
     flex-direction: column;

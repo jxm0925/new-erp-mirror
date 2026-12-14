@@ -6,7 +6,7 @@ Do not change layout without approval.
 <template>
   <section class="sales-form-page">
     <product-sku-picker ref="productSkuPicker" @select="applyPicker" />
-    <customer-picker ref="customerPicker" @select="applyCustomer" />
+    <customer-picker v-if="!customerLocked && canQueryCustomers" ref="customerPicker" @select="applyCustomer" />
     <crm-identity-review-dialog ref="identityReview" />
     <entity-detail-dialog-host entity="opportunity" v-if="form.opportunity_id && (!$can || $can('crm.opportunity.view'))" ref="sourceOpportunityDetail" />
     <warehouse-manager-picker :visible.sync="salesUserPickerVisible" title="选择销售人员" scope="sales" :current="selectedSalesUser" @selected="applySalesUser" />
@@ -37,11 +37,11 @@ Do not change layout without approval.
 
     <header class="form-toolbar hero-top-bar">
       <div class="toolbar-title">
-        <button type="button" class="back-btn" :title="platformPaymentOnly ? '返回订单' : '返回列表'" @click="$router.push(returnPath)"><i class="el-icon-back" /></button>
+        <button type="button" class="back-btn" :title="returnLabel" @click="$router.push(returnPath)"><i class="el-icon-back" /></button>
         <div class="toolbar-title-meta">
           <div class="toolbar-crumb">销售管理 / 销售订单 / <span>{{ platformPaymentOnly ? '核对平台付款' : (isEdit ? '编辑订单' : '新增订单') }}</span></div>
           <div class="toolbar-heading-row">
-            <span class="main-title">{{ platformPaymentOnly ? '核对平台付款' : (isEdit ? '编辑销售订单' : '新增销售订单') }}</span>
+            <h1 class="main-title">{{ platformPaymentOnly ? '核对平台付款' : (isEdit ? '编辑销售订单' : '新增销售订单') }}</h1>
             <span v-if="form.sales_order_no" class="order-no-pill"><i class="pill-dot" />{{ form.sales_order_no }}</span>
             <span class="order-stage-pill" :class="{ 'is-confirmed': isConfirmedEdit }">
               {{ platformPaymentOnly ? '平台款核对' : (isConfirmedEdit ? `正式变更 · V${editOrderMeta.business_version || 1}` : (isEdit ? '草稿编辑中' : '草稿录制中')) }}
@@ -75,9 +75,9 @@ Do not change layout without approval.
         </div>
       </div>
       <div class="toolbar-actions">
-        <el-button size="small" @click="$router.push(returnPath)">{{ platformPaymentOnly ? '返回订单' : '返回列表' }}</el-button>
-        <el-button v-if="canEditOrder" size="small" class="btn-emerald-plain" :disabled="platformPaymentSaving" @click="save(false)">{{ isConfirmedEdit ? '保存修改' : '保存草稿' }}</el-button>
-        <el-button v-if="canEditOrder && !isConfirmedEdit && ($can('sales_order.submit_confirmation') || $can('sales_order.formal_confirm'))" size="small" type="success" icon="el-icon-check" class="btn-emerald-primary" :disabled="platformPaymentSaving" @click="save(true)">保存并确认</el-button>
+        <el-button size="small" @click="$router.push(returnPath)">{{ returnLabel }}</el-button>
+        <el-button v-if="canEditOrder" size="small" class="btn-emerald-plain" :disabled="saveBusy" @click="save(false)">{{ isConfirmedEdit ? '保存修改' : '保存草稿' }}</el-button>
+        <el-button v-if="canEditOrder && !isConfirmedEdit && ($can('sales_order.submit_confirmation') || $can('sales_order.formal_confirm'))" size="small" type="success" icon="el-icon-check" class="btn-emerald-primary" :disabled="saveBusy" @click="save(true)">保存并确认</el-button>
       </div>
     </header>
 
@@ -153,7 +153,7 @@ Do not change layout without approval.
                       <el-checkbox v-model="platformPaymentChecked" :disabled="!canCheckPlatformPayment || platformPaymentSaving">已核对买家在平台付清</el-checkbox>
                       <span v-if="platformPaymentDisabledReason" class="platform-inline-meta" :title="platformPaymentDisabledReason">· {{ platformPaymentDisabledReason }}</span>
                       <span v-else class="platform-inline-meta">· 应收 <strong class="platform-amount">{{ money(platformPaymentAmount) }}</strong> {{ form.currency || 'CNY' }}</span>
-                      <el-button v-if="standalonePlatformPayment && canCheckPlatformPayment" size="mini" type="success" class="btn-emerald-primary platform-save-btn" :loading="platformPaymentSaving" :disabled="!platformPaymentChoiceChanged" @click="savePlatformPayment">{{ !platformPaymentChecked && savedPlatformReceipt ? '撤销原核对' : '保存核对' }}</el-button>
+                      <el-button v-if="standalonePlatformPayment && canCheckPlatformPayment" size="mini" type="success" class="btn-emerald-primary platform-save-btn" :loading="platformPaymentSaving" :disabled="saving || !platformPaymentChoiceChanged" @click="savePlatformPayment">{{ !platformPaymentChecked && savedPlatformReceipt ? '撤销原核对' : '保存核对' }}</el-button>
                     </div>
                   </div>
                 </div>
@@ -225,7 +225,6 @@ Do not change layout without approval.
             <div class="panel-title-wrap">
               <h3>客户与收货档案</h3>
             </div>
-            <el-button size="mini" plain type="success" icon="el-icon-user" class="btn-emerald-plain" @click="openCustomerPicker">选择客户</el-button>
           </div>
           <div class="customer-body">
             <div class="smart-parse-cabin">
@@ -233,13 +232,14 @@ Do not change layout without approval.
                 <span class="smart-sparkle">✦</span>
                 <span class="smart-title">智能地址解析粘贴板</span>
               </div>
-              <el-input v-model="customerRawText" type="textarea" :rows="2" placeholder="粘贴姓名、电话、地址，自动识别并回填" @input="recognizeCustomerInfo" />
+              <el-input v-model="customerRawText" type="textarea" :rows="2" :disabled="opportunityContextLoading" placeholder="粘贴姓名、电话、地址，自动识别并回填" @input="recognizeCustomerInfo" />
             </div>
             <div class="field-grid grid-cols-2">
               <div class="field span-2">
                 <label class="required">客户名称</label>
-                <div class="inline-pair">
-                  <el-input v-model="form.customer_name" size="small" placeholder="点击右侧按钮选择客户" readonly @click.native="openCustomerPicker" />
+                <el-input v-if="customerLocked" :value="form.customer_name" size="small" prefix-icon="el-icon-lock" placeholder="商机关联客户" readonly disabled />
+                <div v-else class="inline-pair">
+                  <el-input :value="form.customer_name" size="small" placeholder="点击选择客户" readonly @click.native="openCustomerPicker" />
                   <el-button size="small" plain type="success" class="btn-emerald-plain" @click="openCustomerPicker">选择客户</el-button>
                 </div>
               </div>
@@ -425,7 +425,7 @@ Do not change layout without approval.
                       <span class="block-title">本行设计图纸与技术资料</span>
                       <span class="count-pill">{{ files(row).length }} 份</span>
                     </div>
-                    <div class="drawing-head-actions">
+                    <div v-if="canUploadAttachment" class="drawing-head-actions">
                       <el-select v-model="fileCategory" size="small" class="category-select">
                         <el-option label="设计图纸" value="设计图纸" />
                         <el-option label="客户图纸" value="客户图纸" />
@@ -449,8 +449,8 @@ Do not change layout without approval.
                       <div class="drawing-file-ops">
                         <el-button v-if="file.can_preview === true" type="text" size="mini" @click.stop="previewAttachment(file)">预览</el-button>
                         <el-button v-if="file.can_download !== false" type="text" size="mini" @click.stop="downloadAttachment(file)">下载</el-button>
-                        <el-button v-if="!file.is_main" type="text" size="mini" @click.stop="setMainFile(fileIdx)">设为主图</el-button>
-                        <el-button v-if="file.can_delete === true" type="text" size="mini" class="danger-link" @click.stop="removeLineFile(fileIdx)">删除</el-button>
+                        <el-button v-if="!file.is_main" type="text" size="mini" @click.stop="setMainFile(row, file)">设为主图</el-button>
+                        <el-button v-if="canDeleteAttachment(file)" type="text" size="mini" class="danger-link" :disabled="deletingFiles.includes(file) || saving" @click.stop="removeLineFile(row, file)">删除</el-button>
                       </div>
                     </div>
                   </div>
@@ -524,7 +524,7 @@ Do not change layout without approval.
               <div class="chip-list">
                 <span v-if="row.is_customized" class="chip chip-amber">定制</span>
                 <span v-if="row.is_special_customized" class="chip chip-amber">特殊定制</span>
-                <span v-if="row.electric" class="chip chip-blue">{{ row.electric }}</span>
+                <span v-if="row.electric" class="chip chip-electric">{{ row.electric }}</span>
                 <span v-if="row.need_pump === true" class="chip chip-green">原水泵</span>
                 <span v-else-if="row.need_pump === false" class="chip chip-gray">无水泵</span>
                 <span v-if="!row.is_customized && !row.is_special_customized && !row.electric && row.need_pump === null" class="muted-text">—</span>
@@ -548,17 +548,18 @@ Do not change layout without approval.
 
           <el-table-column label="图纸" width="70" align="center">
             <template slot-scope="{row}">
-              <el-upload class="line-file-upload" action="#" :auto-upload="false" :show-file-list="false" :on-change="file => addLineFileForRow(file, row)">
+              <el-upload v-if="canUploadAttachment" class="line-file-upload" action="#" :auto-upload="false" :show-file-list="false" :on-change="file => addLineFileForRow(file, row)">
                 <el-button size="mini" plain class="btn-file-count" :class="{ 'has-files': files(row).length > 0 }">
                   <i class="el-icon-paperclip" /> {{ files(row).length }}
                 </el-button>
               </el-upload>
+              <span v-else><i class="el-icon-paperclip" /> {{ files(row).length }}</span>
             </template>
           </el-table-column>
 
           <el-table-column label="操作" width="96" align="center">
             <template slot-scope="{$index, row}">
-              <el-button type="text" size="mini" @click="toggleLineDetail(row)">{{ expandedLineKeys.includes(row.line_uuid) ? '收起' : '配置' }}</el-button>
+              <el-button class="line-toggle-btn" type="text" size="mini" @click="toggleLineDetail(row)">{{ expandedLineKeys.includes(row.line_uuid) ? '收起' : '配置' }}</el-button>
               <el-button type="text" size="mini" class="danger-link" @click="removeLine($index)">删除</el-button>
             </template>
           </el-table-column>
@@ -644,7 +645,7 @@ Do not change layout without approval.
             </div>
             <el-button size="mini" plain icon="el-icon-folder-opened" @click="contractDialogVisible=true">查看清单 ({{ contractFiles.length }})</el-button>
           </div>
-          <div class="contract-upload-list">
+          <div v-if="canUploadAttachment" class="contract-upload-list">
             <el-upload action="#" :auto-upload="false" :show-file-list="false" :on-change="file => addContractFile(file, '合同图片 / PDF')">
               <button type="button" class="upload-tile">
                 <span class="tile-icon"><i class="el-icon-document" /></span>
@@ -690,10 +691,10 @@ Do not change layout without approval.
           <template slot-scope="{row}">{{ formatFileTime(row.uploaded_at) }}</template>
         </el-table-column>
         <el-table-column label="操作" width="150" align="center">
-          <template slot-scope="{row,$index}">
+          <template slot-scope="{row}">
             <el-button v-if="row.can_preview === true" type="text" size="mini" @click.stop="previewAttachment(row)">预览</el-button>
             <el-button v-if="row.can_download !== false" type="text" size="mini" @click.stop="downloadAttachment(row)">下载</el-button>
-            <el-button v-if="row.can_delete === true" type="text" size="mini" class="danger-link" @click.stop="removeContractFile($index)">删除</el-button>
+            <el-button v-if="canDeleteAttachment(row)" type="text" size="mini" class="danger-link" :disabled="deletingFiles.includes(row) || saving" @click.stop="removeContractFile(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -723,8 +724,8 @@ import WarehouseManagerPicker from '@/components/master/WarehouseManagerPicker.v
 import SalesCarrierPicker from '@/components/sales/SalesCarrierPicker.vue'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import { listUsers } from '@/api/erp/rbac'
-import { getSalesOrder, saveSalesOrder, confirmSalesOrder, getSalesOrderOptions, uploadSalesOrderAttachment, deleteSalesOrderAttachment, downloadSalesOrderAttachment, previewSalesOrderEditImpact, submitSalesOrderEditImpact, listSalesOrderChangeProductionUnits, updateSalesOrderAgreedDeposit, updateSalesOrderPlatformPayment } from '@/api/erp/sales'
-import { reserveForCreatePage, clearCreatePageReservation } from '@/utils/documentNumberReservation'
+import { getSalesOrder, saveSalesOrder, confirmSalesOrder, getSalesOrderOptions, uploadSalesOrderAttachment, deleteSalesOrderAttachment, downloadSalesOrderAttachment, previewSalesOrderEditImpact, submitSalesOrderEditImpact, listSalesOrderChangeProductionUnits, updateSalesOrderPlatformPayment } from '@/api/erp/sales'
+import { createPageSession, reserveForCreatePage, clearCreatePageReservation } from '@/utils/documentNumberReservation'
 import { salesOrderOriginalNo } from '@/utils/salesOrderOriginalNo'
 
 const withoutInternalFreight = source => {
@@ -827,6 +828,9 @@ export default {
     savedPlatformPaymentBasis: null,
     checkedPlatformPaymentBasis: null,
     platformPaymentSaving: false,
+    saving: false,
+    reservingNumber: false,
+    deletingFiles: [],
     shareUserOptions: [],
     pickerLine: null,
     deletedLineIds: [],
@@ -847,6 +851,10 @@ export default {
       created_by: '',
       draft_token: `draft-${Date.now()}-${Math.random().toString(16).slice(2)}`,
       opportunity_id: null,
+      customer_id: null,
+      customer_contact_id: null,
+      customer_address_id: null,
+      contact_name: '',
       customer_name: '',
       customer_kind: 'individual',
       customer_phone: '',
@@ -876,6 +884,15 @@ export default {
     isEdit() {
       return Boolean(this.pageRoute.params.id)
     },
+    saveBusy() {
+      return this.saving || this.reservingNumber || this.impactRechecking || this.impactSubmitting || this.platformPaymentSaving || this.deletingFiles.length > 0
+    },
+    customerLocked() {
+      return Boolean(this.form.opportunity_id || (!this.isEdit && this.pageRoute.query.opportunity_id))
+    },
+    canQueryCustomers() {
+      return this.$can(['sales.customer', 'sales.customer.view'])
+    },
     isConfirmedEdit() {
       return this.isEdit && this.editOrderMeta && this.editOrderMeta.order_status === 'confirmed'
     },
@@ -887,11 +904,20 @@ export default {
       return this.isEdit && this.pageRoute.query.platform_payment === '1' && Boolean(this.editOrderMeta?.allowed_actions?.platform_payment_confirm)
     },
     canEditOrder() {
-      if (this.platformPaymentOnly) return false
+      if (this.isEdit && this.pageRoute.query.platform_payment === '1') return false
       return this.isEdit ? Boolean(this.editOrderMeta?.allowed_actions?.edit) : this.$can('sales_order.create')
     },
+    canUploadAttachment() {
+      return this.canEditOrder && this.$can('sales_order.upload_attachment') &&
+        (!this.isEdit || this.editOrderMeta?.allowed_actions?.upload_attachment === true)
+    },
     returnPath() {
+      if (!this.$can('sales_order.view')) return '/console'
       return this.platformPaymentOnly ? `/sales/orders/${this.editOrderMeta.id}/detail` : '/sales/orders'
+    },
+    returnLabel() {
+      if (this.returnPath === '/console') return '返回控制台'
+      return this.platformPaymentOnly ? '返回订单' : '返回列表'
     },
     editStageTip() {
       if (!this.isConfirmedEdit) return null
@@ -1163,7 +1189,8 @@ export default {
       } finally { if (this.form === form && String(this.pageRoute.query.opportunity_id) === String(id)) this.opportunityContextLoading = false }
     },
     openCustomerPicker() {
-      if (this.form.opportunity_id) return this.$message.warning('关联商机的订单须保留原客户')
+      if (this.customerLocked) return
+      if (!this.canQueryCustomers) return this.$message.warning('缺少客户查询权限，请联系管理员开通客户查看权限')
       this.$refs.customerPicker.open()
     },
     async loadOpportunitySource() {
@@ -1173,22 +1200,46 @@ export default {
       try {
         const { data } = await getCrmOpportunity(form.opportunity_id)
         if (!this._isDestroyed && this.form === form) this.sourceOpportunity = data.data || data
-      } catch (error) { /* 商机超出查看范围时仅保留订单已有的关联编号。 */ }
+      } catch { /* 商机超出查看范围时仅保留订单已有的关联编号。 */ }
     },
     async reserveSalesOrderNumber() {
       const form = this.form
+      const opportunityId = this.pageRoute.query.opportunity_id
+      const context = opportunityId ? `/sales/orders/create?opportunity_id=${opportunityId}` : '/sales/orders/create'
+      this.reservingNumber = true
       try {
-        const opportunityId = this.pageRoute.query.opportunity_id
-        const reservation = await reserveForCreatePage('sales_order', '/sales/orders/create', opportunityId ? `/sales/orders/create?opportunity_id=${opportunityId}` : '/sales/orders/create')
+        const session = createPageSession('sales_order', context)
+        this.numberReservation = session
+        if (!form.creation_session_id) form.draft_token = session.creation_session_id
+        form.creation_session_id = session.creation_session_id
+        const reservation = await reserveForCreatePage('sales_order', '/sales/orders/create', context)
         if (this._isDestroyed || this.isEdit || this.form !== form) return
+        // 上次建单已提交但浏览器未收到响应，刷新后继续打开原单。
+        if (reservation.status === 'used' && reservation.business_type === 'sales_order' && reservation.business_id) {
+          clearCreatePageReservation(reservation)
+          await this.$router.replace(this.draftDestination(reservation.business_id))
+          return
+        }
         this.numberReservation = reservation
         this.form.sales_order_no = this.numberReservation.document_no
         this.form.reservation_token = this.numberReservation.reservation_token
-        this.form.creation_session_id = this.numberReservation.creation_session_id
-        this.form.draft_token = this.numberReservation.creation_session_id
       } catch (error) {
-        if (!this._isDestroyed && this.form === form) this.$message.error(error.userMessage || '销售订单号预生成失败，请重新打开新增页面')
+        if (this._isDestroyed || this.form !== form) return
+        if (error.response?.data?.errors?.creation_session_id && this.numberReservation && /过期/.test(error.userMessage || '')) {
+          clearCreatePageReservation(this.numberReservation)
+          this.numberReservation = createPageSession('sales_order', context)
+          form.creation_session_id = this.numberReservation.creation_session_id
+        }
+        this.$message.warning(error.userMessage || '订单号预占失败，保存时将按当前会话取号')
+      } finally {
+        if (this.form === form || this.isEdit) this.reservingNumber = false
       }
+    },
+    draftDestination(id, focus) {
+      // 只负责录单的岗位可能没有查看或继续编辑草稿的权限。
+      if (!this.$can('sales_order.view')) return '/console'
+      if (!this.$can('sales_order.edit_draft')) return `/sales/orders/${id}/detail`
+      return { path: `/sales/orders/${id}/edit`, query: focus ? { focus } : {} }
     },
     emptyForm() {
       return {
@@ -1210,6 +1261,7 @@ export default {
         opportunity_id: null,
         customer_contact_id: null,
         customer_address_id: null,
+        contact_name: '',
         customer_name: '',
         customer_kind: 'individual',
         customer_phone: '',
@@ -1240,7 +1292,7 @@ export default {
         this.fundingPolicyOptions = data.funding_policies || []
         this.platformRawOptions = data.platforms || []
         this.delegatedSalesUsers = data.delegated_sales_users || []
-      } catch (error) {
+      } catch {
         this.$message.warning('销售订单基础选项加载失败，请检查新系统基础数据配置')
       }
     },
@@ -1270,7 +1322,7 @@ export default {
       const data = withoutInternalFreight(responseOrder)
       this.editOrderMeta = data
       if (!this.canEditOrder && !this.platformPaymentOnly) {
-        this.$message.warning('当前订单仅可查看')
+        this.$message.warning(this.pageRoute.query.platform_payment === '1' ? '当前订单无法核对平台付款' : '当前订单仅可查看')
         this.$router.replace(`/sales/orders/${data.id}/detail`)
         return false
       }
@@ -1278,9 +1330,15 @@ export default {
       const formData = { ...data }
       delete formData.external_order_no
       delete formData.delegated_sales_user
+      delete formData.contact_phone
+      delete formData.quickly
+      delete formData.delay
       this.form = {
         ...withoutInternalFreight(this.form),
         ...formData,
+        customer_phone: data.customer_phone ?? data.contact_phone ?? '',
+        is_urgent: Boolean(data.is_urgent ?? data.quickly),
+        is_delay: Boolean(data.is_delay ?? data.delay),
         opportunity_id: data.opportunity_id || (data.crm_opportunity_order && data.crm_opportunity_order.opportunity_id) || null,
         origin_order_no: salesOrderOriginalNo(data),
         trade_type: data.trade_type || 'domestic',
@@ -1432,7 +1490,6 @@ export default {
       this.form.platform_buyer_id = row.platform_buyer_id || ''
       this.form.customer_phone = (contact && (contact.mobile || contact.phone)) || row.contact_phone || ''
       this.form.contact_name = (contact && contact.contact_name) || row.contact_name || ''
-      this.form.contact_phone = (contact && (contact.mobile || contact.phone)) || row.contact_phone || ''
       this.form.full_address = (address && address.full_address) || row.full_address || row.address || ''
       this.form.customer_snapshot = {
         id: row.id,
@@ -1442,12 +1499,6 @@ export default {
         contact_phone: (contact && (contact.mobile || contact.phone)) || row.contact_phone,
         full_address: (address && address.full_address) || row.full_address || row.address || ''
       }
-    },
-    onCustomerNameInput() {
-      if (!this.form.customer_id) return
-      this.form.customer_id = null
-      this.form.customer_contact_id = null
-      this.form.customer_address_id = null
     },
     handlePlatformChange() {
       if (!this.platformChildrenOptions.some(item => String(item.id) === String(this.form.platform2))) {
@@ -1728,7 +1779,8 @@ export default {
       return user ? user.nickname : id
     },
     recognizeCustomerInfo(value) {
-      const raw = String(value || '').replace(/[，,]/g, ' ').replace(/\s+/g, ' ').trim()
+      const raw = String(value || '').replace(/(?:收件人|收货人|姓名|联系电话|手机号码?|电话|收货地址|详细地址|地址)\s*[:：]/g, ' ')
+        .replace(/[，,]/g, ' ').replace(/\s+/g, ' ').trim()
       if (!raw) return
       const phoneMatch = raw.match(/1[3-9]\d{9}|(?:0\d{2,3}[-\s]?)?\d{7,8}/)
       const phone = phoneMatch ? phoneMatch[0].replace(/\s+/g, '') : ''
@@ -1761,13 +1813,19 @@ export default {
           }
         }
       } else if (looksAddress(raw)) {
-        address = raw
+        const [first, ...rest] = raw.split(' ')
+        if (rest.length && /^[\u4e00-\u9fff]{2,5}$/.test(first) && !looksAddress(first) && looksAddress(rest.join(' '))) {
+          name = first
+          address = rest.join(' ')
+        } else address = raw
       } else {
         name = raw
       }
       if (phone) this.form.customer_phone = phone
-      if (name) {
-        this.onCustomerNameInput()
+      // 已选客户（含商机锁客）和收件人可以不同，粘贴不改变客户、联系人及来源关联。
+      if (name && (this.customerLocked || this.form.customer_id)) {
+        this.form.contact_name = name
+      } else if (name) {
         this.form.customer_name = name
         if (this.form.customer_kind === 'individual') this.form.contact_name = name
         this.$set(this.form.customer_snapshot, 'name', name)
@@ -1775,10 +1833,12 @@ export default {
       if (address) this.form.full_address = address
     },
     addLineFileForRow(file, row) {
+      if (!this.canUploadAttachment) return false
       this.openLineDetail(row, 'attachments')
       return this.addLineFile(file)
     },
     async addLineFile(file) {
+      if (!this.canUploadAttachment) return false
       const row = this.selectedLine
       const fileCategory = this.fileCategory || '设计图纸'
       if (!row) return
@@ -1828,11 +1888,11 @@ export default {
         remark: '',
         locked: false
       })
-      row.technical_attachment_snapshot = { files }
-      row.drawing_snapshot = { ...(row.drawing_snapshot || {}), files: files.filter(item => item.file_type === '设计图纸').length, main_file: files.find(item => item.is_main) || null }
+      this.syncLineFiles(row, files)
       return false
     },
     async addContractFile(file, category) {
+      if (!this.canUploadAttachment) return false
       if (!this.form.draft_token && !(this.isEdit && this.form.id)) {
         this.$message.warning('请先保存销售订单草稿，再上传合同附件')
         return false
@@ -1886,12 +1946,20 @@ export default {
     contractTypeValue(label) {
       return ({ '合同图片 / PDF': 'contract', 客户技术协议: 'customer_agreement', 订单附件: 'public_attachment' })[label] || 'other'
     },
-    async removeContractFile(index) {
-      const files = [...this.contractFiles]
-      const target = files[index]
-      if (target && target.attachment_id) await deleteSalesOrderAttachment(target.attachment_id)
-      files.splice(index, 1)
-      this.form.contract_attachment_snapshot = { files }
+    canDeleteAttachment(file) {
+      return this.canEditOrder && this.$can('sales_order.delete_attachment') && file?.can_delete === true &&
+        !!file.attachment_id && (!this.isEdit || this.editOrderMeta?.allowed_actions?.delete_attachment === true)
+    },
+    async removeContractFile(target) {
+      if (!this.canDeleteAttachment(target) || this.saving || this.deletingFiles.includes(target) || !this.contractFiles.includes(target)) return
+      this.deletingFiles.push(target)
+      try {
+        await deleteSalesOrderAttachment(target.attachment_id)
+        const index = this.contractFiles.indexOf(target)
+        if (!this._isDestroyed && index !== -1) this.contractFiles.splice(index, 1)
+      } finally {
+        this.deletingFiles = this.deletingFiles.filter(file => file !== target)
+      }
     },
     formatFileTime(value) {
       if (!value) return '-'
@@ -1915,7 +1983,7 @@ export default {
         link.click()
         link.remove()
         window.setTimeout(() => URL.revokeObjectURL(url), 30000)
-      } catch (error) {
+      } catch {
         this.$message.error('附件下载失败，请稍后重试')
       }
     },
@@ -1925,7 +1993,7 @@ export default {
       try {
         const parsed = JSON.parse(value)
         return Array.isArray(parsed) ? parsed : []
-      } catch (error) {
+      } catch {
         return String(value).split(',').map((name, index) => ({
           uid: `legacy-contract-${index}`,
           file_name: name.trim(),
@@ -1934,21 +2002,34 @@ export default {
         })).filter(item => item.file_name)
       }
     },
-    async removeLineFile(index) {
-      if (!this.selectedLine) return
-      const files = this.files(this.selectedLine)
-      const target = files[index]
-      if (target && target.attachment_id) await deleteSalesOrderAttachment(target.attachment_id)
-      files.splice(index, 1)
-      if (files.length && !files.some(item => item.is_main)) files[0].is_main = true
-      this.selectedLine.technical_attachment_snapshot = { files }
-      this.selectedLine.drawing_snapshot = { ...(this.selectedLine.drawing_snapshot || {}), files: files.filter(item => item.file_type === '设计图纸').length, main_file: files.find(item => item.is_main) || null }
+    async removeLineFile(row, target) {
+      if (!this.canDeleteAttachment(target) || this.saving || this.deletingFiles.includes(target) || !this.files(row).includes(target)) return
+      const { line_uuid: uuid, id: lineId, sku_id: skuId, product_id: productId } = row
+      const { attachment_id: id, version_no: version } = target
+      this.deletingFiles.push(target)
+      try {
+        await deleteSalesOrderAttachment(id)
+        // 等待期间可切行、换商品、上传或调整主图。只在原行最新列表中按对象、附件 ID 和版本定位。
+        if (this._isDestroyed || !this.form.lines.includes(row) || row.line_uuid !== uuid ||
+          row.id !== lineId || row.sku_id !== skuId || row.product_id !== productId) return
+        const files = this.files(row)
+        const index = files.findIndex(file => file === target && file.attachment_id === id && file.version_no === version)
+        if (index < 0) return
+        files.splice(index, 1)
+        if (files.length && !files.some(item => item.is_main)) files[0].is_main = true
+        this.syncLineFiles(row, files)
+      } finally {
+        this.deletingFiles = this.deletingFiles.filter(file => file !== target)
+      }
     },
-    setMainFile(index) {
-      const files = this.files(this.selectedLine)
-      files.forEach((item, i) => { item.is_main = i === index })
-      this.selectedLine.technical_attachment_snapshot = { files }
-      this.selectedLine.drawing_snapshot = { ...(this.selectedLine.drawing_snapshot || {}), files: files.filter(item => item.file_type === '设计图纸').length, main_file: files[index] || null }
+    setMainFile(row, target) {
+      const files = this.files(row)
+      files.forEach(item => { item.is_main = item === target })
+      this.syncLineFiles(row, files)
+    },
+    syncLineFiles(row, files) {
+      row.technical_attachment_snapshot = { files }
+      row.drawing_snapshot = { ...(row.drawing_snapshot || {}), files: files.filter(item => item.file_type === '设计图纸').length, main_file: files.find(item => item.is_main) || null }
     },
     recalc() {
       this.syncHeaderFlags()
@@ -2012,8 +2093,8 @@ export default {
         changes: (impact.diffs || []).map(row => ({
           key: row.semantic_key,
           label: row.label,
-          before: row.before || '—',
-          after: row.after || '—',
+          before: row.before ?? '—',
+          after: row.after ?? '—',
           impact: row.business_impact_text,
           requirement: (row.approval_requirements || []).length
             ? (row.approval_requirements || []).map(type => approvalLabels[type] || type).join(' + ')
@@ -2059,12 +2140,12 @@ export default {
       finally { this.impactRechecking = false }
     },
     async submitImpactPreview() {
-      if (this.impactSubmitting || this.impactRechecking) return
+      if (this.saveBusy || !this.impactDialogVisible) return
       this.impactSubmitError = ''
       if (!this.impactPayload) { this.impactDialogVisible = false; return }
       if (this.impactPreview.canSubmit === false) return this.$message.error('请按本次应选数量选择具体设备或子件编号')
       if (this.impactPreview.requiresApproval && !String(this.impactReason || '').trim()) return this.$message.error('请填写本次修改的变更原因')
-      this.impactSubmitting = true
+      this.saving = this.impactSubmitting = true
       try {
         const { data } = await submitSalesOrderEditImpact(this.pageRoute.params.id, { ...this.impactPayload, change_reason: this.impactReason })
         this.$message.success(data.message || '订单修改已处理')
@@ -2073,10 +2154,10 @@ export default {
       } catch (error) {
         if (this.handleCustomerIdentityConflict(error)) this.impactDialogVisible = false
         this.impactSubmitError = error.userMessage || '订单修改提交失败，请检查后重试'
-      } finally { this.impactSubmitting = false }
+      } finally { this.saving = this.impactSubmitting = false }
     },
     async savePlatformPayment() {
-      if (!this.standalonePlatformPayment || !this.canCheckPlatformPayment || this.platformPaymentSaving || !this.platformPaymentChoiceChanged) return
+      if (!this.standalonePlatformPayment || !this.canCheckPlatformPayment || this.saveBusy || !this.platformPaymentChoiceChanged) return
       const order = this.editOrderMeta
       const confirmed = this.platformPaymentChecked
       this.platformPaymentSaving = true
@@ -2102,16 +2183,24 @@ export default {
         purpose: 'duplicate', subject_type: this.isConfirmedEdit ? 'customer' : 'order_draft',
         subject_id: this.isConfirmedEdit ? this.form.customer_id : (this.form.id || null),
         input_snapshot: { customer_name: this.form.customer_name, customer_kind: this.form.customer_kind,
-          phones: [this.form.customer_phone, this.form.contact_phone].filter(Boolean), full_address: this.form.full_address || null,
+          phones: [this.form.customer_phone].filter(Boolean), full_address: this.form.full_address || null,
           platform_legacy_id: Number(this.form.platform) || null, platform_buyer_id: this.form.platform_buyer_id || null }
       })
       return true
     },
     async save(andConfirm) {
+      if (!this.canEditOrder || this.saveBusy || this.impactDialogVisible) return
+      this.saving = true
+      try {
+        await this.persistOrder(andConfirm)
+      } finally {
+        this.saving = false
+      }
+    },
+    async persistOrder(andConfirm) {
       if (this.opportunityContextLoading) return this.$message.warning('商机来源正在加载')
       if (this.opportunityContextError) return this.$message.error(this.opportunityContextError)
-      if (!this.canEditOrder || this.impactRechecking || this.impactSubmitting || this.platformPaymentSaving) return
-      if (!this.form.customer_id) return this.$message.error('请通过客户选择框选择客户')
+      if (!this.form.customer_id) return this.$message.error(this.canQueryCustomers ? '请通过客户选择框选择客户' : '缺少客户查询权限，请联系管理员开通客户查看权限')
       if (!this.form.sales_user_legacy_id) return this.$message.error('请选择销售人员')
       if (!this.form.platform) return this.$message.error('请选择成交平台')
       if (this.platformChildrenOptions.length && !this.form.platform2) return this.$message.error('该成交平台下有子平台，请选择子平台')
@@ -2137,6 +2226,9 @@ export default {
       const carrier = this.selectedCarrier
       const payload = {
         ...withoutInternalFreight(this.form),
+        contact_phone: this.form.customer_phone,
+        quickly: this.form.is_urgent,
+        delay: this.form.is_delay,
         origin_order_no: originalOrderNo || null,
         deleted_line_ids: this.deletedLineIds,
         funding_policy_id: this.form.funding_policy_id || null,
@@ -2189,23 +2281,14 @@ export default {
       }
       if (this.isConfirmedEdit) {
         payload.expected_version = this.editOrderMeta.business_version
-        // 生产确认后的定金修改和其他字段一起审核，不在预览前先写正式订单。
+        // 变更前后沿用同一载荷，返回修改或预览失败时保留原快照和原始定金基准。
         const cents = value => (value === null || value === undefined || value === '' ? null : Math.round(Number(value) * 100))
-        const depositChanged = this.depositSupported && cents(this.agreedDepositPayload) !== cents(this.loadedAgreedDeposit)
-        if (depositChanged && !(this.editOrderMeta.allowed_actions || {}).production_released) {
-          if (!(this.editOrderMeta.allowed_actions || {}).edit_agreed_deposit) return this.$message.error('没有修改约定定金的权限')
-          await updateSalesOrderAgreedDeposit(this.pageRoute.params.id, { agreed_deposit_amount: payload.agreed_deposit_amount })
-          this.loadedAgreedDeposit = payload.agreed_deposit_amount
-          for (const field of ['funding_policy_snapshot', 'payment_terms_snapshot']) {
-            const snapshot = { ...(this.form[field] || {}) }
-            if (field === 'payment_terms_snapshot' && !Object.prototype.hasOwnProperty.call(snapshot, 'policy_type')) continue
-            if (payload.agreed_deposit_amount === null) delete snapshot.agreed_deposit_amount
-            else snapshot.agreed_deposit_amount = payload.agreed_deposit_amount
-            this.$set(this.form, field, snapshot)
-            payload[field] = snapshot
-          }
-        }
-        if (!depositChanged || !(this.editOrderMeta.allowed_actions || {}).production_released) delete payload.agreed_deposit_amount
+        const policyChanged = Number(payload.funding_policy_id) !== Number(savedOrder.funding_policy_id)
+        const depositChanged = (this.depositSupported || policyChanged) && cents(this.agreedDepositPayload) !== cents(this.loadedAgreedDeposit)
+        const actions = savedOrder.allowed_actions || {}
+        if (depositChanged && !policyChanged && !actions.production_released && !actions.edit_agreed_deposit) return this.$message.error('没有修改约定定金的权限')
+        if (depositChanged) payload.expected_agreed_deposit_amount = this.loadedAgreedDeposit
+        else delete payload.agreed_deposit_amount
         let response
         try { response = await previewSalesOrderEditImpact(this.pageRoute.params.id, payload) } catch (error) {
           if (this.handleCustomerIdentityConflict(error)) return
@@ -2216,11 +2299,6 @@ export default {
         if (!impact || Number(impact.change_count || 0) === 0) {
           this.impactPayload = null
           this.impactDialogVisible = false
-          if (depositChanged) {
-            this.$message.success('约定定金已更新')
-            this.$router.push(`/sales/orders/${this.pageRoute.params.id}/detail`)
-            return
-          }
           this.$message.info('未检测到需要保存的订单修改')
           return
         }
@@ -2231,26 +2309,48 @@ export default {
         this.impactDialogVisible = true
         return
       }
+      const form = this.form
+      const reservation = this.numberReservation
       let response
       try { response = await saveSalesOrder(payload) } catch (error) {
+        const fields = error.response?.data?.errors
+        // 只有服务端明确拒绝失效的编号才换会话。超时或网络错误必须用原键重试，附件仍按原草稿令牌绑定。
+        if (!payload.id && this.form === form && !this._isDestroyed && error.response?.status === 422 &&
+          (fields?.reservation_token || fields?.creation_session_id) && /失效|过期/.test(error.userMessage || '')) {
+          clearCreatePageReservation(reservation)
+          form.sales_order_no = ''
+          delete form.reservation_token
+          await this.reserveSalesOrderNumber()
+          return this.$message.warning('预占编号已失效，已重新申请，请重试保存')
+        }
         if (this.handleCustomerIdentityConflict(error)) return
         throw error
       }
       const { data } = response
       const id = data.data.id
-      if (!this.isEdit) {
-        clearCreatePageReservation(this.numberReservation)
+      if (!payload.id) clearCreatePageReservation(reservation)
+      if (this._isDestroyed || form !== this.form) return
+      if (!payload.id) {
+        // 后续确认失败或超时也不能再走 POST 新建。
+        this.$set(form, 'id', id)
         this.numberReservation = null
       }
       if (andConfirm) {
-        const response = await confirmSalesOrder(id)
+        let response
+        try {
+          response = await confirmSalesOrder(id)
+        } catch (error) {
+          if (!this._isDestroyed && this.form === form && !this.isEdit) await this.$router.replace(this.draftDestination(id))
+          throw error
+        }
+        if (this._isDestroyed || form !== this.form) return
         const result = response.data.data || response.data
         const blocked = (result.checks || []).find(item => item.status === 'blocked')
         if (!result.passed || blocked) {
           this.$message.warning((blocked && blocked.message) || result.message || '确认前检查未通过，请补齐资料后重试')
           const editPath = `/sales/orders/${id}/edit`
           // 草稿已保存；进入同一单据继续补齐，不能留在新增页再次创建。
-          if (this.pageRoute.path !== editPath) this.$router.push({ path: editPath, query: blocked && blocked.field ? { focus: blocked.field } : {} })
+          if (this.pageRoute.path !== editPath) this.$router.push(this.draftDestination(id, blocked?.field))
           else if (await this.load()) {
             const lineMatch = blocked?.field?.match(/^lines\.(\d+)\./)
             if (lineMatch) {
@@ -2261,11 +2361,12 @@ export default {
           return
         }
         this.$message.success('订单已确认')
+        if (!this.$can('sales_order.view')) return this.$router.push('/console')
         this.$router.push({ path: `/sales/orders/${id}/detail`, query: result.order?.allowed_actions?.confirm_production ? { confirm_production: '1' } : {} })
       } else {
         this.$message.success('订单草稿已保存')
         const editPath = `/sales/orders/${id}/edit`
-        if (this.pageRoute.path !== editPath) this.$router.push(editPath)
+        if (this.pageRoute.path !== editPath) this.$router.push(this.draftDestination(id))
         else await this.load()
       }
     },
@@ -2323,6 +2424,7 @@ export default {
    ========================================================================== */
 .sales-form-page {
   position: relative;
+  min-width: 0;
   z-index: 5;
   min-height: 100vh;
   background: #f4f7f9;
@@ -2377,6 +2479,8 @@ export default {
   color: #475569;
   cursor: pointer;
   display: inline-flex;
+  min-width: 0;
+  overflow-wrap: anywhere;
   align-items: center;
   justify-content: center;
   font-size: 15px;
@@ -2390,6 +2494,7 @@ export default {
 }
 .toolbar-title-meta {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
@@ -2410,6 +2515,7 @@ export default {
   flex-wrap: wrap;
 }
 .main-title {
+  margin: 0;
   font-size: 18px;
   font-weight: 800;
   color: #0f172a;
@@ -2453,6 +2559,10 @@ export default {
 /* 顶部嵌入式 KPI 胶囊条 */
 .toolbar-kpi-capsule {
   display: flex;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  flex-wrap: wrap;
   align-items: center;
   gap: 16px;
   margin-left: auto;
@@ -2529,6 +2639,8 @@ export default {
 /* 主体布局 */
 .form-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 14px;
 }
 .stage-tip {
@@ -2798,15 +2910,16 @@ export default {
 }
 .field > label {
   display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 4px;
   font-size: 12px;
   font-weight: 600;
   color: #475569;
   line-height: 1.35;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
 }
 .field > label.required::before {
   content: '*';
@@ -2860,6 +2973,8 @@ export default {
 /* 分段式单选按钮组（内贸/外贸、个人/企业） */
 .erp-segmented-radio {
   display: inline-flex;
+  min-width: 0;
+  box-sizing: border-box;
   width: 100%;
   padding: 2px;
   background: #f1f5f9;
@@ -2868,6 +2983,7 @@ export default {
 }
 .erp-segmented-radio ::v-deep .el-radio-button {
   flex: 1;
+  min-width: 0;
 }
 .erp-segmented-radio ::v-deep .el-radio-button__inner {
   width: 100%;
@@ -2886,33 +3002,38 @@ export default {
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08) !important;
 }
 
-/* 成交平台与线上担保核对（同行内联，不另起一行） */
+/* 平台核对与子渠道共用一行，空间不足时整组下移，提示可继续折行。 */
 .platform-inline-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
 .platform-select-item {
-  flex: 1 1 0;
-  min-width: 96px;
+  flex: 1 1 128px;
+  min-width: 0;
 }
 .platform-payment-inline {
   display: inline-flex;
+  box-sizing: border-box;
+  min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 10px;
+  min-height: 32px;
+  padding: 3px 10px;
   border-radius: 6px;
   background: #ecfdf5;
   border: 1px solid #bbf7d0;
-  white-space: nowrap;
-  flex-shrink: 0;
+  flex: 0 1 auto;
   max-width: 100%;
-  overflow: hidden;
+  white-space: normal;
 }
 .platform-payment-inline .el-checkbox {
+  min-width: 0;
   margin-right: 0;
+  white-space: normal;
 }
 .platform-payment-inline ::v-deep .el-checkbox__label {
   padding-left: 6px;
@@ -2933,6 +3054,13 @@ export default {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.platform-payment-inline .platform-inline-meta {
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
 }
 .source-opportunity-link {
   white-space: normal;
@@ -2958,11 +3086,12 @@ export default {
 }
 .switch-card {
   display: flex;
+  min-width: 0;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 32px;
-  padding: 0 10px;
+  min-height: 32px;
+  padding: 3px 8px;
   border-radius: 6px;
   background: #ffffff;
   border: 1px solid #e2e8f0;
@@ -2981,7 +3110,11 @@ export default {
   font-size: 12px;
   font-weight: 700;
   color: #1e293b;
-  white-space: nowrap;
+  min-width: 0;
+  white-space: normal;
+}
+.switch-card .el-switch {
+  flex-shrink: 0;
 }
 
 .inline-pair {
@@ -3091,9 +3224,14 @@ export default {
 /* 3. 中区：订单行明细表格 */
 .sales-order-table {
   width: 100% !important;
+  min-width: 0;
+  max-width: 100%;
   border-left: 0 !important;
   border-right: 0 !important;
   border-color: #e2e8f0 !important;
+}
+.sales-order-table ::v-deep .el-table__body-wrapper {
+  overflow-x: auto;
 }
 .sales-order-table ::v-deep th {
   background: #f8fafc !important;
@@ -3254,9 +3392,9 @@ export default {
   background: #fef3c7;
   color: #92400e;
 }
-.chip-blue {
-  background: #e0f2fe;
-  color: #0369a1;
+.chip-electric {
+  background: #f0fdf4;
+  color: #008b4b;
 }
 .chip-green {
   background: #d1fae5;
@@ -3331,12 +3469,11 @@ export default {
   color: #008b4b;
   font-variant-numeric: tabular-nums;
 }
+.sales-order-table ::v-deep .el-table__expand-icon,
+.line-toggle-btn,
 .collapse-up-btn {
-  color: #64748b !important;
+  color: #008b4b;
   font-weight: 600;
-}
-.collapse-up-btn:hover {
-  color: #008b4b !important;
 }
 .line-detail-grid {
   display: grid;
@@ -3495,6 +3632,8 @@ export default {
 }
 .drawing-head-actions {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 8px;
 }
@@ -3508,6 +3647,7 @@ export default {
 }
 .drawing-file-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -3522,7 +3662,7 @@ export default {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 200px;
 }
 .drawing-ext-tag {
   padding: 1px 6px;
@@ -3559,9 +3699,10 @@ export default {
 }
 .drawing-file-ops {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
 }
 .drawing-file-ops .el-button + .el-button {
   margin-left: 0;
@@ -3800,10 +3941,31 @@ export default {
 }
 
 /* 响应式断点 */
+@media (max-width: 1440px) {
+  .toolbar-kpi-capsule {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+    justify-content: space-between;
+  }
+  .platform-payment-inline {
+    flex-basis: 100%;
+  }
+  .order-basic-card .field-grid.grid-cols-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .erp-segmented-radio ::v-deep .el-radio-button__inner {
+    padding-inline: 4px;
+    white-space: normal;
+  }
+}
 @media (max-width: 1180px) {
+  .line-detail-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .top-grid,
   .extra-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 780px) {
@@ -3812,13 +3974,6 @@ export default {
   }
   .form-toolbar.hero-top-bar {
     padding: 10px 12px;
-  }
-  .toolbar-kpi-capsule {
-    margin-left: 0;
-    order: 3;
-    width: 100%;
-    justify-content: space-between;
-    overflow-x: auto;
   }
   .toolbar-actions {
     margin-left: auto;
@@ -3831,9 +3986,6 @@ export default {
   .drawing-file-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .platform-inline-row {
-    flex-wrap: wrap;
-  }
   .line-detail-grid {
     grid-template-columns: 1fr;
   }
@@ -3845,6 +3997,7 @@ export default {
   }
 }
 @media (max-width: 480px) {
+  .order-basic-card .field-grid.grid-cols-4,
   .field-grid,
   .field-grid.grid-cols-4,
   .field-grid.grid-cols-3,

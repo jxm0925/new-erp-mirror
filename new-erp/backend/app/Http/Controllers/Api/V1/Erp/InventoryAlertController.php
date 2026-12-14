@@ -5,7 +5,6 @@ namespace App\Http\Controllers\Api\V1\Erp;
 use App\Http\Controllers\Controller;
 use App\Models\Erp\InventoryAlert;
 use App\Models\Erp\InventoryAlertHistory;
-use App\Models\Erp\InventoryAlertPolicy;
 use App\Models\Erp\Item;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\InventoryAlertApplicationService;
@@ -35,13 +34,13 @@ class InventoryAlertController extends Controller
         return response()->json(array_merge($page->toArray(), ['stats' => $stats]));
     }
 
-    public function policy(Request $request, int $itemId)
+    public function policy(Request $request, int $itemId, InventoryAlertApplicationService $service)
     {
         $this->authorize($request, 'inventory.alert.view');
         $item = Item::query()->with(['unit', 'category', 'activeMaterialPolicy'])->findOrFail($itemId);
         return response()->json([
             'item' => $item,
-            'policies' => InventoryAlertPolicy::query()->with('warehouse')->where('item_id', $itemId)->orderByDesc('warehouse_id')->get(),
+            ...$service->policyConfiguration($itemId),
             'balances' => InventoryAlert::query()->with('warehouse')->where('item_id', $itemId)->orderBy('warehouse_id')->get(),
         ]);
     }
@@ -114,8 +113,8 @@ class InventoryAlertController extends Controller
     {
         $user = $this->authorize($request, 'inventory.alert.configure');
         return response()->json([
-            'data' => $service->savePolicyBatch($itemId, $request->only(['company', 'overrides', 'activate']), (int) $user->legacy_id),
-            'message' => '库存预警规则已保存。',
+            'data' => $service->savePolicyBatch($itemId, $request->only(['company', 'overrides', 'removed_warehouse_ids', 'activate']), (int) $user->legacy_id),
+            'message' => $request->boolean('activate') ? '库存预警规则已发布。' : '草稿已保存，当前生效规则不变。',
         ]);
     }
 

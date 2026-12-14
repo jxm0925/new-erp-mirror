@@ -1,4 +1,21 @@
 import api from "./master";
+import { systemFormCommand } from "@/utils/systemManagement";
+
+// 命令绑定用户看见的那一行。同一页面网络超时重试复用命令号，意见或轮次变化重新生成。
+const decisionCommands = new WeakMap();
+export function approvalDecisionCommand(task, decision, comment) {
+  const node = task.current_node || {};
+  const command = {
+    task_id: task.id,
+    expected_node_id: node.id,
+    expected_round_no: node.current_round,
+    decision,
+    comment: comment.trim(),
+  };
+  const saved = systemFormCommand(decisionCommands.get(task), command);
+  decisionCommands.set(task, saved);
+  return { ...command, client_command_id: saved.id };
+}
 
 export const listApprovalTasks = (params) =>
   api.get("/v1/erp/approvals/tasks", { params });
@@ -9,6 +26,8 @@ export const decideApprovalTask = (id, data) =>
   api.post(`/v1/erp/approvals/tasks/${id}/decision`, data);
 export const transferApprovalTask = (id, data) =>
   api.post(`/v1/erp/approvals/tasks/${id}/transfer`, data);
+export const listApprovalTransferCandidates = (id, params) =>
+  api.get(`/v1/erp/approvals/tasks/${id}/transfer-candidates`, { params });
 export const retryApprovalTaskAction = (id) =>
   api.post(`/v1/erp/approvals/tasks/${id}/retry-action`);
 export const listApprovalNotifications = (params) =>

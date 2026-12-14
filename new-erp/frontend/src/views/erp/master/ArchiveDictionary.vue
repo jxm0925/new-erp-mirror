@@ -6,14 +6,14 @@
       <section v-if="!compactArchive" class="metric-overview-grid">
         <!-- 分类模式指标卡片 -->
         <template v-if="kind === 'categories'">
-          <div class="metric-card metric-all" :class="{ active: !query.status }" title="查看全部商品分类" @click="filterStatus('')">
+          <div class="metric-card metric-all is-filter" :class="{ active: !query.status }" title="查看全部商品分类" @click="filterStatus('')">
             <div class="metric-icon-box"><i class="el-icon-price-tag" /></div>
             <div class="metric-info">
               <span class="metric-label">全部商品分类</span>
-              <strong class="metric-val code-mono">{{ total }}</strong>
+              <strong class="metric-val code-mono">{{ total === null ? '—' : total }}</strong>
             </div>
           </div>
-          <div class="metric-card metric-enabled" :class="{ active: query.status === 'enabled' }" title="筛选正常启用分类" @click="filterStatus('enabled')">
+          <div class="metric-card metric-enabled is-filter" :class="{ active: query.status === 'enabled' }" title="筛选正常启用分类" @click="filterStatus('enabled')">
             <div class="metric-icon-box"><i class="el-icon-circle-check" /></div>
             <div class="metric-info">
               <span class="metric-label">正常启用分类</span>
@@ -38,28 +38,28 @@
 
         <!-- 付款方式模式指标卡片 -->
         <template v-else-if="kind === 'payments'">
-          <div class="metric-card metric-all" :class="{ active: !query.status && !query.usage }" title="查看全部付款结算方式" @click="filterStatus('')">
+          <div class="metric-card metric-all is-filter" :class="{ active: !query.status && !query.usage }" title="查看全部付款结算方式" @click="filterStatus('')">
             <div class="metric-icon-box"><i class="el-icon-bank-card" /></div>
             <div class="metric-info">
               <span class="metric-label">全部结算方式</span>
-              <strong class="metric-val code-mono">{{ total }}</strong>
+              <strong class="metric-val code-mono">{{ total === null ? '—' : total }}</strong>
             </div>
           </div>
-          <div class="metric-card metric-enabled" :class="{ active: query.status === 'enabled' }" title="筛选正常启用结算方式" @click="filterStatus('enabled')">
+          <div class="metric-card metric-enabled is-filter" :class="{ active: query.status === 'enabled' }" title="筛选正常启用结算方式" @click="filterStatus('enabled')">
             <div class="metric-icon-box"><i class="el-icon-circle-check" /></div>
             <div class="metric-info">
               <span class="metric-label">正常启用方式</span>
               <strong class="metric-val code-mono text-success">{{ enabledCount }}</strong>
             </div>
           </div>
-          <div class="metric-card metric-sales" :class="{ active: query.usage === 'sales' }" title="筛选支持销售订单/收款的方式" @click="filterUsage('sales')">
+          <div class="metric-card metric-sales is-filter" :class="{ active: query.usage === 'sales' }" title="筛选支持销售订单/收款的方式" @click="filterUsage('sales')">
             <div class="metric-icon-box"><i class="el-icon-money" /></div>
             <div class="metric-info">
               <span class="metric-label">支持销售/收款</span>
               <strong class="metric-val code-mono">{{ salesCount }}</strong>
             </div>
           </div>
-          <div class="metric-card metric-payment" :class="{ active: query.usage === 'payment' }" title="筛选支持采购付款的方式" @click="filterUsage('payment')">
+          <div class="metric-card metric-payment is-filter" :class="{ active: query.usage === 'payment' }" title="筛选支持采购付款的方式" @click="filterUsage('payment')">
             <div class="metric-icon-box"><i class="el-icon-wallet" /></div>
             <div class="metric-info">
               <span class="metric-label">支持采购付款</span>
@@ -70,14 +70,14 @@
 
         <!-- 成交平台模式指标卡片 -->
         <template v-else-if="kind === 'platforms'">
-          <div class="metric-card metric-all" :class="{ active: !query.status }" title="查看全渠道成交平台" @click="filterStatus('')">
+          <div class="metric-card metric-all is-filter" :class="{ active: !query.status }" title="查看全渠道成交平台" @click="filterStatus('')">
             <div class="metric-icon-box"><i class="el-icon-shopping-cart-2" /></div>
             <div class="metric-info">
               <span class="metric-label">全部成交平台</span>
-              <strong class="metric-val code-mono">{{ total }}</strong>
+              <strong class="metric-val code-mono">{{ total === null ? '—' : total }}</strong>
             </div>
           </div>
-          <div class="metric-card metric-enabled" :class="{ active: query.status === 'enabled' }" title="筛选正常启用平台" @click="filterStatus('enabled')">
+          <div class="metric-card metric-enabled is-filter" :class="{ active: query.status === 'enabled' }" title="筛选正常启用平台" @click="filterStatus('enabled')">
             <div class="metric-icon-box"><i class="el-icon-circle-check" /></div>
             <div class="metric-info">
               <span class="metric-label">正常启用平台</span>
@@ -171,14 +171,14 @@
 
             <el-table-column v-if="kind === 'platforms'" prop="trade_type" label="交易类型" min-width="110">
               <template slot-scope="{ row }">
-                <el-tag v-if="row.trade_type" size="mini" effect="plain">{{ tradeTypeText(row.trade_type) }}</el-tag>
+                <el-tag v-if="row.trade_type" size="mini" type="info" effect="plain">{{ tradeTypeText(row.trade_type) }}</el-tag>
                 <span v-else class="text-muted">-</span>
               </template>
             </el-table-column>
 
             <el-table-column v-if="kind === 'platforms'" label="线上 / 线下" min-width="130">
               <template slot-scope="{ row }">
-                <el-tag v-if="row.effective_payment_mode" size="mini" effect="plain">{{ row.effective_payment_mode === 'online' ? '线上' : '线下' }}{{ row.payment_mode ? '' : '（继承）' }}</el-tag>
+                <el-tag v-if="row.effective_payment_mode" size="mini" type="info" effect="plain">{{ row.effective_payment_mode === 'online' ? '线上' : '线下' }}{{ row.payment_mode ? '' : '（继承）' }}</el-tag>
                 <span v-else class="text-muted">未设置</span>
               </template>
             </el-table-column>
@@ -186,7 +186,7 @@
             <el-table-column v-if="kind === 'platforms'" label="买家ID识别" min-width="160">
               <template slot-scope="{ row }">
                 <template v-if="isRoot(row)">
-                  <el-tag v-if="row.buyer_identity_scope" size="mini" effect="plain">{{ row.buyer_identity_scope === 'platform' ? `按电商平台：${row.buyer_platform_group || '-'}` : '按本店' }}</el-tag>
+                  <el-tag v-if="row.buyer_identity_scope" size="mini" type="info" effect="plain">{{ row.buyer_identity_scope === 'platform' ? `按电商平台：${row.buyer_platform_group || '-'}` : '按本店' }}</el-tag>
                   <span v-else class="text-muted">未设置</span>
                 </template>
                 <span v-else class="text-muted">-</span>
@@ -198,7 +198,7 @@
                 <div class="usage-tags-row">
                   <el-tag v-if="row.available_for_sales" size="mini" effect="plain" type="success" class="usage-tag">销售订单</el-tag>
                   <el-tag v-if="row.available_for_receipt" size="mini" effect="plain" type="success" class="usage-tag">收款</el-tag>
-                  <el-tag v-if="row.available_for_payment" size="mini" effect="plain" type="warning" class="usage-tag">付款</el-tag>
+                  <el-tag v-if="row.available_for_payment" size="mini" effect="plain" type="success" class="usage-tag">付款</el-tag>
                   <span v-if="!row.available_for_sales && !row.available_for_receipt && !row.available_for_payment" class="text-muted text-xs">无适用</span>
                 </div>
               </template>
@@ -231,12 +231,13 @@
               </template>
             </el-table-column>
 
-            <el-table-column v-if="canManage" label="操作" :width="kind === 'customer-pools' ? 220 : ['payments', 'carriers', 'business-lines'].includes(kind) ? 160 : 260" :fixed="compact ? false : 'right'" align="center">
+            <el-table-column v-if="canManage || canDeleteCategory" label="操作" :width="actionWidth" :fixed="compact ? false : 'right'" align="center">
               <template slot-scope="{ row }">
                 <div class="row-actions">
                   <el-button v-if="canCreateChild(row)" type="text" size="mini" class="btn-action-child" icon="el-icon-plus" @click="openCreate(row)">新增下级</el-button>
-                  <el-button type="text" size="mini" class="btn-action-edit" icon="el-icon-edit" @click="openEdit(row)">编辑</el-button>
+                  <el-button v-if="canManage" type="text" size="mini" class="btn-action-edit" icon="el-icon-edit" @click="openEdit(row)">编辑</el-button>
                   <el-button
+                    v-if="canManage"
                     type="text"
                     size="mini"
                     :class="isEnabled(row) ? 'btn-action-disable' : 'btn-action-enable'"
@@ -246,7 +247,7 @@
                     {{ isEnabled(row) ? '停用' : '启用' }}
                   </el-button>
                   <el-button
-                    v-if="(kind === 'categories' && !isEnabled(row) && $can('master.base_archive.delete')) || kind === 'customer-pools'"
+                    v-if="canRemove(row)"
                     type="text"
                     size="mini"
                     class="btn-action-delete"
@@ -261,7 +262,7 @@
           </el-table>
         </div>
 
-        <footer class="pager-row">
+        <footer v-if="total !== null" class="pager-row">
           <span class="total-info">共 <strong>{{ total }}</strong> 条记录</span>
           <el-pagination
             small
@@ -432,7 +433,7 @@ export default {
   data () {
     return {
       rows: [],
-      total: 0,
+      total: null,
       stats: {},
       loading: false,
       saving: false,
@@ -451,9 +452,16 @@ export default {
     nameField () { if (this.kind === 'customer-pools') return 'pool_name'; return this.kind === 'payments' ? 'method_name' : this.kind === 'categories' ? 'category_name' : 'name' },
     sortField () { return ['categories', 'business-lines', 'customer-pools'].includes(this.kind) ? 'sort_order' : 'sort' },
     canManage () {
-      if (this.compactArchive) return this.$can('master.base_archive.create')
       if (this.kind === 'payments') return this.$can('finance.payment_method.manage')
-      return this.$can('master.base_archive.create') || this.$can('master.base_archive')
+      return this.$can('master.base_archive.create')
+    },
+    canDeleteCategory () {
+      return this.kind === 'categories' && this.$can('master.base_archive.delete')
+    },
+    actionWidth () {
+      if (!this.canManage) return 90
+      if (this.kind === 'customer-pools') return 220
+      return ['payments', 'carriers', 'business-lines'].includes(this.kind) ? 160 : 260
     },
     canRead () {
       if (this.kind === 'payments') return this.canManage || this.$can('finance.payment_method.view')
@@ -467,19 +475,19 @@ export default {
       return 'el-icon-shopping-cart-2'
     },
     enabledCount () {
-      return Number(this.stats.enabled || 0)
+      return this.stats.enabled ?? '—'
     },
     rootCount () {
-      return Number(this.stats.root || 0)
+      return this.stats.root ?? '—'
     },
     subCount () {
-      return Number(this.stats.sub || 0)
+      return this.stats.sub ?? '—'
     },
     salesCount () {
-      return Number(this.stats.sales || 0)
+      return this.stats.sales ?? '—'
     },
     paymentCount () {
-      return Number(this.stats.payment || 0)
+      return this.stats.payment ?? '—'
     }
   },
   created () {
@@ -494,6 +502,7 @@ export default {
     window.addEventListener('resize', this.resizeTable)
   },
   beforeDestroy () {
+    this.loadSequence++
     window.removeEventListener('resize', this.resizeTable)
   },
   methods: {
@@ -513,8 +522,9 @@ export default {
       try {
         const { data } = await listArchives(this.kind, { ...this.query, include_stats: 1 })
         if (sequence !== this.loadSequence) return
+        if (!Number.isSafeInteger(data.total) || data.total < 0) throw new Error('档案总数无效')
         this.rows = data.data || []
-        this.total = Number(data.total || 0)
+        this.total = data.total
         this.stats = data.stats || {}
         this.$emit('count-updated', this.compactArchive ? Number(this.stats.total ?? this.total) : this.total)
         if (!this.rows.length && this.query.page > 1 && this.total <= (this.query.page - 1) * this.query.per_page) {
@@ -522,7 +532,12 @@ export default {
           return this.load()
         }
       } catch (e) {
-        if (sequence === this.loadSequence) this.$message.error(e.userMessage || this.label + '加载失败')
+        if (sequence !== this.loadSequence) return
+        this.rows = []
+        this.total = null
+        this.stats = {}
+        this.$emit('count-updated', null)
+        this.$message.error(e.userMessage || this.label + '加载失败')
       } finally {
         if (sequence === this.loadSequence) this.loading = false
       }
@@ -556,7 +571,11 @@ export default {
         : row.parent_name || '无（主平台）'
     },
     canCreateChild (row) {
-      return !['payments', 'carriers', 'business-lines', 'customer-pools'].includes(this.kind) && this.isEnabled(row) && (this.kind === 'categories' || !Number(row.parent_legacy_id))
+      return this.canManage && this.isEnabled(row) && (this.kind === 'categories' || (this.kind === 'platforms' && !Number(row.parent_legacy_id)))
+    },
+    canRemove (row) {
+      // 客户池删除由后端按档案维护权办理，商品分类删除独立授权且仅限已停用记录。
+      return this.kind === 'customer-pools' ? this.canManage : this.canDeleteCategory && !this.isEnabled(row)
     },
     tradeTypeText (value) {
       return { domestic: '国内交易', foreign: '国外交易' }[value] || value
@@ -697,6 +716,7 @@ export default {
       }
     },
     async remove (row) {
+      if (!this.canRemove(row)) return
       if (this.kind === 'customer-pools') {
         try {
           await this.$confirm(`确认删除客户池“${row.pool_name}”？已有业务引用的客户池请改为停用。`, '删除客户池', { type: 'warning' })
@@ -728,7 +748,7 @@ export default {
 /* 指标卡片网格 */
 .metric-overview-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 16px;
 }
@@ -741,12 +761,16 @@ export default {
   display: flex;
   align-items: center;
   gap: 14px;
-  cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  min-width: 0;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
 }
 
-.metric-card:hover {
+.metric-card.is-filter {
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.metric-card.is-filter:hover {
   transform: translateY(-1px);
   border-color: #cbd5e1;
   box-shadow: 0 4px 8px rgba(0, 0, 0, 0.05);
@@ -768,34 +792,15 @@ export default {
   flex-shrink: 0;
 }
 
-.metric-all .metric-icon-box {
-  background: #eff6ff;
-  color: #2563eb;
-}
-
-.metric-enabled .metric-icon-box {
+.metric-card.is-filter .metric-icon-box {
   background: #f0fdf4;
   color: #008b4b;
 }
 
-.metric-root .metric-icon-box {
-  background: #fefce8;
-  color: #ca8a04;
-}
-
+.metric-root .metric-icon-box,
 .metric-sub .metric-icon-box {
-  background: #f5f3ff;
-  color: #7c3aed;
-}
-
-.metric-sales .metric-icon-box {
-  background: #ecfeff;
-  color: #0891b2;
-}
-
-.metric-payment .metric-icon-box {
-  background: #fff7ed;
-  color: #ea580c;
+  background: #f1f5f9;
+  color: #64748b;
 }
 
 .metric-info {
@@ -923,6 +928,23 @@ export default {
   padding: 9px 0;
 }
 
+.enterprise-table ::v-deep .el-loading-spinner .path {
+  stroke: #008b4b;
+}
+
+.enterprise-table .el-tag.el-tag--success {
+  color: #008b4b;
+  background-color: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.enterprise-table .el-tag.el-tag--info {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .enterprise-table ::v-deep td {
   padding: 8px 0;
   font-size: 13px;
@@ -1046,20 +1068,12 @@ export default {
 }
 
 .btn-action-edit {
-  color: #2563eb !important;
+  color: #008b4b !important;
   font-weight: 500;
   padding: 0 !important;
 }
 
 .btn-action-edit:hover {
-  color: #1d4ed8 !important;
-}
-
-.carrier-dictionary .btn-action-edit {
-  color: #008b4b !important;
-}
-
-.carrier-dictionary .btn-action-edit:hover {
   color: #00763f !important;
 }
 
@@ -1185,6 +1199,18 @@ export default {
   gap: 16px;
 }
 
+.status-radio-group ::v-deep .el-radio:focus:not(.is-focus):not(:active):not(.is-disabled) .el-radio__inner {
+  box-shadow: 0 0 0 2px #008b4b;
+}
+
+.archive-dialog-form ::v-deep .el-input-number:not(.is-disabled) :is(.el-input-number__increase, .el-input-number__decrease):not(.is-disabled):hover {
+  color: #008b4b;
+}
+
+.archive-dialog-form ::v-deep .el-input-number:not(.is-disabled) :is(.el-input-number__increase, .el-input-number__decrease):not(.is-disabled):hover ~ .el-input .el-input__inner {
+  border-color: #008b4b;
+}
+
 .radio-label-text {
   font-size: 13px;
   display: inline-flex;
@@ -1199,9 +1225,9 @@ export default {
 }
 
 /* 响应式断点适配 */
-@media (max-width: 900px) {
+@media (max-width: 1180px) {
   .metric-overview-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

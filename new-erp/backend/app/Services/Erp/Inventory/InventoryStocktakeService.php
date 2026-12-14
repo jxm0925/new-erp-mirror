@@ -32,14 +32,15 @@ class InventoryStocktakeService
         'warehouse_id' => 'required|integer|exists:erp_warehouses,id', 'scope' => 'sometimes|required|in:location,warehouse',
         'location_id' => 'nullable|integer|exists:erp_locations,id', 'stocktake_date' => 'nullable|date', 'remark' => 'nullable|string|max:500',
     ];
-    public const ADD_LINE_RULES = [
-        'expected_version' => 'required|integer|min:1', 'item_id' => 'required|integer|min:1',
+    public const VERSION_RULES = ['expected_version' => 'required|integer|min:1'];
+    public const ADD_LINE_RULES = self::VERSION_RULES + [
+        'item_id' => 'required|integer|min:1',
         'location_id' => 'required|integer|min:1', 'batch_no' => 'required|string|max:80',
         'remark' => 'nullable|string|max:500', 'unit_cost' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,8})?$/', 'numeric', 'gt:0'],
     ];
-    public const COUNT_RULES = [
+    public const COUNT_RULES = self::VERSION_RULES + [
         'lines' => 'required|array|min:1', 'lines.*.id' => 'required_without:lines.*.source_key|nullable|integer|min:1|distinct',
-        'lines.*.source_key' => ['nullable', 'string', 'max:100', 'distinct', 'regex:/^(balance:\d+|binding:\d+:\d+)$/'], 'expected_version' => 'required|integer|min:1',
+        'lines.*.source_key' => ['nullable', 'string', 'max:100', 'distinct', 'regex:/^(balance:\d+|binding:\d+:\d+)$/'],
         'lines.*.counted_qty' => 'nullable|numeric|min:0', 'lines.*.remark' => 'nullable|string|max:500',
         'lines.*.unit_cost' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,8})?$/', 'numeric', 'gt:0'],
         'lines.*.mark_all_present' => 'nullable|boolean', 'lines.*.entries' => 'nullable|array|max:500',
@@ -336,11 +337,7 @@ class InventoryStocktakeService
     public function addLine(int $id, array $data, object $actor): array
     {
         return $this->transaction(function () use ($id, $data, $actor): array {
-            $stocktake = $this->lockCounting($id);
-            InventoryTransferService::assertWarehouseScope((int) $stocktake->warehouse_id, $actor);
-            if ((int) $stocktake->business_version !== (int) $data['expected_version']) {
-                throw ValidationException::withMessages(['expected_version' => '盘点单已被修改，请刷新后核对明细。']);
-            }
+            $stocktake = $this->lockCounting($id, (int) $data['expected_version'], $actor);
             $locationId = (int) $data['location_id'];
             if (($stocktake->location_id && (int) $stocktake->location_id !== $locationId)
                 || ! Location::query()->whereKey($locationId)->where('warehouse_id', $stocktake->warehouse_id)
@@ -439,10 +436,10 @@ class InventoryStocktakeService
     public function saveCounts(int $id, array $lines, ?int $operatorId, int $expectedVersion): InventoryStocktake
     {
         return $this->transaction(function () use ($id, $lines, $operatorId, $expectedVersion): InventoryStocktake {
-            $stocktake = $this->lockCounting($id);
-            if ((int) $stocktake->business_version !== $expectedVersion) throw ValidationException::withMessages(['expected_version' => '盘点单已被其他人修改，请重新打开后核对实盘数。']);
+            $stocktake = $this->lockCounting($id, $expectedVersion);
             $rows = InventoryStocktakeLine::query()->where('stocktake_id', $stocktake->id)->whereIn('id', array_column($lines, 'id'))->lockForUpdate()->get()->keyBy('id');
             $seen = [];
+            $sourceLines = [];
             foreach ($lines as $input) {
                 if (empty($input['id']) && empty($input['source_key'])) {
                     throw ValidationException::withMessages(['lines' => '请指定本单盘点明细或有效物料来源后再保存。']);
@@ -458,6 +455,10 @@ class InventoryStocktakeService
                     throw ValidationException::withMessages(['lines' => '同一盘点来源不能重复录入，或来源与盘点行不一致。']);
                 }
                 $seen[$line->id] = true;
+                // 首次录入后 binding 来源不再可查，必须用本次锁内解析的行号迁移父页的单价和备注草稿。
+                if (empty($input['id'])) {
+                    $sourceLines[] = ['source_key' => $input['source_key'], 'line_id' => $line->id];
+                }
                 if (array_key_exists('unit_cost', $input)) {
                     if (! app(InventoryAmountVisibilityService::class)->canView()) throw ValidationException::withMessages(['unit_cost' => '填写盘盈单价需要库存金额权限。']);
                     if (! $this->canEditUnitCost($line)) throw ValidationException::withMessages(['unit_cost' => '此行按已有库存或逐件实物成本计价，不能修改盘盈单价。']);
@@ -499,6 +500,7 @@ class InventoryStocktakeService
             $stocktake->increment('business_version');
             $result = $stocktake->fresh();
             $result->line_count = $this->logicalLineCount($result);
+            $result->setAttribute('source_lines', $sourceLines);
             return $result;
         });
     }
@@ -552,10 +554,10 @@ class InventoryStocktakeService
     }
 
     /** 保留开盘差异，仅对尚未处理的数量过账；手工与自动处理均按正式流水核对。 */
-    public function complete(int $id, ?int $operatorId): InventoryStocktake
+    public function complete(int $id, ?int $operatorId, int $expectedVersion): InventoryStocktake
     {
-        return $this->transaction(function () use ($id, $operatorId): InventoryStocktake {
-            $stocktake = $this->lockCounting($id);
+        return $this->transaction(function () use ($id, $operatorId, $expectedVersion): InventoryStocktake {
+            $stocktake = $this->lockCounting($id, $expectedVersion);
             $lines = InventoryStocktakeLine::query()->where('stocktake_id', $stocktake->id)->lockForUpdate()->get();
             foreach ($lines as $line) $this->assertLineScope($stocktake, $line);
             $uncounted = $lines->whereNull('counted_qty')->count() + $this->pendingSourcesForCompletion($stocktake, $lines);
@@ -638,23 +640,31 @@ class InventoryStocktakeService
         });
     }
 
-    public function cancel(int $id, ?int $operatorId): InventoryStocktake
+    public function cancel(int $id, ?int $operatorId, int $expectedVersion): InventoryStocktake
     {
-        return $this->transaction(function () use ($id, $operatorId): InventoryStocktake {
-            $stocktake = $this->lockCounting($id);
+        return $this->transaction(function () use ($id, $operatorId, $expectedVersion): InventoryStocktake {
+            $stocktake = $this->lockCounting($id, $expectedVersion);
             $stocktake->update(['stocktake_status' => 'cancelled', 'cancelled_by' => $operatorId, 'cancelled_at' => now(),
                 'business_version' => (int) $stocktake->business_version + 1]);
             return $stocktake->fresh();
         });
     }
 
-    private function lockCounting(int $id): InventoryStocktake
+    private function lockCounting(int $id, int $expectedVersion, ?object $actor = null): InventoryStocktake
     {
         $warehouseId = InventoryStocktake::query()->whereKey($id)->value('warehouse_id');
         if ($warehouseId) Warehouse::query()->whereKey($warehouseId)->lockForUpdate()->firstOrFail();
         $stocktake = InventoryStocktake::query()->lockForUpdate()->findOrFail($id);
+        if ($actor) InventoryTransferService::assertWarehouseScope((int) $stocktake->warehouse_id, $actor);
         if ((int) $stocktake->warehouse_id !== (int) $warehouseId) {
             throw ValidationException::withMessages(['warehouse_id' => '盘点仓库已变化，请刷新后核对盘点范围。']);
+        }
+        // 即使没有本地草稿，完成和取消也只能针对操作人看到的版本。先判版本，让并发终态同样返回冲突。
+        if ((int) $stocktake->business_version !== $expectedVersion) {
+            $status = self::STATUSES[$stocktake->stocktake_status] ?? $stocktake->stocktake_status;
+            throw ValidationException::withMessages(['expected_version' =>
+                "盘点单 {$stocktake->stocktake_no} 已从第 {$expectedVersion} 版变更为第 {$stocktake->business_version} 版，当前{$status}。本次操作未生效，请核对最新盘点明细。"
+            ])->status(409);
         }
         if ($stocktake->stocktake_status !== 'counting') {
             throw ValidationException::withMessages(['status' => '只有盘点中的单据可以操作。']);

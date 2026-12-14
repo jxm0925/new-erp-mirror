@@ -21,8 +21,12 @@ export function createErpApi({ timeout = 20000, fallbackMessage = '请求失败�
   })
   api.interceptors.response.use(response => response, error => {
     const body = error.response?.data
-    if (error.response?.status === 401) {
+    // 切号后旧通知、会话请求仍可能返回 401，只让原请求对应的会话失效。
+    const token = localStorage.getItem('erp_token')
+    const authorization = error.config?.headers?.Authorization
+    if (error.response?.status === 401 && (token ? authorization === `Bearer ${token}` : !authorization)) {
       SESSION_KEYS.forEach(key => localStorage.removeItem(key))
+      window.dispatchEvent(new Event('erp:session-cleared'))
       try { sessionStorage.removeItem('erp_visited_views') } catch (e) { /* 存储不可用时忽略 */ }
       const currentPath = window.location.hash.slice(1).split('?')[0]
       if (currentPath !== '/login' && currentPath !== '/display/assembly') window.location.hash = '#/login'

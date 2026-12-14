@@ -162,7 +162,7 @@
       </section>
 
       <!-- 模块三：规格与 SKU 矩阵生成器 (仅新增商品时开启，编辑态统一在列表展开行/详情弹窗管理) -->
-      <section v-if="!isEdit && $can('master.sku.create')" class="form-card matrix-section-card">
+      <section v-if="canCreateMatrix" class="form-card matrix-section-card">
         <div class="card-header">
           <div class="header-main">
             <span class="card-icon-badge"><i class="el-icon-s-grid" /></span>
@@ -306,7 +306,7 @@
           <i class="el-icon-goods" />
           {{ form.product_name || '未命名商品' }}
         </span>
-        <span v-if="!isEdit && matrixRows.length" class="footer-sku-hint">
+        <span v-if="matrixRows.length" class="footer-sku-hint">
           将自动生成并绑定 <strong>{{ matrixRows.length }}</strong> 款草稿 SKU
         </span>
         <span v-else-if="isEdit" class="footer-sku-hint">
@@ -381,13 +381,21 @@ export default {
       const unit = this.units.find(item => Number(item.id) === Number(this.form.unit_id))
       return unit ? unit.unit_name : '未选择'
     },
-    matrixRows() {
-      const dims = this.matrix.dimensions
+    canCreateMatrix() {
+      return !this.isEdit && this.$can('master.sku.create')
+    },
+    matrixDimensions() {
+      if (!this.canCreateMatrix) return []
+      // 默认维度名“规格”仅供填写，只有录入有效规格值才表示准备生成 SKU。
+      return this.matrix.dimensions
         .map(d => ({
           name: (d.name || '').trim(),
           values: (d.valuesText || '').split(/[,，]/).map(v => v.trim()).filter(Boolean)
         }))
-        .filter(d => d.name && d.values.length)
+        .filter(d => d.values.length)
+    },
+    matrixRows() {
+      const dims = this.matrixDimensions.filter(d => d.name)
       if (!dims.length) return []
       const group = (i, picked) => i >= dims.length ? [picked] : dims[i].values.flatMap(value => group(i + 1, [...picked, { name: dims[i].name, value }]))
       return group(0, []).map(combo => {
@@ -455,8 +463,8 @@ export default {
       if (this.saving) return
       this.$refs.form.validate(async ok => {
         if (!ok) return
-        if (mode === 'save' && !this.isEdit && this.matrix.dimensions.some(d => d.name || d.valuesText) && !this.matrixRows.length) {
-          return this.$message.error('请填写规格维度和规格值以生成 SKU')
+        if (mode === 'save' && this.matrixDimensions.some(d => !d.name)) {
+          return this.$message.error('请为已填写的规格值补充维度名称')
         }
         this.saving = true
         try {
@@ -465,7 +473,7 @@ export default {
             productPayload.reservation_token = this.reservation.reservation_token
             productPayload.creation_session_id = this.reservation.creation_session_id
           }
-          const matrix = mode === 'save' && !this.isEdit && this.$can('master.sku.create') ? this.matrixRows : []
+          const matrix = mode === 'save' ? this.matrixRows : []
           if (matrix.length) {
             productPayload.sku_matrix = matrix.map(row => ({
               sku_name: row.sku_name,
@@ -621,7 +629,7 @@ export default {
 /* 字段栅格布局 */
 .fields-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px 20px;
 }
 
@@ -938,6 +946,7 @@ export default {
 
 /* 预览表格区域 */
 .matrix-table-wrap {
+  min-width: 0;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   overflow: hidden;
@@ -980,7 +989,12 @@ export default {
 }
 
 .matrix-preview-table {
+  min-width: 0;
   width: 100%;
+}
+
+.matrix-preview-table ::v-deep .el-table__body-wrapper {
+  overflow-x: auto;
 }
 
 .spec-tag {
@@ -1019,8 +1033,10 @@ export default {
   right: 0;
   left: var(--sidebar-width, 192px);
   z-index: 99;
-  height: 56px;
-  padding: 0 24px;
+  min-height: 56px;
+  padding: 8px 24px;
+  flex-wrap: wrap;
+  gap: 8px;
   background: #ffffff;
   border-top: 1px solid #e2e8f0;
   display: flex;
@@ -1037,12 +1053,17 @@ export default {
 
 .footer-left {
   display: flex;
+  flex: 1 1 260px;
+  min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   font-size: 13px;
 }
 
 .footer-target-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: 700;
   color: #0f172a;
   display: inline-flex;
@@ -1065,6 +1086,9 @@ export default {
 
 .footer-actions {
   display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  margin-left: auto;
   align-items: center;
   gap: 10px;
 }
@@ -1107,7 +1131,7 @@ export default {
 /* 响应式断点 */
 @media (max-width: 1280px) {
   .fields-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

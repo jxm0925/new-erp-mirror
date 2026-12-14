@@ -13,6 +13,7 @@ use App\Services\Erp\SalesOrderVisibilityService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -86,7 +87,11 @@ final class CrmOpportunityApplicationService
 
     public function abilities(CrmOpportunity $opportunity, object $actor, bool $lockCollaboration = false): array
     {
-        return $this->orderEligibility()->abilities($opportunity, $actor, $lockCollaboration);
+        $abilities = $this->orderEligibility()->abilities($opportunity, $actor, $lockCollaboration);
+        // 协作授权可以只允许推进阶段，不能据此改金额或引用附件。
+        $abilities['stage_amount'] = $abilities['stage'] && $abilities['edit'] && $this->customers->can($actor, 'sales_order.amount.view');
+        $abilities['stage_file'] = $abilities['stage'] && $abilities['view'] && $abilities['file'];
+        return $abilities;
     }
 
     public function applyConvertible(Builder $query, object $actor): void
@@ -123,6 +128,9 @@ final class CrmOpportunityApplicationService
     public function save(?int $id, array $data, object $actor): CrmOpportunity
     {
         $this->permission($actor, $id ? 'crm.opportunity.edit' : 'crm.opportunity.create');
+        if (!$id && empty($data['source_lead_id'])) {
+            abort_unless($this->customers->can($actor, 'sales.customer'), 403, '直接新建商机需要客户查看权限。');
+        }
         try {
             return DB::transaction(function () use ($id, $data, $actor) {
                 $lead = null;
@@ -151,7 +159,10 @@ final class CrmOpportunityApplicationService
                 $customer = SalesCustomer::query()->lockForUpdate()->findOrFail($id ? $opportunity->customer_id : $data['customer_id']);
                 abort_if(in_array($customer->status, ['disabled', 'blacklisted'], true), 422, '该客户已停用或列入黑名单。');
                 $customerRelation = $this->customers->relation($customer, $actor);
-                if (!$id && !$lead) abort_unless(in_array($customerRelation, ['all', 'owner', 'department', 'public', 'delegate'], true), 403, '无权为该客户新建商机。');
+                if (!$id && !$lead) {
+                    $customerRelation = $this->customers->directOpportunityRelation($customer, $actor, $customerRelation);
+                    abort_unless($customerRelation, 403, '无权为该客户新建商机。');
+                }
                 $delegatedOwner = $id && $this->delegated($opportunity, $actor, true) ? (int) $opportunity->owner_legacy_id : null;
                 if (!$id && !$lead && $customer->owner_legacy_id) {
                     $delegates = app(CrmSalesDelegationService::class)->delegatesFor($actor, (int) $customer->owner_legacy_id, true);
@@ -238,6 +249,19 @@ final class CrmOpportunityApplicationService
             $data['stage'] = $keys[$next];
         }
         return app(CrmProgressApplicationService::class)->update('opportunity', $id, $data, $actor);
+    }
+
+    /** 按商机、文件版本、原件的顺序与移除操作互斥。选择器只提交商机文件版本 ID，不能回退到同号的私有草稿附件。 */
+    public function stageFileLabelLocked(CrmOpportunity $opportunity, int $fileId): string
+    {
+        $file = $opportunity->files()->lockForUpdate()->find($fileId);
+        abort_unless($file, 422, '关联附件不存在或不属于当前商机。');
+        $attachment = $file->attachment()->where('subject_type', 'opportunity_file')->where('subject_id', $file->id)
+            ->where('is_active', true)->whereNull('removed_at')->lockForUpdate()->first();
+        abort_unless($attachment, 422, '关联附件已移除或归属无效，请重新选择。');
+        abort_unless(Storage::disk($attachment->storage_disk)->fileExists($attachment->storage_path), 422, '关联附件原件不存在，请重新选择。');
+
+        return $attachment->name.' · '.(self::FILE_CATEGORIES[$file->category] ?? $file->category).' V'.$file->version_no;
     }
 
     public function lose(int $id, array $data, object $actor): CrmOpportunity

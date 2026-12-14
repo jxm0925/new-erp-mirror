@@ -56,35 +56,45 @@ final class AftersalesActionApplicationService
                     throw ValidationException::withMessages(['record_content' => '赔付记录必须填写说明。']);
                 }
             }
-            $reshipTiming = (string) ($payload['reship_timing'] ?? 'return_first');
-            if (! in_array($reshipTiming, self::RESHIP_TIMINGS, true)) {
-                throw ValidationException::withMessages(['reship_timing' => '补发时机不正确。']);
+            $returnFields = [];
+            if (in_array($type, self::RETURN_TYPES, true)) {
+                if (isset($payload['return_method']) && ! in_array($payload['return_method'], self::RETURN_METHODS, true)) {
+                    throw ValidationException::withMessages(['return_method' => '退回方式不正确。']);
+                }
+                if (isset($payload['freight_payer']) && ! in_array($payload['freight_payer'], self::FREIGHT_PAYERS, true)) {
+                    throw ValidationException::withMessages(['freight_payer' => '运费承担不正确。']);
+                }
+                $disposition = $payload['planned_disposition'] ?? 'defective';
+                if (! in_array($disposition, self::DISPOSITIONS, true)) {
+                    throw ValidationException::withMessages(['planned_disposition' => '退回件计划处置不正确。']);
+                }
+                $returnFields = [
+                    'return_method' => $payload['return_method'] ?? null,
+                    'freight_payer' => $payload['freight_payer'] ?? null,
+                    'freight_amount' => $payload['freight_amount'] ?? null,
+                    'planned_disposition' => $disposition,
+                ];
             }
-            if ($reshipTiming === 'ship_first' && trim((string) ($payload['ship_first_reason'] ?? '')) === '') {
-                throw ValidationException::withMessages(['ship_first_reason' => '先发后退必须填写原因。']);
-            }
-            if (isset($payload['return_method']) && ! in_array($payload['return_method'], self::RETURN_METHODS, true)) {
-                throw ValidationException::withMessages(['return_method' => '退回方式不正确。']);
-            }
-            if (isset($payload['freight_payer']) && ! in_array($payload['freight_payer'], self::FREIGHT_PAYERS, true)) {
-                throw ValidationException::withMessages(['freight_payer' => '运费承担不正确。']);
-            }
-            $disposition = $payload['planned_disposition'] ?? 'defective';
-            if (! in_array($disposition, self::DISPOSITIONS, true)) {
-                throw ValidationException::withMessages(['planned_disposition' => '退回件计划处置不正确。']);
+            if ($type === 'exchange') {
+                $reshipTiming = (string) ($payload['reship_timing'] ?? 'return_first');
+                if (! in_array($reshipTiming, self::RESHIP_TIMINGS, true)) {
+                    throw ValidationException::withMessages(['reship_timing' => '补发时机不正确。']);
+                }
+                $returnFields['reship_timing'] = $reshipTiming;
+                if ($reshipTiming === 'ship_first') {
+                    $reason = trim((string) ($payload['ship_first_reason'] ?? ''));
+                    if ($reason === '') {
+                        throw ValidationException::withMessages(['ship_first_reason' => '先发后退必须填写原因。']);
+                    }
+                    $returnFields['ship_first_reason'] = $reason;
+                }
             }
 
             $action = AftersalesAction::create([
                 'case_id' => $case->id, 'action_type' => $type, 'status' => 'processing',
-                'return_method' => $payload['return_method'] ?? null,
-                'freight_payer' => $payload['freight_payer'] ?? null,
-                'freight_amount' => $payload['freight_amount'] ?? null,
-                'planned_disposition' => in_array($type, ['refund', 'exchange'], true) ? $disposition : null,
-                'reship_timing' => $type === 'exchange' ? $reshipTiming : null,
-                'ship_first_reason' => $type === 'exchange' && $reshipTiming === 'ship_first' ? trim((string) $payload['ship_first_reason']) : null,
                 'remark' => $payload['remark'] ?? null,
                 'created_by_legacy_id' => (int) $actor->legacy_id,
-            ]);
+            ] + $returnFields);
 
             if ($type === 'record' || $type === 'compensation') {
                 $content = trim((string) ($payload['record_content'] ?? ''));

@@ -51,6 +51,7 @@ class SalesCustomerController extends Controller
         $filters = $request->validate([
             'ids' => 'nullable|array|max:1000', 'ids.*' => 'required|integer|min:1|distinct',
             'tab' => 'nullable|in:mine,collab,all', 'picker' => 'nullable|boolean',
+            'scene' => 'nullable|in:opportunity_create',
             'keyword' => 'nullable|string|max:160', 'status' => 'nullable|string|max:30', 'phone' => 'nullable|string|max:80',
             'customer_kind' => 'nullable|in:enterprise,individual', 'industry' => 'nullable|string|max:80', 'customer_grade' => 'nullable|string|max:40',
             'owner_legacy_id' => 'nullable|integer', 'owner_name' => 'nullable|string|max:80',
@@ -58,6 +59,7 @@ class SalesCustomerController extends Controller
             'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100',
         ] + CrmListViewQueryService::rules('customers'));
         $picker = !empty($filters['picker']);
+        $opportunityPicker = $picker && ($filters['scene'] ?? null) === 'opportunity_create';
         $base = SalesCustomer::query();
         $this->access->applyVisible($base, $user);
         $tab = $filters['tab'] ?? 'all';
@@ -103,7 +105,7 @@ class SalesCustomerController extends Controller
         }
         $money = $picker ? [] : app(CrmOrderAmountQueryService::class)->forCustomers($page->getCollection(), $user);
         $opportunities = $picker ? [] : app(\App\Services\Erp\Crm\CrmCustomerLifecycleQueryService::class)->opportunitySummaries($page->getCollection()->pluck('id')->all(), $user);
-        $page->through(fn (SalesCustomer $customer) => $this->row($customer, $user, $picker)
+        $page->through(fn (SalesCustomer $customer) => $this->row($customer, $user, $picker, $opportunityPicker)
             + ['customer_pools' => array_values($pools[$customer->id] ?? []),
                 'customer_tags' => array_values($tags[$customer->id] ?? []),
                 'opportunity_summary' => $opportunities[$customer->id] ?? null]
@@ -129,6 +131,7 @@ class SalesCustomerController extends Controller
         ])->findOrFail($id);
         $abilities = $this->access->abilities($customer, $user);
         abort_unless($abilities['view'], 403, '该客户由其他部门负责，你无权查看详情，可申请协作。');
+        $abilities['opportunity_create_relation'] = $this->access->directOpportunityRelation($customer, $user, $abilities['relation']);
         $money = app(CrmOrderAmountQueryService::class)->forCustomers(collect([$customer]), $user);
         $customer->customer_pool = app(\App\Services\Erp\Crm\CrmCustomerPoolService::class)->normalize($customer->customer_pool);
         return response()->json($customer->toArray() + [
@@ -162,11 +165,15 @@ class SalesCustomerController extends Controller
         return response()->json(['message' => '未被业务引用的客户档案已删除。']);
     }
 
-    private function row(SalesCustomer $customer, object $user, bool $picker): array
+    private function row(SalesCustomer $customer, object $user, bool $picker, bool $opportunityPicker): array
     {
         $relation = $this->access->relation($customer, $user);
         if ($relation === null) return $this->access->masked($customer) + ['selectable' => false];
         $abilities = $this->access->abilities($customer, $user);
+        if ($opportunityPicker) {
+            $abilities['opportunity_create_relation'] = $this->access->directOpportunityRelation($customer, $user, $relation);
+            $abilities['select'] = $abilities['opportunity_create_relation'] !== null;
+        }
         $row = $customer->toArray() + [
             'visible' => true, 'relation' => $relation,
             'abilities' => $abilities,

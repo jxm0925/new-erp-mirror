@@ -100,75 +100,60 @@
           border
           stripe
           size="small"
-          class="enterprise-table"
+          class="enterprise-table cash-documents-table"
           empty-text="暂无单据记录"
         >
-          <el-table-column prop="document_no" :label="title + '单号'" min-width="160">
+          <el-table-column :label="title + '单号 / 日期'" min-width="154">
             <template slot-scope="{ row }">
-              <span class="doc-code-link font-tabular" @click="view(row)">
-                <i :class="direction === 'receipt' ? 'el-icon-bottom-left' : 'el-icon-wallet'" />
-                {{ row.document_no }}
-              </span>
+              <div class="doc-code-link font-tabular" @click="view(row)">{{ row.document_no }}</div>
+              <div class="date-text font-tabular">{{ dateText(row.business_date) }}</div>
             </template>
           </el-table-column>
-          <el-table-column :label="title + '日期'" width="110" align="center">
+
+          <el-table-column label="交易对手 / 采购订单" min-width="165">
             <template slot-scope="{ row }">
-              <span class="date-text font-tabular">{{ dateText(row.business_date) }}</span>
+              <div class="party-name-text">{{ row.party_name_snapshot || '—' }}</div>
+              <div class="po-summary-text">{{ purchaseOrderSummary(row) }}</div>
             </template>
           </el-table-column>
-          <el-table-column prop="party_name_snapshot" label="交易对手" min-width="170" show-overflow-tooltip>
+
+          <el-table-column :label="'资金账户 / ' + title + '方式'" min-width="136">
             <template slot-scope="{ row }">
-              <span class="party-name-text">{{ row.party_name_snapshot || '—' }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="关联采购订单" min-width="180" show-overflow-tooltip>
-            <template slot-scope="{ row }">
-              <span class="po-summary-text">{{ purchaseOrderSummary(row) }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="account.account_name" label="资金账户" min-width="140" show-overflow-tooltip>
-            <template slot-scope="{ row }">
-              <span class="account-name-badge">{{ row.account ? row.account.account_name : '—' }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="currency" label="币种" width="75" align="center">
-            <template slot-scope="{ row }">
-              <el-tag size="mini" type="info" effect="plain" class="currency-cell-tag">{{ row.currency }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column :label="title + '金额'" width="125" align="right">
-            <template slot-scope="{ row }">
-              <strong class="money-text font-tabular">{{ money(row.amount) }}</strong>
-            </template>
-          </el-table-column>
-          <el-table-column label="已核销" width="115" align="right">
-            <template slot-scope="{ row }">
-              <span class="allocated-text font-tabular">{{ money(row.allocated_amount) }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="未核销" width="115" align="right">
-            <template slot-scope="{ row }">
-              <strong :class="['font-tabular', Number(row.unallocated_amount) > 0 ? 'unallocated-active' : 'unallocated-zero']">
-                {{ money(row.unallocated_amount) }}
-              </strong>
-            </template>
-          </el-table-column>
-          <el-table-column :label="title + '方式'" min-width="110" align="center">
-            <template slot-scope="{ row }">
+              <div class="account-name-badge">{{ row.account ? row.account.account_name : '—' }}</div>
               <span class="method-tag">{{ paymentMethodName(row) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="状态" width="110" align="center">
+
+          <el-table-column :label="title + '金额 / 币种'" min-width="122" align="right">
+            <template slot-scope="{ row }">
+              <div><strong class="money-text font-tabular">{{ money(row.amount) }}</strong></div>
+              <el-tag size="mini" type="info" effect="plain" class="currency-cell-tag">{{ row.currency }}</el-tag>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="核销金额" min-width="138" align="right">
+            <template slot-scope="{ row }">
+              <div class="allocation-line font-tabular">
+                <span>已核销</span>
+                <span class="allocated-text">{{ money(row.allocated_amount) }}</span>
+              </div>
+              <div class="allocation-line font-tabular">
+                <span>未核销</span>
+                <strong :class="Number(row.unallocated_amount) > 0 ? 'unallocated-active' : 'unallocated-zero'">
+                  {{ money(row.unallocated_amount) }}
+                </strong>
+              </div>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="状态 / 经办人" min-width="104" align="center">
             <template slot-scope="{ row }">
               <el-tag :type="tagType(row.status)" size="mini" effect="plain" class="status-cell-tag">{{ statusLabel(row) }}</el-tag>
+              <div class="operator-text">{{ row.operator_name_snapshot || row.operator_name || '—' }}</div>
             </template>
           </el-table-column>
-          <el-table-column label="经办人" width="100" align="center">
-            <template slot-scope="{ row }">
-              <span class="operator-text">{{ row.operator_name_snapshot || row.operator_name || '—' }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" :width="hasSourceReference ? 250 : 230" fixed="right" align="center">
+
+          <el-table-column label="操作" width="174" fixed="right" align="center">
             <template slot-scope="{ row }">
               <div class="row-actions">
                 <el-button type="text" size="mini" class="btn-action-view" @click="view(row)">查看</el-button>
@@ -759,12 +744,18 @@ export default {
       if (row.draft_allocation_items?.length || row.purchase_order_allocations?.length) {
         return this.$router.push(this.basePath + '/' + row.id)
       }
+      const expected = { expected_lock_version: row.lock_version, expected_amount: row.amount }
       try {
         await this.$confirm(`确认${this.title}单 ${row.document_no}：${row.party_name_snapshot || ''} ${displayMoney(row.amount || 0)} ${row.currency || ''}。确认后金额不可编辑，是否继续？`, '确认资金事实', { type: 'warning' })
-        await confirmCashDocument(row.id)
+        await confirmCashDocument(row.id, expected)
         this.$message.success('已确认')
         await this.load()
-      } catch (error) { if (!['cancel', 'close'].includes(error)) this.$message.error(error.userMessage || '确认失败') }
+      } catch (error) {
+        if (error.response?.status === 409) {
+          this.$message.warning('单据内容或金额已变更，请核对最新列表后再确认')
+          await this.load()
+        } else if (!['cancel', 'close'].includes(error)) this.$message.error(error.userMessage || '确认失败')
+      }
     },
     async voidDoc(row) {
       try {
@@ -790,6 +781,8 @@ export default {
 /* 页面全局头部：完全对齐主数据中心规范 */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
   justify-content: space-between;
   align-items: center;
   padding: 16px 20px;
@@ -848,15 +841,18 @@ export default {
 }
 
 .source-tag {
-  border-radius: 4px;
-  font-weight: 500;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 10px;
-  flex-shrink: 0;
 }
 
 .btn-refresh,
@@ -897,8 +893,8 @@ export default {
   gap: 12px;
   padding: 12px 16px;
   margin-bottom: 14px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
   border-radius: 8px;
   box-sizing: border-box;
 }
@@ -915,8 +911,8 @@ export default {
   width: 34px;
   height: 34px;
   border-radius: 6px;
-  background: #dbeafe;
-  color: #2563eb;
+  background: #dcfce7;
+  color: #008b4b;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -928,6 +924,7 @@ export default {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .source-title-line {
@@ -939,13 +936,13 @@ export default {
 
 .source-title-line strong {
   font-size: 14px;
-  color: #1e3a8a;
+  color: #006334;
   font-weight: 700;
 }
 
 .source-remaining-pill {
   font-size: 12px;
-  background: #2563eb;
+  background: #008b4b;
   color: #ffffff;
   padding: 1px 7px;
   border-radius: 4px;
@@ -972,14 +969,14 @@ export default {
 }
 
 .btn-return-payables {
-  border-color: #93c5fd !important;
-  color: #1d4ed8 !important;
+  border-color: #bbf7d0 !important;
+  color: #008b4b !important;
   background: #ffffff !important;
 }
 
 .btn-return-payables:hover {
-  border-color: #2563eb !important;
-  color: #1e40af !important;
+  border-color: #008b4b !important;
+  color: #00763f !important;
 }
 
 /* 筛选工具栏与主卡片容器 (主数据中心规范) */
@@ -998,7 +995,7 @@ export default {
   border-bottom: 1px solid #e2e8f0;
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-end;
   gap: 12px;
   flex-wrap: wrap;
 }
@@ -1026,7 +1023,8 @@ export default {
   white-space: nowrap;
 }
 
-.filter-item .el-input {
+.filter-item .el-input,
+.filter-item .paged-record-select {
   width: 155px;
 }
 
@@ -1074,7 +1072,7 @@ export default {
   min-width: 0;
 }
 
-.enterprise-table >>> th {
+.enterprise-table ::v-deep th {
   background: #f8fafc;
   color: #334155;
   font-weight: 600;
@@ -1082,19 +1080,19 @@ export default {
   padding: 10px 0;
 }
 
-.enterprise-table >>> td {
+.enterprise-table ::v-deep td {
   background-color: #ffffff;
   padding: 9px 0;
   font-size: 13px;
   color: #1e293b;
 }
 
-.enterprise-table >>> tr.el-table__row--striped > td.el-table__cell {
+.enterprise-table ::v-deep tr.el-table__row--striped > td.el-table__cell {
   background-color: #fafafa;
 }
 
-.enterprise-table >>> .el-table__body tr.hover-row > td.el-table__cell,
-.enterprise-table >>> .el-table__body tr:hover > td.el-table__cell {
+.enterprise-table ::v-deep .el-table__body tr.hover-row > td.el-table__cell,
+.enterprise-table ::v-deep .el-table__body tr:hover > td.el-table__cell {
   background-color: #f8fafc;
 }
 
@@ -1103,13 +1101,41 @@ export default {
   font-variant-numeric: tabular-nums;
 }
 
+.cash-documents-table ::v-deep .el-table__cell .cell {
+  padding: 0 6px;
+  line-height: 22px;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.cash-documents-table ::v-deep .el-table__fixed-right td {
+  background: #fff;
+}
+
+.cash-documents-table ::v-deep .el-table__empty-block {
+  position: sticky;
+  left: 0;
+  width: 100% !important;
+}
+
+.allocation-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 4px;
+  justify-content: flex-end;
+}
+
+.allocation-line > :first-child {
+  margin-right: auto;
+  font-size: 12px;
+  color: #64748b;
+}
+
 .doc-code-link {
   color: #008b4b;
   font-weight: 600;
   cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .doc-code-link:hover {
@@ -1189,8 +1215,8 @@ export default {
 }
 
 .row-actions .el-button--text {
-  padding: 3px 5px !important;
-  font-size: 12.5px !important;
+  padding: 3px 0 !important;
+  font-size: 12px !important;
   font-weight: 500;
   margin-left: 0 !important;
 }
@@ -1209,8 +1235,13 @@ export default {
   color: #00763f !important;
 }
 
-.btn-action-confirm { color: #059669 !important; }
-.btn-action-confirm:hover { color: #047857 !important; }
+.btn-action-confirm {
+  color: #008b4b !important;
+}
+
+.btn-action-confirm:hover {
+  color: #00763f !important;
+}
 
 .btn-action-use-prepay { font-weight: 600 !important; }
 
@@ -1226,27 +1257,33 @@ export default {
   justify-content: flex-end;
 }
 
+.table-pagination-row .el-pagination {
+  max-width: 100%;
+  white-space: normal;
+  text-align: right;
+}
+
 /* 核销弹窗微调 */
-.cash-list-allocation-dialog >>> .el-dialog {
+.cash-list-allocation-dialog ::v-deep .el-dialog {
   max-width: calc(100vw - 32px);
   margin-bottom: 5vh;
   border-radius: 8px;
   overflow: hidden;
 }
 
-.cash-list-allocation-dialog >>> .el-dialog__header {
+.cash-list-allocation-dialog ::v-deep .el-dialog__header {
   padding: 16px 20px;
   border-bottom: 1px solid #f1f5f9;
   background: #fafbfc;
 }
 
-.cash-list-allocation-dialog >>> .el-dialog__title {
+.cash-list-allocation-dialog ::v-deep .el-dialog__title {
   font-size: 16px;
   font-weight: 700;
   color: #0f172a;
 }
 
-.cash-list-allocation-dialog >>> .el-dialog__body {
+.cash-list-allocation-dialog ::v-deep .el-dialog__body {
   max-height: 72vh;
   overflow-y: auto;
   padding: 16px 20px;
@@ -1259,7 +1296,7 @@ export default {
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1180px) {
   .filter-toolbar {
     flex-direction: column;
     align-items: stretch;
@@ -1296,7 +1333,7 @@ export default {
     justify-content: flex-end;
     flex-wrap: wrap;
   }
-  .cash-list-allocation-dialog >>> .el-dialog__body {
+  .cash-list-allocation-dialog ::v-deep .el-dialog__body {
     padding: 10px;
   }
 }
@@ -1323,7 +1360,7 @@ export default {
   .table-pagination-row {
     justify-content: center;
   }
-  .table-pagination-row >>> .el-pagination {
+  .table-pagination-row ::v-deep .el-pagination {
     white-space: normal;
     text-align: center;
   }
@@ -1578,12 +1615,13 @@ export default {
 }
 
 .btn-detail-link {
-  color: #0284c7 !important;
-  border-color: #bae6fd !important;
+  color: #008b4b !important;
+  border-color: #bbf7d0 !important;
 }
 
-.btn-detail-link:hover {
-  background: #f0f9ff !important;
+.btn-detail-link:hover,
+.btn-detail-link:focus {
+  background: #f0fdf4 !important;
 }
 
 @media (max-width: 768px) {

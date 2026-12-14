@@ -63,7 +63,7 @@
     <el-dialog title="选择实际原料" :visible.sync="sourceOpen" append-to-body top="5vh" width="min(1080px, calc(100vw - 32px))" custom-class="mfg-cutting-dialog mfg-cutting-source-dialog" :close-on-click-modal="false">
       <div class="cutting-picker">
         <aside><el-tree :data="categoryTree" node-key="id" :props="{ label: 'category_name', children: 'children' }" default-expand-all @node-click="selectCategory" /></aside>
-        <main>
+        <section>
           <div class="cutting-search">
             <paged-record-select :key="`${workOrder.id}:${operationId}`" v-model="sourceQuery.item_id" value-key="item_id" :clearable="false" :request="requestSourceRequirementItems" :selected-rows="sourceItems" :columns="sourceItemColumns" :label="sourceRequirementItemLabel" title="选择本工序待开料原料" placeholder="选择原材料" @change="searchSources" />
             <el-input v-model.trim="sourceQuery.keyword" size="small" clearable placeholder="实物编号 / 批次 / 编码 / 名称 / 规格" @keyup.enter.native="searchSources" @clear="searchSources" />
@@ -79,7 +79,7 @@
             <el-table-column label="本次投入" width="170"><template slot-scope="{ row }"><div v-if="sourceSelected[row.source_key]" class="cutting-source-quantity"><el-input-number v-model="sourceSelected[row.source_key].qty" size="mini" :min="['m', 'm2'].includes(row.unit_kind) ? 0.0001 : 1" :max="row.physical_material_id ? 1 : Number(row.available_qty)" :step="['m', 'm2'].includes(row.unit_kind) ? 0.01 : 1" :precision="['m', 'm2'].includes(row.unit_kind) ? 4 : 0" :step-strictly="!['m', 'm2'].includes(row.unit_kind)" :controls="false" /><span>{{ sourceUnit(row) }}</span></div></template></el-table-column>
           </el-table>
           <div class="cutting-pager"><el-pagination background :current-page="sourceQuery.page" :page-size="10" :total="sourceTotal" layout="total, prev, pager, next" @current-change="sourcePage" /></div>
-        </main>
+        </section>
       </div>
       <div class="cutting-selected"><span>已选 {{ Object.keys(sourceSelected).length }} 项来源</span><el-tag v-for="row in Object.values(sourceSelected)" :key="row.source_key" closable @close="$delete(sourceSelected, row.source_key)">{{ row.physical_no || row.batch_no }} · {{ row.qty }} {{ sourceUnit(row) }}</el-tag></div>
       <span slot="footer"><el-button size="small" @click="sourceOpen = false">取消</el-button><el-button size="small" type="success" :disabled="sourceLoading || !Object.keys(sourceSelected).length" @click="confirmSources">确认选择</el-button></span>

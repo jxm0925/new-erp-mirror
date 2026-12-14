@@ -40,7 +40,7 @@
     </div>
 
     <!-- 详情主工作区 -->
-    <main v-if="sku" class="content-grid">
+    <section v-if="sku" class="content-grid">
       <!-- 左侧主体信息区 -->
       <div class="main-column">
         <!-- 基础规格卡片 -->
@@ -86,7 +86,7 @@
               <h2>默认物料关系与履历</h2>
             </div>
             <el-button
-              v-if="(sku.line_type || sku.order_line_type) === 'physical' && ($can('master.sku_item_relation') || $can('master.sku_item_relation.view'))"
+              v-if="canSet"
               type="text"
               size="small"
               class="action-link-theme"
@@ -110,7 +110,8 @@
               </el-table-column>
               <el-table-column label="关系类型" width="110" align="center">
                 <template slot-scope="{ row }">
-                  <el-tag size="mini" :type="row.is_primary ? 'success' : 'info'" effect="plain">
+                  <span v-if="row.status !== 'active'">历史关系</span>
+                  <el-tag v-else size="mini" :type="row.is_primary ? 'success' : 'info'" effect="plain">
                     {{ row.is_primary ? '默认物料' : (row.relation_type || '辅料') }}
                   </el-tag>
                 </template>
@@ -234,7 +235,7 @@
           <span>此预览与客户下单行保持 1:1 结构映射，业务人员开立销售订单时将按此规格约束录入。</span>
         </div>
       </aside>
-    </main>
+    </section>
   </section>
 </template>
 
@@ -242,6 +243,7 @@
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { erpDateTime } from '../../../utils/dateTime'
 import { getEntity } from '../../../api/erp/master'
+import { canSetDefaultItem } from '../../../utils/masterItemAccess'
 import { legacyMediaUrl, ossImageThumbUrl } from '../../../utils/legacyMedia'
 
 export default {
@@ -255,6 +257,7 @@ export default {
   },
   computed: {
     id () { return this.$route.params.id },
+    canSet () { return canSetDefaultItem(this.$can, this.sku) },
     imageUrl () {
       return this.sku ? legacyMediaUrl(this.sku.image || (this.sku.product && this.sku.product.image)) : ''
     },
@@ -288,7 +291,7 @@ export default {
         ? '当前订单行类型为非实物类（服务/无需发货），无需配置默认物料。'
         : this.valid
           ? '当前 SKU 已成功绑定有效默认物料，可正常投入采购、销售下单、BOM 分解与工单排产。'
-          : '当前实物 SKU 尚未绑定有效默认物料，暂不可在销售订单中履约排产，请前往关系维护中心进行配置。'
+          : '当前实物 SKU 尚未绑定有效默认物料，暂不可在销售订单中履约排产。'
     },
     attrs () {
       const map = value => ({
@@ -356,6 +359,8 @@ export default {
 /* 顶部页面头部卡片 */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
   justify-content: space-between;
   align-items: center;
   padding: 16px 20px;
@@ -368,6 +373,7 @@ export default {
 
 .head-left {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 12px;
 }
@@ -397,6 +403,7 @@ export default {
 
 .head-title-wrap {
   display: flex;
+  min-width: 0;
   flex-direction: column;
 }
 
@@ -416,6 +423,8 @@ export default {
 
 .sku-code-tag {
   display: inline-flex;
+  min-width: 0;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 4px;
   background: #f0fdf4;
@@ -894,7 +903,7 @@ export default {
 /* 响应式断点适配规则 */
 @media (max-width: 1180px) {
   .content-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .preview-sidebar {
     position: static;

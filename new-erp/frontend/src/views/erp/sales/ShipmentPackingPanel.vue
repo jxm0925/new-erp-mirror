@@ -41,14 +41,31 @@
     </div>
     <el-alert v-for="line in blockedRouteLines" :key="'route-blocker-' + line.shipment_line_id" :title="`商品 ${line.product_name || line.item_name}：尚未配置发货工艺路线，请先在「设置发货作业及包裹」中选择本次发货工艺版本，再安排打包或发运。`" type="warning" :closable="false" show-icon />
     <el-table :data="operations" border size="small" class="packing-table">
-      <el-table-column prop="package_no" label="包裹编号" min-width="160" />
-      <el-table-column prop="operation_name" label="工序" min-width="110"><template slot-scope="{ row }"><div>{{ row.operation_name }}</div><el-tag v-if="isPublicSnapshot(row.is_public_snapshot)" size="mini" type="success">公共工序</el-tag></template></el-table-column>
+      <el-table-column label="包裹编号 / 工序" min-width="156">
+        <template slot-scope="{ row }">
+          <div>{{ row.package_no || '—' }}</div>
+          {{ row.operation_name }}
+          <el-tag v-if="isPublicSnapshot(row.is_public_snapshot)" size="mini" type="success">公共工序</el-tag>
+        </template>
+      </el-table-column>
       <el-table-column label="产品及数量" min-width="175"><template slot-scope="{ row }"><div v-for="content in row.contents" :key="content.id">{{ content.product_name || content.item_name }} · {{ qty(content.base_qty) }} · {{ content.packaging_scheme_name }}</div></template></el-table-column>
-      <el-table-column label="接单人" min-width="100"><template slot-scope="{ row }">{{ ownerName(row) }}</template></el-table-column>
-      <el-table-column label="状态" width="100"><template slot-scope="{ row }"><el-tag size="mini" :type="row.status === 'COMPLETED' ? 'success' : 'warning'">{{ statusText(row.status) }}</el-tag></template></el-table-column>
-      <el-table-column label="销售备注" min-width="180"><template slot-scope="{ row }"><div class="packing-note-content">{{ row.operation_notes && row.operation_notes.sales_note && row.operation_notes.sales_note.content || '无' }}</div></template></el-table-column>
-      <el-table-column label="主管备注" min-width="180"><template slot-scope="{ row }"><div class="packing-note-content">{{ operationSupervisorContent(row) || '无' }}</div></template></el-table-column>
-      <el-table-column label="操作" :min-width="canEditSupervisorNotes ? 260 : 145"><template slot-scope="{ row }"><div class="packing-note-actions"><el-button type="text" icon="el-icon-view" @click="openOperation(row)">查看作业</el-button><el-button v-if="row.allowed_actions.claim && $can('sales_order.shipment.packing.execute')" type="text" :disabled="busy" @click="execute(row, 'claim')">接单</el-button><el-button v-if="canEditOperationNote(row)" type="text" icon="el-icon-edit" :disabled="loading || busy" @click="openOperationNote(row)">主管备注</el-button></div></template></el-table-column>
+      <el-table-column label="接单人 / 状态" min-width="104">
+        <template slot-scope="{ row }">
+          <div>{{ ownerName(row) }}</div>
+          <el-tag size="mini" :type="row.status === 'COMPLETED' ? 'success' : 'warning'">{{ statusText(row.status) }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="销售备注" min-width="148"><template slot-scope="{ row }"><div class="packing-note-content">{{ row.operation_notes && row.operation_notes.sales_note && row.operation_notes.sales_note.content || '无' }}</div></template></el-table-column>
+      <el-table-column label="主管备注" min-width="148"><template slot-scope="{ row }"><div class="packing-note-content">{{ operationSupervisorContent(row) || '无' }}</div></template></el-table-column>
+      <el-table-column label="操作" :width="canEditSupervisorNotes ? 224 : 134" fixed="right" align="center">
+        <template slot-scope="{ row }">
+          <div class="packing-note-actions">
+            <el-button type="text" icon="el-icon-view" @click="openOperation(row)">查看作业</el-button>
+            <el-button v-if="row.allowed_actions.claim && $can('sales_order.shipment.packing.execute')" type="text" :disabled="busy" @click="execute(row, 'claim')">接单</el-button>
+            <el-button v-if="canEditOperationNote(row)" type="text" icon="el-icon-edit" :disabled="loading || busy" @click="openOperationNote(row)">主管备注</el-button>
+          </div>
+        </template>
+      </el-table-column>
     </el-table>
     <div class="packing-pager"><el-pagination background :current-page="page" :page-size="10" :total="total" layout="total, prev, pager, next" @current-change="changePage" /></div>
 
@@ -176,11 +193,11 @@
     </el-dialog>
 
     <el-dialog title="选择协同人" :visible.sync="peopleOpen" append-to-body width="min(850px, calc(100vw - 32px))" top="8vh" custom-class="shipment-packing-dialog" :close-on-click-modal="false">
-      <div class="packing-picker"><aside><el-tree :data="peopleTree" node-key="id" :props="{ label: 'name', children: 'children' }" default-expand-all @node-click="selectDepartment" /></aside><main>
+      <div class="packing-picker"><aside><el-tree :data="peopleTree" node-key="id" :props="{ label: 'name', children: 'children' }" default-expand-all @node-click="selectDepartment" /></aside><section>
         <div class="packing-search"><el-input v-model.trim="peopleQuery.keyword" size="small" clearable placeholder="姓名 / 账号" @keyup.enter.native="searchPeople" /><el-button size="small" type="success" @click="searchPeople">查询</el-button></div>
         <el-table :data="peopleRows" border size="small"><el-table-column width="60" label="选择"><template slot-scope="{ row }"><el-checkbox :value="Boolean(peopleSelected[row.legacy_id])" :disabled="busy || pendingOperation" @change="togglePerson(row, $event)" /></template></el-table-column><el-table-column prop="nickname" label="姓名" /><el-table-column prop="username" label="账号" /></el-table>
         <el-pagination background :current-page="peopleQuery.page" :page-size="10" :total="peopleTotal" layout="total, prev, pager, next" @current-change="peoplePage" />
-      </main></div>
+      </section></div>
       <div class="packing-selected"><el-tag v-for="person in Object.values(peopleSelected)" :key="person.legacy_id" :closable="!busy && !pendingOperation" @close="togglePerson(person, false)">{{ person.nickname || person.username }}</el-tag></div>
       <el-alert v-if="peopleShareError" :title="peopleShareError" type="error" :closable="false" />
       <div slot="footer"><el-button size="small" :disabled="busy" @click="peopleOpen = false">取消</el-button><el-button size="small" type="success" :loading="busy" @click="savePeople">{{ pendingOperation ? '查询原操作结果' : '确认协同人员' }}</el-button></div>
@@ -188,11 +205,11 @@
 
     <el-dialog title="申请用料出库" :visible.sync="materialsOpen" append-to-body width="min(1050px, calc(100vw - 32px))" top="5vh" custom-class="shipment-packing-dialog" :close-on-click-modal="false">
       <div class="packing-requirements"><div v-for="material in activeOperation.material_requirements" :key="material.item_id">{{ material.item_name }} · 工艺用料数量 {{ qty(material.required_base_qty) }}</div></div>
-      <div class="packing-picker"><aside><el-tree :data="materialTree" node-key="id" :props="{ label: 'name', children: 'children' }" default-expand-all @node-click="selectCategory" /></aside><main>
+      <div class="packing-picker"><aside><el-tree :data="materialTree" node-key="id" :props="{ label: 'name', children: 'children' }" default-expand-all @node-click="selectCategory" /></aside><section>
         <div class="packing-search"><el-input v-model.trim="materialQuery.keyword" size="small" clearable placeholder="物料编码 / 名称 / 规格" @keyup.enter.native="searchMaterials" /><el-button size="small" type="success" @click="searchMaterials">查询</el-button></div>
         <el-table :data="materialRows" border size="small"><el-table-column label="物料" min-width="165"><template slot-scope="{ row }">{{ row.item_code }} / {{ row.item_name }}<div>{{ row.spec }}</div></template></el-table-column><el-table-column label="库存来源" min-width="180"><template slot-scope="{ row }">{{ row.warehouse_name }} / {{ row.location_name }}<div>{{ row.batch_no }}</div></template></el-table-column><el-table-column prop="quantity_available" label="可用数量" width="95" /><el-table-column label="选择" width="85"><template slot-scope="{ row }"><el-button type="text" :disabled="Boolean(materialDrafts[row.id])" @click="addMaterial(row)">添加</el-button></template></el-table-column></el-table>
         <el-pagination background :current-page="materialQuery.page" :page-size="10" :total="materialTotal" layout="total, prev, pager, next" @current-change="materialPage" />
-      </main></div>
+      </section></div>
       <h4>已选库存来源</h4>
       <div v-for="material in Object.values(materialDrafts)" :key="material.id" class="packing-material-entry">
         <div class="packing-material-draft"><div>{{ material.item_name }} / {{ material.batch_no }} / {{ material.unit_name }}</div><el-input-number v-model="material.base_qty" size="small" :controls="false" :min="0" :max="Number(material.quantity_available)" :precision="8" :disabled="material.physical || material.serial_tracking_mode === 'required' || busy || pendingOperation" /><el-button v-if="material.physical || material.serial_tracking_mode !== 'none'" size="small" :disabled="busy || pendingOperation" @click="openIdentities(material)">{{ material.physical ? '选择实物板料' : '选择序列号' }}（{{ material.identities.length }}）</el-button><el-button type="text" class="packing-danger" :disabled="busy || pendingOperation" @click="$delete(materialDrafts, material.id)">移除</el-button></div>
@@ -445,7 +462,7 @@ export default {
       if (!application?.can_withdraw || this.busy) return
       try {
         await this.$confirm('撤回这张包装用料出库申请？', '撤回申请', { type: 'warning', confirmButtonText: '撤回申请' })
-      } catch (error) { return }
+      } catch { return }
       await this.execute(this.activeOperation, 'withdraw_outbound', { application_id: application.id })
     },
     async execute (op, action, extra = {}) {
@@ -458,7 +475,7 @@ export default {
       const ids = this.selectedSerials('complete')
       if (ids === false) return
       try { await this.$confirm('确认本次选择的 ' + (ids ? ids.length + ' 台' : this.qty(this.activeOperation.planned_base_qty)) + ' 已完成本工序？', '完成发货作业', { type: 'warning' }); await this.execute(this.activeOperation, 'complete', ids ? { inventory_serial_ids: ids, completed_base_qty: ids.length } : { completed_base_qty: this.activeOperation.planned_base_qty }); this.operationSerialIds = [] }
-      catch (_) { /* User cancelled the confirmation. */ }
+      catch { /* User cancelled the confirmation. */ }
     },
     async openPeople () {
       this.peopleRows = []; this.peopleTotal = 0; this.peopleShareError = ''
@@ -628,14 +645,28 @@ export default {
   align-items: flex-start;
   gap: 4px;
 }
+.packing-table ::v-deep .cell {
+  padding-inline: 7px;
+  overflow-wrap: anywhere;
+}
+.packing-table ::v-deep .el-table__fixed-right {
+  background: #fff;
+}
+.packing-table ::v-deep .el-table__empty-block {
+  position: sticky;
+  left: 0;
+  max-width: 100%;
+}
 .packing-note-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
-  white-space: nowrap;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .packing-note-actions .el-button--text {
   margin-left: 0;
+  font-size: 12px;
 }
 .packing-panel,
 .packing-panel * {
@@ -663,7 +694,7 @@ export default {
 .packing-notice { color: #a16207; margin-bottom: 12px; }
 .packing-picker { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 14px; }
 .packing-picker aside { min-width: 0; padding-right: 8px; border-right: 1px solid #e2e8f0; max-height: 350px; overflow: auto; }
-.packing-picker main { min-width: 0; overflow-x: auto; }
+.packing-picker > section { min-width: 0; overflow-x: auto; }
 .packing-search { display: flex; gap: 8px; margin-bottom: 12px; }
 .packing-search .el-input { min-width: 0; }
 .packing-selected { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 12px; }
@@ -706,34 +737,44 @@ export default {
 @media (max-width: 780px) {
   .packing-usage-dimensions { grid-template-columns: minmax(0, 1fr); }
 }
+.packing-area {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px dashed #dcdfe6;
+  border-radius: 4px;
+}
+.packing-area-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.packing-area-row .el-input-number {
+  width: 96px;
+}
+.packing-area-tip {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #64748b;
+}
 </style>
 <style>
-.shipment-packing-dialog { max-width: calc(100vw - 32px); }
-.shipment-packing-dialog .el-dialog__body { max-height: 65vh; overflow: auto; }
-.shipment-packing-dialog .el-dialog__footer { border-top: 1px solid #e2e8f0; }
-.shipment-packing-dialog .el-button--text { color: #008b4b; }
-.shipment-packing-dialog .packing-danger { color: #ef4444; }
-.packing-material-entry {
-  margin: 12px 0;
-  padding: 12px 0;
-  border-bottom: 1px solid #e2e8f0;
-  min-width: 0;
+.shipment-packing-dialog {
+  max-width: calc(100vw - 32px);
 }
-.packing-usage-dimensions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin: 12px 0;
+.shipment-packing-dialog .el-dialog__body {
+  max-height: 65vh;
+  overflow: auto;
 }
-.packing-usage-dimensions label { min-width: 0; color: #475569; font-size: 13px; }
-.packing-usage-dimensions .el-input-number { display: block; margin-top: 6px; width: 100%; }
-.packing-continuation { margin: 12px 0; overflow-wrap: anywhere; color: #92400e; }
-.packing-continuation p { margin: 8px 0; }
-@media (max-width: 780px) {
-  .packing-usage-dimensions { grid-template-columns: minmax(0, 1fr); }
+.shipment-packing-dialog .el-dialog__footer {
+  border-top: 1px solid #e2e8f0;
 }
-.packing-area { margin: 6px 0; padding: 6px 8px; border: 1px dashed #dcdfe6; border-radius: 4px; }
-.packing-area-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; }
-.packing-area-row .el-input-number { width: 96px; }
-.packing-area-tip { margin-top: 6px; font-size: 12px; color: #909399; }
+.shipment-packing-dialog .el-button--text:not(.is-disabled) {
+  color: #008b4b;
+}
+.shipment-packing-dialog .packing-danger:not(.is-disabled) {
+  color: #ef4444;
+}
 </style>

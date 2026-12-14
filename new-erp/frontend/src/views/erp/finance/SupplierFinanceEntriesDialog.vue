@@ -81,10 +81,10 @@ export default {
 </script>
 
 <style scoped>
-.supplier-ledger-dialog >>> .el-dialog { display: flex; flex-direction: column; max-height: 90vh; border-radius: 8px; }
-.supplier-ledger-dialog >>> .el-dialog__body { min-width: 0; overflow: auto; padding: 14px 20px; }
-.supplier-ledger-dialog >>> .el-dialog__header, .supplier-ledger-dialog >>> .el-dialog__footer { flex-shrink: 0; }
-.supplier-ledger-dialog >>> .el-dialog__title { display: block; padding-right: 20px; overflow-wrap: anywhere; }
+.supplier-ledger-dialog ::v-deep .el-dialog { display: flex; flex-direction: column; max-height: 90vh; border-radius: 8px; }
+.supplier-ledger-dialog ::v-deep .el-dialog__body { min-width: 0; overflow: auto; padding: 14px 20px; }
+.supplier-ledger-dialog ::v-deep .el-dialog__header, .supplier-ledger-dialog ::v-deep .el-dialog__footer { flex-shrink: 0; }
+.supplier-ledger-dialog ::v-deep .el-dialog__title { display: block; padding-right: 20px; overflow-wrap: anywhere; }
 .ledger-basis, .permission-note { margin: 0 0 14px; color: #64748b; font-size: 12px; line-height: 1.7; }
 .permission-note { color: #a16207; }
 .entry-filters { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
@@ -94,13 +94,13 @@ export default {
 .entry-actions { display: flex; gap: 8px; }
 .entry-actions .el-button { margin: 0; }
 .entries-table { width: 100%; }
-.entries-table >>> .cell { white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
-.entries-table >>> .el-button--text { color: #008b4b; white-space: normal; text-align: left; }
+.entries-table ::v-deep .cell { white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
+.entries-table ::v-deep .el-button--text { color: #008b4b; white-space: normal; text-align: left; }
 .entry-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-top: 14px; color: #64748b; font-size: 12px; }
 .entry-footer .el-pagination { max-width: 100%; overflow-x: auto; }
-.supplier-ledger-dialog >>> .el-pagination.is-background .el-pager li:not(.disabled).active { background: #008b4b; }
+.supplier-ledger-dialog ::v-deep .el-pagination.is-background .el-pager li:not(.disabled).active { background: #008b4b; }
 @media (max-width: 780px) {
-  .supplier-ledger-dialog >>> .el-dialog__body { padding: 12px; }
+  .supplier-ledger-dialog ::v-deep .el-dialog__body { padding: 12px; }
   .entry-filters { display: grid; grid-template-columns: minmax(0, 1fr); }
   .entry-filters .el-input, .entry-filters .el-select, .entry-filters .el-date-editor { width: 100%; }
   .entry-footer { align-items: flex-start; }

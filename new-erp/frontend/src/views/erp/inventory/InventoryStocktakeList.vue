@@ -668,8 +668,28 @@ export default {
       await this.loadDetailPage(this.detail.id, 1)
       this.load()
     },
-    async entrySaved(version) {
-      this.detail.business_version = version
+    applyCountResult(result) {
+      this.detail.business_version = result.business_version
+      // 首次逐件保存可能让 binding 来源直接消失。分页或“只看未盘”会隐藏新行，不能靠刷新后按物料猜测行号。
+      for (const { source_key: sourceKey, line_id: lineId } of result.source_lines || []) {
+        for (const cache of [this.originalCounts, this.draftCounts]) {
+          if (!cache[sourceKey]) continue
+          const migrated = { ...cache[sourceKey], id: lineId }
+          delete migrated.source_key
+          this.$set(cache, String(lineId), migrated)
+          this.$delete(cache, sourceKey)
+        }
+        // 即使随后的刷新失败，再次采集当前页输入也只能按已保存行提交。
+        const line = this.detail.lines.find(row => !row.id && row.source_key === sourceKey)
+        if (line) {
+          this.$set(line, 'id', lineId)
+          this.$delete(line, 'source_key')
+        }
+      }
+    },
+    async entrySaved(result) {
+      this.applyCountResult(result)
+      this.load()
       await this.loadDetailPage(this.detail.id, this.detailPage)
     },
     captureEdits() {
@@ -713,12 +733,14 @@ export default {
       try {
         const filters = Object.fromEntries(Object.entries(this.lineFilters).filter(([, value]) => value !== '' && value !== null))
         const { data } = await getStocktake(id, { ...filters, line_id: this.focusedLineId || undefined, page, per_page: 10 })
-        if (this.detail && Object.keys(this.draftCounts).length) data.data.business_version = this.detail.business_version
+        // 刷新不能替未提交的旧草稿升级版本，也不能把旧草稿覆盖到已完成或已取消的单据上。
+        const counting = data.data.stocktake_status === 'counting'
+        if (counting && this.detail && this.draftCount) data.data.business_version = this.detail.business_version
         data.data.lines.forEach(line => {
           if (line.unit_cost_editable && Number(line.unit_cost) === 0) line.unit_cost = ''
           const key = this.lineKey(line)
           if (!this.draftCounts[key]) this.$set(this.originalCounts, key, this.countInput(line))
-          if (this.draftCounts[key]) Object.assign(line, this.draftCounts[key])
+          if (counting && this.draftCounts[key]) Object.assign(line, this.draftCounts[key])
           line.counted_qty = line.counted_qty === null ? undefined : Number(line.counted_qty)
         })
         this.detail = data.data
@@ -738,9 +760,16 @@ export default {
         throw Object.assign(new Error('盘盈单价格式不正确'), { userMessage: '盘盈单价须大于零，最多填写八位小数；暂不填写可留空。' })
       }
       const { data } = await saveStocktakeCounts(this.detail.id, lines, this.detail.business_version)
-      this.detail.business_version = data.data.business_version
       lines.forEach(line => this.$set(this.originalCounts, this.lineKey(line), { ...this.originalCounts[this.lineKey(line)], ...line }))
       this.draftCounts = {}
+      this.applyCountResult(data.data)
+    },
+    async handleCountError(error, refreshDetail = true) {
+      if (error.response?.status !== 409) return this.fail(error)
+      const notice = refreshDetail && this.draftCount ? '本地未保存的修改仍按原版本保留，请记录后重新打开核对。' : ''
+      this.$message.warning({ message: error.userMessage + notice, duration: 7000, showClose: true })
+      this.load()
+      if (refreshDetail && this.detailVisible && this.detail) await this.loadDetailPage(this.detail.id, this.detailPage)
     },
     async saveCounts() {
       this.saving = true
@@ -750,7 +779,7 @@ export default {
         this.load()
         await this.loadDetailPage(this.detail.id, this.detailPage)
       } catch (e) {
-        this.fail(e)
+        await this.handleCountError(e)
       } finally {
         this.saving = false
       }
@@ -765,12 +794,12 @@ export default {
       this.saving = true
       try {
         if (this.editable) await this.persistCounts()
-        await completeStocktake(this.detail.id)
+        await completeStocktake(this.detail.id, this.detail.business_version)
         this.$message.success('盘点已完成')
         this.openDetail(this.detail.id)
         this.load()
       } catch (e) {
-        this.fail(e)
+        await this.handleCountError(e)
       } finally {
         this.saving = false
       }
@@ -784,12 +813,12 @@ export default {
       }
       this.saving = true
       try {
-        await cancelStocktake(this.detail.id)
+        await cancelStocktake(this.detail.id, this.detail.business_version)
         this.$message.success('盘点已取消')
         this.detailVisible = false
         this.load()
       } catch (e) {
-        this.fail(e)
+        await this.handleCountError(e)
       } finally {
         this.saving = false
       }
@@ -797,11 +826,11 @@ export default {
     async cancelFromRow(row) {
       try {
         await this.$confirm(`取消盘点单 ${row.stocktake_no} 后，本次实盘作废并立即解除库存冻结。确认取消？`, '取消盘点', { type: 'warning' })
-        await cancelStocktake(row.id)
+        await cancelStocktake(row.id, row.business_version)
         this.$message.success('盘点已取消')
         this.load()
       } catch (e) {
-        if (e !== 'cancel' && e !== 'close') this.fail(e)
+        if (e !== 'cancel' && e !== 'close') await this.handleCountError(e, false)
       }
     }
   }
@@ -809,16 +838,32 @@ export default {
 </script>
 
 <style scoped>
+.stocktake-page,
+.board-card,
+.head-left,
+.head-actions,
+.metric-card,
+.metric-body,
+.filter-item,
+.detail-dialog-body,
+.line-filter-left,
+.line-filter-right,
+.kpi-box,
+.meta-kv {
+  min-width: 0;
+  box-sizing: border-box;
+}
+
 .stocktake-page {
   min-height: calc(100vh - 58px);
   padding: 16px;
   background: #f4f6f8;
   color: #1f2d3d;
-  box-sizing: border-box;
 }
 
 .page-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -1000,6 +1045,16 @@ export default {
   background: #fff;
   border: 1px solid #e4e7ed;
   border-radius: 6px;
+}
+
+.enterprise-table,
+.pager-bar .el-pagination {
+  max-width: 100%;
+}
+
+.enterprise-table ::v-deep .el-table__body-wrapper,
+.pager-bar .el-pagination {
+  overflow-x: auto;
 }
 
 .filter-panel {
@@ -1213,6 +1268,7 @@ export default {
 }
 
 .meta-kv strong {
+  overflow-wrap: anywhere;
   color: #17233b;
 }
 
@@ -1238,6 +1294,7 @@ export default {
 
 .kpi-box strong {
   display: block;
+  overflow-wrap: anywhere;
   margin-top: 4px;
   font-size: 16px;
   color: #17233b;
@@ -1309,7 +1366,7 @@ export default {
   }
   .metric-overview-grid,
   .detail-kpi-strip {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .filter-item,
   .filter-item .el-input,

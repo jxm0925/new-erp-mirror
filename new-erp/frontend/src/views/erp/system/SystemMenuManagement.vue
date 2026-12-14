@@ -130,7 +130,7 @@
 
       <!-- 权限树与节点详情双栏工作台 -->
       <div class="menu-workbench">
-        <main class="permission-main">
+        <section class="permission-main">
           <el-table
             ref="menuTable"
             :data="filteredTree"
@@ -150,7 +150,7 @@
                   <span class="node-name">{{ row.name }}</span>
                   <span v-if="!row.parent_id" class="badge-tag badge-dark">模块</span>
                   <span v-else-if="row.type === 'menu'" class="badge-tag badge-green">菜单</span>
-                  <span v-else-if="row.type === 'button'" class="badge-tag badge-blue">按钮</span>
+                  <span v-else-if="row.type === 'button'" class="badge-tag badge-teal">按钮</span>
                   <span v-else class="badge-tag badge-orange">接口</span>
                 </div>
               </template>
@@ -210,7 +210,7 @@
                   v-if="row.type === 'menu' && row.parent_id"
                   type="text"
                   size="small"
-                  class="action-add-btn-link"
+                  class="action-add-link"
                   icon="el-icon-mouse"
                   @click.stop="openAddButton(row)"
                 >
@@ -219,7 +219,7 @@
               </template>
             </el-table-column>
           </el-table>
-        </main>
+        </section>
 
         <!-- 选中权限节点详情展示卡片 -->
         <aside class="permission-detail">
@@ -240,7 +240,6 @@
               <dt v-if="selected.type === 'menu' && selected.parent_id && selected.path">所属分组</dt>
               <dd v-if="selected.type === 'menu' && selected.parent_id && selected.path">{{ effectiveGroupName(selected) || '未分组' }}</dd>
               <dt>路由地址</dt><dd class="code-mono">{{ selected.path || '-' }}</dd>
-              <dt>页面组件</dt><dd class="code-mono">{{ selected.component || '-' }}</dd>
               <dt>图标类名</dt><dd>{{ selected.icon || '-' }}</dd>
               <dt>显示排序</dt><dd>{{ selected.sort || 0 }}</dd>
               <dt>当前状态</dt>
@@ -259,7 +258,7 @@
 
             <section v-if="selected.type === 'button'" class="detail-desc-box">
               <h3>按钮权限说明</h3>
-              <p>该按钮为操作级权限，绑定于上级菜单【{{ parentName(selected) }}】下。在前端可通过 <code>v-permission="'{{ selected.code }}'"</code> 或 <code>$can('{{ selected.code }}')</code> 进行精细化按钮可见性与点击拦截。</p>
+              <p>该权限控制上级菜单「{{ parentName(selected) }}」中的对应操作。</p>
             </section>
             <section v-else-if="!selected.parent_id" class="detail-desc-box">
               <h3>一级模块说明</h3>
@@ -319,7 +318,7 @@
         </el-form-item>
 
         <!-- 按钮快捷预设 -->
-        <el-form-item v-if="editForm.type === 'button'" label="快捷常用动作">
+        <el-form-item v-if="editForm.type === 'button' && !isBuiltinPermission" label="快捷常用动作">
           <div class="quick-btn-tags">
             <el-tag
               v-for="btn in presetButtons"
@@ -339,19 +338,19 @@
           </el-form-item>
 
           <el-form-item label="权限标识码" required>
-            <el-input v-model.trim="editForm.code" placeholder="例如：purchase.order.create" />
+            <el-input
+              v-model.trim="editForm.code"
+              :readonly="isBuiltinPermission"
+              :suffix-icon="isBuiltinPermission ? 'el-icon-lock' : ''"
+              :title="isBuiltinPermission ? '系统内置权限的标识码不可修改' : ''"
+              placeholder="例如：purchase.order.create"
+            />
           </el-form-item>
         </div>
 
-        <div v-if="editForm.type === 'menu'" class="form-grid-row">
-          <el-form-item label="路由地址">
-            <el-input v-model.trim="editForm.path" placeholder="例如：/purchase/orders (一级模块留空)" />
-          </el-form-item>
-
-          <el-form-item label="页面组件">
-            <el-input v-model.trim="editForm.component" placeholder="例如：PurchaseOrderList" />
-          </el-form-item>
-        </div>
+        <el-form-item v-if="editForm.type === 'menu'" label="路由地址">
+          <el-input v-model.trim="editForm.path" placeholder="例如：/purchase/orders (一级模块留空)" />
+        </el-form-item>
 
         <el-form-item v-if="editForm.type === 'menu' && editForm.parent_id && (!!editForm.path || !editForm.id)" label="所属分组">
           <el-select
@@ -591,6 +590,9 @@ export default {
     ]
   }),
   computed: {
+    isBuiltinPermission() {
+      return !!this.editForm.id && Number(this.editForm.is_system) === 1
+    },
     stats() {
       const all = this.permissions.length
       const menu = this.permissions.filter(x => x.type === 'menu').length
@@ -606,7 +608,10 @@ export default {
       return ''
     },
     parentCandidates() {
-      return this.permissions.filter(item => item.type === 'menu' && (!this.editForm.id || item.id !== this.editForm.id))
+      // 编辑行可能来自筛选后的树，用未过滤的节点排除所有层级的子孙。
+      const current = this.permissions.find(item => item.id === this.editForm.id)
+      const excluded = new Set(current ? this.flatten([current]).map(node => node.id) : [])
+      return this.permissions.filter(item => item.type === 'menu' && !excluded.has(item.id))
     },
     filteredTree() {
       let data = JSON.parse(JSON.stringify(this.menuTree || []))
@@ -1058,7 +1063,6 @@ export default {
         name: merged.name,
         type: merged.type,
         path: merged.path || null,
-        component: merged.component || null,
         icon: merged.icon || null,
         sort: Number.isFinite(Number(merged.sort)) ? Number(merged.sort) : 0,
         enabled: !!merged.enabled,
@@ -1072,7 +1076,6 @@ export default {
         type: 'menu',
         parent_id: null,
         path: '',
-        component: '',
         icon: 'el-icon-s-grid',
         sort: (this.menuTree.length + 1) * 10,
         enabled: true,
@@ -1087,7 +1090,6 @@ export default {
         type: 'menu',
         parent_id: parentRow.id,
         path: '',
-        component: '',
         icon: 'el-icon-menu',
         sort: 10,
         enabled: true,
@@ -1102,7 +1104,6 @@ export default {
         type: 'button',
         parent_id: parentRow.id,
         path: '',
-        component: '',
         icon: 'el-icon-mouse',
         sort: 10,
         enabled: true,
@@ -1125,6 +1126,7 @@ export default {
       }
     },
     applyPresetButton(btn) {
+      if (this.isBuiltinPermission) return
       const parent = this.permissions.find(x => x.id === this.editForm.parent_id)
       const baseCode = parent && parent.code ? parent.code : 'action'
       this.editForm.name = btn.name
@@ -1191,6 +1193,8 @@ export default {
 /* 顶部标头卡片 (100% 对齐主数据中心 / SkuList.vue 风格) */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
   justify-content: space-between;
   align-items: center;
   background: #ffffff;
@@ -1253,6 +1257,7 @@ export default {
 }
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -1334,7 +1339,10 @@ export default {
 }
 .metric-all .metric-icon-box { background: #f1f5f9; color: #475569; }
 .metric-menu .metric-icon-box { background: #e8f5e9; color: #008b4b; }
-.metric-button .metric-icon-box { background: #e0f2fe; color: #0284c7; }
+.metric-button .metric-icon-box {
+  background: #f0fdf4;
+  color: #008b4b;
+}
 .metric-disabled .metric-icon-box { background: #fef2f2; color: #ef4444; }
 
 .metric-info {
@@ -1421,7 +1429,7 @@ export default {
   font-size: 16px;
 }
 .level-3 .node-icon {
-  color: #0284c7;
+  color: #008b4b;
 }
 .node-name {
   font-weight: 500;
@@ -1464,10 +1472,10 @@ export default {
   color: #008b4b;
   border: 1px solid #bbf7d0;
 }
-.badge-blue {
-  background: #f0f9ff;
-  color: #0284c7;
-  border: 1px solid #bae6fd;
+.badge-teal {
+  background: #f0fdfa;
+  color: #0f766e;
+  border: 1px solid #99f6e4;
 }
 .badge-orange {
   background: #fffbeb;
@@ -1477,6 +1485,8 @@ export default {
 
 .perm-code-tag {
   display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 2px 6px;
   background: #f1f5f9;
   color: #334155;
@@ -1521,9 +1531,8 @@ export default {
   color: #008b4b !important;
   margin-left: 8px;
 }
-.action-add-btn-link {
-  color: #0284c7 !important;
-  margin-left: 8px;
+.action-add-link:hover {
+  color: #00763f !important;
 }
 
 /* 右侧详情面板 */
@@ -1607,12 +1616,6 @@ export default {
   font-size: 12px;
   line-height: 1.6;
   margin: 0;
-}
-.detail-desc-box code {
-  background: #f1f5f9;
-  color: #008b4b;
-  padding: 1px 4px;
-  border-radius: 3px;
 }
 .empty-panel {
   height: 240px;
@@ -1845,7 +1848,7 @@ export default {
     grid-template-columns: repeat(2, 1fr);
   }
   .menu-workbench {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 768px) {

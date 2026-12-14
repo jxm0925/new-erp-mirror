@@ -65,6 +65,12 @@ for (const relative of files) {
     const compiled = compiler.compile(descriptor.template.content)
     for (const error of compiled.errors) fail(relative, `template: ${error}`)
     if (descriptor.script) lintJavaScript(relative, descriptor.script.content)
+  } else if (file.endsWith('.css')) {
+    try {
+      require('postcss').parse(source, { from: file })
+    } catch (error) {
+      fail(file, `CSS parse failed: ${error.message}`)
+    }
   } else {
     lintJavaScript(relative, source)
   }

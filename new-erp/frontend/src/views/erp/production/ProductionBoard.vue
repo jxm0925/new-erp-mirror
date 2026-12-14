@@ -7,10 +7,10 @@
         <div class="head-title-wrap">
           <div class="title-row">
             <h1 class="page-title">车间生产作业实时看板</h1>
-            <span class="live-tag"><i class="el-icon-loading" /> 每 30 秒自动刷新</span>
+            <span class="live-tag"><i class="el-icon-time" /> 每 30 秒自动刷新</span>
           </div>
-          <div class="sub-row" v-if="board">
-            数据最后更新于：<b>{{ (board.refreshed_at || '').slice(11, 19) || (board.refreshed_at || '').slice(11, 16) }}</b>
+          <div class="sub-row">
+            最后成功更新时间：<b>{{ lastSuccessAt || '尚未更新' }}</b>
           </div>
         </div>
       </div>
@@ -20,6 +20,15 @@
         </el-button>
       </div>
     </header>
+
+    <el-alert
+      v-if="refreshFailures"
+      class="refresh-warning"
+      type="warning"
+      :closable="false"
+      show-icon
+      :title="(board ? '看板数据已过期' : '看板数据加载失败') + '，连续 ' + refreshFailures + ' 次刷新失败，请手动刷新或等待自动重试。'"
+    />
 
     <el-alert v-for="job in pendingReceipts" :key="job.id" type="warning" :closable="false" title="入库申请结果待核对" show-icon>
       <el-button type="text" :disabled="saving" @click="recoverReceipt(job)">核对上次入库申请结果</el-button>
@@ -488,6 +497,9 @@ export default {
   components: { SystemRecordPicker },
   data: () => ({
     loading: false,
+    loadSerial: 0,
+    lastSuccessAt: '',
+    refreshFailures: 0,
     saving: false,
     board: null,
     shipmentStates,
@@ -527,11 +539,12 @@ export default {
   created() {
     this.load(false)
     this.timer = setInterval(() => {
-      if (!this.assign.visible && !this.receipt.visible) this.load(true)
+      if (!this.loading && !this.assign.visible && !this.receipt.visible) this.load(true)
     }, 30000)
   },
   beforeDestroy() {
     clearInterval(this.timer)
+    this.loadSerial++
   },
   methods: {
     shortDate,
@@ -549,6 +562,8 @@ export default {
       return t ? t.slice(5, 10) : ''
     },
     async load(silent) {
+      // 筛选、轮询和操作后的刷新共用版本号，旧请求也不能重置新请求的失败提示或加载状态。
+      const serial = ++this.loadSerial
       if (!silent) this.loading = true
       try {
         const params = {
@@ -559,15 +574,21 @@ export default {
           keyword: this.filters.keyword || undefined
         }
         const { data } = await getProductionBoard(params)
-        this.board = data.data
-        this.pendingReceipts = pendingWarehouseCommands('mfg_receipt.request')
-        this.board.pending_scraps = (this.board.pending_scraps || []).map(row => ({ ...row, media: Array.from(new Map([
+        if (serial !== this.loadSerial) return
+        const board = data.data
+        board.pending_scraps = (board.pending_scraps || []).map(row => ({ ...row, media: Array.from(new Map([
           ...(row.media || []), ...(row.photos || []).map(photo => typeof photo === 'string' ? { type: 'image', url: photo } : { ...photo, type: 'image' })
         ].filter(item => item.url).map(item => [`${item.type}:${item.url}`, item])).values()) }))
+        this.pendingReceipts = pendingWarehouseCommands('mfg_receipt.request')
+        this.board = board
+        this.lastSuccessAt = board.refreshed_at || new Date().toLocaleString('zh-CN', { hour12: false })
+        this.refreshFailures = 0
       } catch (e) {
+        if (serial !== this.loadSerial) return
+        this.refreshFailures++
         if (!silent) this.$message.error(errorText(e, '看板数据加载失败'))
       } finally {
-        this.loading = false
+        if (serial === this.loadSerial) this.loading = false
       }
     },
     openWo(id) {
@@ -582,7 +603,7 @@ export default {
       try {
         const { data } = await listTaskPeople(this.assign.op, { keyword: keyword || undefined })
         this.people = data.data || []
-      } catch (e) {
+      } catch {
         this.people = []
       }
     },
@@ -800,6 +821,9 @@ export default {
   color: #008b4b;
   border: 1px solid #bbf7d0;
   font-weight: 500;
+}
+.refresh-warning {
+  margin-bottom: 14px;
 }
 .sub-row {
   font-size: 12px;
@@ -1395,11 +1419,11 @@ export default {
 }
 
 @media (max-width: 1200px) {
-  .metric-strip { grid-template-columns: repeat(3, 1fr); }
-  .board-grid { grid-template-columns: 1fr; }
+  .metric-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .board-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 767px) {
-  .metric-strip { grid-template-columns: repeat(2, 1fr); }
+  .metric-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .search-input { width: 100%; }
   .owner-select { width: 100%; }
 }

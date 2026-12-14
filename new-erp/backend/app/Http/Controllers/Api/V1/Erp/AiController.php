@@ -6,7 +6,7 @@ namespace App\Http\Controllers\Api\V1\Erp;
 
 use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
-use App\Services\Erp\Ai\{AiAgentService, AiChatService, AiGatewayService, AiToolRegistry};
+use App\Services\Erp\Ai\{AiAgentService, AiChatService, AiGatewayService, AiToolAccess, AiToolRegistry};
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
@@ -19,6 +19,7 @@ final class AiController extends Controller
         private readonly AiChatService $chat,
         private readonly AiGatewayService $gateway,
         private readonly AiToolRegistry $tools,
+        private readonly AiToolAccess $toolAccess,
     ) {}
 
     private function actor(Request $request): array
@@ -43,6 +44,9 @@ final class AiController extends Controller
             'tools' => array_values($this->tools->available($actor, $codes)),
             'agent_builder' => ['code' => 'agent_builder', 'name' => '对话创建智能体'],
             'permissions' => ['studio_manage' => $this->agents->canManage($actor),
+                'token_manage' => $this->toolAccess->canManageTokens($actor),
+                'tools_manage' => $this->toolAccess->canManageTools($actor),
+                'data_sources_manage' => $this->toolAccess->canManageDataSources($actor),
                 'audit_view' => $this->auth->isSuperAdmin($actor) || in_array('ai.audit.view', $codes, true)],
         ]]);
     }

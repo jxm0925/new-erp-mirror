@@ -83,8 +83,8 @@
         <el-form-item v-if="['assign','transfer'].includes(action)" :label="action === 'assign' ? '分配说明' : '转交原因'" :required="action === 'transfer'">
           <el-input v-model.trim="form.reason" type="textarea" :rows="2" maxlength="500" :placeholder="action === 'assign' ? '选填，可补充分配说明供接收销售参考' : '请填写转交原因，供接收销售参考'" />
         </el-form-item>
-        <el-form-item v-if="['assign','transfer'].includes(action)" label="分配附件">
-          <crm-attachments ref="attachments" v-model="attachments" @busy="uploading = $event" />
+        <el-form-item v-if="['assign','transfer'].includes(action)" :label="action === 'transfer' ? '转交附件' : '分配附件'">
+          <crm-attachments ref="attachments" v-model="attachments" :readonly="!allowed[action]" :transfer-lead-id="action === 'transfer' ? lead.id : null" @busy="uploading = $event" />
         </el-form-item>
         <el-form-item v-if="['return','recycle','invalidate'].includes(action)" label="补充说明" :required="form.reason === '其他'">
           <el-input v-model.trim="form.note" type="textarea" :rows="2" maxlength="500" placeholder="选填；原因选其他时请补充说明" />

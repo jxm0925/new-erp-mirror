@@ -78,6 +78,7 @@ class RbacController extends Controller
         $data['sort'] = (int) ($data['sort'] ?? 0);
         $data['updated_at'] = now();
         $id = DB::transaction(function () use ($id, $data): int {
+            $existing = null;
             if ($id) {
                 abort_unless(Schema::hasColumn('erp_rbac_permissions', 'is_system'), 503, '权限编辑保护结构尚未部署，请先更新数据库结构。');
                 $existing = DB::table('erp_rbac_permissions')->where('id', $id)->lockForUpdate()->first();
@@ -85,19 +86,43 @@ class RbacController extends Controller
                 if (($existing->is_system ?? false) && $existing->code !== $data['code']) {
                     throw ValidationException::withMessages(['code' => '系统权限节点的编码不能修改，否则会破坏已发布的按钮权限合同。']);
                 }
+            }
+            $parentId = array_key_exists('parent_id', $data) ? $data['parent_id'] : $existing?->parent_id;
+            $this->assertPermissionParent($id, $parentId);
+            if ($existing) {
                 DB::table('erp_rbac_permissions')->where('id', $id)->update($data);
                 return (int) $id;
             }
             if (Schema::hasColumn('erp_rbac_permissions', 'is_system')) $data['is_system'] = false;
             $data['created_at'] = now();
             return (int) DB::table('erp_rbac_permissions')->insertGetId($data);
-        });
+        }, 5);
         $saved = DB::table('erp_rbac_permissions')->find($id);
         if ($saved) {
             $groupName = trim((string) ($saved->remark ?? ''));
             $saved->group_name = $groupName !== '' ? $groupName : null;
         }
         return response()->json($saved);
+    }
+
+    private function assertPermissionParent(?int $id, ?int $parentId): void
+    {
+        // 和当前节点一起锁住整条祖先链，避免两个并发移动分别通过检查后互为上级。
+        $visited = [];
+        while ($parentId !== null) {
+            if ($parentId === $id) {
+                throw ValidationException::withMessages(['parent_id' => '上级不能选择自身或下级节点，否则会形成循环。']);
+            }
+            if (isset($visited[$parentId])) {
+                throw ValidationException::withMessages(['parent_id' => '所选上级的层级已存在循环，请先修正菜单结构。']);
+            }
+            $visited[$parentId] = true;
+            $parent = DB::table('erp_rbac_permissions')->where('id', $parentId)->lockForUpdate()->first(['parent_id']);
+            if (!$parent) {
+                throw ValidationException::withMessages(['parent_id' => '上级节点不存在，请刷新后重新选择。']);
+            }
+            $parentId = $parent->parent_id === null ? null : (int) $parent->parent_id;
+        }
     }
 
     public function deletePermission(Request $request, int $id, RbacBootstrapService $rbac)

@@ -6,6 +6,7 @@ use App\Services\Erp\Inventory\WarehouseInventoryPosting;
 use App\Models\Erp\PurchaseDefectHandling;
 use App\Models\Erp\InventoryBalance;
 use App\Models\Erp\InventoryQualityEvent;
+use App\Models\Erp\Item;
 use App\Models\Erp\PurchaseExchangeLog;
 use App\Models\Erp\PurchaseExchangeOrder;
 use App\Models\Erp\PurchaseExchangeSerialLink;
@@ -25,6 +26,14 @@ class PurchaseExchangeApplicationService
     ) {
     }
 
+    public static function inventoryExchangeBlockReason(?Item $item): ?string
+    {
+        // 换货单只绑定原品序列号，不能用序列号或日志代替逐张实物的持有关系与成本。
+        return $item?->materialManagementMode() === 'physical'
+            ? '此物料需逐张或逐根退回，库存换货单无法绑定具体实物。请保留实物编号，联系采购人员核对原到货单和退货安排。'
+            : null;
+    }
+
     public function createFromInventoryQuality(
         InventoryQualityEvent $event,
         InventoryBalance $balance,
@@ -40,6 +49,9 @@ class PurchaseExchangeApplicationService
             }
 
             $source = PurchaseReceiptItem::query()->with(['receipt.order', 'item.unit'])->lockForUpdate()->findOrFail($source->id);
+            if ($reason = self::inventoryExchangeBlockReason($source->item)) {
+                throw ValidationException::withMessages(['handling_method' => $reason]);
+            }
             $managementScope = InheritedManagementScopeGuard::nullable($source->receipt?->management_scope);
             $facts = $this->finance->dispositionFacts($source, (float) $event->issue_qty);
             $cost = $facts['inventory_cost_amount'];
@@ -95,7 +107,8 @@ class PurchaseExchangeApplicationService
             $managementScope = InheritedManagementScopeGuard::nullable($handling->receipt?->management_scope);
             $line = PurchaseReceiptItem::query()->lockForUpdate()->findOrFail($handling->receipt_item_id);
             $facts = $this->finance->dispositionFacts($line, (float) $handling->handling_qty);
-            $cost = $facts['inventory_cost_amount'];
+            // 非库存替换品不形成入库成本，原合同金额与应付仍按原到货行的处置份额保留。
+            $cost = $line->is_stock_item_snapshot ? $facts['inventory_cost_amount'] : '0.0000';
             $exchangeNo = $this->nextExchangeNo($handling->business_doc_no);
             $order = PurchaseExchangeOrder::create([
                 'exchange_no' => $exchangeNo,
@@ -137,7 +150,7 @@ class PurchaseExchangeApplicationService
     {
         return DB::transaction(function () use ($id, $action, $payload, $operatorName): PurchaseExchangeOrder {
             $order = PurchaseExchangeOrder::query()
-                ->with(['handling', 'inventoryQualityEvent', 'sourceReceiptItem.item', 'replacementReceipt.items.item'])
+                ->with(['handling', 'inventoryQualityEvent', 'item', 'sourceReceiptItem.item', 'replacementReceipt.items.item'])
                 ->lockForUpdate()
                 ->findOrFail($id);
             $from = $order->current_step;
@@ -218,6 +231,9 @@ class PurchaseExchangeApplicationService
     private function registerOriginalReturn(PurchaseExchangeOrder $order, array $payload, ?string $operatorName): void
     {
         $this->assertStep($order, 'pending_original_return');
+        if ($order->source_scope === 'inventory_quality' && ($reason = self::inventoryExchangeBlockReason($order->item))) {
+            throw ValidationException::withMessages(['inventory_quality_event_id' => $reason]);
+        }
         $qty = (float) ($payload['returned_base_qty'] ?? 0);
         if (abs($qty - (float) $order->exchange_base_qty) > 0.00000001) {
             throw ValidationException::withMessages(['returned_base_qty' => '原货退回数量必须等于换货数量。']);
@@ -355,7 +371,9 @@ class PurchaseExchangeApplicationService
             return collect($line->serial_entries ?: [])->pluck('serial_no')->filter();
         })->values();
         $links = $order->serialLinks()->orderBy('id')->get();
-        if ($order->sourceReceiptItem?->item?->serialTrackingMode() === 'required'
+        // 非库存到货确认会清空库存序列号，不应在换货完成时要求补登一组不存在的库存身份。
+        if ($order->sourceReceiptItem?->is_stock_item_snapshot !== false
+            && $order->sourceReceiptItem?->item?->serialTrackingMode() === 'required'
             && $replacementSerials->count() !== (int) round($order->exchange_base_qty)) {
             throw ValidationException::withMessages(['replacement_serial_numbers' => '替换品必须逐件完成序列号登记。']);
         }
@@ -443,7 +461,7 @@ class PurchaseExchangeApplicationService
             'location_id' => $source->location_id, 'receipt_qty' => $purchaseQty, 'qualified_qty' => 0, 'unqualified_qty' => 0,
             'standard_base_qty' => $order->exchange_base_qty, 'actual_base_qty' => $order->exchange_base_qty,
             'qualified_base_qty' => 0, 'unqualified_base_qty' => 0, 'difference_qty' => 0,
-            'allow_actual_conversion' => false, 'inventory_posting_status' => 'pending',
+            'allow_actual_conversion' => false, 'inventory_posting_status' => $source->is_stock_item_snapshot ? 'pending' : 'not_required',
             'unit_price' => $unitPrice,
             'tax_rate' => $source->tax_rate, 'receipt_cost' => $order->replacement_inventory_cost,
             'is_stock_item_snapshot' => (bool) $source->is_stock_item_snapshot,
@@ -453,7 +471,8 @@ class PurchaseExchangeApplicationService
             'currency_snapshot' => $order->currency_snapshot ?: $source->currency_snapshot ?: 'CNY',
             'tax_mode_snapshot' => $source->tax_mode_snapshot ?: 'tax_included',
             'finance_fact_status' => 'pending',
-            'batch_no' => $this->numbers->next('inventory_batch', 'BAT'), 'serial_number_source' => $source->serial_number_source,
+            'batch_no' => $source->is_stock_item_snapshot ? $this->numbers->next('inventory_batch', 'BAT') : null,
+            'serial_number_source' => $source->is_stock_item_snapshot ? $source->serial_number_source : null,
             'remark' => "来源采购换货单 {$order->exchange_no}", 'data_source' => 'system',
         ]);
         $this->settlements->refresh($receipt);
@@ -506,10 +525,14 @@ class PurchaseExchangeApplicationService
 
     public function load(PurchaseExchangeOrder $order): PurchaseExchangeOrder
     {
-        return $order->fresh([
+        $order = $order->fresh([
             'handling', 'inventoryQualityEvent', 'sourceReceipt.order', 'sourceReceiptItem.item.unit', 'sourceReceiptItem.warehouse',
             'sourceReceiptItem.location', 'purchaseOrder', 'supplier', 'item.unit', 'replacementReceipt.items.item',
             'serialLinks', 'logs', 'attachments',
         ]);
+        if ($order->source_scope === 'inventory_quality' && $order->current_step === 'pending_original_return') {
+            $order->setAttribute('original_return_block_reason', self::inventoryExchangeBlockReason($order->item));
+        }
+        return $order;
     }
 }

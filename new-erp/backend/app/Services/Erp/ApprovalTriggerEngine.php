@@ -7,6 +7,7 @@ use App\Models\Erp\ApprovalFlowTemplate;
 use App\Models\Erp\ApprovalFlowVersion;
 use App\Models\Erp\ApprovalTask;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class ApprovalTriggerEngine
 {
@@ -44,6 +45,14 @@ class ApprovalTriggerEngine
         return DB::transaction(function () use ($objectCode, $businessId, $eventCode, $initiator, $metadata, $mode, $flowTemplateId) {
             $this->events->assertEnabled($objectCode, $eventCode, $mode);
             $object = $this->objects->find($objectCode);
+            $customForm = $object->object_code === 'CUSTOM_FORM_SUBMISSION';
+            // 查看关联任务不代表能代原申请人重提。只接受表单服务校验并创建的本次申请。
+            if ($customForm && ($mode !== 'MANUAL_START' || ($metadata['source_mode'] ?? '') !== 'custom_form')) {
+                throw ValidationException::withMessages(['business_object' => '请从自定义表单或审批工作台提交申请。']);
+            }
+            // 仅认可表单服务生成的幂等键，普通业务事件及请求附带的 metadata 不参与任务键生成。
+            $formCommandKey = $customForm ? ($metadata['form_command_key'] ?? null) : null;
+            unset($metadata['form_command_key']);
             if ($mode === 'MANUAL_START') {
                 $this->access->assertCanAccessRecord($object, $businessId, $initiator,
                     $this->auth->permissionCodes($initiator), $this->auth->isSuperAdmin($initiator));
@@ -63,9 +72,13 @@ class ApprovalTriggerEngine
                 $version = $flow->versions->firstWhere('version_no', $flow->current_version) ?: $flow->versions->first();
                 if (!$version instanceof ApprovalFlowVersion) continue;
                 $definition = (array) $version->definition_snapshot;
+                // 不指定流程时多个表单共用一个对象和事件；不能让另一张表单的高优先级流程截获申请。
+                if ($customForm && (($definition['source_mode'] ?? '') !== 'custom_form'
+                    || (int) ($definition['form_template_id'] ?? 0) !== (int) ($metadata['form_template_id'] ?? 0))) continue;
                 if (!$this->expressions->matches((array) ($definition['start_conditions'] ?? []), $context, $types)) continue;
                 $task = $this->tasks->createForBusinessFlow($objectCode, [
                     'flow_template_id' => $flow->id, 'business_id' => $businessId, 'event_code' => $eventCode,
+                    'idempotency_key' => $formCommandKey,
                     'subject' => isset($metadata['subject']) ? trim((string) $metadata['subject']) : null,
                     'business_no' => $metadata['business_no'] ?? null,
                     'source_route' => $metadata['source_route'] ?? null,

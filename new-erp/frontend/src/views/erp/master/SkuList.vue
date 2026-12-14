@@ -13,8 +13,8 @@
       </div>
       <div class="head-actions">
         <el-button size="small" icon="el-icon-refresh" class="btn-refresh" @click="fetch">刷新</el-button>
-        <el-button v-if="$can('master.import') || $can('master.import.upload')" size="small" icon="el-icon-upload2" class="btn-refresh" @click="$router.push({ path: '/master/imports', query: { type: 'SKU' } })">
-          导入 SKU
+        <el-button v-if="$can('master.import') || canUpload" size="small" :icon="canUpload ? 'el-icon-upload2' : 'el-icon-download'" class="btn-refresh" @click="$router.push({ path: '/master/imports', query: { type: 'SKU' } })">
+          {{ canUpload ? '导入 SKU' : 'SKU 模板' }}
         </el-button>
         <el-button v-if="$can('master.sku.create')" size="small" type="success" icon="el-icon-plus" class="btn-theme-create" @click="$router.push('/master/skus/new')">
           新增 SKU
@@ -194,10 +194,11 @@
           <!-- 默认关联 Item -->
           <el-table-column label="默认物料" min-width="160">
             <template slot-scope="{ row }">
-              <div v-if="hasDefault(row)" class="item-bound-box" @click="goToItem(defaultItem(row).item)">
+              <button v-if="hasDefault(row) && canViewItems" type="button" class="item-bound-box" @click.stop="goToItem(defaultItem(row).item)">
                 <i class="el-icon-box" />
                 <span class="code-mono">{{ defaultItem(row).item.item_code }}</span>
-              </div>
+              </button>
+              <span v-else-if="hasDefault(row)" class="code-mono">{{ defaultItem(row).item.item_code }}</span>
               <el-tag
                 v-else-if="(row.line_type || row.order_line_type) === 'physical' && row.status === 'enabled'"
                 type="danger"
@@ -275,9 +276,11 @@
 </template>
 
 <script>
+import { routeSearchKeyword } from '../../../utils/routeAccess'
 import { deleteEntity, disableEntity, enableEntity, listEntity } from '../../../api/erp/master'
 import { legacyMediaUrl, ossImageThumbUrl } from '../../../utils/legacyMedia'
-import { materialListPath } from '../../../utils/materialManagementScope.mjs'
+import { materialListPath, materialRecordScope } from '../../../utils/materialManagementScope.mjs'
+import { canViewItemList, canEditItemForm } from '../../../utils/masterItemAccess'
 
 export default {
   name: 'SkuList',
@@ -298,6 +301,8 @@ export default {
     }
   },
   computed: {
+    canViewItems () { return canViewItemList(this.$can) },
+    canUpload () { return this.$can('master.import.upload') },
     enabledCount () {
       return Number(this.stats.enabled || 0)
     },
@@ -309,6 +314,7 @@ export default {
     }
   },
   created() {
+    this.query.keyword = routeSearchKeyword(this.$route)
     this.fetch()
   },
   methods: {
@@ -388,10 +394,11 @@ export default {
       }
     },
     goToItem(item) {
-      if (item && item.id) {
-        const scope = item.management_scope || (item.item_type === 'office_consumable' ? 'office' : 'factory')
-        this.$router.push(`${materialListPath(scope)}/${item.id}/edit`)
-      }
+      if (!this.canViewItems || !item?.id) return
+      const scope = materialRecordScope(item)
+      const path = materialListPath(scope)
+      if (canEditItemForm(this.$can)) this.$router.push(`${path}/${item.id}/edit`)
+      else this.$router.push({ path, query: { detail_id: item.id, management_scope: scope } })
     },
     imageUrl(row) {
       return legacyMediaUrl(row.image || (row.product && row.product.image))
@@ -444,6 +451,9 @@ export default {
 /* 页面头部 */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
   justify-content: space-between;
   align-items: center;
   padding: 16px 20px;
@@ -500,6 +510,8 @@ export default {
 
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 10px;
 }
@@ -674,6 +686,7 @@ export default {
 }
 
 .filter-fields {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -728,6 +741,8 @@ export default {
 
 /* 表格定制 */
 .table-body {
+  min-width: 0;
+  overflow-x: auto;
   padding: 0;
 }
 
@@ -873,6 +888,9 @@ export default {
 
 .item-bound-box {
   display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 5px;
   background: #f0fdf4;
@@ -954,6 +972,9 @@ export default {
 
 /* 底部分页栏与主题色定制 */
 .pager-row {
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -993,6 +1014,10 @@ export default {
 .total-text {
   font-size: 13px;
   color: #6b7280;
+}
+.pager-row .el-pagination {
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 /* 响应式断点适配规则 (遵循全局响应式规范) */

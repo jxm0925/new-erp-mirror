@@ -4,6 +4,7 @@ namespace App\Services\Erp\Manufacturing;
 
 use App\Models\Erp\Bom;
 use App\Models\Erp\InventoryBalance;
+use App\Models\Erp\InventorySerial;
 use App\Models\Erp\Item;
 use App\Models\Erp\MfgWorkOrder;
 use App\Models\Erp\MfgCuttingBatch;
@@ -216,8 +217,17 @@ final class WorkOrderQueryService
     private function operationProgress(MfgWorkOrder $wo, array $operations): array
     {
         $eligible = $wo->units->whereNotIn('id', CancellationProductionService::blockedUnitIds((int) $wo->id));
-        $here = $eligible->whereIn('status', ['waiting', 'in_progress', 'rework'])->groupBy('current_operation_id')->map->count();
+        $here = $eligible->whereIn('status', TaskService::SELECTABLE)->groupBy('current_operation_id')->map->count();
         $rework = $eligible->where('status', 'rework')->groupBy('current_operation_id')->map->count();
+        // operations 关系已按 sequence、id 排序。只累计前面的车间工序，后道正常件不能让前道多出一条正常派工入口。
+        $lanes = [];
+        $upstream = false;
+        foreach ($wo->operations->where('execution_context', 'production') as $node) {
+            $total = (int) ($here[$node->id] ?? 0);
+            $redo = (int) ($rework[$node->id] ?? 0);
+            $lanes[$node->id] = TaskService::dispatchLanes($wo, $total > $redo, $redo > 0, $upstream);
+            $upstream = $upstream || $total > 0;
+        }
         $owners = MfgTaskParticipant::query()->where('work_order_id', $wo->id)->where('role', 'owner')->where('is_active', true)->get()->groupBy('work_order_operation_id');
         $people = MfgTaskParticipant::query()->where('work_order_id', $wo->id)->orderBy('id')->get()->groupBy('work_order_operation_id');
         $personMinutes = MfgLaborSession::query()->where('work_order_id', $wo->id)->where('status', '!=', 'active')
@@ -230,7 +240,7 @@ final class WorkOrderQueryService
         $ops = $wo->operations->keyBy('id');
         $noteSvc = app(\App\Services\Erp\OperationNoteService::class);
         $noteBatch = $noteSvc->batchForWorkOrders(collect([$wo]));
-        return array_map(function ($op) use ($wo, $ops, $here, $rework, $owners, $timing, $minutes, $people, $personMinutes, $noteSvc, $noteBatch) {
+        return array_map(function ($op) use ($wo, $ops, $here, $rework, $lanes, $owners, $timing, $minutes, $people, $personMinutes, $noteSvc, $noteBatch) {
             $m = $minutes->get($op['id']) ?? collect();
             $normal = (float) $m->where('is_rework', false)->sum('m');
             $redo = (float) $m->where('is_rework', true)->sum('m');
@@ -242,6 +252,7 @@ final class WorkOrderQueryService
                 'sales_note' => $opModel ? $noteSvc->matchSalesNoteForMfgOp($noteBatch, (int) $wo->id, $opModel) : null,
                 'supervisor_note' => $noteSvc->matchSupervisorNoteForMfgOp($noteBatch, (int) $op['id']),
                 'here_qty' => (int) ($here[$op['id']] ?? 0), 'rework_qty' => (int) ($rework[$op['id']] ?? 0),
+                'dispatch_lanes' => $lanes[$op['id']] ?? [],
                 'owner_name' => $o->firstWhere('lane', 'normal')?->employee_name, 'rework_owner_name' => $o->firstWhere('lane', 'rework')?->employee_name,
                 'active_participant_ids' => ($people->get($op['id']) ?? collect())->where('is_active', true)
                     ->pluck('employee_legacy_id')->map(fn ($id) => (int) $id)->unique()->values()->all(),
@@ -332,6 +343,8 @@ final class WorkOrderQueryService
         $specInfo = self::itemSpecInfo($wo->item, $wo);
         return [
             'serial_no' => $unit->serial_no, 'status' => $unit->status, 'status_label' => self::UNIT_LABELS[$unit->status] ?? $unit->status,
+            // 发货后制造单台仍是 stored。按这台设备关联的库存序列查询，不能用同一订单其他设备的出库进度推断。
+            'is_shipped' => $unit->inventory_serial_id && InventorySerial::query()->whereKey($unit->inventory_serial_id)->where('serial_status', 'shipped')->exists(),
             'current_operation_id' => $current?->id, 'current_operation_name' => $current?->operation_name, 'rework_count' => $unit->rework_count,
             'work_order' => ['id' => $wo->id, 'work_order_no' => $wo->work_order_no, 'status' => $wo->status, 'status_label' => self::STATUS_LABELS[$wo->status] ?? $wo->status,
                 'item_name' => $wo->item_name, 'item_code' => $wo->item_code, 'product_name' => $wo->product_name, 'sku_code' => $wo->sku_code, 'sku_name' => $wo->sku_name,
@@ -458,13 +471,15 @@ final class WorkOrderQueryService
 
     private function fundingFor(int $orderId, bool $amounts): ?array
     {
-        if (array_key_exists($orderId, $this->funding)) return $this->funding[$orderId];
+        // 缓存的是裁剪后的结果，同一订单的含金额和不含金额视图不能复用。
+        $key = $orderId.':'.(int) $amounts;
+        if (array_key_exists($key, $this->funding)) return $this->funding[$key];
         $order = SalesOrder::query()->find($orderId);
-        if (! $order) return $this->funding[$orderId] = null;
-        try { $status = $this->fundingGates->status($order); } catch (\Throwable) { return $this->funding[$orderId] = null; }
+        if (! $order) return $this->funding[$key] = null;
+        try { $status = $this->fundingGates->status($order); } catch (\Throwable) { return $this->funding[$key] = null; }
         $keep = ['policy_name', 'production_funds_satisfied', 'shipment_funds_satisfied', 'production_block_message', 'shipment_block_message'];
         if ($amounts) $keep = array_merge($keep, ['contract_amount', 'net_received_amount', 'production_required_amount', 'outstanding_amount']);
-        return $this->funding[$orderId] = array_intersect_key($status, array_flip($keep));
+        return $this->funding[$key] = array_intersect_key($status, array_flip($keep));
     }
 
     private function salesOrderSummary(MfgWorkOrder $wo, bool $amounts): ?array

@@ -148,11 +148,14 @@
         </el-form>
       </aside>
 
-      <main class="canvas card">
+      <section class="canvas card">
         <h2>条件与节点编排</h2>
         <div class="start"><i class="el-icon-video-play" /> 发起提交</div>
         <section class="start-condition-box">
-          <div class="node-head"><b><em>0</em>流程启动条件</b><span>不满足时 BYPASS，不创建审核任务</span></div>
+          <div class="node-head">
+            <b><em>0</em>流程启动条件</b>
+            <span>{{ definition.source_mode === "custom_form" ? "条件不满足时申请不会提交" : "不满足时 BYPASS，不创建审核任务" }}</span>
+          </div>
           <approval-condition-builder v-model="definition.start_conditions" :fields="conditionFields" :operators="options.operators" :disabled="readonly" />
         </section>
         <template v-for="(node, index) in definition.nodes"
@@ -220,7 +223,7 @@
         >
         <div class="arrow">↓</div>
         <div class="finish"><i class="el-icon-success" /> 审核完成</div>
-      </main>
+      </section>
 
       <aside class="config card">
         <h2>当前节点配置</h2>
@@ -264,7 +267,7 @@
                   :value="item.value" /></el-select
             ></el-form-item>
             <el-form-item
-              v-else-if="selected.approver_rule.type === 'department_principal'"
+              v-else-if="isDepartmentRule(selected.approver_rule)"
               label="部门负责人"
               ><el-select
                 v-model="selected.approver_rule.value"
@@ -656,17 +659,7 @@
 
 <script>
 import { erpDateTime } from '../../../utils/dateTime'
-import {
-  createApprovalFlow,
-  getApprovalFlow,
-  getApprovalFlowConfigOptions,
-  getApprovalRegistryCandidate,
-  listApprovalRegistryCandidates,
-  publishApprovalFlow,
-  registerApprovalBusinessObject,
-  updateApprovalFlow,
-  validateApprovalFlow,
-} from "@/api/erp/approval";
+import { createApprovalFlow, getApprovalFlow, getApprovalFlowConfigOptions, getApprovalRegistryCandidate, listApprovalRegistryCandidates, publishApprovalFlow, registerApprovalBusinessObject, updateApprovalFlow, validateApprovalFlow } from "@/api/erp/approval";
 import ApprovalConditionBuilder from "./ApprovalConditionBuilder.vue";
 const uid = () =>
   `node_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -820,7 +813,7 @@ export default {
       get() {
         const type = this.selected && this.selected.approver_rule ? this.selected.approver_rule.type : "role";
         if (type === "role") return "role";
-        if (type === "department_principal") return "department_principal";
+        if (this.isDepartmentRule(this.selected?.approver_rule)) return "department_principal";
         if (["user", "specified_users"].includes(type)) return "specified_users";
         return "expression";
       },
@@ -1080,6 +1073,11 @@ export default {
           entry_conditions: this.normalizeConditionGroup(n.entry_conditions || n.conditions || n.condition),
           reject_strategy: ["previous", "RETURN_PREVIOUS"].includes(n.reject_strategy) ? "RETURN_PREVIOUS" : "TERMINATE",
         }));
+        this.definition.nodes.forEach(({ approver_rule: rule }) => {
+          if (!this.isDepartmentRule(rule)) return;
+          rule.value = String(rule.value ?? "");
+          rule.label = this.departmentRuleLabel(rule.value);
+        });
         const sc = this.definition.applicable_scope || {
           type: "all",
           department_ids: [],
@@ -1312,8 +1310,18 @@ export default {
             )
             .join(n.entry_conditions.logic === "OR" ? " 或 " : " 且 ");
     },
+    isDepartmentRule(rule) {
+      return ["department_principal", "department_manager"].includes(rule?.type);
+    },
+    departmentRuleLabel(value) {
+      if (value === "task_department") return "发起人所属部门负责人";
+      const department = this.options.departments.find(item => String(item.value) === String(value));
+      return department ? department.label + "负责人" : "未选择有效部门";
+    },
     approverText(n) {
       const r = n.approver_rule || {};
+      // 历史草稿里的标签可能与部门 ID 不符，预览始终按实际派发规则显示。
+      if (this.isDepartmentRule(r)) return this.departmentRuleLabel(r.value);
       const dynamicLabels = {
         initiator_manager: "发起人的直属负责人",
         initiator_department_manager: "发起人所属部门负责人",
@@ -1323,14 +1331,7 @@ export default {
         field_user_manager: "业务字段人员的负责人",
         field_department_manager: "业务字段部门负责人",
       };
-      return (
-        r.label ||
-        (r.type === "department_principal"
-          ? "部门负责人"
-          : ["user", "specified_users"].includes(r.type)
-          ? "指定人员"
-          : dynamicLabels[r.type] || "未配置")
-      );
+      return r.label || (["user", "specified_users"].includes(r.type) ? "指定人员" : dynamicLabels[r.type] || "未配置");
     },
     approverTypeChanged(t) {
       this.selected.approver_rule.type = t;
@@ -1350,15 +1351,7 @@ export default {
         r.label =
           (this.options.roles.find((x) => x.value === r.value) || {}).label ||
           "";
-      else if (r.type === "department_principal")
-        r.label =
-          r.value === "task_department"
-            ? "业务发起人所属部门负责人"
-            : ((
-                this.options.departments.find(
-                  (x) => String(x.value) === String(r.value)
-                ) || {}
-              ).label || "") + "负责人";
+      else if (this.isDepartmentRule(r)) r.label = this.departmentRuleLabel(r.value);
       else if (["user", "specified_users"].includes(r.type))
         r.label = (r.value || [])
           .map(
@@ -1481,15 +1474,33 @@ export default {
   background: #f7f8fa;
   color: #172535;
 }
-.start-condition-box { margin: 10px 0 4px; padding: 10px; border: 1px solid #d9e8ff; border-radius: 4px; background: #f7fbff; }
+.start-condition-box {
+  margin: 10px 0 4px;
+  padding: 10px;
+  border: 1px solid #bbf7d0;
+  border-radius: 4px;
+  background: #f0fdf4;
+}
 .start-condition-box .node-head { margin-bottom: 8px; }
 .start-condition-box .node-head span { color: #7d8998; font-size: 12px; }
 .compact-two { align-items: flex-start; }
 .flow-form > header {
-  height: 48px;
+  min-height: 48px;
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: space-between;
   align-items: flex-start;
+  padding-bottom: 10px;
+}
+.flow-form > header > div:last-child {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.flow-form > header .el-button {
+  margin-left: 0;
 }
 .title h1 {
   font-size: 21px;
@@ -1500,10 +1511,7 @@ export default {
 }
 .editor-grid {
   display: grid;
-  grid-template-columns: minmax(210px, 240px) minmax(500px, 1fr) minmax(
-      350px,
-      430px
-    );
+  grid-template-columns: minmax(210px, 240px) minmax(0, 1fr) minmax(350px, 430px);
   gap: 12px;
 }
 .card {
@@ -1525,8 +1533,10 @@ export default {
   padding: 10px 14px;
 }
 .base ::v-deep .el-form-item {
+  min-width: 0;
   margin-bottom: 11px;
 }
+.base ::v-deep .el-input-number,
 .base ::v-deep .el-select {
   width: 100%;
 }
@@ -1593,12 +1603,15 @@ export default {
   cursor: pointer;
 }
 .node.selected {
-  border: 2px solid #318cf5;
-  background: #f8fbff;
+  border: 2px solid #008b4b;
+  background: #f0fdf4;
 }
 .node-head {
   display: flex;
   justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 .node-head em {
   display: inline-grid;
@@ -1606,14 +1619,14 @@ export default {
   width: 20px;
   height: 20px;
   margin-right: 7px;
-  background: #2484ed;
+  background: #008b4b;
   color: #fff;
   border-radius: 3px;
   font-style: normal;
 }
 .node-head a {
   font-size: 12px;
-  color: #2582e8;
+  color: #008b4b;
   margin-left: 9px;
   white-space: nowrap;
 }
@@ -1623,6 +1636,10 @@ export default {
   gap: 8px;
   margin-top: 11px;
   font-size: 11px;
+}
+.node-info > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .node-info.sub {
   grid-template-columns: repeat(3, 1fr);
@@ -1646,18 +1663,13 @@ export default {
   color: #7f8d99;
   font-size: 11px;
 }
-.condition {
-  display: grid;
-  grid-template-columns: minmax(0, 1.2fr) 86px minmax(0, 0.9fr) 28px;
-  gap: 5px;
-  margin-bottom: 6px;
-}
 .config .two {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 .config ::v-deep .el-form-item {
+  min-width: 0;
   margin-bottom: 11px;
 }
 .config ::v-deep .el-select,
@@ -1680,10 +1692,10 @@ export default {
   box-shadow: none;
 }
 .approver-rule-tabs ::v-deep .el-radio-button__orig-radio:checked + .el-radio-button__inner {
-  color: #078d4b;
-  background: #f2fbf6;
-  border-color: #18a660;
-  box-shadow: -1px 0 0 0 #18a660;
+  color: #008b4b;
+  background: #f0fdf4;
+  border-color: #008b4b;
+  box-shadow: -1px 0 0 0 #008b4b;
 }
 .node-switches {
   display: grid;
@@ -1720,12 +1732,18 @@ export default {
 }
 .bottom-grid {
   display: grid;
-  grid-template-columns: 1.15fr 0.75fr 0.75fr 1fr;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.75fr) minmax(0, 0.75fr) minmax(0, 1fr);
   gap: 10px;
   margin-top: 10px;
 }
 .bottom-grid .card {
   padding-bottom: 10px;
+  overflow-wrap: anywhere;
+}
+.bottom-grid .el-checkbox {
+  display: flex;
+  align-items: baseline;
+  white-space: normal;
 }
 .bottom-grid .card > p,
 .notifications label,
@@ -1935,16 +1953,13 @@ export default {
 .approval-registry-dialog .el-alert { margin-top: 10px; }
 @media (max-width: 1500px) {
   .editor-grid {
-    grid-template-columns: minmax(190px, 210px) minmax(420px, 1fr) minmax(
-        315px,
-        350px
-      );
+    grid-template-columns: minmax(190px, 210px) minmax(0, 1fr) minmax(315px, 350px);
   }
   .node-info {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .condition {
-    grid-template-columns: 1fr 78px 1fr 24px;
+  .bottom-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .node-switches {
     grid-template-columns: 1fr;
@@ -1952,10 +1967,10 @@ export default {
 }
 @media (max-width: 1180px) {
   .editor-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .bottom-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .base .el-form {
     display: grid;
@@ -1975,9 +1990,6 @@ export default {
     margin-bottom: 10px;
   }
   .base .el-form {
-    grid-template-columns: 1fr;
-  }
-  .condition {
     grid-template-columns: 1fr;
   }
   .node-info {

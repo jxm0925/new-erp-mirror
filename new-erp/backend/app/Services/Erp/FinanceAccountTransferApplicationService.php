@@ -13,7 +13,12 @@ use Illuminate\Validation\ValidationException;
 
 class FinanceAccountTransferApplicationService
 {
-    public function __construct(private readonly DocumentNumberService $numbers, private readonly FinanceExchangeRateService $rates, private readonly FinanceAccountLedgerService $ledger) {}
+    public function __construct(
+        private readonly DocumentNumberService $numbers,
+        private readonly FinanceExchangeRateService $rates,
+        private readonly FinanceAccountLedgerService $ledger,
+        private readonly FinanceAccountApplicationService $accounts,
+    ) {}
 
     public function create(array $data, ?int $operatorId): FinanceAccountTransfer
     {
@@ -47,7 +52,7 @@ class FinanceAccountTransferApplicationService
             $transfer = FinanceAccountTransfer::query()->lockForUpdate()->findOrFail($id);
             if ($transfer->status !== 'draft') throw ValidationException::withMessages(['status' => '仅草稿换汇单允许编辑。']);
             $next = $this->normalizeBusinessDate([...$transfer->only(['source_account_id', 'target_account_id', 'source_amount', 'target_amount', 'fee_amount', 'fee_currency', 'fee_bearer', 'fee_account_id', 'business_date', 'remark']), ...$data]);
-            $facts = $this->calculate($next, true);
+            $facts = $this->calculate($next, true, $transfer);
             $source = FinanceAccount::query()->findOrFail($facts['source_account_id']);
             $target = FinanceAccount::query()->findOrFail($facts['target_account_id']);
             $feeAccount = $this->resolveFeeAccount($next, $source, $target, true);
@@ -63,22 +68,24 @@ class FinanceAccountTransferApplicationService
             $draft = FinanceAccountTransfer::query()->lockForUpdate()->findOrFail($id);
             if ($draft->status !== 'draft') throw ValidationException::withMessages(['status' => '仅草稿换汇单允许确认入账，已确认单不得重复确认。']);
             $data = $this->normalizeBusinessDate($draft->only(['source_account_id', 'target_account_id', 'source_amount', 'target_amount', 'fee_amount', 'fee_currency', 'fee_bearer', 'fee_account_id', 'business_date', 'remark']));
-            $fresh = $this->calculate($data, true);
+            $fresh = $this->calculate($data, true, $draft);
             if (! $previewToken || ! hash_equals($fresh['preview_token'], $previewToken)) {
-                throw ValidationException::withMessages(['preview_token' => '资金账户数据已发生变化，本次换汇的账面成本或预计汇兑损益已更新，请重新确认。']);
+                throw ValidationException::withMessages(['preview_token' => '转账草稿或资金账户数据已发生变化，请刷新后重新核对单据、账面成本和汇兑损益。']);
             }
             return $this->settle($data, $operatorId, $draft);
         }, 5);
     }
 
-    private function calculate(array $data, bool $forUpdate): array
+    private function calculate(array $data, bool $forUpdate, ?FinanceAccountTransfer $draft = null): array
     {
         $data = $this->normalizeBusinessDate($data);
 
-        $accounts = FinanceAccount::query()->where('status', 'enabled');
-        if ($forUpdate) $accounts->lockForUpdate();
-        $source = $accounts->findOrFail($data['source_account_id']);
-        $target = FinanceAccount::query()->where('status', 'enabled')->when($forUpdate, fn ($q) => $q->lockForUpdate())->findOrFail($data['target_account_id']);
+        // 同一账户必须沿用草稿原币，否则确认前的自动保存会把旧币金额改记到新币种。
+        // 用户明确更换账户时，按新账户币种重新计算草稿。
+        $source = $this->accounts->enabledAccount($data['source_account_id'], 'source_account_id', $forUpdate,
+            $draft && (int) $draft->source_account_id === (int) $data['source_account_id'] ? $draft->source_currency : null);
+        $target = $this->accounts->enabledAccount($data['target_account_id'], 'target_account_id', $forUpdate,
+            $draft && (int) $draft->target_account_id === (int) $data['target_account_id'] ? $draft->target_currency : null);
         if ($source->id === $target->id) throw ValidationException::withMessages(['target_account_id' => '转出和转入账户不能相同。']);
         $this->assertMode($data, $source, $target);
         $out = Money::settle($data['source_amount']); $gross = Money::settle($data['target_amount']);
@@ -109,7 +116,8 @@ class FinanceAccountTransferApplicationService
         $actualRate = $same ? '1.0000000000' : bcdiv($gross, $exchangeSource, 10);
         $realized = $same ? '0.0000' : Money::sub($grossBase, $sourceBase);
         $preview = ['source_account_id'=>(int) $source->id, 'target_account_id'=>(int) $target->id, 'source_currency'=>$source->currency, 'target_currency'=>$target->currency, 'business_date'=>$data['business_date'], 'source_amount'=>$out, 'exchange_source_amount'=>$exchangeSource, 'gross_target_amount'=>$gross, 'gross_target_base_amount'=>$grossBase, 'fee_amount'=>$fee, 'fee_currency'=>$feeCurrency, 'fee_bearer'=>$bearer, 'fee_account_id'=>(int) $feeAccount->id, 'source_original_balance'=>$carrying['original_balance'], 'source_carrying_base_amount'=>$carrying['base_balance'], 'target_original_balance'=>$targetCarrying['original_balance'], 'target_carrying_base_amount'=>$targetCarrying['base_balance'], 'source_weighted_carrying_rate'=>Money::compare($carrying['original_balance'], '0') === 0 ? null : bcdiv($carrying['base_balance'], $carrying['original_balance'], 10), 'source_base_amount'=>$sourceBase, 'reference_exchange_rate'=>$reference['rate'], 'reference_exchange_rate_id'=>$reference['exchange_rate_id'], 'reference_expected_amount'=>$referenceExpected, 'actual_exchange_rate'=>$actualRate, 'reference_difference_amount'=>$same ? '0.0000' : Money::sub($gross, $referenceExpected), 'net_target_amount'=>$net, 'realized_fx_gain_loss'=>$realized, 'same_currency'=>$same];
-        $preview['preview_token'] = hash_hmac('sha256', json_encode($preview, JSON_THROW_ON_ERROR), (string) config('app.key'));
+        // 预览与确认间只改备注也应阻断，避免操作者确认的是另一份草稿。
+        $preview['preview_token'] = hash_hmac('sha256', json_encode([...$preview, 'remark' => $data['remark'] ?? ''], JSON_THROW_ON_ERROR), (string) config('app.key'));
         return $preview;
     }
 
@@ -118,8 +126,8 @@ class FinanceAccountTransferApplicationService
         $data = $this->normalizeBusinessDate($data);
 
         return DB::transaction(function () use ($data, $operatorId, $draft): FinanceAccountTransfer {
-            $source = FinanceAccount::query()->where('status', 'enabled')->lockForUpdate()->findOrFail($data['source_account_id']);
-            $target = FinanceAccount::query()->where('status', 'enabled')->lockForUpdate()->findOrFail($data['target_account_id']);
+            $source = $this->accounts->enabledAccount($data['source_account_id'], 'source_account_id', true, $draft?->source_currency);
+            $target = $this->accounts->enabledAccount($data['target_account_id'], 'target_account_id', true, $draft?->target_currency);
             if ($source->id === $target->id) throw ValidationException::withMessages(['target_account_id' => '转出和转入账户不能相同。']);
             $this->assertMode($data, $source, $target);
             $out = Money::settle($data['source_amount']); $gross = Money::settle($data['target_amount']);
@@ -225,9 +233,7 @@ class FinanceAccountTransferApplicationService
             throw ValidationException::withMessages(['fee_account_id' => '第三方账户承担手续费时必须选择扣费账户。']);
         }
 
-        return FinanceAccount::query()->where('status', 'enabled')
-            ->when($forUpdate, fn ($query) => $query->lockForUpdate())
-            ->findOrFail($data['fee_account_id']);
+        return $this->accounts->enabledAccount($data['fee_account_id'], 'fee_account_id', $forUpdate);
     }
 
     private function draftPayload(array $data, array $facts, FinanceAccount $source, FinanceAccount $target, FinanceAccount $feeAccount, ?int $operatorId = null): array

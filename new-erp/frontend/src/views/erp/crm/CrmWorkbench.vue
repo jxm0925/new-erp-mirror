@@ -22,6 +22,12 @@
 
       <!-- 个人当月业绩条 -->
       <div v-if="hasResultsPanel" class="perf-strip" v-loading="results.loading">
+        <div v-if="results.error" class="perf-item perf-error" role="alert">
+          <strong>个人业绩加载失败</strong>
+          <span v-if="results.error !== '个人业绩加载失败'">{{ results.error }}</span>
+          <el-button type="text" size="mini" icon="el-icon-refresh" :disabled="results.loading" @click="loadResultsAndBusiness">重试</el-button>
+        </div>
+        <div v-else-if="results.loading && !results.data" class="perf-item">个人业绩</div>
         <button
           v-if="resultAbilities.orders"
           type="button"
@@ -33,7 +39,7 @@
           <strong class="perf-val">{{ displayCount(resultsData.order_count) }} <small>单</small></strong>
         </button>
 
-        <template v-if="resultAbilities.amounts && activeCurrencySummary">
+        <template v-if="resultAbilities.amounts && (activeCurrencySummary || results.error || results.loading)">
           <div class="perf-item">
             <span class="perf-lbl">
               成交{{ currencyTag }}
@@ -45,11 +51,11 @@
                 @click="cycleCurrency"
               >切换</button>
             </span>
-            <strong class="perf-val">{{ formatMoney(activeCurrencySummary.deal_amount, activeCurrencySummary.currency) }}</strong>
+            <strong class="perf-val">{{ performanceAmount('deal_amount') }}</strong>
           </div>
           <div class="perf-item">
             <span class="perf-lbl">已收{{ currencyTag }}</span>
-            <strong class="perf-val is-green">{{ formatMoney(activeCurrencySummary.received_amount, activeCurrencySummary.currency) }}</strong>
+            <strong class="perf-val is-green">{{ performanceAmount('received_amount') }}</strong>
           </div>
           <button
             type="button"
@@ -58,7 +64,7 @@
             @click="jumpBusinessTab('outstanding')"
           >
             <span class="perf-lbl">待收尾款{{ currencyTag }}</span>
-            <strong class="perf-val is-amber">{{ formatMoney(activeCurrencySummary.outstanding_amount, activeCurrencySummary.currency) }}</strong>
+            <strong class="perf-val is-amber">{{ performanceAmount('outstanding_amount') }}</strong>
           </button>
         </template>
 
@@ -382,7 +388,7 @@
                 </div>
                 <div class="side-item-ops">
                   <el-button
-                    v-if="item.can_view_customer && item.customer_id"
+                    v-if="canViewDelivery(item)"
                     size="mini"
                     plain
                     @click="openDeliveryModal(item)"
@@ -400,6 +406,7 @@
 
           <footer class="crm-pager side-footer">
             <el-button
+              v-if="$can(business.type === 'aftersales' ? 'aftersales.view' : 'sales_order.view')"
               type="text"
               size="mini"
               @click="$router.push(business.type === 'aftersales' ? '/sales/aftersales' : '/sales/orders')"
@@ -573,7 +580,7 @@ export default {
       return !!(this.metadata.abilities || {}).create
     },
     canCreateOpportunity() {
-      return this.canViewOpportunities && (!this.$can || this.$can('crm.opportunity.create'))
+      return this.canViewOpportunities && this.canViewCustomers && this.$can('crm.opportunity.create')
     },
     weekdayLabel() {
       if (!this.workbench.date) return ''
@@ -595,7 +602,7 @@ export default {
     },
     hasResultsPanel() {
       const a = this.resultAbilities
-      return !!(a.orders || a.amounts || a.followups || a.aftersales)
+      return !!(this.results.loading || this.results.error || a.orders || a.amounts || a.followups || a.aftersales)
     },
     currencyList() {
       return (this.resultsData.amounts && this.resultsData.amounts.currencies) || []
@@ -654,6 +661,10 @@ export default {
     },
     displayCount(value) {
       return value === null || value === undefined ? '—' : value
+    },
+    performanceAmount(key) {
+      const summary = this.activeCurrencySummary
+      return summary ? this.formatMoney(summary[key], summary.currency) : '—'
     },
     formatMoney(value, currency) {
       if (value === null || value === undefined || value === '') return '待核实'
@@ -722,23 +733,37 @@ export default {
         const { data } = await getCrmWorkbenchResults()
         if (sequence !== this.results.sequence) return
         this.results.data = data.data || data
-        if (this.businessTabs.length) {
-          if (!this.businessTabs.some(t => t.key === this.business.type)) {
-            this.business.type = this.businessTabs[0].key
-            this.business.page = 1
-          }
-          await this.loadBusiness()
-        } else {
-          this.business.rows = []
-          this.business.total = 0
-        }
       } catch (error) {
         if (sequence !== this.results.sequence) return
-        this.results.data = null
+        // 汇总与明细独立授权。失败时清掉旧数值，只保留有权访问的入口，拒绝访问时不沿用旧权限。
+        const denied = error.response && [401, 403].includes(error.response.status)
+        const orders = this.$can('sales_order.view')
+        const amounts = orders && this.$can('sales_order.amount.view')
+        const fallback = {
+          orders,
+          amounts,
+          delivery: orders,
+          outstanding: amounts,
+          aftersales: orders && this.$can('aftersales.view'),
+          followups: this.canViewLeads || this.canViewOpportunities || this.canViewCustomers
+        }
+        this.results.data = { abilities: denied ? {} : this.resultsData.abilities || fallback }
         this.results.error = crmError(error, '个人业绩加载失败')
       } finally {
         if (sequence === this.results.sequence) this.results.loading = false
       }
+      if (!this.businessTabs.length) {
+        this.business.sequence += 1
+        this.business.loading = false
+        this.business.rows = []
+        this.business.total = 0
+        return
+      }
+      if (!this.businessTabs.some(t => t.key === this.business.type)) {
+        this.business.type = this.businessTabs[0].key
+        this.business.page = 1
+      }
+      await this.loadBusiness()
     },
     selectType(type) {
       if (this.query.type === type) return
@@ -818,6 +843,7 @@ export default {
           per_page: this.business.per_page
         })
         if (sequence !== this.business.sequence) return
+        if (this.results.error && data.abilities) this.results.data = { abilities: data.abilities }
         this.business.rows = data.data || []
         this.business.total = data.total || 0
       } catch (error) {
@@ -907,8 +933,11 @@ export default {
       if (!item || !item.id) return
       this.$router.push(`/sales/aftersales/${item.id}/detail`)
     },
+    canViewDelivery(item) {
+      return !!(item && item.can_view_delivery && item.can_view_customer && item.order_id && item.customer_id)
+    },
     openDeliveryModal(item) {
-      if (!item || !item.order_id || !item.customer_id) return
+      if (!this.canViewDelivery(item)) return
       this.deliveryDialog = {
         visible: true,
         orderId: item.order_id,
@@ -986,6 +1015,8 @@ export default {
   align-items: stretch;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 .perf-item {
   display: flex;
@@ -1001,6 +1032,18 @@ export default {
 .perf-item.is-clickable {
   cursor: pointer;
   transition: all 0.15s ease;
+}
+.perf-error {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  max-width: 100%;
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #b91c1c;
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 .perf-item.is-clickable:hover {
   border-color: #86efac;

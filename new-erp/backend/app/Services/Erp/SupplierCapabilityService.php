@@ -15,44 +15,59 @@ class SupplierCapabilityService
 {
     public const SOURCES = ['manual_confirmed', 'quotation', 'purchase_history', 'category_candidate'];
 
-    public function syncCategories(int $supplierId, array $categoryIds, ?int $operatorId, ?string $remark = null): void
-    {
-        DB::transaction(function () use ($supplierId, $categoryIds, $operatorId, $remark) {
-            Supplier::whereKey($supplierId)->lockForUpdate()->firstOrFail();
+    public function syncCategories(
+        int $supplierId,
+        array $categoryIds,
+        ?int $operatorId,
+        ?string $remark = null,
+        ?array $expectedCategoryIds = null,
+        bool $preserveCancelled = false
+    ): void {
+        DB::transaction(function () use ($supplierId, $categoryIds, $operatorId, $remark, $expectedCategoryIds, $preserveCancelled) {
+            $supplier = Supplier::whereKey($supplierId)->lockForUpdate()->firstOrFail();
             $ids = collect($categoryIds)->map(fn ($id) => (int) $id)->filter()->unique()->values();
-
-            if ($ids->isNotEmpty()) {
+            $current = $supplier->categoryCapabilities()->lockForUpdate()->pluck('item_category_id');
+            if ($expectedCategoryIds !== null) {
+                // 主档与专用供货范围入口共用供应商锁，避免旧页面覆盖其他人的取消或新增。
+                abort_if($current->diff($expectedCategoryIds)->isNotEmpty() || $current->count() !== count($expectedCategoryIds),
+                    409, '供应商供货类目已变化，请刷新后重新选择。');
+            }
+            $added = $ids->diff($current);
+            $removed = $current->diff($ids);
+            if ($added->isNotEmpty()) {
+                // 供应商和类目组合唯一，只有明确重新选择时才复用旧行，保留其创建人。
+                $previous = SupplierCategoryCapability::where('supplier_id', $supplierId)
+                    ->whereIn('item_category_id', $added)->lockForUpdate()->get()->keyBy('item_category_id');
+                if ($preserveCancelled) $added = $added->diff($previous->keys());
                 $validIds = ItemCategory::query()
-                    ->whereIn('id', $ids->all())
+                    ->whereIn('id', $added)
                     ->where('category_type', 'item')
                     ->where('status', 'enabled')
                     ->whereDoesntHave('children', fn ($query) => $query->where('category_type', 'item'))
                     ->pluck('id')->map(fn ($id) => (int) $id);
-                abort_unless($validIds->count() === $ids->count(), 422, '供应商可供范围只能选择启用的 Item 叶子类目。');
-            }
+                abort_unless($validIds->count() === $added->count(), 422, '供应商可供范围只能选择启用的 Item 叶子类目。');
 
-            SupplierCategoryCapability::where('supplier_id', $supplierId)
-                ->where('status', 'active')
-                ->whereNotIn('item_category_id', $ids->all())
-                ->update([
-                    'status' => 'inactive',
-                    'expired_at' => now(),
-                    'updated_by' => $operatorId,
-                    'updated_at' => now(),
-                ]);
-
-            foreach ($ids as $categoryId) {
-                SupplierCategoryCapability::updateOrCreate(
-                    ['supplier_id' => $supplierId, 'item_category_id' => $categoryId],
-                    [
+                foreach ($added as $categoryId) {
+                    $scope = $previous->get($categoryId) ?? new SupplierCategoryCapability([
+                        'supplier_id' => $supplierId,
+                        'item_category_id' => $categoryId,
+                        'created_by' => $operatorId,
+                    ]);
+                    $scope->fill([
                         'status' => 'active',
                         'effective_at' => now(),
                         'expired_at' => null,
                         'remark' => $remark,
-                        'created_by' => $operatorId,
                         'updated_by' => $operatorId,
-                    ]
-                );
+                    ])->save();
+                }
+            }
+            if ($removed->isNotEmpty()) {
+                $supplier->categoryCapabilities()->whereIn('item_category_id', $removed)->update([
+                    'status' => 'inactive',
+                    'expired_at' => now(),
+                    'updated_by' => $operatorId,
+                ]);
             }
         });
     }

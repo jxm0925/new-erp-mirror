@@ -1,6 +1,6 @@
 <template>
   <section class="unit-page" :class="{ embedded }">
-    <main class="unit-workspace">
+    <section class="unit-workspace">
       <!-- 独立访问时的页面头部 -->
       <header v-if="!embedded" class="page-head">
         <div class="head-left">
@@ -8,7 +8,7 @@
           <div class="head-title-wrap">
             <div class="title-row">
               <h1 class="page-title">单位管理</h1>
-              <el-tag size="small" type="success" effect="plain" class="total-tag">共 {{ total }} 个单位</el-tag>
+              <el-tag size="small" type="success" effect="plain" class="total-tag">共 {{ total === null ? '—' : total }} 个单位</el-tag>
             </div>
           </div>
         </div>
@@ -21,7 +21,7 @@
       <!-- 概览指标卡片 -->
       <section class="metric-overview-grid">
         <div
-          class="metric-card metric-all"
+          class="metric-card metric-all is-filter"
           :class="{ active: !query.status && !query.unit_type }"
           title="点击查看全部单位"
           @click="filterAll"
@@ -29,12 +29,12 @@
           <div class="metric-icon-box"><i class="el-icon-c-scale-to-original" /></div>
           <div class="metric-info">
             <span class="metric-label">全部单位档案</span>
-            <strong class="metric-val code-mono">{{ total }}</strong>
+            <strong class="metric-val code-mono">{{ total === null ? '—' : total }}</strong>
           </div>
         </div>
 
         <div
-          class="metric-card metric-enabled"
+          class="metric-card metric-enabled is-filter"
           :class="{ active: query.status === 'enabled' }"
           title="点击筛选正常启用单位"
           @click="filterStatus('enabled')"
@@ -47,7 +47,7 @@
         </div>
 
         <div
-          class="metric-card metric-quantity"
+          class="metric-card metric-quantity is-filter"
           :class="{ active: query.unit_type === 'quantity' }"
           title="点击筛选数量类单位"
           @click="filterType('quantity')"
@@ -61,7 +61,6 @@
 
         <div
           class="metric-card metric-measure"
-          :class="{ active: query.unit_type && query.unit_type !== 'quantity' }"
           title="度量衡单位（重/长/面/体/时间）"
         >
           <div class="metric-icon-box"><i class="el-icon-odometer" /></div>
@@ -126,7 +125,7 @@
             </el-table-column>
             <el-table-column label="单位类型" width="100" align="center">
               <template slot-scope="{ row }">
-                <el-tag size="mini" :type="unitTypeTagType(row.unit_type)" effect="plain" class="type-tag">
+                <el-tag size="mini" type="info" effect="plain" class="type-tag">
                   {{ unitTypeText(row.unit_type) }}
                 </el-tag>
               </template>
@@ -199,7 +198,7 @@
           </el-table>
         </div>
 
-        <footer class="pager-row">
+        <footer v-if="total !== null" class="pager-row">
           <span class="total-info">共 <strong>{{ total }}</strong> 条记录</span>
           <el-pagination
             background
@@ -214,7 +213,7 @@
           />
         </footer>
       </section>
-    </main>
+    </section>
 
     <!-- 单位新增 / 编辑弹窗 -->
     <el-dialog
@@ -337,7 +336,8 @@ export default {
       saving: false,
       drawerVisible: false,
       rows: [],
-      total: 0,
+      total: null,
+      loadSequence: 0,
       stats: {},
       compact: window.innerWidth <= 900,
       query: { keyword: '', unit_type: '', status: '', page: 1, per_page: 10 },
@@ -368,13 +368,13 @@ export default {
       return this.$can('master.base_archive.delete')
     },
     enabledCount () {
-      return Number(this.stats.enabled || 0)
+      return this.stats.enabled ?? '—'
     },
     quantityCount () {
-      return Number(this.stats.quantity || 0)
+      return this.stats.quantity ?? '—'
     },
     measureCount () {
-      return Number(this.stats.measure || 0)
+      return this.stats.measure ?? '—'
     }
   },
   created () {
@@ -389,6 +389,7 @@ export default {
     window.addEventListener('resize', this.resizeTable)
   },
   beforeDestroy () {
+    this.loadSequence++
     window.removeEventListener('resize', this.resizeTable)
   },
   methods: {
@@ -402,17 +403,25 @@ export default {
       })
     },
     async load () {
+      const sequence = ++this.loadSequence
       this.loading = true
       try {
         const { data } = await listEntity('units', { ...this.query, include_stats: 1 })
+        if (sequence !== this.loadSequence) return
+        if (!Number.isSafeInteger(data.total) || data.total < 0) throw new Error('单位总数无效')
         this.rows = data.data || []
-        this.total = Number(data.total || 0)
+        this.total = data.total
         this.stats = data.stats || {}
         this.$emit('count-updated', this.total)
       } catch (e) {
+        if (sequence !== this.loadSequence) return
+        this.rows = []
+        this.total = null
+        this.stats = {}
+        this.$emit('count-updated', null)
         this.$message.error(e.userMessage || '单位列表加载失败')
       } finally {
-        this.loading = false
+        if (sequence === this.loadSequence) this.loading = false
       }
     },
     search () {
@@ -439,11 +448,13 @@ export default {
       this.search()
     },
     openCreate () {
+      if (!this.canManage) return
       this.form = emptyForm()
       this.drawerVisible = true
       this.clearValidation()
     },
     openEdit (row) {
+      if (!this.canManage) return
       this.form = {
         ...emptyForm(),
         ...row,
@@ -466,7 +477,7 @@ export default {
       if (!value) this.form.decimal_places = 0
     },
     save () {
-      if (this.saving) return
+      if (this.saving || !this.canManage) return
       this.$refs.form.validate(async valid => {
         if (!valid) return
         this.saving = true
@@ -486,6 +497,7 @@ export default {
       })
     },
     async toggleStatus (row) {
+      if (!this.canManage) return
       const enabling = row.status !== 'enabled'
       try {
         await this.$confirm(
@@ -501,6 +513,7 @@ export default {
       }
     },
     async deleteUnit (row) {
+      if (!this.canDelete || row.status === 'enabled') return
       try {
         await this.$confirm(
           `确认删除单位 ${row.unit_code} / ${row.unit_name}？被商品、SKU、物料、换算或业务单据引用的单位不能删除。`,
@@ -524,17 +537,6 @@ export default {
     },
     unitTypeText (value) {
       return (this.unitTypes.find(type => type.value === value) || {}).label || value || '-'
-    },
-    unitTypeTagType (value) {
-      const map = {
-        quantity: '',
-        weight: 'warning',
-        length: 'info',
-        area: '',
-        volume: 'success',
-        time: 'info'
-      }
-      return map[value] || ''
     },
     statusText (value) {
       return value === 'enabled' ? '启用' : '停用'
@@ -608,7 +610,7 @@ export default {
 /* 指标卡片网格 */
 .metric-overview-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 16px;
 }
@@ -621,12 +623,16 @@ export default {
   display: flex;
   align-items: center;
   gap: 14px;
-  cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  min-width: 0;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
 }
 
-.metric-card:hover {
+.metric-card.is-filter {
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.metric-card.is-filter:hover {
   transform: translateY(-1px);
   border-color: #cbd5e1;
   box-shadow: 0 4px 8px rgba(0, 0, 0, 0.05);
@@ -648,24 +654,14 @@ export default {
   flex-shrink: 0;
 }
 
-.metric-all .metric-icon-box {
-  background: #eff6ff;
-  color: #2563eb;
-}
-
-.metric-enabled .metric-icon-box {
+.metric-card.is-filter .metric-icon-box {
   background: #f0fdf4;
   color: #008b4b;
 }
 
-.metric-quantity .metric-icon-box {
-  background: #f5f3ff;
-  color: #7c3aed;
-}
-
 .metric-measure .metric-icon-box {
-  background: #fefce8;
-  color: #ca8a04;
+  background: #f1f5f9;
+  color: #64748b;
 }
 
 .metric-info {
@@ -791,6 +787,16 @@ export default {
   font-weight: 600;
   font-size: 12px;
   padding: 9px 0;
+}
+
+.enterprise-table ::v-deep .el-loading-spinner .path {
+  stroke: #008b4b;
+}
+
+.unit-page .el-tag.el-tag--success {
+  color: #008b4b;
+  background-color: #f0fdf4;
+  border-color: #bbf7d0;
 }
 
 .enterprise-table ::v-deep td {
@@ -1013,6 +1019,18 @@ export default {
   gap: 16px;
 }
 
+.status-radio-group ::v-deep .el-radio:focus:not(.is-focus):not(:active):not(.is-disabled) .el-radio__inner {
+  box-shadow: 0 0 0 2px #008b4b;
+}
+
+.unit-dialog-form ::v-deep .el-input-number:not(.is-disabled) :is(.el-input-number__increase, .el-input-number__decrease):not(.is-disabled):hover {
+  color: #008b4b;
+}
+
+.unit-dialog-form ::v-deep .el-input-number:not(.is-disabled) :is(.el-input-number__increase, .el-input-number__decrease):not(.is-disabled):hover ~ .el-input .el-input__inner {
+  border-color: #008b4b;
+}
+
 .radio-label-text {
   font-size: 13px;
   display: inline-flex;
@@ -1027,9 +1045,9 @@ export default {
 }
 
 /* 响应式断点适配 */
-@media (max-width: 900px) {
+@media (max-width: 1180px) {
   .metric-overview-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

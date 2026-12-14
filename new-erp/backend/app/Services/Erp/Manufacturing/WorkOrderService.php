@@ -12,6 +12,7 @@ use App\Models\Erp\MfgWorkOrderOperation;
 use App\Models\Erp\MfgWorkOrderTech;
 use App\Models\Erp\MfgWorkOrderUnit;
 use App\Models\Erp\MfgTaskParticipant;
+use App\Models\Erp\MfgUnitReport;
 use App\Models\Erp\MfgLaborSession;
 use App\Models\Erp\MfgCuttingBatch;
 use App\Models\Erp\MfgMaterialIssue;
@@ -22,7 +23,9 @@ use App\Models\Erp\SalesOrderFulfillment;
 use App\Models\Erp\ProductionRouting;
 use App\Services\Erp\BomMatcher;
 use App\Services\Erp\DocumentNumberService;
+use App\Services\Erp\SalesOrderPriorityService;
 use App\Services\Erp\SerialNumberService;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
@@ -90,7 +93,12 @@ final class WorkOrderService
     /** 手工新建备货工单：保存为计划，或保存并下达。 */
     public function createStock(array $data, object $actor): MfgWorkOrder
     {
+        $data['priority'] = SalesOrderPriorityService::normalize($data['priority'] ?? SalesOrderPriorityService::fromFlags(! empty($data['is_urgent']), false));
+        unset($data['is_urgent']);
         return DB::transaction(function () use ($data, $actor) {
+            $command = $this->beginStockCommand($data, $actor);
+            if ($command instanceof MfgWorkOrder) return $command;
+
             $item = Item::query()->where('status', 'enabled')->findOrFail($data['item_id']);
             if ($item->isPurchaseFulfilledItem()) $this->fail('purchase_item', '这个物料是外购件，不能建生产工单，请走采购。');
             if ($item->isPhantom()) $this->fail('phantom_item', '这个物料是虚拟件，不单独建工单，用料会在上级工单里直接展开。');
@@ -99,8 +107,7 @@ final class WorkOrderService
                 'source_type' => 'stock', 'stock_reason' => $data['stock_reason'] ?? 'regular',
                 'product_id' => $data['product_id'] ?? null, 'sku_id' => $data['sku_id'] ?? null,
                 'product_name' => $data['product_name'] ?? null, 'sku_name' => $data['sku_name'] ?? null,
-                'priority' => $priority = \App\Services\Erp\SalesOrderPriorityService::normalize($data['priority'] ?? (! empty($data['is_urgent']) ? \App\Services\Erp\SalesOrderPriorityService::URGENT : \App\Services\Erp\SalesOrderPriorityService::NORMAL)),
-                'is_urgent' => $priority <= \App\Services\Erp\SalesOrderPriorityService::URGENT,
+                'priority' => $data['priority'], 'is_urgent' => $data['priority'] <= SalesOrderPriorityService::URGENT,
                 'planned_start_date' => $data['planned_start_date'], 'planned_finish_date' => $data['planned_finish_date'],
                 'required_date' => $data['planned_finish_date'],
                 'owner_legacy_id' => $data['owner_legacy_id'] ?? null, 'owner_name' => $this->ownerName($data['owner_legacy_id'] ?? null, $data['owner_name'] ?? null),
@@ -112,8 +119,48 @@ final class WorkOrderService
                 if ($wo->block_reason) $this->fail('release_blocked', '不能下达：'.$wo->block_reason);
                 $this->doRelease($wo, $actor);
             }
+            // 与取号、建单和设备生成一起提交。只留结果身份，重放时仍按当前权限组装详情。
+            DB::table('erp_warehouse_commands')->where('id', $command)->update([
+                'aggregate_id' => $wo->id, 'status' => 'SUCCEEDED', 'updated_at' => now(),
+                'response' => json_encode(['work_order_id' => $wo->id, 'work_order_no' => $wo->work_order_no], JSON_THROW_ON_ERROR),
+            ]);
             return $wo->fresh();
         }, 5);
+    }
+
+    /** 先占用账本唯一键。并发重试等待首事务提交后读回原单，首事务回滚则由重试接手，绝不先取第二个单号。 */
+    private function beginStockCommand(array $data, object $actor): int|MfgWorkOrder
+    {
+        $actorId = $this->actorId($actor);
+        if (! $actorId) $this->fail('unauthenticated', '请先登录 ERP。', 401);
+        $action = 'mfg.stock.create';
+        $key = $action.':'.$actorId.':'.hash('sha256', $data['client_command_id']);
+        unset($data['client_command_id']);
+        $data['release'] = ! empty($data['release']);
+        $data['planned_qty'] = (float) $data['planned_qty'];
+        foreach (['item_id', 'product_id', 'sku_id', 'owner_legacy_id', 'warehouse_id', 'bom_id', 'routing_id'] as $field) {
+            if (isset($data[$field])) $data[$field] = (int) $data[$field];
+        }
+        ksort($data);
+        $payload = json_encode(array_filter($data, fn ($value) => $value !== null), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+        $hash = hash('sha256', $payload);
+        try {
+            return DB::table('erp_warehouse_commands')->insertGetId([
+                'client_command_id' => $key, 'actor_legacy_id' => $actorId, 'action' => $action, 'aggregate_id' => 0,
+                'request_hash' => $hash, 'request_payload' => $payload, 'status' => 'PROCESSING', 'created_at' => now(), 'updated_at' => now(),
+            ]);
+        } catch (UniqueConstraintViolationException $error) {
+            $row = DB::table('erp_warehouse_commands')->where('client_command_id', $key)->sharedLock()->first();
+            if (! $row) throw $error;
+            if ($row->action !== $action || (int) $row->actor_legacy_id !== $actorId || ! hash_equals($row->request_hash, $hash))
+                $this->fail('idempotency_hash_conflict', '本次请求已用于其他备货参数，请核对原工单或按原参数重试。', 409);
+            if ($row->status !== 'SUCCEEDED') $this->fail('command_processing', '备货工单正在处理，请稍后按原参数重试。', 409);
+            $result = json_decode($row->response, true, 512, JSON_THROW_ON_ERROR);
+            $wo = MfgWorkOrder::query()->where('source_type', 'stock')->where('work_order_no', $result['work_order_no'])
+                ->sharedLock()->find($row->aggregate_id);
+            if (! $wo) $this->fail('stock_result_missing', '首次创建的备货工单已无法读取，请核对原单，未重复建单。', 409);
+            return $wo;
+        }
     }
 
     /**
@@ -574,6 +621,7 @@ final class WorkOrderService
         return DB::transaction(function () use ($id, $data, $actor) {
             $wo = $this->locked($id, (int) $data['expected_version']);
             CancellationProductionService::assertProductionAllowed((int) $wo->id);
+            $before = $wo->status;
             if (in_array($wo->status, ['completed', 'closed', 'cancelled'], true)) $this->fail('status_invalid', '工单已结束，不能再调整。');
             $changes = [];
             // 只传负责人账号时按账号回填姓名；清空账号且未传姓名时一并清空。
@@ -638,8 +686,30 @@ final class WorkOrderService
                 || \App\Models\Erp\MfgCuttingRunAllocation::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id'])
                 || MfgMaterialIssue::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id'])))
                 $this->fail('material_already_issued', '工单已有真实领料或开料事实，不能覆盖原 BOM、路线和数量，请先核实已发生的用料。');
-            if ((isset($changes['bom_id']) || $refreshBom) && data_get($wo->bom_snapshot, 'sales_confirmation.has_replacements')) {
-                $this->fail('sales_bom_locked', '本工单已有销售确认的替换物料，请通过订单变更重新确认本单用料。');
+            $resetTech = false;
+            if (isset($changes['bom_id']) || $refreshBom) {
+                $salesBom = $wo->sales_fulfillment_id ? data_get(SalesOrderFulfillment::query()->whereKey($wo->sales_fulfillment_id)
+                    ->lockForUpdate()->first()?->match_snapshot, 'production_bom') : null;
+                if (data_get($wo->bom_snapshot, 'sales_confirmation.has_replacements') || data_get($salesBom, 'sales_confirmation.has_replacements'))
+                    $this->fail('sales_bom_locked', '本工单已有销售确认的替换物料，请通过订单变更重新确认本单用料。');
+
+                // 与技术保存/下发保持工单 → 技术记录的锁序。重建前先撤销签认，使 applyPlan 同时生成待技术处理的下达阻断。
+                $tech = MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->lockForUpdate()->first();
+                if ($tech && (isset($changes['bom_id']) || $tech->status === 'released')) {
+                    $resetTech = $tech->status === 'released';
+                    if ($resetTech) {
+                        if (! in_array($wo->status, ['planned', 'released', 'paused'], true)
+                            || $wo->units()->where(fn ($q) => $q->where('status', '!=', 'waiting')->orWhereNotNull('started_at'))->lockForUpdate()->first(['id'])
+                            || MfgUnitReport::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id'])
+                            || MfgLaborSession::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id']))
+                            $this->fail('production_facts_exist', '已有设备开工、计时或报工记录，不能更换定制 BOM。');
+                        $wo->fill(['status' => 'planned', 'released_at' => null, 'released_by_legacy_id' => null,
+                            'paused_at' => null, 'pause_reason' => null]);
+                    }
+                    // 新底版直接取重建后的工单快照，旧增删料、工序分配和工时提成覆盖均不能带到另一版。
+                    $tech->update(['status' => 'pending', 'base_bom_id' => $data['bom_id'], 'custom_bom' => null, 'bom_confirmed' => false,
+                        'released_at' => null, 'released_by_legacy_id' => null, 'released_by_name' => null, 'drawings_updated_at' => null]);
+                }
             }
             $wo->business_version = (int) $wo->business_version + 1;
             $wo->updated_by_legacy_id = $this->actorId($actor);
@@ -648,14 +718,17 @@ final class WorkOrderService
                 $this->applyPlan($wo, Item::query()->findOrFail($wo->item_id),
                     array_key_exists('bom_id', $data) ? ($data['bom_id'] ?: null) : $wo->bom_id,
                     array_key_exists('routing_id', $data) ? ($data['routing_id'] ?: null) : $wo->routing_id, true, $refreshBom);
-                if (isset($changes['bom_id']) || isset($changes['routing_id']) || $refreshBom) {
+                if ($resetTech && $this->bomExpansionIncomplete($wo))
+                    $this->fail('bom_expansion_incomplete', '新 BOM 用料未完整展开，无法换版：'.$wo->block_reason);
+                if ((isset($changes['routing_id']) || $refreshBom) && ! isset($changes['bom_id']) && ! $resetTech) {
                     // 换回原版本也要重新确认，不能复用变更前的技术签认。
                     MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->where('status', 'pending')->update(['bom_confirmed' => false]);
                 }
                 if ($wo->status !== 'planned' && $wo->block_reason) $this->fail('release_blocked', '换版本后资料不全：'.$wo->block_reason);
                 MfgTaskStateService::syncWorkStatus([(int) $wo->id]);
             }
-            $this->log($wo, 'adjusted', $wo->status, $wo->status, '调整工单：'.$this->changeText($changes), $actor, ['changes' => $changes]);
+            $this->log($wo, 'adjusted', $before, $wo->status, '调整工单：'.$this->changeText($changes)
+                .($resetTech ? '，已退回计划，待技术重新签认定制 BOM 后下发' : ''), $actor, ['changes' => $changes]);
             return $wo->fresh();
         }, 5);
     }
@@ -1165,7 +1238,7 @@ final class WorkOrderService
     /** 写入 BOM/路线快照、工序、用料；已下达工单换版本时只重建工序和用料，序列号不变。 */
     private function applyPlan(MfgWorkOrder $wo, Item $item, ?int $bomId, ?int $routingId, bool $replace = false, bool $refreshBom = false, ?array $confirmedPlan = null, bool $allowAnyActiveRouting = false): void
     {
-        $pendingTech = MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->where('status', 'pending')->exists();
+        $pendingTech = MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->lockForUpdate()->value('status') === 'pending';
         $bomSnapshot = null;
         if ($replace && ! $refreshBom && (int) $bomId === (int) $wo->bom_id) {
             if ($this->bomExpansionIncomplete($wo))
@@ -1237,9 +1310,10 @@ final class WorkOrderService
                 'work_order_id' => $wo->id, 'work_order_operation_id' => $opIds[$m['operation_key']] ?? null,
             ]);
         }
-        // 未开工前换了路线：已生成的设备回到新的第一道车间工序。
+        // 退回技术时保留已分配的 SN，但不能让待签认的标准用料进入就绪任务。再次下发时复用设备并挂到新首道。
         if ($replace && ! $wo->started_at) {
-            MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->whereIn('status', ['waiting'])->update(['current_operation_id' => $this->firstProductionOperationId($wo)]);
+            MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->where('status', 'waiting')
+                ->update(['current_operation_id' => $pendingTech ? null : $this->firstProductionOperationId($wo)]);
         }
     }
 
@@ -1275,7 +1349,9 @@ final class WorkOrderService
     /** 第 1 阶段下达的工单台没有记当前工序：未开工的统一放到第一道车间工序。 */
     public function placeWaitingUnits(): void
     {
-        $woIds = MfgWorkOrderUnit::query()->where('status', 'waiting')->whereNull('current_operation_id')->distinct()->limit(200)->pluck('work_order_id');
+        $woIds = MfgWorkOrderUnit::query()->where('status', 'waiting')->whereNull('current_operation_id')
+            ->whereIn('work_order_id', MfgWorkOrder::query()->select('id')->whereIn('status', ['released', 'paused'])->whereNull('started_at'))
+            ->distinct()->limit(200)->pluck('work_order_id');
         foreach (MfgWorkOrder::query()->whereIn('id', $woIds)->whereNull('started_at')->whereIn('status', ['released', 'paused'])->get() as $wo) {
             $first = $this->firstProductionOperationId($wo);
             if ($first) MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->where('status', 'waiting')->whereNull('current_operation_id')->update(['current_operation_id' => $first]);

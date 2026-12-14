@@ -21,6 +21,8 @@ use Illuminate\Validation\Rule;
 
 final class CrmOpportunityController extends Controller
 {
+    private const EXPECTED_AMOUNT_RULE = 'nullable|numeric|decimal:0,2|min:0|max:9999999999999999.99';
+
     public function __construct(private readonly CrmOpportunityApplicationService $opportunities) {}
 
     public function metadata(Request $request, CrmCustomerAccessService $access, CrmSalesStaffService $staff)
@@ -138,7 +140,11 @@ final class CrmOpportunityController extends Controller
     public function stage(Request $request, int $id)
     {
         $actor = $this->user($request, 'stage');
-        $data = $request->validate(CrmProgressApplicationService::rules() + ['direction' => 'nullable|in:forward,backward']);
+        // 仅推进商机允许同时编辑金额、关联文件；不扩展跟进、线索与客户共用的进度字段。
+        $data = $request->validate([
+            'direction' => 'nullable|in:forward,backward', 'reason' => 'nullable|string|max:2000',
+            'expected_amount' => self::EXPECTED_AMOUNT_RULE, 'file_id' => 'nullable|integer|min:1',
+        ] + CrmProgressApplicationService::rules());
         return response()->json(['message' => '商机阶段已调整', 'data' => $this->opportunities->present($this->opportunities->stage($id, $data, $actor), $actor)]);
     }
 
@@ -223,7 +229,7 @@ final class CrmOpportunityController extends Controller
             'request_key' => ($editing ? 'nullable' : 'required').'|string|max:64', 'customer_id' => ($editing ? 'nullable' : 'required').'|integer|min:1',
             'source_lead_id' => 'nullable|integer|min:1', 'source_lead_version' => ($editing ? 'nullable' : 'required_with:source_lead_id').'|integer|min:1',
             'name' => 'required|string|max:160', 'contact_id' => 'nullable|integer|min:1', 'owner_legacy_id' => 'nullable|integer|min:1', 'business_line' => 'nullable|string|max:120',
-            'expected_amount' => 'nullable|numeric|decimal:0,2|min:0|max:9999999999999999.99', 'currency' => 'nullable|string|size:3',
+            'expected_amount' => self::EXPECTED_AMOUNT_RULE, 'currency' => 'nullable|string|size:3',
             'expected_close_date' => 'nullable|date_format:Y-m-d', 'demand_summary' => 'nullable|string|max:5000',
             'customer_pool' => 'nullable|string|max:80', 'trade_type' => 'nullable|string|max:80',
             'next_contact_at' => 'nullable|date', 'next_plan' => 'nullable|string|max:5000', 'files' => 'nullable|array|max:30',

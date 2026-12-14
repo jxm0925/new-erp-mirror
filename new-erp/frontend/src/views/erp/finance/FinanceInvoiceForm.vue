@@ -1,12 +1,12 @@
 <template>
-  <main class="invoice-form-page" v-loading="loading">
+  <section class="invoice-form-page" v-loading="loading">
     <!-- 顶部操作栏 -->
     <header class="form-heading">
       <h1>登记进项发票</h1>
       <div class="heading-actions">
-        <el-button class="btn-default" @click="back">返回列表</el-button>
-        <el-button v-if="editable" class="btn-default" :loading="saving" @click="saveDraft">保存草稿</el-button>
-        <el-button v-if="editable" type="success" class="btn-green" :loading="saving" @click="saveAndMatch">
+        <el-button class="btn-default" @click="back">{{ canList ? '返回列表' : '返回控制台' }}</el-button>
+        <el-button v-if="editable" class="btn-default" :loading="saving" @click="saveDraft()">保存草稿</el-button>
+        <el-button v-if="editable && canMatch" type="success" class="btn-green" :loading="saving" @click="saveDraft(true)">
           保存并进入匹配
         </el-button>
       </div>
@@ -148,7 +148,7 @@
                       <el-input :value="settlementAmount(row.tax_amount)" disabled size="small" placeholder="按税率自动计算" class="cell-input-tax" />
                     </td>
                     <td class="col-center">
-                      <el-button v-if="editable" type="text" class="btn-action-blue" @click="removeTaxRow(index)">
+                      <el-button v-if="editable" type="text" class="btn-action-green" @click="removeTaxRow(index)">
                         删除
                       </el-button>
                     </td>
@@ -186,14 +186,14 @@
           <div class="attachment-column">
             <div class="attachment-col-title">发票扫描件（必传）</div>
             <el-upload
-              v-if="editable"
+              v-if="canManageAttachments"
               action="#"
               :show-file-list="false"
               :http-request="req => uploadAttachment('invoice_scan', req)"
               class="upload-box"
               drag
             >
-              <svg class="upload-cloud-icon" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#1890ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <svg class="upload-cloud-icon" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#008b4b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
                 <path d="m12 13 3-3 3 3"/>
                 <path d="M15 10v7"/>
@@ -205,7 +205,7 @@
               <svg class="upload-cloud-icon" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#9ca3af" stroke-width="1.8">
                 <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
               </svg>
-              <div class="upload-primary-text">{{ attachmentsBy('invoice_scan').length ? '已上传附件' : '保存草稿后可上传附件' }}</div>
+              <div class="upload-primary-text">{{ attachmentsBy('invoice_scan').length ? '已上传附件' : attachmentHint }}</div>
             </div>
 
             <!-- 文件列表 -->
@@ -220,7 +220,7 @@
                   <button type="button" class="btn-tool" title="预览" @click="previewAttachment(item)">
                     <i class="el-icon-view" />
                   </button>
-                  <button v-if="editable" type="button" class="btn-tool danger" title="删除" @click="removeAttachment(item)">
+                  <button v-if="canManageAttachments" type="button" class="btn-tool danger" title="删除" @click="removeAttachment(item)">
                     <i class="el-icon-delete" />
                   </button>
                 </div>
@@ -232,14 +232,14 @@
           <div class="attachment-column">
             <div class="attachment-col-title">合同/对账凭证（选传）</div>
             <el-upload
-              v-if="editable"
+              v-if="canManageAttachments"
               action="#"
               :show-file-list="false"
               :http-request="req => uploadAttachment('reconciliation_voucher', req)"
               class="upload-box"
               drag
             >
-              <svg class="upload-cloud-icon" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#1890ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <svg class="upload-cloud-icon" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#008b4b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
                 <path d="m12 13 3-3 3 3"/>
                 <path d="M15 10v7"/>
@@ -251,13 +251,13 @@
               <svg class="upload-cloud-icon" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#9ca3af" stroke-width="1.8">
                 <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
               </svg>
-              <div class="upload-primary-text">{{ attachmentsBy('reconciliation_voucher').length ? '已上传附件' : '保存草稿后可上传附件' }}</div>
+              <div class="upload-primary-text">{{ attachmentsBy('reconciliation_voucher').length ? '已上传附件' : attachmentHint }}</div>
             </div>
 
             <!-- 文件列表 -->
             <div v-if="attachmentsBy('reconciliation_voucher').length" class="attachment-file-list">
               <div v-for="item in attachmentsBy('reconciliation_voucher')" :key="item.id || item.original_name" class="file-item-row">
-                <div class="badge-tag badge-blue">Pdf</div>
+                <div class="badge-tag badge-primary">Pdf</div>
                 <div class="file-info-block">
                   <span class="file-title" :title="item.original_name">{{ item.original_name }}</span>
                   <span class="file-size-text">{{ formatSize(item.file_size || item.size) }}</span>
@@ -266,7 +266,7 @@
                   <button type="button" class="btn-tool" title="预览" @click="previewAttachment(item)">
                     <i class="el-icon-view" />
                   </button>
-                  <button v-if="editable" type="button" class="btn-tool danger" title="删除" @click="removeAttachment(item)">
+                  <button v-if="canManageAttachments" type="button" class="btn-tool danger" title="删除" @click="removeAttachment(item)">
                     <i class="el-icon-delete" />
                   </button>
                 </div>
@@ -278,14 +278,14 @@
           <div class="attachment-column">
             <div class="attachment-col-title">其他附件（选传）</div>
             <el-upload
-              v-if="editable"
+              v-if="canManageAttachments"
               action="#"
               :show-file-list="false"
               :http-request="req => uploadAttachment('other', req)"
               class="upload-box"
               drag
             >
-              <svg class="upload-cloud-icon" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#1890ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <svg class="upload-cloud-icon" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#008b4b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
                 <path d="m12 13 3-3 3 3"/>
                 <path d="M15 10v7"/>
@@ -297,7 +297,7 @@
               <svg class="upload-cloud-icon" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#9ca3af" stroke-width="1.8">
                 <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
               </svg>
-              <div class="upload-primary-text">{{ attachmentsBy('other').length ? '已上传附件' : '保存草稿后可上传附件' }}</div>
+              <div class="upload-primary-text">{{ attachmentsBy('other').length ? '已上传附件' : attachmentHint }}</div>
             </div>
 
             <!-- 文件列表 -->
@@ -312,7 +312,7 @@
                   <button type="button" class="btn-tool" title="预览" @click="previewAttachment(item)">
                     <i class="el-icon-view" />
                   </button>
-                  <button v-if="editable" type="button" class="btn-tool danger" title="删除" @click="removeAttachment(item)">
+                  <button v-if="canManageAttachments" type="button" class="btn-tool danger" title="删除" @click="removeAttachment(item)">
                     <i class="el-icon-delete" />
                   </button>
                 </div>
@@ -429,7 +429,7 @@
         </div>
       </div>
     </el-dialog>
-  </main>
+  </section>
 </template>
 
 <script>
@@ -437,14 +437,7 @@ import { formatMoney as displayMoney, settlementAmount } from '../../../utils/mo
 import { listEntity } from '../../../api/erp/master'
 import { reserveForCreatePage, clearCreatePageReservation } from '../../../utils/documentNumberReservation'
 import { roundInvoiceAmount, invoiceTaxAmount, splitGrossInvoiceAmount, sumInvoiceAmounts } from '../../../utils/financeInvoiceAmount'
-import {
-  getFinanceInvoice,
-  createFinanceInvoice,
-  updateFinanceInvoice,
-  uploadFinanceInvoiceAttachment,
-  deleteFinanceInvoiceAttachment,
-  previewFinanceAttachment
-} from '../../../api/erp/finance'
+import { getFinanceInvoice, createFinanceInvoice, updateFinanceInvoice, uploadFinanceInvoiceAttachment, deleteFinanceInvoiceAttachment, previewFinanceAttachment } from '../../../api/erp/finance'
 
 const emptyTaxRow = () => ({ tax_rate: '', amount_basis: 'net', amount_excl_tax: '', tax_amount: '', amount_incl_tax: '' })
 
@@ -499,7 +492,24 @@ export default {
       return Number(this.$route.params.id || 0)
     },
     editable() {
-      return this.$route.query.mode !== 'view' && (!this.id || this.form.status === 'draft')
+      if (this.$route.query.mode === 'view') return false
+      if (!this.id) return !this.form.id && !!this.reservation && this.$can('finance.invoice.create')
+      return this.form.invoice_direction === 'purchase' && this.form.status === 'draft' &&
+        this.form.red_invoice_of_id == null && this.$can('finance.invoice.edit_draft')
+    },
+    canMatch() {
+      return this.$can('finance.invoice.view') && this.$can('finance.invoice.match')
+    },
+    canList() {
+      return this.$can(['finance.invoice.view', 'finance.invoice_request.view'])
+    },
+    canManageAttachments() {
+      return this.editable && !!this.form.id && this.$can('finance.invoice.edit_draft')
+    },
+    attachmentHint() {
+      if (this.form.id) return '暂无附件'
+      return this.$can('finance.invoice.edit_draft') && this.$can('finance.invoice.view')
+        ? '保存草稿后可上传附件' : '保存后请由有编辑权限的人员上传附件'
     },
     amountValid() {
       const form = this.form
@@ -518,19 +528,24 @@ export default {
   created() {
     this.init()
   },
-  watch: {
-    '$route.fullPath'() {
-      this.init()
-    }
-  },
   methods: {
     settlementAmount,
     async init() {
       this.loading = true
       try {
-        if (this.id) {
+        if (this.$route.params.id != null) {
+          if (!Number.isSafeInteger(this.id) || this.id <= 0) {
+            this.$message.error('发票编号无效')
+            return this.back()
+          }
           const r = await getFinanceInvoice(this.id)
           this.form = { ...empty(), ...r.data.data }
+          if (this.form.red_invoice_of_id != null) {
+            const resume = this.form.status === 'draft' && this.$can(['finance.invoice.create', 'finance.invoice.confirm'])
+            return this.$router.replace(resume
+              ? { path: `/finance/invoices/${this.form.red_invoice_of_id}/red`, query: { draft_id: this.form.id } }
+              : `/finance/invoices/${this.id}`)
+          }
           this.taxRows = this.hydrateTaxRows(this.form.tax_detail)
           if (this.editable) this.taxRows.forEach(row => this.normalizeTaxRow(row))
         } else {
@@ -539,7 +554,7 @@ export default {
           this.reservation = await reserveForCreatePage('finance_invoice', '/finance/invoices/create')
           this.form.document_no = this.reservation.document_no
         }
-        await this.loadSuppliers()
+        if (this.editable) await this.loadSuppliers()
       } catch (e) {
         this.$message.error(e.userMessage || '发票页面加载失败')
       } finally {
@@ -659,7 +674,8 @@ export default {
         }))
       }
     },
-    saveDraft() {
+    saveDraft(enterMatch = false) {
+      if (!this.editable || this.saving || this.loading || (enterMatch && !this.canMatch)) return
       return new Promise(resolve =>
         this.$refs.form.validate(async valid => {
           if (!valid || !this.amountValid || !this.amountUnderLimit || !this.taxDetailValid) {
@@ -680,11 +696,19 @@ export default {
                 })
               : await updateFinanceInvoice(this.form.id, p)
             this.form = { ...this.form, ...r.data.data }
-            if (creating) {
-              clearCreatePageReservation(this.reservation)
-              await this.$router.replace(`/finance/invoices/${this.form.id}/edit`)
-            }
+            if (creating) clearCreatePageReservation(this.reservation)
             this.$message.success('草稿已保存')
+            // 新建权限不包含编辑权，直接进入有权访问的目标页，避免先跳编辑再跳匹配。
+            const detail = `/finance/invoices/${this.form.id}`
+            if (enterMatch) {
+              await this.$router.replace(`${detail}/match`)
+            } else if (creating) {
+              if (this.$can('finance.invoice.view')) {
+                await this.$router.replace(this.$can('finance.invoice.edit_draft') ? `${detail}/edit` : detail)
+              } else {
+                await this.$router.replace(this.canList ? '/finance/invoices' : '/console')
+              }
+            }
             resolve(true)
           } catch (e) {
             this.$message.error(e.userMessage || '保存失败')
@@ -695,20 +719,14 @@ export default {
         })
       )
     },
-    async saveAndMatch() {
-      if (await this.saveDraft()) this.$router.push(`/finance/invoices/${this.form.id}/match`)
-    },
     back() {
-      this.$router.push('/finance/invoices')
+      this.$router.push(this.canList ? '/finance/invoices' : '/console')
     },
     attachmentsBy(type) {
       return (this.form.attachments || []).filter(x => x.status === 'active' && x.attachment_type === type)
     },
     async uploadAttachment(type, req) {
-      if (!this.form.id) {
-        this.$message.warning('请先保存草稿，生成发票记录后再上传附件')
-        return
-      }
+      if (!this.canManageAttachments) return
       const fd = new FormData()
       fd.append('file', req.file)
       fd.append('attachment_type', type)
@@ -731,6 +749,7 @@ export default {
       }
     },
     async removeAttachment(item) {
+      if (!this.canManageAttachments) return
       try {
         await this.$confirm(`删除附件“${item.original_name}”？`, '删除确认', { type: 'warning' })
         await deleteFinanceInvoiceAttachment(item.id)
@@ -762,6 +781,8 @@ export default {
 /* 顶部操作 */
 .form-heading {
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 14px;
@@ -775,6 +796,8 @@ export default {
 }
 .heading-actions {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 10px;
 }
 
@@ -808,14 +831,14 @@ export default {
   transition: all 0.2s ease;
 }
 .btn-green:hover {
-  background: #007840 !important;
-  border-color: #007840 !important;
+  background: #00763f !important;
+  border-color: #00763f !important;
 }
 
 /* 顶部业务提示条 */
 .business-alert {
-  background: #e6f4ff;
-  border: 1px solid #91caff;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
   border-radius: 4px;
   padding: 8px 14px;
   margin-bottom: 14px;
@@ -829,7 +852,7 @@ export default {
 .alert-info-icon {
   width: 16px;
   height: 16px;
-  color: #1677ff;
+  color: #008b4b;
   flex-shrink: 0;
 }
 
@@ -963,10 +986,13 @@ export default {
 
 /* 税率明细表格 */
 .tax-detail-item ::v-deep .el-form-item__content {
+  /* 标签与提示共用首行，明细表使用整张卡片的可用宽度。 */
+  margin-left: 0 !important;
   line-height: normal;
   min-width: 0;
 }
 .tax-table-wrapper {
+  clear: both;
   border: 1px solid #e5e7eb;
   border-radius: 4px;
   overflow-x: auto;
@@ -974,19 +1000,22 @@ export default {
   background: #ffffff;
 }
 .tax-input-hint {
-  margin: 0 0 6px;
+  margin: 0;
+  padding: 7px 0;
   color: #4b5563;
   font-size: 12px;
   line-height: 18px;
 }
 .tax-table {
   width: 100%;
-  min-width: 440px;
+  min-width: 520px;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 13px;
 }
 .tax-table th {
   background: #f8fafc;
+  font-size: 12px;
   font-weight: 600;
   color: #1f2937;
   height: 34px;
@@ -997,19 +1026,13 @@ export default {
   white-space: nowrap;
 }
 .tax-table .th-index {
-  width: 42px;
+  width: 40px;
 }
 .tax-table .th-rate {
-  width: 92px;
-}
-.tax-table .th-amount {
-  min-width: 120px;
-}
-.tax-table .th-tax {
-  min-width: 100px;
+  width: 106px;
 }
 .tax-table .th-op {
-  width: 48px;
+  width: 44px;
 }
 .tax-table th:last-child {
   border-right: none;
@@ -1030,8 +1053,7 @@ export default {
 
 /* 紧凑比例的单元格输入框与下拉选择框 */
 .cell-select-rate {
-  width: 100% !important;
-  max-width: 86px;
+  width: 100%;
   display: inline-block;
 }
 .cell-input-excl {
@@ -1045,16 +1067,19 @@ export default {
 .tax-table ::v-deep .el-input__inner {
   height: 28px;
   line-height: 28px;
-  padding: 0 8px;
+  padding: 0 4px;
 }
-.btn-action-blue {
-  color: #1890ff !important;
+.tax-table .cell-select-rate ::v-deep .el-input__inner {
+  padding: 0 30px 0 8px;
+}
+.btn-action-green {
+  color: #008b4b !important;
   font-size: 13px !important;
   padding: 0 !important;
   font-weight: 400 !important;
 }
-.btn-action-blue:hover {
-  color: #40a9ff !important;
+.btn-action-green:hover {
+  color: #00763f !important;
 }
 .btn-add-tax {
   display: inline-flex;
@@ -1070,7 +1095,7 @@ export default {
   padding: 2px 0;
 }
 .btn-add-tax:hover {
-  color: #007840;
+  color: #00763f;
 }
 
 /* 备注 */
@@ -1127,9 +1152,15 @@ export default {
 .upload-box ::v-deep .el-upload {
   width: 100%;
 }
+
+.upload-box ::v-deep .el-upload:focus {
+  color: #008b4b;
+  border-color: #008b4b;
+}
+
 .upload-box ::v-deep .el-upload-dragger {
   width: 100%;
-  height: 84px !important;
+  height: auto !important;
   min-height: 84px !important;
   border: 1px dashed #d1d5db !important;
   border-radius: 4px !important;
@@ -1143,12 +1174,15 @@ export default {
   cursor: pointer;
   transition: all 0.2s ease;
 }
+.upload-box ::v-deep .el-upload:focus .el-upload-dragger,
+.upload-box ::v-deep .el-upload-dragger.is-dragover,
 .upload-box ::v-deep .el-upload-dragger:hover {
-  border-color: #1890ff !important;
-  background: #f0f7ff !important;
+  border-color: #008b4b !important;
+  background: #f0fdf4 !important;
 }
 .upload-box.muted {
-  height: 84px;
+  min-height: 84px;
+  text-align: center;
   border: 1px dashed #e5e7eb;
   border-radius: 4px;
   background: #f9fafb;
@@ -1210,8 +1244,8 @@ export default {
 .badge-red {
   background: #ff4d4f;
 }
-.badge-blue {
-  background: #1890ff;
+.badge-primary {
+  background: #008b4b;
 }
 .badge-green {
   background: #107c41;
@@ -1248,7 +1282,7 @@ export default {
   line-height: 1;
 }
 .btn-tool:hover {
-  color: #1890ff;
+  color: #008b4b;
 }
 .btn-tool.danger:hover {
   color: #ff4d4f;
@@ -1275,7 +1309,7 @@ export default {
   flex-shrink: 0;
 }
 .check-svg.pass {
-  color: #00a854;
+  color: #008b4b;
 }
 .check-svg.fail {
   color: #ff4d4f;
@@ -1290,8 +1324,8 @@ export default {
   font-weight: 400;
 }
 .validation-note-box {
-  background: #e6f4ff;
-  border: 1px solid #bae0ff;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
   border-radius: 4px;
   padding: 8px 12px;
   margin-top: 14px;
@@ -1375,7 +1409,7 @@ export default {
 @media (max-width: 1320px) {
   .form-grid,
   .bottom-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

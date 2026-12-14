@@ -44,7 +44,7 @@
         </div>
       </article>
       <article class="metric-card" :class="{ active: filters.status === 'posted' }" @click="quickStatus('posted')">
-        <span class="metric-icon bg-teal"><i class="el-icon-circle-check" /></span>
+        <span class="metric-icon bg-green"><i class="el-icon-circle-check" /></span>
         <div class="metric-body">
           <span class="metric-label">已过账完成</span>
           <strong class="metric-value font-tabular text-green">{{ stats.posted || 0 }}</strong>
@@ -187,24 +187,24 @@
         <el-button size="mini" type="success" class="btn-theme-create" icon="el-icon-plus" :disabled="!form.source_warehouse_id || saving || formPending" @click="addLine">添加调拨行</el-button>
       </div>
 
-      <el-table :data="form.lines" border stripe fit size="small" class="enterprise-table">
-        <el-table-column type="index" label="#" width="46" align="center" />
-        <el-table-column label="来源库存（物料 / 库位 / 批次 / 可用量）" min-width="270">
+      <el-table :data="form.lines" border stripe fit size="small" class="enterprise-table transfer-lines">
+        <el-table-column type="index" label="#" width="40" align="center" />
+        <el-table-column label="来源（物料/库位/批次/可用量）" min-width="224">
           <template slot-scope="{ row }">
             <paged-record-select v-model="row.inventory_balance_id" :request="listTransferBalances" :params="{ warehouse_id: form.source_warehouse_id }" :selected-rows.sync="balances" :label="balanceLabel" :columns="balanceColumns" :category-request="listSourceCategories" :disabled="!form.source_warehouse_id || saving || formPending" size="mini" title="选择来源库存" placeholder="选择物料 / 库位 / 批次" @change="row.serial_ids = []" />
           </template>
         </el-table-column>
-        <el-table-column label="调入目标库位" min-width="175">
+        <el-table-column label="调入目标库位" min-width="154">
           <template slot-scope="{ row }">
             <paged-record-select v-model="row.target_location_id" entity="locations" :params="{ warehouse_id: form.target_warehouse_id, statuses: warehouseParams.statuses, location_purposes: ['general', 'finished'] }" :disabled="!form.target_warehouse_id || saving || formPending" size="mini" title="选择调入库位" placeholder="普通或成品库位" />
           </template>
         </el-table-column>
-        <el-table-column label="调拨数量" width="145">
+        <el-table-column label="调拨数量" width="108">
           <template slot-scope="{ row }">
-            <el-input-number v-model="row.quantity" :disabled="saving || formPending" :min="0" :max="maxQty(row)" :precision="4" :controls="false" size="mini" placeholder="输入数量" style="width: 120px" />
+            <el-input-number v-model="row.quantity" :disabled="saving || formPending" :min="0" :max="maxQty(row)" :precision="4" :controls="false" size="mini" placeholder="输入数量" style="width: 100%" />
           </template>
         </el-table-column>
-        <el-table-column label="设备编号 / 序列号" min-width="210">
+        <el-table-column label="设备编号 / 序列号" min-width="180">
           <template slot-scope="{ row }">
             <template v-if="hasSerials(row)">
               <paged-record-select v-model="row.serial_ids" :disabled="saving || formPending" :request="listSourceSerials" :params="{ inventory_balance_id: row.inventory_balance_id, warehouse_id: form.source_warehouse_id, for_transfer: 1 }" :columns="[{ prop: 'serial_no', label: '序列号' }]" :label="serialLabel" multiple size="mini" title="选择序列号" :placeholder="serialRequired(row) ? '选择序列号（必选）' : '选择序列号（可选）'" @change="changeSerials(row)" />
@@ -213,12 +213,12 @@
             <span v-else class="text-muted">—</span>
           </template>
         </el-table-column>
-        <el-table-column label="行备注" min-width="130">
+        <el-table-column label="行备注" min-width="88">
           <template slot-scope="{ row }">
             <el-input v-model="row.remark" :disabled="saving || formPending" size="mini" maxlength="500" placeholder="选填" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="68" align="center">
+        <el-table-column label="操作" width="62" align="center" class-name="remove-line">
           <template slot-scope="{ $index }">
             <el-button type="text" size="mini" class="danger-link" :disabled="form.lines.length <= 1 || saving || formPending" @click="form.lines.splice($index, 1)">移除</el-button>
           </template>
@@ -325,7 +325,7 @@ import { listTransfers, getTransferOptions, listTransferBalances, listInventoryB
 import { pendingWarehouseCommands, submitWarehouseCommand } from '@/api/erp/warehouse'
 import { erpDateTime } from '@/utils/dateTime'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
-import { getItemCategoryTree, listEntity } from '@/api/erp/master'
+import { getItemCategoryTree } from '@/api/erp/master'
 
 const emptyLine = () => ({ inventory_balance_id: null, target_location_id: null, quantity: undefined, serial_ids: [], remark: '' })
 
@@ -335,6 +335,7 @@ export default {
   data() {
     return {
       loading: false,
+      listSequence: 0,
       saving: false,
       actionSaving: false,
       pendingCommands: [],
@@ -503,16 +504,18 @@ export default {
       }
     },
     async load() {
+      const sequence = ++this.listSequence
       this.loading = true
       try {
         const { data } = await listTransfers({ ...this.filters, has_exception: this.filters.has_exception === '' ? undefined : this.filters.has_exception, page: this.page, per_page: this.pageSize })
+        if (sequence !== this.listSequence) return
         this.rows = data.data || []
         this.total = data.total || 0
         if (data.stats) this.stats = data.stats
       } catch (e) {
-        this.fail(e)
+        if (sequence === this.listSequence) this.fail(e)
       } finally {
-        this.loading = false
+        if (sequence === this.listSequence) this.loading = false
       }
     },
     query() {
@@ -623,7 +626,7 @@ export default {
       if (this.actionSaving) return
       try {
         await this.$confirm(message, title, { type: 'warning' })
-      } catch (e) {
+      } catch {
         return
       }
       this.actionSaving = true
@@ -673,7 +676,7 @@ export default {
       try {
         const result = await this.$prompt('记录短少、破损等情况后仍保持在途，数量与成本不变。', '记录接收异常', { inputType: 'textarea', inputValidator: value => Boolean(value?.trim()) && value.trim().length <= 500 || '请填写500字以内的异常情况' })
         reason = result.value.trim()
-      } catch (error) { return }
+      } catch { return }
       this.actionSaving = true
       try {
         await recordTransferException(row.id, { expected_version: row.business_version, reason })
@@ -688,6 +691,8 @@ export default {
 
 <style scoped>
 .transfer-page {
+  min-width: 0;
+  max-width: 100%;
   min-height: calc(100vh - 58px);
   padding: 16px;
   background: #f4f6f8;
@@ -697,6 +702,7 @@ export default {
 
 .page-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -710,6 +716,7 @@ export default {
 
 .head-left {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 12px;
 }
@@ -848,7 +855,6 @@ export default {
 
 .bg-green { background: #eaf7f0; color: #008b4b; }
 .bg-orange { background: #fff7e6; color: #fa8c16; }
-.bg-teal { background: #e6fffb; color: #08979c; }
 .bg-gray { background: #f1f5f9; color: #64748b; }
 
 .metric-body {
@@ -1023,8 +1029,19 @@ export default {
 
 .form-top-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr 1.3fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.3fr);
   gap: 12px;
+}
+
+/* Element 的 fixed 会再挂载整行选择器并重复请求已选记录，因此只固定原表的操作单元格。 */
+.transfer-lines ::v-deep .el-table__cell.remove-line {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  box-shadow: -1px 0 #e2e8f0;
+}
+.transfer-lines ::v-deep td.remove-line {
+  background-color: #fff;
 }
 
 .lines-toolbar {
@@ -1088,7 +1105,7 @@ export default {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .form-top-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

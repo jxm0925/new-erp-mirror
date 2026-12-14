@@ -93,13 +93,11 @@
             >
               <i :class="item.icon" />{{ item.label }}
             </button>
-          </div></template
-        ><button class="new-group" disabled>
-          <i class="el-icon-plus" /> 新增分组
-        </button>
+          </div>
+        </template>
       </aside>
 
-      <main class="canvas card">
+      <section class="canvas card">
         <header>
           <h2>表单设计区</h2>
           <div>
@@ -208,7 +206,7 @@
             </div>
           </footer>
         </section>
-      </main>
+      </section>
 
       <aside class="properties card">
         <h2>字段属性</h2>
@@ -357,13 +355,7 @@
 </template>
 
 <script>
-import {
-  createApprovalForm,
-  getApprovalForm,
-  publishApprovalForm,
-  updateApprovalForm,
-  validateApprovalForm,
-} from "@/api/erp/approval";
+import { createApprovalForm, getApprovalForm, publishApprovalForm, updateApprovalForm, validateApprovalForm } from "@/api/erp/approval";
 const uid = () =>
   `field_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 const defaults = {
@@ -625,9 +617,11 @@ export default {
         ...this.form,
         schema: {
           ...this.schema,
-          fields: this.schema.fields.map(
-            ({ uid: fieldUid, ...field }) => field
-          ),
+          fields: this.schema.fields.map((source) => {
+            const field = { ...source };
+            delete field.uid;
+            return field;
+          }),
         },
       };
     },
@@ -707,16 +701,29 @@ export default {
 
 <style scoped>
 .form-editor {
+  min-width: 0;
   min-height: calc(100vh - 52px);
   padding: 12px 16px;
   background: #f7f8fa;
   color: #172535;
 }
 .page-head {
-  height: 54px;
+  min-height: 54px;
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: flex-start;
   justify-content: space-between;
+}
+.page-head > div,
+.form-preview footer div,
+.usage > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.page-head .el-button {
+  margin: 0;
 }
 .page-head h1 {
   margin: 3px 0;
@@ -748,6 +755,7 @@ export default {
   padding: 8px 14px 12px;
 }
 .basic-grid label {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -765,7 +773,7 @@ export default {
 }
 .designer-grid {
   display: grid;
-  grid-template-columns: 260px minmax(520px, 1fr) 350px;
+  grid-template-columns: 260px minmax(0, 1fr) 350px;
   gap: 10px;
 }
 .toolbox,
@@ -784,12 +792,12 @@ export default {
 }
 .palette {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
-.palette button,
-.new-group {
-  height: 42px;
+.palette button {
+  min-width: 0;
+  min-height: 42px;
   text-align: left;
   padding: 0 14px;
   border: 1px solid #dce3e9;
@@ -806,26 +814,25 @@ export default {
   margin-right: 9px;
   font-size: 16px;
 }
-.new-group {
-  width: 100%;
-  margin-top: 16px;
-  text-align: center;
-  border-style: dashed;
-}
 .canvas > header {
-  height: 48px;
-  padding: 0 12px;
+  min-height: 48px;
+  padding: 6px 12px;
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
   border-bottom: 1px solid #e5eaee;
 }
 .canvas > header > div {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
 }
 .form-preview {
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
   width: calc(100% - 24px);
   min-height: 470px;
   margin: 10px 12px;
@@ -864,7 +871,7 @@ export default {
 }
 .form-preview article > label {
   display: grid;
-  grid-template-columns: 95px 1fr;
+  grid-template-columns: 95px minmax(0, 1fr);
   gap: 10px;
   align-items: start;
   font-size: 12px;
@@ -922,9 +929,7 @@ export default {
   font-size: 12px;
 }
 .form-preview footer div {
-  display: flex;
   align-items: center;
-  gap: 8px;
 }
 .form-preview footer span {
   padding: 6px 12px;
@@ -988,7 +993,6 @@ export default {
   line-height: 1.9;
 }
 .usage > div {
-  display: flex;
   justify-content: space-around;
 }
 .usage article {
@@ -1030,34 +1034,34 @@ export default {
 }
 @media (max-width: 1500px) {
   .designer-grid {
-    grid-template-columns: 220px minmax(450px, 1fr) 310px;
+    grid-template-columns: 220px minmax(0, 1fr) 310px;
   }
   .basic-grid {
     grid-template-columns: 1fr 1fr 1fr 1.2fr 80px;
     gap: 10px;
   }
   .form-preview article > label {
-    grid-template-columns: 80px 1fr;
+    grid-template-columns: 80px minmax(0, 1fr);
   }
   .palette button {
-    padding: 0 9px;
+    padding: 4px 6px;
   }
 }
 @media (max-width: 1180px) {
   .designer-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .toolbox .palette {
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
   .properties {
     min-height: 240px;
   }
   .basic-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .bottom-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 720px) {

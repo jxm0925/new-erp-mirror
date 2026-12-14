@@ -4,7 +4,6 @@ namespace App\Services\Erp;
 
 use App\Domain\Finance\FinanceConstants;
 use App\Domain\Finance\Money;
-use App\Models\Erp\FinanceAccount;
 use App\Models\Erp\FinanceCashDocument;
 use App\Models\Erp\FinanceAccountMovement;
 use App\Models\Erp\FinanceOperationLog;
@@ -19,6 +18,7 @@ class FinanceCashDocumentApplicationService
         private readonly DocumentNumberService $numbers,
         private readonly FinancePartyResolver $parties,
         private readonly FinanceExchangeRateService $rates,
+        private readonly FinanceAccountApplicationService $accounts,
         private readonly FinanceAccountLedgerService $ledger,
         private readonly PaymentMethodApplicationService $paymentMethods,
         private readonly FinanceAllocationApplicationService $allocations,
@@ -32,22 +32,20 @@ class FinanceCashDocumentApplicationService
         $purchaseOrders = $this->purchasePurposes->normalize($data['purchase_order_allocations'] ?? []);
         return DB::transaction(function () use ($direction, $data, $draftItems, $purchaseOrders, $operatorId, $operatorName): FinanceCashDocument {
             $this->allocations->lockSources($draftItems);
-            $account = FinanceAccount::query()->whereKey($data['finance_account_id'])->where('status', 'enabled')->lockForUpdate()->firstOrFail();
+            $currency = $this->rates->assertEnabledCurrency($data['currency'] ?? 'CNY')->currency_code;
+            $account = $this->accounts->enabledAccount($data['finance_account_id'], 'finance_account_id', true, $currency);
             $paymentMethod = $this->paymentMethods->resolveForFinance(
                 $data['payment_method_id'] ?? $data['payment_method'],
                 $direction
             );
             $party = $this->parties->resolve($data['party_type'], (int) $data['party_id']);
             $amount = Money::settle((string) $data['amount']);
-            $currency = $this->rates->assertEnabledCurrency($data['currency'] ?? 'CNY')->currency_code;
             if (Money::compare($amount, '0') <= 0) throw ValidationException::withMessages(['amount' => '收付金额必须大于 0。']);
-            if ((string) $account->currency !== $currency) throw ValidationException::withMessages(['currency' => '资金账户币种与单据币种不一致。']);
             $fee = Money::settle((string) ($data['platform_fee_amount'] ?? '0'));
             if (Money::compare($fee, '0') < 0 || Money::compare($fee, $amount) >= 0) throw ValidationException::withMessages(['platform_fee_amount' => '平台手续费必须大于等于零且小于收付款金额。']);
             $feeAccount = null;
             if (Money::compare($fee, '0') > 0) {
-                $feeAccount = FinanceAccount::query()->whereKey($data['platform_fee_account_id'] ?? $account->id)->where('status', 'enabled')->lockForUpdate()->firstOrFail();
-                if ((string) $feeAccount->currency !== $currency) throw ValidationException::withMessages(['platform_fee_account_id' => '平台手续费账户币种必须与收付款币种一致。']);
+                $feeAccount = $this->accounts->enabledAccount($data['platform_fee_account_id'] ?? $account->id, 'platform_fee_account_id', true, $currency);
             }
             $exchange = $this->rates->businessSnapshot($currency, $data['business_date']);
             $baseAmount = $this->rates->convert($amount, $exchange['rate']);
@@ -97,6 +95,10 @@ class FinanceCashDocumentApplicationService
         return DB::transaction(function () use ($id, $data, $draftItems, $purchaseOrders, $operatorId, $operatorName): FinanceCashDocument {
             $this->allocations->lockSources($draftItems ?? []);
             $document = FinanceCashDocument::query()->lockForUpdate()->findOrFail($id);
+            // 保存并确认分两次请求，旧表单不得先覆盖他人改动，再拿新版本入账。
+            if (isset($data['expected_lock_version'])) {
+                $this->assertExpectedSnapshot($document, (int) $data['expected_lock_version']);
+            }
             if ($document->status !== FinanceConstants::STATUS_DRAFT) throw ValidationException::withMessages(['status' => '只有草稿资金单可以编辑。']);
             $changes = collect($data)->only(['business_date', 'finance_account_id', 'amount', 'external_reference_no', 'remark', 'platform_fee_amount', 'platform_fee_account_id', 'platform_fee_type', 'purchase_order_allocation_reason'])->all();
             if ($purchaseOrders !== null) $changes['purchase_order_allocations'] = $purchaseOrders;
@@ -118,12 +120,7 @@ class FinanceCashDocumentApplicationService
                 if (Money::compare($changes['amount'], '0') <= 0) throw ValidationException::withMessages(['amount' => '收付金额必须大于 0。']);
             }
             $currency = $this->rates->assertEnabledCurrency((string) $document->currency)->currency_code;
-            if (isset($changes['finance_account_id'])) {
-                $account = FinanceAccount::query()->whereKey($changes['finance_account_id'])->where('status', 'enabled')->lockForUpdate()->firstOrFail();
-                if ((string) $account->currency !== (string) $document->currency) {
-                    throw ValidationException::withMessages(['finance_account_id' => '资金账户币种与单据币种不一致。']);
-                }
-            }
+            $account = $this->accounts->enabledAccount($changes['finance_account_id'] ?? $document->finance_account_id, 'finance_account_id', true, $currency);
             if (array_key_exists('business_date', $changes) || array_key_exists('amount', $changes)) {
                 $exchange = $this->rates->businessSnapshot($currency, (string) ($changes['business_date'] ?? $document->business_date->toDateString()));
                 $changes = [
@@ -140,8 +137,7 @@ class FinanceCashDocumentApplicationService
             $amount = Money::settle((string) ($changes['amount'] ?? $document->amount));
             if (Money::compare($fee, '0') < 0 || Money::compare($fee, $amount) >= 0) throw ValidationException::withMessages(['platform_fee_amount' => '平台手续费必须大于等于零且小于收付款金额。']);
             if (Money::compare($fee, '0') > 0) {
-                $feeAccount = FinanceAccount::query()->whereKey($changes['platform_fee_account_id'] ?? $document->platform_fee_account_id ?? $document->finance_account_id)->where('status', 'enabled')->lockForUpdate()->firstOrFail();
-                if ((string) $feeAccount->currency !== $currency) throw ValidationException::withMessages(['platform_fee_account_id' => '平台手续费账户币种必须与收付款币种一致。']);
+                $feeAccount = $this->accounts->enabledAccount($changes['platform_fee_account_id'] ?? $document->platform_fee_account_id ?? $account->id, 'platform_fee_account_id', true, $currency);
                 $rate = $changes['business_exchange_rate'] ?? $document->business_exchange_rate;
                 $changes = [...$changes, 'platform_fee_currency' => $feeAccount->currency, 'platform_fee_account_id' => $feeAccount->id, 'platform_fee_base_amount' => $this->rates->convert($fee, (string) $rate)];
             } else {
@@ -150,18 +146,28 @@ class FinanceCashDocumentApplicationService
             $changes['platform_fee_amount'] = $fee;
             $document->fill($changes);
             $this->purchasePurposes->validateDraft($document, $purchaseOrders ?? $this->purchasePurposes->normalize($document->purchase_order_allocations ?? []));
+            $document->lock_version = DB::raw('lock_version + 1');
             $document->save();
             $this->log($document, 'update_draft', FinanceConstants::STATUS_DRAFT, FinanceConstants::STATUS_DRAFT, $operatorId, $operatorName, '修改资金单据草稿');
             return $document->fresh(['account', 'allocations', 'attachments', 'logs']);
         }, 5);
     }
 
+    public function assertExpectedSnapshot(FinanceCashDocument $document, int $expectedVersion, ?string $expectedAmount = null): void
+    {
+        // 表单按分展示，历史草稿可能仍有四位小数。金额和最终入账采用同一舍入口径，版本始终严格比较。
+        if ((int) $document->lock_version !== $expectedVersion
+            || ($expectedAmount !== null && Money::settle((string) $document->amount) !== Money::settle($expectedAmount))) {
+            abort(409, '单据内容或金额已变更，请刷新后核对再操作。');
+        }
+    }
+
     public function confirm(int $id, ?int $operatorId, ?string $operatorName, bool $deferPurchaseBalanceCheck = false): FinanceCashDocument
     {
         return DB::transaction(function () use ($id, $operatorId, $operatorName, $deferPurchaseBalanceCheck): FinanceCashDocument {
-            $document = FinanceCashDocument::query()->with('account')->lockForUpdate()->findOrFail($id);
+            $document = FinanceCashDocument::query()->lockForUpdate()->findOrFail($id);
             if ($document->status !== FinanceConstants::STATUS_DRAFT) throw ValidationException::withMessages(['status' => '只有草稿资金单可以确认。']);
-            if ($document->account?->status !== 'enabled') throw ValidationException::withMessages(['finance_account_id' => '资金账户已停用。']);
+            $this->accounts->enabledAccount($document->finance_account_id, 'finance_account_id', true, $document->currency);
             $method = $this->paymentMethods->resolveForFinance(
                 $document->payment_method_id ?: $document->payment_method,
                 $document->direction
@@ -174,6 +180,9 @@ class FinanceCashDocumentApplicationService
             if (Money::compare($document->amount, '0') <= 0 || Money::compare($document->platform_fee_amount, $document->amount) >= 0) {
                 throw ValidationException::withMessages(['amount' => '按分结算后收付金额必须大于零且大于手续费，请调整草稿金额。']);
             }
+            $feeAccount = Money::compare((string) $document->platform_fee_amount, '0') > 0
+                ? $this->accounts->enabledAccount($document->platform_fee_account_id ?: $document->finance_account_id, 'platform_fee_account_id', true, $document->currency)
+                : null;
             $baseAmount = $this->rates->convert((string) $document->amount, $exchange['rate']);
             $this->purchasePurposes->freezeForConfirmation($document, $operatorId, $operatorName);
             $document->update([
@@ -192,9 +201,7 @@ class FinanceCashDocumentApplicationService
                 'original_amount' => $document->amount, 'base_currency' => $exchange['target_currency'], 'base_amount' => $baseAmount,
                 'business_date' => $document->business_date, 'status' => 'confirmed', 'created_by' => $operatorId,
             ]);
-            if (Money::compare((string) $document->platform_fee_amount, '0') > 0) {
-                $feeAccount = FinanceAccount::query()->whereKey($document->platform_fee_account_id ?: $document->finance_account_id)->where('status', 'enabled')->lockForUpdate()->firstOrFail();
-                if ((string) $feeAccount->currency !== (string) $document->currency) throw ValidationException::withMessages(['platform_fee_account_id' => '平台手续费账户币种必须与收付款币种一致。']);
+            if ($feeAccount) {
                 $feeBase = $this->rates->convert((string) $document->platform_fee_amount, $exchange['rate']);
                 $fee = FinancePlatformFee::create(['fee_no' => $this->numbers->next('finance_platform_fee', 'FF'), 'finance_account_id' => $feeAccount->id, 'cash_document_id' => $document->id, 'currency' => $feeAccount->currency, 'amount' => $document->platform_fee_amount, 'base_currency' => $exchange['target_currency'], 'exchange_rate_id' => $exchange['exchange_rate_id'], 'exchange_rate' => $exchange['rate'], 'base_amount' => $feeBase, 'fee_type' => $document->platform_fee_type ?: 'platform', 'business_date' => $document->business_date, 'status' => 'confirmed', 'created_by' => $operatorId]);
                 $this->ledger->append(['finance_account_id' => $feeAccount->id, 'movement_type' => 'platform_fee', 'source_type' => 'platform_fee', 'source_id' => $fee->id, 'direction' => 'out', 'currency' => $feeAccount->currency, 'original_amount' => $fee->amount, 'base_currency' => $exchange['target_currency'], 'base_amount' => $feeBase, 'business_date' => $document->business_date, 'status' => 'confirmed', 'created_by' => $operatorId]);

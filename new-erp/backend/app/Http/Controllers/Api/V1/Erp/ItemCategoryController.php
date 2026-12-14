@@ -45,7 +45,7 @@ class ItemCategoryController extends Controller
 
     public function tree(Request $request)
     {
-        app(MasterDataAccessService::class)->authorizeRead($request, 'items');
+        app(MasterDataAccessService::class)->authorizeRead($request, 'item-category-tree');
         $all = $this->allCategories(app(ItemManagementScopeService::class)->requestScope($request));
         return response()->json(['data' => (new CategoryTreeEngine($all))->tree()]);
     }

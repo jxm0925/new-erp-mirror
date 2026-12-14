@@ -27,7 +27,7 @@
     </header>
 
     <div class="operation-layout">
-      <main class="operation-main" v-loading="loading">
+      <section class="operation-main" v-loading="loading">
         <!-- 筛选工具栏 -->
         <section class="filter-card operation-filters">
           <label>
@@ -116,7 +116,7 @@
             <el-pagination background layout="sizes, prev, pager, next" :current-page="page" :page-size="perPage" :page-sizes="[10,15,20]" :total="total" @current-change="changePage" @size-change="changePageSize" />
           </div>
         </section>
-      </main>
+      </section>
 
     </div>
 
@@ -238,9 +238,20 @@ export default {
   watch: {
     '$route.query.create'(value) { if (value === '1' && this.$can('production.operation.create')) this.openCreate() },
     '$route.query.edit'(value) { if (value && this.$can('production.operation.edit')) this.openEdit({ id: value }) },
-    '$route.query.view'(value) { if (value && Number(this.selected && this.selected.id) !== Number(value)) this.selectRow({ id: Number(value) }); else if (!value) this.closeDetail() }
+    '$route.query.view'(value) {
+      if (this.$route.path !== '/production/operations') return
+      if (!value) {
+        if (this.selected) this.closeDetail()
+      } else if (Number(this.selected && this.selected.id) !== Number(value)) {
+        this.selectRow({ id: Number(value) })
+      }
+    }
   },
   created() { this.load(); if (this.$route.query.create === '1' && this.$can('production.operation.create')) this.$nextTick(this.openCreate); else if (this.$route.query.edit && this.$can('production.operation.edit')) this.$nextTick(() => this.openEdit({ id: this.$route.query.edit })) },
+  beforeDestroy() {
+    this.detailSerial++
+    this.loadSerial++
+  },
   methods: {
     async load(refreshDetail = true) {
       const serial = ++this.loadSerial
@@ -268,7 +279,7 @@ export default {
         const response = await getProductionOperation(requestedId)
         if (serial === this.detailSerial && this.selected) {
           this.selected = response.data.data
-          if (Number(this.$route.query.view) !== requestedId) this.$router.replace({ path: '/production/operations', query: { ...this.$route.query, view: String(requestedId) } }).catch(() => {})
+          if (Number(this.$route.query.view) !== requestedId) this.$router.replace({ path: this.$route.path, hash: this.$route.hash, query: { ...this.$route.query, view: String(requestedId) } }).catch(() => {})
         }
       } catch (error) {
         if (serial === this.detailSerial) {
@@ -283,10 +294,10 @@ export default {
       this.workerDialog = false
       this.selected = null
       this.workers = []
-      if (this.$route.query.view) {
+      if (this.$route.path === '/production/operations' && this.$route.query.view) {
         const query = { ...this.$route.query }
         delete query.view
-        this.$router.replace({ path: '/production/operations', query }).catch(() => {})
+        this.$router.replace({ path: this.$route.path, hash: this.$route.hash, query }).catch(() => {})
       }
     },
     async loadReferencePage(page) {
@@ -491,7 +502,7 @@ export default {
     // 停用前列出引用：生效路线或生效 BOM 会被后端阻止；草稿 BOM 不阻止，但停用后会解除其用料工序绑定。
     async confirmDisable(id, name) {
       let refs = null
-      try { refs = (await getOperationReferences(id)).data.data } catch (e) { refs = null }
+      try { refs = (await getOperationReferences(id)).data.data } catch { refs = null }
       const boms = refs ? refs.boms : { active: [], draft: [] }
       const label = bom => [bom.bom_no, bom.bom_name, bom.version].filter(Boolean).join(' / ')
       const esc = text => String(text == null ? '' : text).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch])
@@ -502,7 +513,7 @@ export default {
       try {
         await this.$confirm(lines.map(esc).join('<br/><br/>'), '停用确认', { type: 'warning', dangerouslyUseHTMLString: true })
         return true
-      } catch (e) { return false }
+      } catch { return false }
     },
     async toggle(row) {
       try {

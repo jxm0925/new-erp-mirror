@@ -20,7 +20,7 @@
         <el-button size="small" icon="el-icon-refresh" class="btn-refresh" :loading="loading" @click="load">刷新</el-button>
       </div>
     </header>
-    <el-alert v-for="job in pendingReturns" :key="job.action + job.id" title="退料操作结果待核对" type="warning" :closable="false"><el-button type="text" :disabled="saving" @click="recoverReturn(job)">核对上次退料操作结果</el-button></el-alert>
+    <el-alert v-for="job in recoverableReturns" :key="job.action + job.id" title="退料操作结果待核对" type="warning" :closable="false"><el-button type="text" :disabled="saving" @click="recoverReturn(job)">核对上次退料操作结果</el-button></el-alert>
 
     <div class="erp-page-tip">
       <i class="el-icon-info" />
@@ -57,7 +57,8 @@
             <template slot-scope="s">
               <div class="mono doc-code">{{ s.row.return_no }}</div>
               <div class="sub">
-                <span class="lk wo-link" @click.stop="openWorkOrder(s.row)">{{ s.row.work_order_no }}</span>
+                <span v-if="s.row.work_order_id && $can('production.work_order.view')" class="lk wo-link" @click.stop="openWorkOrder(s.row)">{{ s.row.work_order_no }}</span>
+                <span v-else class="wo-text" @click.stop>{{ s.row.work_order_no }}</span>
                 · <span class="op-pill">{{ s.row.operation_name }}</span>
               </div>
             </template>
@@ -65,7 +66,7 @@
           <el-table-column label="退料类型与物料明细概览" min-width="280">
             <template slot-scope="s">
               <div class="summary-line">
-                <span :class="['chip', s.row.return_type === 'defective' ? 'c-r' : 'c-b']">{{ s.row.return_type_label }}</span>
+                <span :class="['chip', s.row.return_type === 'defective' ? 'c-r' : 'c-n']">{{ s.row.return_type_label }}</span>
                 <strong class="summary-text">{{ s.row.summary }}</strong>
               </div>
               <div class="sub">退料原因：{{ s.row.reason || '-' }}</div>
@@ -110,7 +111,11 @@
         <el-empty v-if="!rows.length" description="暂无退料单" :image-size="60" />
         <div v-for="row in rows" :key="row.id" class="m-row">
           <div class="m-head"><span class="mono">{{ row.return_no }}</span><span :class="['chip', chip(row.status)]">{{ row.status_label }}</span></div>
-          <div class="sub"><span class="lk" @click="openWorkOrder(row)">{{ row.work_order_no }}</span> · {{ row.operation_name }} · {{ row.return_type_label }}</div>
+          <div class="sub">
+            <span v-if="row.work_order_id && $can('production.work_order.view')" class="lk" @click="openWorkOrder(row)">{{ row.work_order_no }}</span>
+            <span v-else class="wo-text">{{ row.work_order_no }}</span>
+            · {{ row.operation_name }} · {{ row.return_type_label }}
+          </div>
           <div>{{ row.summary }}</div>
           <div class="sub">原因：{{ row.reason || '-' }} · {{ row.requested_by_name || '' }} {{ row.requested_at }}</div>
           <div v-if="row.review_remark" class="sub">接收：{{ row.review_remark }}</div>
@@ -154,29 +159,29 @@
           </template>
         </div>
         <el-table :data="approve.row.lines" border size="mini" class="line-table">
-          <el-table-column label="物料名称" min-width="145" prop="component_item_name" />
-          <el-table-column label="编号 / 拆自整机" min-width="140">
+          <el-table-column label="物料名称" min-width="96" prop="component_item_name" />
+          <el-table-column label="编号 / 拆自整机" min-width="100">
             <template slot-scope="s">
               {{ s.row.serial_no || '-' }}
               <div v-if="s.row.unit_serial_no" class="sub">拆自 {{ s.row.unit_serial_no }}</div>
             </template>
           </el-table-column>
-          <el-table-column label="原领用批次" min-width="115" prop="batch_no" />
-          <el-table-column label="原领用库位" min-width="120" prop="source_location" />
-          <el-table-column v-if="approve.row.status === 'approved'" label="退入库位" min-width="120" prop="location" />
-          <el-table-column label="退料数量" width="95" align="right">
+          <el-table-column label="原领用批次" min-width="82" prop="batch_no" />
+          <el-table-column label="原领用库位" min-width="82" prop="source_location" />
+          <el-table-column v-if="approve.row.status === 'approved'" label="退入库位" min-width="82" prop="location" />
+          <el-table-column label="退料数量" width="78" align="right">
             <template slot-scope="s"><b>{{ qty(s.row.qty) }}</b> {{ s.row.unit_name || '' }}</template>
           </el-table-column>
-          <el-table-column v-if="isDefect" label="不良库存处置" min-width="220">
+          <el-table-column v-if="isDefect" label="不良库存处置" min-width="154">
             <template slot-scope="s">
               <div v-for="d in s.row.dispositions" :key="d.id" class="sub">
                 {{ d.action_label }} {{ qty(d.qty) }}{{ d.document_no && d.action === 'supplier_return' ? '（' + d.document_no + '）' : '' }} · {{ d.created_by_name }}
               </div>
-              <template v-if="s.row.held_qty > 0 && canApprove && approve.dispose[s.row.id]">
-                <el-select v-model="approve.dispose[s.row.id].action" size="mini" clearable placeholder="选处置方式" class="disp-sel">
+              <template v-if="s.row.held_qty > 0 && canDispose && approve.dispose[s.row.id]">
+                <el-select v-model="approve.dispose[s.row.id].action" :disabled="saving" size="mini" clearable placeholder="选处置方式" class="disp-sel">
                   <el-option v-for="a in actions" :key="a.value" :label="a.label" :value="a.value" />
                 </el-select>
-                <el-input-number v-if="!s.row.serial_no && approve.dispose[s.row.id].action" v-model="approve.dispose[s.row.id].qty" size="mini" :min="0" :max="s.row.held_qty" :precision="4" controls-position="right" class="disp-qty" />
+                <el-input-number v-if="!s.row.serial_no && approve.dispose[s.row.id].action" v-model="approve.dispose[s.row.id].qty" :disabled="saving" size="mini" :min="0" :max="s.row.held_qty" :precision="4" controls-position="right" class="disp-qty" />
               </template>
               <span v-else-if="s.row.held_qty > 0" class="chip c-o">冻结 {{ qty(s.row.held_qty) }}</span>
             </template>
@@ -186,7 +191,7 @@
           <div class="defect-tip-box">
             不良退回的物料已冻结（不计入可用库存、编号不可领用）。<b>判定可用</b> = 解冻回可用库存；<b>报废</b> = 按退料单价报废出库；<b>退供应商</b> = 按原批次追溯采购到货，生成退供应商单。
           </div>
-          <el-input v-model="approve.remark" size="small" maxlength="500" placeholder="填写处置备注（选填）" />
+          <el-input v-model="approve.remark" :disabled="saving" size="small" maxlength="500" placeholder="填写处置备注（选填）" />
         </template>
         <el-form v-if="approve.row.status === 'pending' && canApprove && approve.row.receipt_ready" label-position="top" size="small" class="approve-form" :disabled="saving">
           <el-form-item label="实际接收库位" required>
@@ -275,7 +280,16 @@ export default {
       ].filter(item => item.url).map(item => [`${item.type}:${item.url}`, item])).values())
     },
     isDefect() { return !!(this.approve.row && this.approve.row.return_type === 'defective' && this.approve.row.status === 'approved') },
+    recoverableReturns() {
+      // 核对结果时可能重发原命令，因此仍须按原动作区分收货和处置权限。
+      return this.pendingReturns.filter(job => {
+        if (job.action === 'material_return.dispose') return this.canDispose
+        if (['material_return.approve', 'material_return.reject'].includes(job.action)) return this.canApprove
+        return true
+      })
+    },
     disposeLines() {
+      if (!this.canDispose || !this.isDefect || !(this.approve.row.held_qty > 0)) return []
       const d = this.approve.dispose
       return ((this.approve.row && this.approve.row.lines) || []).filter(l => d[l.id] && d[l.id].action && (l.serial_no || Number(d[l.id].qty) > 0))
         .map(l => ({ line_id: l.id, action: d[l.id].action, qty: l.serial_no ? 1 : Number(d[l.id].qty) }))
@@ -320,7 +334,9 @@ export default {
     },
     openApprove(row) {
       const dispose = {}
-      for (const l of row.lines || []) if (l.held_qty > 0) dispose[l.id] = { action: '', qty: l.held_qty }
+      if (this.canDispose && row.status === 'approved' && row.return_type === 'defective') {
+        for (const l of row.lines || []) if (l.held_qty > 0) dispose[l.id] = { action: '', qty: l.held_qty }
+      }
       this.approve = { visible: true, row, original: true, warehouse_id: null, warehouse_name: '', location_id: null, location_name: '', remark: '', dispose }
       this.checkedSerials = {}; this.serialCode = ''
     },
@@ -340,13 +356,16 @@ export default {
     },
     async submitApprove() {
       const a = this.approve
+      if (!this.canApprove || this.saving || a.row?.status !== 'pending' || !a.row.receipt_ready) return
       if (await this.act(() => approveMaterialReturn(a.row.id, { expected_version: a.row.business_version, location_id: a.location_id, serial_nos: Object.keys(this.checkedSerials), remark: a.remark || undefined }), '已接收入库')) a.visible = false
     },
     async submitDispose() {
       const a = this.approve
+      if (!this.canDispose || this.saving || !this.disposeLines.length) return
       if (await this.act(() => disposeMaterialReturn(a.row.id, { expected_version: a.row.business_version, lines: this.disposeLines, remark: a.remark || undefined }), '已处置')) a.visible = false
     },
     async reject(row) {
+      if (!this.canApprove || this.saving || row.status !== 'pending' || !row.receipt_ready) return
       let remark
       try {
         const res = await this.$prompt(`驳回退料申请 ${row.return_no}，请写明原因（申请人能看到）。`, '驳回退料', {
@@ -362,7 +381,7 @@ export default {
     async cancel(row) {
       try {
         await this.$confirm(`撤回退料申请 ${row.return_no}？`, '撤回退料', { type: 'warning' })
-      } catch (e) {
+      } catch {
         return
       }
       await this.act(() => cancelMaterialReturn(row.id, { expected_version: row.business_version }), '已撤回')
@@ -382,7 +401,10 @@ export default {
         this.saving = false
       }
     },
-    async recoverReturn(job) { await this.act(() => submitWarehouseCommand(job.action, job.id).then(result => ({ data: result })), '原操作结果已核对') }
+    async recoverReturn(job) {
+      if (this.saving || !this.recoverableReturns.includes(job)) return
+      await this.act(() => submitWarehouseCommand(job.action, job.id).then(result => ({ data: result })), '原操作结果已核对')
+    }
   }
 }
 </script>
@@ -407,7 +429,7 @@ export default {
 
 .main-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 14px 16px; }
 .tabs-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid #e5e7eb; padding-bottom: 10px; margin-bottom: 14px; }
-.tabs { display: flex; gap: 6px; overflow-x: auto; }
+.tabs { display: flex; gap: 6px; min-width: 0; flex-wrap: wrap; }
 .tabs span { padding: 7px 14px; color: #4b5563; border-radius: 6px; cursor: pointer; white-space: nowrap; font-size: 13px; transition: all .15s; }
 .tabs span:hover { color: #008b4b; background: #f0f9f4; }
 .tabs span.on { color: #008b4b; background: #e8f7ee; font-weight: 600; }
@@ -420,6 +442,10 @@ export default {
 .return-table ::v-deep td { font-size: 12px; }
 .doc-code { font-weight: 700; color: #111827; }
 .wo-link { color: #008b4b !important; font-weight: 600; }
+.wo-text {
+  cursor: text;
+  user-select: text;
+}
 .op-pill { color: #374151; font-weight: 500; }
 .summary-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 2px; }
 .summary-text { color: #111827; font-weight: 600; }
@@ -489,8 +515,19 @@ export default {
   max-width: 100%;
   max-height: 68vh;
 }
-.disp-sel { width: 130px; margin-right: 6px; }
-.disp-qty { width: 110px; }
+.line-table ::v-deep .cell {
+  padding: 0 6px;
+  overflow-wrap: anywhere;
+}
+.disp-sel,
+.disp-qty {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+.disp-qty {
+  margin-top: 6px;
+}
 .pg { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px solid #eef2f6; color: #6b7280; font-size: 12px; flex-wrap: wrap; gap: 8px; }
 .mobile-only { display: none; }
 .m-row { border: 1px solid #e3e8f0; border-radius: 10px; padding: 12px; margin-bottom: 10px; display: grid; gap: 6px; font-size: 12px; }

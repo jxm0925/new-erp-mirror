@@ -34,7 +34,6 @@ class InventoryTransferController extends Controller
                 ->orWhereHas('lines', fn ($lq) => $lq->where('batch_no', 'like', "%{$kw}%")
                     ->orWhereHas('item', fn ($iq) => $iq->where('item_code', 'like', "%{$kw}%")->orWhere('item_name', 'like', "%{$kw}%"))));
         }
-        if ($request->filled('status')) $query->where('transfer_status', $request->input('status'));
         if ($request->has('has_exception')) $request->boolean('has_exception')
             ? $query->whereNotNull('receipt_exception')->where('receipt_exception', '!=', '')
             : $query->where(fn ($q) => $q->whereNull('receipt_exception')->orWhere('receipt_exception', ''));
@@ -44,6 +43,7 @@ class InventoryTransferController extends Controller
             $warehouseId = (int) $request->input('warehouse_id');
             $query->where(fn ($q) => $q->where('source_warehouse_id', $warehouseId)->orWhere('target_warehouse_id', $warehouseId));
         }
+        // 快捷入口共用仓库权限、关键词和接收异常等条件，当前状态仅限制下方明细分页。
         $statsRow = (array) DB::table('erp_inventory_transfers')->whereIn('id', (clone $query)->reorder()->select('id'))->selectRaw("
             COUNT(*) AS total,
             SUM(transfer_status = 'draft') AS draft,
@@ -52,6 +52,7 @@ class InventoryTransferController extends Controller
             SUM(receipt_exception IS NOT NULL AND receipt_exception <> '') AS has_exception,
             SUM(transfer_status = 'cancelled') AS cancelled
         ")->first();
+        if ($request->filled('status')) $query->where('transfer_status', $request->input('status'));
         $paginator = $query->paginate(min(100, max(10, (int) $request->input('per_page', 10))));
         $this->attachNames($paginator->getCollection());
         $this->attachActions($paginator->getCollection(), $user);

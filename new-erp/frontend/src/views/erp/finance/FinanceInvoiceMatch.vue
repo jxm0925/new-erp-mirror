@@ -1,5 +1,5 @@
 <template>
-  <main v-loading="loading" class="invoice-match-page">
+  <section v-loading="loading" class="invoice-match-page">
     <header class="page-head">
       <div class="head-left">
         <div class="title-row">
@@ -14,8 +14,8 @@
       <div class="head-actions">
         <el-button size="small" icon="el-icon-back" @click="$router.push('/finance/invoices')">返回发票列表</el-button>
         <el-button size="small" icon="el-icon-view" @click="$router.push(`/finance/invoices/${id}`)">查看详情</el-button>
-        <el-button size="small" icon="el-icon-check" :loading="saving" :disabled="isFullyMatched" @click="saveMatches">保存匹配</el-button>
-        <el-button size="small" type="success" class="green-button" icon="el-icon-circle-check" :loading="saving" @click="confirmMatches">确认匹配</el-button>
+        <el-button v-if="canMatch" size="small" icon="el-icon-check" :loading="saving" :disabled="isFullyMatched" @click="saveMatches()">保存匹配</el-button>
+        <el-button v-if="canConfirm" size="small" type="success" class="green-button" icon="el-icon-circle-check" :loading="saving" @click="confirmMatches">确认匹配</el-button>
       </div>
     </header>
 
@@ -57,7 +57,7 @@
       </div>
     </section>
 
-    <section class="source-card">
+    <section v-if="canMatch" class="source-card">
       <el-form class="filter-panel" size="small" @submit.native.prevent="search">
         <div class="filter-grid">
           <div class="filter-field">
@@ -202,7 +202,7 @@
         <b :class="Math.abs(remainingAfterSelection) < 0.0001 ? 'green' : 'red'">¥{{ money(remainingAfterSelection) }}</b>
       </div>
     </section>
-  </main>
+  </section>
 </template>
 
 <script>
@@ -244,6 +244,13 @@ export default {
     id() {
       return Number(this.$route.params.id)
     },
+    canMatch() {
+      return this.invoice.status === 'draft' && this.invoice.invoice_direction === 'purchase' &&
+        this.invoice.red_invoice_of_id == null && this.$can('finance.invoice.match')
+    },
+    canConfirm() {
+      return this.canMatch && this.$can('finance.invoice.confirm')
+    },
     selectedCount() {
       return Object.keys(this.selected).length
     },
@@ -281,8 +288,14 @@ export default {
       try {
         const r = await getFinanceInvoice(this.id)
         this.invoice = r.data.data || {}
-        if (this.invoice.status !== 'draft') this.$message.warning('已确认发票不可调整匹配')
-        else this.validateCentDraft()
+        if (!this.canMatch) {
+          const resume = this.invoice.status === 'draft' && this.invoice.red_invoice_of_id != null &&
+            this.$can(['finance.invoice.create', 'finance.invoice.confirm'])
+          return this.$router.replace(resume
+            ? { path: `/finance/invoices/${this.invoice.red_invoice_of_id}/red`, query: { draft_id: this.id } }
+            : `/finance/invoices/${this.id}`)
+        }
+        this.validateCentDraft()
         await this.load()
       } catch (e) {
         this.$message.error(e.userMessage || '发票匹配加载失败')
@@ -311,6 +324,7 @@ export default {
       return true
     },
     async load() {
+      if (!this.canMatch) return
       this.loading = true
       try {
         const r = await listInvoiceMatchingSources(this.id, this.params())
@@ -371,10 +385,7 @@ export default {
       return Object.values(this.selected).map(x => ({ ...x, allocated_amount: roundInvoiceAmount(x.allocated_amount || 0) })).filter(x => Number(x.allocated_amount) > 0)
     },
     async saveMatches(showMessage = true) {
-      if (this.invoice.status !== 'draft') {
-        this.$message.error('仅草稿发票允许保存匹配')
-        return false
-      }
+      if (!this.canMatch || this.saving || this.loading) return false
       if (!this.validateCentDraft()) return false
       const items = this.payload()
       if (!items.length) {
@@ -402,6 +413,8 @@ export default {
       }
     },
     async confirmMatches() {
+      // 确认前可能先落一笔匹配，必须在执行任一写操作前确认两项权限。
+      if (!this.canConfirm || this.saving || this.loading) return
       if (!this.validateCentDraft()) return
       const persistedComplete = Math.abs(Number(this.invoice.amount_incl_tax || 0) - Number(this.invoice.matched_amount || 0)) < 0.0001 && Number(this.invoice.amount_incl_tax || 0) > 0
       if (!this.matchComplete && !persistedComplete) {
@@ -409,7 +422,7 @@ export default {
       }
       if (!persistedComplete) {
         const saved = await this.saveMatches(false)
-        if (!saved) return
+        if (!saved || !this.canConfirm) return
       }
       this.saving = true
       try {
@@ -417,7 +430,7 @@ export default {
         this.$message.success('发票匹配已确认')
         this.$router.push('/finance/invoices')
       } catch (e) {
-        this.$message.error(e.userMessage || '确认匹配失败')
+        this.$message.error((persistedComplete ? '' : '匹配已保存，发票尚未确认。') + (e.userMessage || '确认匹配失败'))
       } finally {
         this.saving = false
       }
@@ -437,6 +450,7 @@ export default {
 
 .page-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -477,11 +491,20 @@ export default {
   color: #728096;
 }
 
+.head-left,
+.head-actions {
+  min-width: 0;
+}
+
 .head-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.head-actions .el-button + .el-button {
+  margin-left: 0;
 }
 
 .green-button {
@@ -698,13 +721,15 @@ export default {
 
 .match-foot {
   display: grid;
-  grid-template-columns: 1.8fr 1fr 1fr 1.1fr;
+  grid-template-columns: minmax(0, 1.8fr) repeat(2, minmax(0, 1fr)) minmax(0, 1.1fr);
   background: #fff;
   border: 1px solid #e4e7ed;
   border-radius: 6px;
 }
 
 .match-foot > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 12px 16px;
   border-right: 1px solid #eef2f6;
 }
@@ -762,7 +787,14 @@ export default {
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1180px) {
+  .invoice-summary,
+  .match-foot {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 780px) {
   .page-head {
     flex-direction: column;
     align-items: flex-start;

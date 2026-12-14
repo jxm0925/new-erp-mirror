@@ -591,9 +591,9 @@ export default {
     normalizeDefaults(rows) {
       if (!rows.length) return []
       const selected = rows.find(item => item.is_default) || rows[0]
-      return rows.map(item => ({
+      return rows.map(({ localId, ...item }) => ({
         ...item,
-        is_default: !!selected && item.localId === selected.localId,
+        is_default: !!selected && localId === selected.localId,
         status: item.status || 'enabled'
       }))
     },
@@ -707,8 +707,8 @@ export default {
           ...(extra && extra.duplicate_confirmed ? extra : {}),
           customer_kind: this.form.customer_kind || 'individual',
           credit_code: this.form.customer_kind === 'enterprise' ? (this.form.credit_code || null) : null,
-          contacts: this.normalizeDefaults(this.form.contacts).map(({ localId, ...item }) => item),
-          addresses: this.normalizeDefaults(this.form.addresses).map(({ localId, ...item }) => item)
+          contacts: this.normalizeDefaults(this.form.contacts),
+          addresses: this.normalizeDefaults(this.form.addresses)
         }
         if (payload.id) delete payload.customer_code
         if (!payload.id) {
@@ -824,7 +824,7 @@ export default {
 .smart-recognize-section h3 {
   color: #047857;
 }
-.kind-radio-group :deep(.el-radio-button__orig-radio:checked + .el-radio-button__inner) {
+.kind-radio-group ::v-deep .el-radio-button__orig-radio:checked + .el-radio-button__inner {
   background-color: #00984f;
   border-color: #00984f;
   box-shadow: -1px 0 0 0 #00984f;
@@ -870,7 +870,7 @@ export default {
   background: #d1fae5;
   border-radius: 3px;
 }
-.sub-form :deep(.el-col) {
+.sub-form ::v-deep .el-col {
   margin-bottom: 8px;
 }
 .drawer-footer {

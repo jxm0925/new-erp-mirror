@@ -51,7 +51,11 @@ export const swapUnitComponents = (id, data) => api.post(`/v1/erp/production/wor
 export const assignUnitComponent = (id, data) => api.post(`/v1/erp/production/work-orders/${id}/unit-components/assign`, data)
 export const settleWorkOrderScrap = (id, data) => api.post(`/v1/erp/production/work-orders/${id}/scrap-settle`, data)
 export const getMaterialReturnOptions = (id, operationId, params) => api.get(`/v1/erp/production/work-orders/${id}/operations/${operationId}/return-options`, { params })
-export const createMaterialReturn = (id, operationId, data) => submitWarehouseCommand('material_return.request', operationId, { ...data, work_order_id: id }).then(result => ({ data: { data: result } }))
+export const createMaterialReturn = async (id, operationId, data) => {
+  // 首次提交和待确认命令恢复均返回退料单行，沿用工单页面的 data.data 响应结构。
+  const row = await submitWarehouseCommand('material_return.request', operationId, { ...data, work_order_id: id })
+  return { data: { data: row } }
+}
 export const listMaterialReturns = params => api.get('/v1/erp/production/material-returns', { params })
 export const approveMaterialReturn = (id, data) => submitWarehouseCommand('material_return.approve', id, data).then(result => ({ data: result }))
 export const rejectMaterialReturn = (id, data) => submitWarehouseCommand('material_return.reject', id, data).then(result => ({ data: result }))
@@ -87,9 +91,12 @@ export const listPendingDeliveries = params => api.get('/v1/erp/production/mater
 export const listMaterialDeliveries = params => api.get('/v1/erp/production/material-deliveries', { params })
 export const previewMaterialDelivery = (id, operationId, params) => api.get(`/v1/erp/production/work-orders/${id}/operations/${operationId}/delivery-preview`, { params })
 export const createMaterialDelivery = (id, operationId, data) => api.post(`/v1/erp/production/work-orders/${id}/operations/${operationId}/material-deliveries`, data)
-export const materialDeliveryAction = (id, action, data) => action === 'recall'
-  ? submitWarehouseCommand('material_delivery.recall', id, data || {}).then(result => ({ data: result }))
-  : api.post(`/v1/erp/production/material-deliveries/${id}/${action}`, data || {})
+export const materialDeliveryAction = (id, action, data = {}) => {
+  if (action === 'recall') return submitWarehouseCommand('material_delivery.recall', id, data).then(result => ({ data: result }))
+  // 发出只提交操作者看到的来源版本，不能在请求前另取最新批次替换。
+  const payload = action === 'dispatch' ? { expected_source_revision: data.expected_source_revision } : data
+  return api.post(`/v1/erp/production/material-deliveries/${id}/${action}`, payload)
+}
 export const listPerformanceOrders = params => api.get('/v1/erp/production/performance/orders', { params })
 export const getPerformanceOrder = (id, params) => api.get(`/v1/erp/production/performance/orders/${id}`, { params })
 export const getProductionShareRule = () => api.get('/v1/erp/production/performance/share-rule')

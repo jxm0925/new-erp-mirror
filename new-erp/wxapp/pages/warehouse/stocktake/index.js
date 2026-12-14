@@ -231,13 +231,19 @@ Page({
     if (Object.keys(this.data.drafts).length) return this.setData({ formError: '请先保存本次录入，再完成盘点' });
     const uncounted = Number(this.data.summary.uncounted_lines || 0);
     this.setData({ confirmation: uncounted > 0 ? { mode: 'incomplete', title: '完成盘点？', message: '当前盘点仍有 ' + uncounted + ' 项未录入，请先完成核对。' }
-      : { mode: 'complete', title: '完成盘点？', message: '完成后将按盘盈盘亏过账库存，并解除本次盘点冻结。' } });
+      : { mode: 'complete', expected_version: this.data.header.business_version, title: '完成盘点？', message: '完成后将按盘盈盘亏过账库存，并解除本次盘点冻结。' } });
   },
   async complete() {
     if (this.data.saving) return;
     this.setData({ saving: true, formError: '' });
-    try { await warehouse.submit('stocktake.complete', this.data.id, {}); this.setData({ confirmation: null }); wx.showToast({ title: '盘点已完成', icon: 'success' }); await this.loadDetail(); }
-    catch (error) { this.setData({ confirmation: null, formError: page.errorText(error), pendingComplete: !!warehouse.pending('stocktake.complete', this.data.id) }); }
+    try {
+      // 确认期间页面可能被刷新，使用打开确认框时看到的版本。核对上次结果仍由 submit 恢复原命令。
+      await warehouse.submit('stocktake.complete', this.data.id, { expected_version: (this.data.confirmation || {}).expected_version });
+      this.setData({ confirmation: null }); wx.showToast({ title: '盘点已完成', icon: 'success' }); await this.loadDetail();
+    } catch (error) {
+      this.setData({ confirmation: null, formError: page.errorText(error), pendingComplete: !!warehouse.pending('stocktake.complete', this.data.id) });
+      if (error.errors && error.errors.expected_version) await this.loadDetail();
+    }
     finally { this.setData({ saving: false }); }
   },
   confirmDialog() {

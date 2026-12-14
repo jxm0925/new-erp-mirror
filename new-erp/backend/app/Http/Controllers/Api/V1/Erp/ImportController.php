@@ -119,16 +119,21 @@ class ImportController extends Controller
             return $path;
         }, 5);
 
+        // 只在事务提交后清理原件。批次删除和存储清理分别反馈，避免用户重删已不存在的批次。
+        $sourceDeleted = false;
         if ($path !== '') {
-            DB::afterCommit(function () use ($path): void {
+            DB::afterCommit(function () use ($path, &$sourceDeleted): void {
                 try {
-                    Storage::delete($path);
+                    $sourceDeleted = Storage::delete($path);
                 } catch (\Throwable $error) {
                     report($error);
                 }
             });
         }
-        return response()->json(['message' => '未确认的导入批次及预检明细已删除。']);
+        return response()->json([
+            'source_deleted' => $sourceDeleted,
+            'message' => $sourceDeleted ? '未确认批次、预检明细及源文件已删除。' : '批次及预检明细已删除，源文件未能确认清理，请联系管理员核对。',
+        ]);
     }
 
     private function authorizePermission(Request $request, string $permission): void

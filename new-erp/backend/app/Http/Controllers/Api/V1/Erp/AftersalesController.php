@@ -8,6 +8,7 @@ use App\Models\Erp\AftersalesAttachment;
 use App\Models\Erp\AftersalesCase;
 use App\Models\Erp\AftersalesClaim;
 use App\Models\Erp\SalesOrder;
+use App\Models\Erp\Supplier;
 use App\Services\Erp\AftersalesActionApplicationService;
 use App\Services\Erp\AftersalesAttachmentService;
 use App\Services\Erp\AftersalesCaseApplicationService;
@@ -15,8 +16,10 @@ use App\Services\Erp\AftersalesClaimApplicationService;
 use App\Services\Erp\AftersalesReshipApplicationService;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\InventoryAvailabilityService;
+use App\Services\Erp\MasterDataAccessService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 class AftersalesController extends Controller
@@ -29,8 +32,9 @@ class AftersalesController extends Controller
 
     public function index(Request $request)
     {
-        $this->authorizePermission($request, 'aftersales.view');
-        $query = $this->visibleCases($request)->with(['order:id,sales_order_no,customer_name,customer_phone', 'items', 'actions.salesReturn:id,return_no,return_status']);
+        $user = $this->authorizePermission($request, 'aftersales.view');
+        $query = $this->visibleCases($request)->with(['order:id,sales_order_no,customer_name,customer_phone', 'items',
+            'actions.salesReturn:id,return_no,return_status', 'reships:id,case_id,status,inventory_transaction_id']);
         if ($request->filled('keyword')) {
             $keyword = trim((string) $request->input('keyword'));
             $query->where(fn ($q) => $q->where('case_no', 'like', "%{$keyword}%")
@@ -49,11 +53,12 @@ class AftersalesController extends Controller
         if ($request->filled('owner')) $query->where(fn ($q) => $q->where('owner_name', 'like', '%'.trim((string) $request->input('owner')).'%')->orWhere('owner_legacy_id', (int) $request->input('owner')));
         if ($request->filled('date_from')) $query->whereDate('created_at', '>=', $request->input('date_from'));
         if ($request->filled('date_to')) $query->whereDate('created_at', '<=', $request->input('date_to'));
+        // 页签共享当前用户的可见范围和检索条件，避免选中一个状态后其他页签被清零。
+        $counts = (clone $query)->groupBy('status')->pluck(DB::raw('COUNT(*)'), 'status');
         if ($request->filled('status') && $request->input('status') !== 'all') $query->where('status', $request->input('status'));
 
         $paginator = $query->latest('updated_at')->paginate($this->perPage($request));
-        $counts = $this->visibleCases($request)->groupBy('status')->pluck(DB::raw('COUNT(*)'), 'status');
-        $data = collect($paginator->items())->map(fn ($case) => $this->listRow($case, $request))->all();
+        $data = $this->presentCases($request, $user, $paginator->getCollection());
         return response()->json([
             'data' => $data,
             'meta' => ['total' => $paginator->total(), 'current_page' => $paginator->currentPage(), 'per_page' => $paginator->perPage(),
@@ -63,13 +68,14 @@ class AftersalesController extends Controller
 
     public function orderCases(Request $request, int $orderId)
     {
-        $this->authorizePermission($request, 'aftersales.view');
+        $user = $this->authorizePermission($request, 'aftersales.view');
         $orderQuery = SalesOrder::query()->whereKey($orderId);
         $this->applySalesOrderVisibility($orderQuery, $request, true);
         abort_unless($orderQuery->exists(), 403, '无权查看该订单的售后记录。');
-        $cases = AftersalesCase::query()->with(['items', 'actions.salesReturn:id,return_no,return_status'])
+        $cases = AftersalesCase::query()->with(['order:id,sales_order_no,customer_name,customer_phone', 'items',
+            'actions.salesReturn:id,return_no,return_status', 'reships:id,case_id,status,inventory_transaction_id'])
             ->where('sales_order_id', $orderId)->latest('id')->get();
-        return response()->json(['data' => $cases->map(fn ($c) => $this->listRow($c, $request))->all()]);
+        return response()->json(['data' => $this->presentCases($request, $user, $cases)]);
     }
 
     public function show(Request $request, int $id)
@@ -79,23 +85,82 @@ class AftersalesController extends Controller
             'order:id,sales_order_no,origin_order_no,customer_name,customer_phone',
             'items.orderLine:id,product_name,sku_name,item_name', 'actions.items.caseItem', 'actions.salesReturn:id,return_no,return_status,return_date', 'actions.salesReturn.items:id,sales_return_id,requested_base_qty,received_base_qty',
             'actions.reships.items', 'reships.items', 'claims', 'logs',
-            'attachments' => fn ($q) => $q->where(fn ($a) => $a->whereNotNull('claim_id')->orWhereNull('draft_token')
-                ->orWhere('attachment_scope', 'case')->orWhere('uploaded_by_legacy_id', (int) $user->legacy_id)),
+            'attachments' => fn ($q) => $q->whereNull('claim_id')->whereNull('draft_token')
+                ->where(fn ($a) => $a->whereNull('attachment_scope')->orWhere('attachment_scope', 'case')),
         ])->findOrFail($id);
-        return $this->amountSafeJson($request, $case);
+        // 历史凭证可能只存 claim_id。按已校验售后单的索赔 ID 归集，未归并草稿不进入正式详情。
+        $proofs = AftersalesAttachment::query()->where('status', 'active')->whereIn('claim_id', $case->claims->modelKeys())
+            ->where(fn ($a) => $a->whereNull('case_id')->orWhere('case_id', $id))->orderBy('id')->get()->groupBy('claim_id');
+        foreach ($case->claims as $claim) {
+            $claim->setRelation('attachments', $proofs->get($claim->id, collect()));
+        }
+        return response()->json(['data' => $this->presentCases($request, $user, collect([$case]), true)[0]]);
+    }
+
+    public function orderSources(Request $request)
+    {
+        $this->authorizePermission($request, 'aftersales.create');
+        // 与保存同用非共享范围，排除只读历史单和没有实际售后商品的订单。
+        $query = SalesOrder::query()->where('order_status', '!=', 'cancelled')
+            ->where(fn ($q) => $q->whereNull('order_source')->orWhere('order_source', '!=', 'legacy')
+                ->orWhereNull('legacy_order_id')->orWhere('legacy_order_id', '<=', 0))
+            ->whereHas('lines', fn ($q) => $q->where('shipped_qty', '>', 0)->where('item_id', '>', 0)
+                ->where(fn ($line) => $line->whereNull('line_type')->orWhereNotIn('line_type', AftersalesCaseApplicationService::SKIP_LINE_TYPES)));
+        $this->applySalesOrderVisibility($query, $request);
+        return $this->selectorPage($request, $query->latest('updated_at')->latest('id'),
+            ['id', 'sales_order_no', 'customer_name'], ['sales_order_no', 'origin_order_no', 'customer_name']);
+    }
+
+    public function claimSuppliers(Request $request, MasterDataAccessService $access)
+    {
+        $access->authorizeRead($request, 'aftersales-claim-suppliers');
+        return $this->selectorPage($request, Supplier::query()->where('status', 'enabled')->orderBy('supplier_code')->orderBy('id'),
+            ['id', 'supplier_code', 'supplier_name'], ['supplier_code', 'supplier_name']);
+    }
+
+    private function selectorPage(Request $request, Builder $query, array $columns, array $searchable)
+    {
+        $params = $request->validate([
+            'keyword' => 'nullable|string|max:160', 'page' => 'nullable|integer|min:1',
+            'ids' => 'nullable|array|max:1000', 'ids.*' => 'required|integer|min:1|distinct',
+        ]);
+        if (isset($params['ids'])) $query->whereKey($params['ids']);
+        $keyword = trim((string) ($params['keyword'] ?? ''));
+        if ($keyword !== '') {
+            $query->where(function ($q) use ($searchable, $keyword) {
+                foreach ($searchable as $field) $q->orWhere($field, 'like', "%{$keyword}%");
+            });
+        }
+        // 仅回传选择器白名单列，避免序列化模型追加属性或财务字段。
+        $limit = isset($params['ids']) ? max(1, count($params['ids'])) : $this->perPage($request);
+        $page = $query->toBase()->paginate($limit, $columns);
+        return response()->json(['data' => $page->items(), 'meta' => [
+            'total' => $page->total(), 'current_page' => $page->currentPage(),
+            'per_page' => $page->perPage(), 'last_page' => $page->lastPage(),
+        ]]);
     }
 
     /** 可售后商品行：原发/补发数量、退货/活跃/已完成占用，以及仍在客户处的序列号候选。 */
     public function eligible(Request $request, int $orderId)
     {
-        $this->authorizePermission($request, 'aftersales.view');
+        $user = $this->authorizePermission($request, ['aftersales.view', 'aftersales.create']);
+        $params = $request->validate(['exclude_case_id' => 'nullable|integer|min:1']);
+        $excludeCaseId = null;
+        if (isset($params['exclude_case_id'])) {
+            // 编辑候选只允许扣除这张订单下本人有权编辑的售后单，共享只读范围不能借此释放占用。
+            $this->authorizePermission($request, 'aftersales.create');
+            $this->assertOrderVisible($request, $orderId);
+            $case = AftersalesCase::query()->where('sales_order_id', $orderId)->findOrFail($params['exclude_case_id']);
+            $this->cases->assertEditable($case);
+            $excludeCaseId = (int) $case->id;
+        }
         $orderQuery = SalesOrder::query()->whereKey($orderId);
-        $this->applySalesOrderVisibility($orderQuery, $request, true);
+        $this->applySalesOrderVisibility($orderQuery, $request, $this->hasPermission($user, 'aftersales.view'));
         $order = $orderQuery->with(['lines' => fn ($q) => $q->orderBy('id')])->firstOrFail();
         $rows = [];
         foreach ($order->lines as $line) {
             if (! AftersalesCaseApplicationService::isEligibleLine($line)) continue;
-            $quantities = AftersalesCaseApplicationService::quantitiesForCase($line);
+            $quantities = AftersalesCaseApplicationService::quantitiesForCase($line, $excludeCaseId);
             $serials = [];
             $serialIds = $this->cases->shippedSerialIds($line);
             if ($serialIds) {
@@ -122,6 +187,7 @@ class AftersalesController extends Controller
     public function store(Request $request)
     {
         $user = $this->authorizePermission($request, 'aftersales.create');
+        if ($request->boolean('accept')) $this->authorizePermission($request, 'aftersales.handle');
         $payload = $request->validate([
             'reservation_token' => 'nullable|uuid', 'creation_session_id' => 'nullable|uuid',
             'sales_order_id' => 'required|integer|exists:erp_sales_orders,id',
@@ -144,9 +210,9 @@ class AftersalesController extends Controller
         $user = $this->authorizePermission($request, 'aftersales.create');
         $payload = $request->validate([
             'owner_legacy_id' => 'nullable|integer|exists:erp_legacy_admin_users,legacy_id',
-            'issue_type' => 'nullable|string|max:30', 'warranty_status' => 'nullable|string|max:20',
-            'responsibility' => 'nullable|string|max:30', 'reported_at' => 'nullable|date',
-            'description' => 'nullable|string|max:2000',
+            'issue_type' => 'sometimes|required|string|max:30', 'warranty_status' => 'sometimes|required|string|max:20',
+            'responsibility' => 'nullable|string|max:30', 'reported_at' => 'sometimes|required|date',
+            'description' => 'sometimes|required|string|max:2000',
             'items' => 'nullable|array|min:1', 'items.*.sales_order_line_id' => 'required|integer',
             'items.*.qty' => 'nullable|numeric|min:0', 'items.*.inventory_serial_id' => 'nullable|integer',
             'items.*.serial_no' => 'nullable|string|max:120', 'items.*.remark' => 'nullable|string|max:200',
@@ -185,19 +251,40 @@ class AftersalesController extends Controller
     public function storeAction(Request $request, int $id)
     {
         $user = $this->authorizePermission($request, 'aftersales.handle');
-        $payload = $request->validate([
+        $type = $request->input('action_type');
+        $rules = [
             'action_type' => 'required|string|in:refund,exchange,record,reship,compensation',
-            'return_method' => 'nullable|string|max:20', 'freight_payer' => 'nullable|string|max:20',
-            'freight_amount' => 'nullable|numeric|min:0', 'planned_disposition' => 'nullable|string|in:defective,restock,scrap',
-            'record_content' => 'nullable|string|max:2000', 'remark' => 'nullable|string|max:2000',
-            'reship_timing' => 'nullable|string|in:return_first,ship_first', 'ship_first_reason' => 'nullable|string|max:255',
-            'compensation_amount' => 'nullable|numeric', 'compensation_method' => 'nullable|string|in:cash,wechat,alipay,bank_transfer,other',
-            'compensated_at' => 'nullable|date', 'compensation_payee' => 'nullable|string|max:60',
-            'items' => 'nullable|array', 'items.*.case_item_id' => 'required|integer',
-            'items.*.return_qty' => 'required|numeric|min:0',
-            'reship_items' => 'nullable|array', 'reship_items.*.item_id' => 'required|integer',
-            'reship_items.*.qty' => 'required|numeric|min:0', 'reship_items.*.case_item_id' => 'nullable|integer',
-        ]);
+            'remark' => 'nullable|string|max:2000',
+        ];
+        // 旧客户端切换类型后仍可能携带隐藏字段，只有当前类型的规则参与校验并进入应用服务。
+        if (in_array($type, ['refund', 'exchange'], true)) {
+            $rules += [
+                'return_method' => 'nullable|string|max:20', 'freight_payer' => 'nullable|string|max:20',
+                'freight_amount' => 'nullable|numeric|min:0', 'planned_disposition' => 'nullable|string|in:defective,restock,scrap',
+                'items' => 'nullable|array', 'items.*.case_item_id' => 'required|integer',
+                'items.*.return_qty' => 'required|numeric|min:0',
+            ];
+            if ($type === 'exchange') {
+                $rules['reship_timing'] = 'nullable|string|in:return_first,ship_first';
+                if ($request->input('reship_timing') === 'ship_first') {
+                    $rules['ship_first_reason'] = 'nullable|string|max:255';
+                }
+            }
+        } elseif ($type === 'reship') {
+            $rules += [
+                'reship_items' => 'nullable|array', 'reship_items.*.item_id' => 'required|integer',
+                'reship_items.*.qty' => 'required|numeric|min:0', 'reship_items.*.case_item_id' => 'nullable|integer',
+            ];
+        } elseif (in_array($type, ['record', 'compensation'], true)) {
+            $rules['record_content'] = 'nullable|string|max:2000';
+            if ($type === 'compensation') {
+                $rules += [
+                    'compensation_amount' => 'nullable|numeric', 'compensation_method' => 'nullable|string|in:cash,wechat,alipay,bank_transfer,other',
+                    'compensated_at' => 'nullable|date', 'compensation_payee' => 'nullable|string|max:60',
+                ];
+            }
+        }
+        $payload = $request->validate($rules);
         $this->assertOrderVisible($request, $this->caseOrderId($id));
         return $this->amountSafeJson($request, $this->actions->add($id, $payload, $this->actor($user)), 201);
     }
@@ -317,11 +404,15 @@ class AftersalesController extends Controller
 
     public function uploadAttachment(Request $request)
     {
-        $user = $this->authorizePermission($request, 'aftersales.create');
+        // 旧客户端新建索赔时只传售后单和草稿令牌，不能把凭证误判为主单问题附件。
+        $isClaim = $request->filled('claim_id') || $request->input('attachment_scope') === 'claim'
+            || (! $request->filled('attachment_scope') && $request->filled('case_id') && $request->filled('draft_token'));
+        $user = $this->authorizePermission($request, $isClaim ? 'aftersales.handle' : 'aftersales.create');
         $payload = $request->validate([
             'file' => 'required|file|max:51200',
-            'case_id' => 'nullable|integer|exists:erp_aftersales_cases,id',
-            'claim_id' => 'nullable|integer|exists:erp_aftersales_claims,id',
+            'case_id' => 'nullable|integer|min:1',
+            'claim_id' => 'nullable|integer|min:1',
+            'attachment_scope' => 'nullable|in:case,claim',
             'draft_token' => 'nullable|string|max:120',
         ]);
         $claim = ! empty($payload['claim_id']) ? AftersalesClaim::query()->with('case')->findOrFail($payload['claim_id']) : null;
@@ -329,23 +420,20 @@ class AftersalesController extends Controller
             abort_if(! empty($payload['case_id']) && (int) $payload['case_id'] !== (int) $claim->case_id, 422, '索赔与售后单不一致。');
             $payload['case_id'] = (int) $claim->case_id;
         }
+        if ($isClaim && ! $claim) {
+            abort_if(empty($payload['case_id']) || empty($payload['draft_token']), 422, '索赔草稿凭证必须关联售后单和草稿会话。');
+        }
         if (! empty($payload['case_id'])) {
             $case = $claim?->case ?? AftersalesCase::query()->findOrFail($payload['case_id']);
             $this->assertOrderVisible($request, (int) $case->sales_order_id);
-            abort_if($claim && in_array($claim->status, ['paid', 'rejected', 'abandoned'], true), 422, '索赔已终结，不能再上传凭证。');
-            $claimDraft = ! empty($payload['draft_token']);
-            if ($case->status === 'cancelled' || (! in_array($case->status, ['pending', 'processing'], true) && ! $claim && ! $claimDraft)) {
-                return response()->json(['message' => '售后单已关闭或取消，不能再上传附件'], 422);
-            }
-        }
-        if (empty($payload['case_id']) && empty($payload['claim_id']) && empty($payload['draft_token'])) {
-            return response()->json(['message' => '附件必须关联售后单、索赔或草稿会话'], 422);
+        } else {
+            abort_if(empty($payload['draft_token']), 422, '附件必须关联售后单、索赔或草稿会话。');
         }
         $attachment = app(AftersalesAttachmentService::class)->upload(
             $request->file('file'),
             ['case_id' => $payload['case_id'] ?? null, 'claim_id' => $payload['claim_id'] ?? null,
-                'draft_token' => $claim ? null : ($payload['draft_token'] ?? null),
-                'attachment_scope' => $claim || (! empty($payload['case_id']) && ! empty($payload['draft_token'])) ? 'claim' : 'case'],
+                'draft_token' => $claim || (! $isClaim && ! empty($payload['case_id'])) ? null : ($payload['draft_token'] ?? null),
+                'attachment_scope' => $isClaim ? 'claim' : 'case'],
             $this->actor($user)
         );
         return response()->json(['data' => $attachment], 201);
@@ -353,9 +441,15 @@ class AftersalesController extends Controller
 
     public function previewAttachment(Request $request, int $id)
     {
-        $user = $this->authorizePermission($request, 'aftersales.view');
+        $user = $this->authorizePermission($request, ['aftersales.view', 'aftersales.create', 'aftersales.handle']);
         $attachment = AftersalesAttachment::query()->where('status', 'active')->findOrFail($id);
-        $this->assertAttachmentVisible($request, $attachment, $user);
+        // 新建岗位可预览本人未归并草稿；已归并历史附件仍须售后查看权。
+        $canView = $this->hasPermission($user, 'aftersales.view');
+        if (! $canView) {
+            abort_unless(! $attachment->claim_id && $attachment->draft_token
+                && $this->hasPermission($user, $this->attachmentPermission($attachment)), 403, '无权预览此售后附件。');
+        }
+        $this->assertAttachmentVisible($request, $attachment, $user, $canView);
         return \Illuminate\Support\Facades\Storage::disk($attachment->storage_disk)->response($attachment->storage_path, $attachment->original_name);
     }
 
@@ -369,43 +463,72 @@ class AftersalesController extends Controller
 
     public function deleteAttachment(Request $request, int $id)
     {
-        $user = $this->authorizePermission($request, 'aftersales.create');
+        $user = $this->authorizePermission($request, ['aftersales.create', 'aftersales.handle']);
         $attachment = AftersalesAttachment::query()->where('status', 'active')->findOrFail($id);
-        $case = $this->assertAttachmentVisible($request, $attachment, $user);
-        if ($attachment->claim_id) {
-            $claim = $attachment->claim;
-            if (in_array($claim->status, ['paid', 'rejected', 'abandoned'], true)) {
-                return response()->json(['message' => '索赔已终结，不能删除凭证'], 422);
-            }
-        } elseif ($case && ! in_array($case->status, ['pending', 'processing'], true)
-            && ! ($attachment->attachment_scope === 'claim' && $attachment->draft_token && $case->status !== 'cancelled')) {
-            return response()->json(['message' => '售后单已关闭或取消，不能删除附件'], 422);
-        }
+        abort_unless($this->hasPermission($user, $this->attachmentPermission($attachment)), 403, '无权删除此售后附件。');
+        $this->assertAttachmentVisible($request, $attachment, $user);
         app(AftersalesAttachmentService::class)->softDelete($attachment);
         return response()->json(['message' => '附件已删除']);
     }
 
+    private function attachmentPermission(AftersalesAttachment $attachment): string
+    {
+        return $attachment->claim_id || $attachment->attachment_scope === 'claim' ? 'aftersales.handle' : 'aftersales.create';
+    }
+
     /** 老附件可能只有 claim_id；先解析真实所属单，再判断订单范围或本人未归并草稿。 */
-    private function assertAttachmentVisible(Request $request, AftersalesAttachment $attachment, object $user): ?AftersalesCase
+    private function assertAttachmentVisible(Request $request, AftersalesAttachment $attachment, object $user, bool $includeShared = false): void
     {
         $case = null;
         if ($attachment->claim_id) {
             $claim = $attachment->claim()->with('case')->firstOrFail();
             abort_if($attachment->case_id && (int) $attachment->case_id !== (int) $claim->case_id, 422, '附件索赔与售后单不一致。');
-            $case = $claim->case;
+            $case = $claim->case ?? abort(404);
         } elseif ($attachment->case_id) {
             $case = $attachment->case()->firstOrFail();
         }
-        if (! $case || (! $attachment->claim_id && $attachment->attachment_scope === 'claim' && $attachment->draft_token)) {
+        if (! $case || (! $attachment->claim_id && $attachment->draft_token)) {
             abort_unless($attachment->draft_token && (int) $attachment->uploaded_by_legacy_id === (int) $user->legacy_id, 403, '无权操作他人的草稿附件。');
         }
-        if ($case) $this->assertOrderVisible($request, (int) $case->sales_order_id);
-        return $case;
+        if ($case) $this->assertOrderVisible($request, (int) $case->sales_order_id, $includeShared);
     }
 
-    private function listRow(AftersalesCase $case, Request $request): array
+    /** 列表、订单关联列表和详情共用一套能力。一次批量复核可写订单，不能把共享可见当成可办理。 */
+    private function presentCases(Request $request, object $user, Collection $cases, bool $detail = false): array
     {
-        $row = [
+        if ($cases->isEmpty()) return [];
+        $orders = SalesOrder::query()->whereKey($cases->pluck('sales_order_id')->unique()->all());
+        $this->applySalesOrderVisibility($orders, $request);
+        $writable = $orders->pluck('id')->flip();
+        $auth = app(AuthContextService::class);
+        $admin = $auth->isSuperAdmin($user);
+        $codes = $admin ? [] : $auth->permissionCodes($user);
+        $can = fn (string $code) => $admin || in_array($code, $codes, true);
+        $rows = [];
+        foreach ($cases as $case) {
+            $inScope = $writable->has($case->sales_order_id);
+            $handle = $inScope && $can('aftersales.handle');
+            // 添加处理沿用待受理时自动受理的规则；售后关闭后仍可登记和跟进索赔。
+            $active = in_array($case->status, ['pending', 'processing', 'ready_to_close'], true);
+            $rows[] = ($detail ? $case->toArray() : $this->listRow($case)) + [
+                'can_edit' => $inScope && $can('aftersales.create') && in_array($case->status, ['pending', 'processing'], true),
+                'can_accept' => $handle && $case->status === 'pending',
+                'can_handle' => $handle && $active,
+                'can_claim' => $handle && $case->status !== 'cancelled',
+                'can_cancel' => $handle && $active
+                    && ! $case->actions->contains(fn ($a) => $a->salesReturn && $a->salesReturn->return_status !== 'cancelled')
+                    && ! $case->reships->contains(fn ($s) => $s->status === 'shipped' || $s->inventory_transaction_id),
+                'can_close' => $inScope && $can('aftersales.close') && in_array($case->status, ['processing', 'ready_to_close'], true)
+                    && ! $case->actions->contains('status', 'processing'),
+            ];
+        }
+        $this->stripAmounts($rows, $request);
+        return $rows;
+    }
+
+    private function listRow(AftersalesCase $case): array
+    {
+        return [
             'id' => (int) $case->id, 'case_no' => $case->case_no, 'sales_order_id' => (int) $case->sales_order_id,
             'sales_order_no' => $case->order?->sales_order_no, 'customer_name' => $case->customer_snapshot['name'] ?? $case->order?->customer_name,
             'customer_phone' => $case->customer_snapshot['phone'] ?? $case->order?->customer_phone,
@@ -418,8 +541,6 @@ class AftersalesController extends Controller
                 'type' => $a->action_type, 'status' => $a->status, 'return_status' => $a->salesReturn?->return_status,
             ])->values()->all(),
         ];
-        $this->stripAmounts($row, $request);
-        return $row;
     }
 
     /** 无销售金额权限只看数量、单号与进度。 */
@@ -458,7 +579,9 @@ class AftersalesController extends Controller
     private function withOwnerName(array $payload): array
     {
         unset($payload['owner_name']);
-        if (! empty($payload['owner_legacy_id'])) {
+        if (array_key_exists('owner_legacy_id', $payload) && $payload['owner_legacy_id'] === null) {
+            $payload['owner_name'] = null;
+        } elseif (! empty($payload['owner_legacy_id'])) {
             $owner = DB::table('erp_legacy_admin_users')->where('legacy_id', (int) $payload['owner_legacy_id'])->first(['nickname', 'username']);
             $payload['owner_name'] = (string) ($owner->nickname ?: $owner->username);
         }
@@ -470,10 +593,10 @@ class AftersalesController extends Controller
         return (int) AftersalesCase::query()->whereKey($caseId)->value('sales_order_id');
     }
 
-    private function assertOrderVisible(Request $request, int $orderId): void
+    private function assertOrderVisible(Request $request, int $orderId, bool $includeShared = false): void
     {
         $orderQuery = SalesOrder::query()->whereKey($orderId);
-        $this->applySalesOrderVisibility($orderQuery, $request);
+        $this->applySalesOrderVisibility($orderQuery, $request, $includeShared);
         abort_unless($orderQuery->exists(), 403, '无权操作该订单的售后单。');
     }
 
@@ -484,12 +607,18 @@ class AftersalesController extends Controller
         app(\App\Services\Erp\SalesOrderVisibilityService::class)->apply($query, $user, $includeShared);
     }
 
-    private function authorizePermission(Request $request, string $permission): object
+    private function hasPermission(object $user, string|array $permission): bool
+    {
+        $auth = app(AuthContextService::class);
+        return $auth->isSuperAdmin($user) || array_intersect((array) $permission, $auth->permissionCodes($user)) !== [];
+    }
+
+    private function authorizePermission(Request $request, string|array $permission): object
     {
         $auth = app(AuthContextService::class);
         $user = $auth->currentUser($request);
         abort_unless($user, 401, '未登录或登录已过期。');
-        abort_unless($auth->isSuperAdmin($user) || in_array($permission, $auth->permissionCodes($user), true), 403, '无按钮权限：'.$permission);
+        abort_unless($this->hasPermission($user, $permission), 403, '无按钮权限：'.implode(' 或 ', (array) $permission));
         return $user;
     }
 

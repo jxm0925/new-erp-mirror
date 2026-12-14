@@ -23,7 +23,7 @@
       <!-- 全局统一业务提示条 -->
       <div class="erp-page-tip">
         <i class="el-icon-info" />
-        <span>维护企业实体仓库与精细化库位档案。左侧维护物理仓库（原材料仓、成品仓、线边仓等），右侧展示当前选中主仓库完整属性与货架/通道/层位细分库位，支持出入库扫码寻位与混放控制。</span>
+        <span>维护企业实体仓库与精细化库位档案。左侧维护物理仓库（原材料仓、成品仓、线边仓等），右侧展示当前选中主仓库完整属性与货架/通道/层位细分库位，支持库位标签打印与混放控制。</span>
       </div>
 
       <!-- 主工作区：左侧仓库档案列表 + 右侧当前主仓库看板 -->
@@ -234,7 +234,7 @@
         </aside>
 
         <!-- 右侧：当前主仓库全景档案与库位看板 -->
-        <main class="location-card">
+        <section class="location-card">
           <!-- 当前选中的主仓库全景档案卡片（四维档案全量呈现、实时库存资产联动、规划库区穿透） -->
           <div v-if="selectedWarehouse.id" class="wh-profile-card">
             <!-- 1. 顶部身份全景栏 -->
@@ -429,13 +429,8 @@
                 <i class="el-icon-location-information remark-icon" />
                 <div class="remark-text-block">
                   <span class="remark-tag">仓库物理定位与管理指引</span>
-                  <span class="remark-content-text">{{ selectedWarehouse.remark || '未录入车间具体物理位置与管理说明，点击上方「编辑主仓库」可快速补充位置说明、环境温湿度或出入库指引。' }}</span>
+                  <span class="remark-content-text">{{ selectedWarehouse.remark || '未录入车间具体物理位置与管理说明。' }}</span>
                 </div>
-              </div>
-              <div class="remark-rules-badges">
-                <span class="rule-badge"><i class="el-icon-check" /> ISO四级库位规范</span>
-                <span class="rule-badge"><i class="el-icon-check" /> FIFO先进先出批次</span>
-                <span class="rule-badge"><i class="el-icon-check" /> 扫码寻位与上架</span>
               </div>
             </div>
           </div>
@@ -496,13 +491,13 @@
               <el-table-column type="selection" width="45" :reserve-selection="true" />
               <el-table-column prop="location_code" label="库位编码" width="130">
                 <template slot-scope="{ row }">
-                  <span class="font-tabular code-chip" @click.stop="$can('master.warehouse.edit') && editLocation(row)">{{ row.location_code }}</span>
+                  <span class="font-tabular code-chip" @click.stop="openLocation(row)">{{ row.location_code }}</span>
                 </template>
               </el-table-column>
 
               <el-table-column prop="location_name" label="库位名称" min-width="150" show-overflow-tooltip>
                 <template slot-scope="{ row }">
-                  <span class="loc-name-text" title="点击编辑库位">{{ row.location_name }}</span>
+                  <span class="loc-name-text" :title="canEditLocation ? '点击编辑库位' : '点击查看库位'">{{ row.location_name }}</span>
                 </template>
               </el-table-column>
               <el-table-column label="用途" width="100"><template slot-scope="{ row }">{{ locationPurposes[row.location_purpose || 'general'] }}</template></el-table-column>
@@ -554,12 +549,12 @@
                 </template>
               </el-table-column>
 
-              <el-table-column label="操作" width="180" align="center">
+              <el-table-column v-if="canEditLocation || $can('master.location.delete')" label="操作" width="180" align="center">
                 <template slot-scope="{ row }">
                   <div class="row-actions">
-                    <el-button v-if="$can('master.warehouse.edit')" type="text" size="mini" class="btn-action-edit" icon="el-icon-edit" @click.stop="editLocation(row)">编辑</el-button>
+                    <el-button v-if="canEditLocation" type="text" size="mini" class="btn-action-edit" icon="el-icon-edit" @click.stop="openLocation(row)">编辑</el-button>
                     <el-button
-                      v-if="$can('master.warehouse.edit')"
+                      v-if="canEditLocation"
                       type="text"
                       size="mini"
                       :class="row.status === 'enabled' ? 'btn-action-disable' : 'btn-action-enable'"
@@ -586,7 +581,7 @@
           <footer class="card-footer">
             <span class="footer-count-text">当前仓库共 <strong>{{ locationPage.total }}</strong> 个库位</span>
           </footer>
-        </main>
+        </section>
       </div>
     </div>
 
@@ -659,7 +654,7 @@
 
     <warehouse-manager-picker :visible.sync="managerPickerVisible" :current="managerSelection" @selected="setManager" />
 
-    <!-- 弹窗 2：新增 / 编辑库位档案（免滚动紧凑弹窗） -->
+    <!-- 弹窗 2：库位详情与维护 -->
     <el-dialog
       class="wl-dialog-shell"
       :visible.sync="locationDialogVisible"
@@ -669,7 +664,7 @@
       custom-class="erp-modal-dialog"
       :close-on-click-modal="false"
     >
-      <el-form ref="locationForm" :model="locationForm" :rules="locationRules" label-position="top" size="small" class="compact-modal-form">
+      <el-form ref="locationForm" :model="locationForm" :rules="locationRules" :disabled="locationReadOnly" :hide-required-asterisk="locationReadOnly" label-position="top" size="small" class="compact-modal-form">
         <!-- 所属仓库徽标条 -->
         <div class="warehouse-anchor-banner">
           <i class="el-icon-office-building" />
@@ -687,16 +682,16 @@
 
         <div class="form-grid-4">
           <el-form-item label="区域 (Area)">
-            <el-input v-model.trim="locationForm.area" placeholder="如 A区" />
+            <el-input v-model.trim="locationForm.area" :placeholder="locationReadOnly ? '—' : '如 A区'" />
           </el-form-item>
           <el-form-item label="通道 (Aisle)">
-            <el-input v-model.trim="locationForm.aisle" class="font-tabular" placeholder="如 01" />
+            <el-input v-model.trim="locationForm.aisle" class="font-tabular" :placeholder="locationReadOnly ? '—' : '如 01'" />
           </el-form-item>
           <el-form-item label="货架 (Rack)">
-            <el-input v-model.trim="locationForm.rack" class="font-tabular" placeholder="如 01" />
+            <el-input v-model.trim="locationForm.rack" class="font-tabular" :placeholder="locationReadOnly ? '—' : '如 01'" />
           </el-form-item>
           <el-form-item label="层位 (Level)">
-            <el-input v-model.trim="locationForm.level" class="font-tabular" placeholder="如 01" />
+            <el-input v-model.trim="locationForm.level" class="font-tabular" :placeholder="locationReadOnly ? '—' : '如 01'" />
           </el-form-item>
         </div>
 
@@ -724,18 +719,18 @@
         </div>
 
         <el-form-item label="备注说明">
-          <el-input v-model="locationForm.remark" type="textarea" :rows="2" placeholder="补充说明该库位承重、存取方式或特殊存放限制..." />
+          <el-input v-model="locationForm.remark" type="textarea" :rows="2" :placeholder="locationReadOnly ? '—' : '补充说明该库位承重、存取方式或特殊存放限制...'" />
         </el-form-item>
 
-        <div class="dialog-note">
+        <div v-if="!locationReadOnly" class="dialog-note">
           <i class="el-icon-info" />
           <span>保存后更新库位基础档案，不影响历史库存结余与出入库流转记录。</span>
         </div>
       </el-form>
 
       <div slot="footer" class="dialog-footer">
-        <el-button size="small" class="btn-dialog-cancel" @click="locationDialogVisible = false">取消</el-button>
-        <el-button size="small" type="success" :loading="saving" :disabled="locationNumberLoading || (!locationForm.id && !locationReservation)" class="btn-theme-create" icon="el-icon-check" @click="saveLocation">
+        <el-button size="small" class="btn-dialog-cancel" @click="locationDialogVisible = false">{{ locationReadOnly ? '关闭' : '取消' }}</el-button>
+        <el-button v-if="!locationReadOnly" size="small" type="success" :loading="saving" :disabled="locationNumberLoading || (!locationForm.id && !locationReservation)" class="btn-theme-create" icon="el-icon-check" @click="saveLocation">
           保存库位档案
         </el-button>
       </div>
@@ -855,8 +850,15 @@ export default {
     warehouseDialogTitle () {
       return this.warehouseForm.id ? `编辑仓库档案 - ${this.warehouseForm.warehouse_name}` : '新增实体仓库档案'
     },
+    canEditLocation () {
+      return this.$can('master.warehouse.edit')
+    },
+    locationReadOnly () {
+      return this.locationForm.id ? !this.canEditLocation : !this.$can('master.location.create')
+    },
     locationDialogTitle () {
-      return this.locationForm.id ? `编辑库位档案 - ${this.locationForm.location_code}` : '新增库位档案'
+      if (!this.locationForm.id) return '新增库位档案'
+      return `${this.locationReadOnly ? '库位详情' : '编辑库位档案'} - ${this.locationForm.location_code}`
     },
     filteredWarehouses () {
       return this.warehouses
@@ -921,7 +923,7 @@ export default {
   methods: {
     handleLocationRowClick (row, column) {
       if (column && column.type === 'selection') return
-      this.editLocation(row)
+      this.openLocation(row)
     },
     clearLocationLabelSelection () {
       this.selectedLabelLocations = []
@@ -1080,7 +1082,10 @@ export default {
         if (!ok) return
         this.saving = true
         try {
-          const { manager, manager_user: managerUser, locations, ...payload } = this.warehouseForm
+          const payload = { ...this.warehouseForm }
+          delete payload.manager
+          delete payload.manager_user
+          delete payload.locations
           const reservation = this.warehouseReservation
           if (!payload.id) {
             payload.reservation_token = reservation.reservation_token
@@ -1099,6 +1104,7 @@ export default {
       })
     },
     async openLocationCreate () {
+      if (!this.$can('master.location.create')) return
       if (!this.selectedWarehouse.id) return this.$message.warning('请先在左侧选择仓库')
       this.locationForm = { ...emptyLoc(), warehouse_id: this.selectedWarehouse.id }
       const form = this.locationForm
@@ -1117,7 +1123,8 @@ export default {
         if (form === this.locationForm) this.locationNumberLoading = false
       }
     },
-    editLocation (row) {
+    openLocation (row) {
+      if (!row.id) return
       this.locationReservation = null
       this.locationNumberLoading = false
       this.locationForm = {
@@ -1130,9 +1137,9 @@ export default {
       this.$nextTick(() => { if (this.$refs.locationForm) this.$refs.locationForm.clearValidate() })
     },
     saveLocation () {
-      if (this.saving || this.locationNumberLoading || (!this.locationForm.id && !this.locationReservation)) return
+      if (this.locationReadOnly || this.saving || this.locationNumberLoading || (!this.locationForm.id && !this.locationReservation)) return
       this.$refs.locationForm.validate(async ok => {
-        if (!ok) return
+        if (!ok || !this.$can(this.locationForm.id ? 'master.warehouse.edit' : 'master.location.create')) return
         this.saving = true
         try {
           const payload = { ...this.locationForm }
@@ -1180,6 +1187,7 @@ export default {
       }
     },
     async toggleLocation (row) {
+      if (!this.canEditLocation) return
       const enabling = row.status !== 'enabled'
       try {
         await this.$confirm(enabling ? `确认启用库位 ${row.location_code}？` : `确认停用库位 ${row.location_code}？`, '库位状态确认', { type: 'warning' })
@@ -1818,8 +1826,8 @@ export default {
 .wh-specs-grid {
   margin-top: 14px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .spec-card {
@@ -1827,7 +1835,7 @@ export default {
   border: 1px solid #e2e8f0;
   border-top: 3px solid #008b4b;
   border-radius: 6px;
-  padding: 10px 12px;
+  padding: 10px;
   transition: all 0.2s ease;
 }
 
@@ -1843,7 +1851,7 @@ export default {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 8px;
+  gap: 6px;
   margin-bottom: 8px;
   padding-bottom: 6px;
   border-bottom: 1px dashed #e2e8f0;
@@ -1900,7 +1908,7 @@ export default {
 .spec-v {
   color: #0f172a;
   text-align: right;
-  flex: 1 1 100px;
+  flex: 1 1 auto;
   overflow-wrap: anywhere;
 }
 
@@ -2032,7 +2040,7 @@ export default {
   color: #0f172a;
 }
 
-/* 仓库物理定位指引与规则 */
+/* 仓库物理定位指引 */
 .wh-profile-remark-banner {
   margin-top: 10px;
   padding: 8px 14px;
@@ -2062,6 +2070,7 @@ export default {
 
 .remark-text-block {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
@@ -2082,28 +2091,6 @@ export default {
   color: #334155;
   line-height: 1.4;
   overflow-wrap: anywhere;
-}
-
-.remark-rules-badges {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  flex-shrink: 0;
-  max-width: 100%;
-}
-
-.rule-badge {
-  font-size: 11px;
-  color: #047857;
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
-  padding: 2px 8px;
-  border-radius: 10px;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  white-space: nowrap;
 }
 
 /* 库位筛选工具栏 */
@@ -2585,6 +2572,12 @@ export default {
   .wh-card-list,
   .warehouse-card > .table-wrap {
     max-height: 360px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .wh-specs-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

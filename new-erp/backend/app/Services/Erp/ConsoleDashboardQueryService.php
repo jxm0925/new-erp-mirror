@@ -11,6 +11,17 @@ use Illuminate\Support\Facades\DB;
 /** Module-wide operational facts; personal approval assignments remain in approvals/tasks. */
 class ConsoleDashboardQueryService
 {
+    public const TODO_TYPES = [
+        'requests' => ['erp_purchase_requests', 'request_no', 'created_by', 'created_at', '采购需求', '待确认', '去确认', '新增采购需求待确认'],
+        'plans' => ['erp_purchase_plans', 'plan_no', 'created_by', 'updated_at', '采购计划', '待审核', '去审核', '采购计划等待审核'],
+        'orders' => ['erp_purchase_orders', 'purchase_order_no', null, 'updated_at', '采购订单', '待审核', '查看审核', '采购订单等待审核'],
+        'receipts' => ['erp_purchase_receipts', 'receipt_no', null, 'updated_at', '采购到货', '待过账', '去过账', '物料等待库存过账'],
+        'adjustments' => ['erp_inventory_adjustments', 'adjustment_no', 'submitted_by', 'submitted_at', '库存调整', '待处理', '去处理', '库存调整等待确认过账'],
+        'boms' => ['erp_boms', 'bom_no', 'updated_by', 'submitted_at', 'BOM', '待处理', '查看BOM', 'BOM等待审核或启用'],
+        'approvals' => ['erp_approval_tasks', 'business_no', 'initiator_name', 'submitted_at', '审核任务', '待审核', '去审核', '审核任务等待处理'],
+        'cash' => ['erp_finance_cash_documents', 'document_no', 'operator_name_snapshot', 'created_at', '资金单', '待确认', '去确认', '资金单草稿等待确认'],
+    ];
+
     public function dashboard(array $filters, array $codes, bool $super = false, ?int $userId = null): array
     {
         // One read snapshot prevents a concurrent submit/post from producing
@@ -25,7 +36,8 @@ class ConsoleDashboardQueryService
         $queries = $this->todoQueries($can, $super ? null : $userId, $codes, $super);
         $counts = array_map(fn ($q) => $q?->count(), $queries);
         $todo = $this->todos($queries, $filters);
-        $master = $this->master($can, $now);
+        $canViewRelations = $can('master.sku_item_relation.view') || $can('master.sku_item_relation') || $can('sku_item_relation.view');
+        $master = $this->master($can, $canViewRelations);
         $purchase = $this->purchase($can, $now, $counts);
         $inventory = $this->inventory($can, $now, $counts);
         $bom = $this->bom($can, $now, $counts);
@@ -34,7 +46,7 @@ class ConsoleDashboardQueryService
             'as_of' => $now->toIso8601String(), 'timezone' => $now->timezoneName,
             'counts' => $counts, 'total_todo' => array_sum($counts), 'todos' => $todo,
             'master' => $master, 'purchase' => $purchase, 'inventory' => $inventory, 'bom' => $bom, 'finance' => $finance,
-            'warnings' => $this->warnings($can, $master), 'warning_available' => $can('sku_item_relation.view') || $can('purchase.quality.view') || $can('inventory.alert.view'),
+            'warnings' => $this->warnings($can, $master), 'warning_available' => $canViewRelations || $can('purchase.quality.view') || $can('inventory.alert.view'),
             'recent' => $this->recent($can),
             'trends' => [
                 'purchase' => $can('purchase.order.view') ? $this->trend(PurchaseOrder::query()->where('audit_status', 'approved')->where('purchase_status', '<>', 'cancelled')->toBase(), 'created_at', $now) : null,
@@ -60,6 +72,9 @@ class ConsoleDashboardQueryService
             'orders' => $can('purchase.order.view') && ($can('approval.task.decide') || $can('purchase.order.approve')) ? PurchaseOrder::query()->where('purchase_status', 'submitted')->where('audit_status', 'pending')
                 ->when($actorId, fn ($query) => $query->whereExists(fn ($task) => $task->selectRaw('1')->from('erp_approval_tasks as t')
                     ->join('erp_approval_node_assignees as a', 'a.approval_task_id', '=', 't.id')
+                    // 退回后的来源节点及未来节点也有冻结的待审人，只有活动节点应计入待办。
+                    ->join('erp_approval_task_nodes as n', 'n.id', '=', 'a.approval_task_node_id')
+                    ->where('n.node_status', 'PENDING')
                     ->whereColumn('t.business_id', 'erp_purchase_orders.id')
                     ->where('t.business_object_code', 'PURCHASE_ORDER')->where('t.task_status', 'PENDING')
                     ->where('a.user_id', $actorId)->where('a.status', 'PENDING')
@@ -82,16 +97,6 @@ class ConsoleDashboardQueryService
 
     private function todos(array $queries, array $filters): array
     {
-        $meta = [
-            'requests' => ['erp_purchase_requests', 'request_no', 'created_by', 'created_at', '采购需求', '待确认', '去确认', '新增采购需求待确认'],
-            'plans' => ['erp_purchase_plans', 'plan_no', 'created_by', 'updated_at', '采购计划', '待审核', '去审核', '采购计划等待审核'],
-            'orders' => ['erp_purchase_orders', 'purchase_order_no', null, 'updated_at', '采购订单', '待审核', '查看审核', '采购订单等待审核'],
-            'receipts' => ['erp_purchase_receipts', 'receipt_no', null, 'updated_at', '采购到货', '待过账', '去过账', '物料等待库存过账'],
-            'adjustments' => ['erp_inventory_adjustments', 'adjustment_no', 'submitted_by', 'submitted_at', '库存调整', '待处理', '去处理', '库存调整等待确认过账'],
-            'boms' => ['erp_boms', 'bom_no', 'updated_by', 'submitted_at', 'BOM', '待处理', '查看BOM', 'BOM等待审核或启用'],
-            'approvals' => ['erp_approval_tasks', 'business_no', 'initiator_name', 'submitted_at', '审核任务', '待审核', '去审核', '审核任务等待处理'],
-            'cash' => ['erp_finance_cash_documents', 'document_no', 'operator_name_snapshot', 'created_at', '资金单', '待确认', '去确认', '资金单草稿等待确认'],
-        ];
         $union = null;
         foreach ($queries as $type => $query) {
             if (!$query || (!empty($filters['type']) && $filters['type'] !== $type)) continue;
@@ -99,7 +104,7 @@ class ConsoleDashboardQueryService
                 if (!in_array($type, ['requests', 'approvals'], true)) continue;
                 $query = $type === 'approvals' ? (clone $query)->where('risk_level', 'high') : (clone $query)->whereIn('priority', ['high', 'urgent']);
             }
-            [$table, $no, $owner, $time] = $meta[$type];
+            [$table, $no, $owner, $time] = self::TODO_TYPES[$type];
             $q = (clone $query)->select("{$table}.id", "{$table}.{$no} as no")
                 ->selectRaw('? AS kind', [$type])->selectRaw("COALESCE({$table}.{$time}, {$table}.created_at) AS happened_at");
             $owner ? $q->selectRaw("{$table}.{$owner} AS owner") : $q->selectRaw('NULL AS owner');
@@ -125,8 +130,8 @@ class ConsoleDashboardQueryService
         $perPage = (int) ($filters['per_page'] ?? 10);
         if (!$union) return ['data' => [], 'total' => 0, 'current_page' => $page, 'per_page' => $perPage];
         $result = DB::query()->fromSub($union, 'todos')->orderByRaw('COALESCE(state_time, happened_at) ASC')->orderBy('kind')->orderBy('id')->paginate($perPage, ['*'], 'page', $page);
-        $result->setCollection($result->getCollection()->map(function ($r) use ($meta) {
-            [, , , , $type, $status, $action, $summary] = $meta[$r->kind];
+        $result->setCollection($result->getCollection()->map(function ($r) {
+            [, , , , $type, $status, $action, $summary] = self::TODO_TYPES[$r->kind];
             $priority = match ($r->priority_value) { 'urgent' => '紧急', 'high' => '高', 'normal' => '中', 'low' => '低', default => '未设置' };
             $to = match ($r->kind) {
                 'receipts' => ['path' => '/inventory/posting', 'query' => ['keyword' => $r->no, 'receipt_id' => $r->id]],
@@ -144,13 +149,12 @@ class ConsoleDashboardQueryService
         return $result->toArray();
     }
 
-    private function master(callable $can, CarbonImmutable $now): array
+    private function master(callable $can, bool $relation): array
     {
         $physical = Sku::query()->where('order_line_type', 'physical');
         $primary = fn ($q) => $q->where('status', 'active')->where('is_primary', true);
         $normal = (clone $physical)->has('itemRelations', '=', 1, 'and', $primary)
             ->whereHas('itemRelations', fn ($q) => $primary($q)->whereHas('item', fn ($i) => $i->where('status', 'enabled')));
-        $relation = $can('sku_item_relation.view');
         $physicalCount = $relation ? $physical->count() : null;
         $configured = $relation ? $normal->count() : null;
         return [

@@ -38,20 +38,20 @@ Design status: 按“基础档案”页面风格重做（页头卡片 / 提示�
 
       <div class="filter-toolbar">
         <div class="filter-fields">
-          <el-input v-model="query.keyword" clearable size="small" prefix-icon="el-icon-search" class="filter-input-search" placeholder="搜索订单号、原始单号、客户、Product、SKU" @keyup.enter.native="reload" />
-          <el-select v-model="query.order_status" clearable size="small" placeholder="订单状态" class="filter-select">
+          <el-input v-model="query.keyword" clearable size="small" prefix-icon="el-icon-search" class="filter-input-search" placeholder="订单号 / 原始单号 / 客户 / 商品 / 规格" @keyup.enter.native="reload" />
+          <el-select v-model="query.order_status" clearable size="small" placeholder="订单状态" class="filter-select" @change="changeOrderStatus">
             <el-option label="草稿" value="draft" />
             <el-option label="已确认" value="confirmed" />
             <el-option label="已完成" value="closed" />
             <el-option label="已取消" value="cancelled" />
           </el-select>
-          <el-select v-model="query.fulfillment_status" clearable size="small" placeholder="交付状态" class="filter-select">
+          <el-select v-model="query.fulfillment_status" clearable size="small" placeholder="交付状态" class="filter-select" @change="changeProgressFilter('fulfillment_status')">
             <el-option label="待交付" value="pending" />
             <el-option label="部分交付" value="partial" />
             <el-option label="已交付" value="fulfilled" />
             <el-option label="已取消" value="cancelled" />
           </el-select>
-          <el-select v-model="query.production_confirm_status" clearable size="small" placeholder="生产确认" class="filter-select">
+          <el-select v-model="query.production_confirm_status" clearable size="small" placeholder="生产确认" class="filter-select" @change="changeProgressFilter('production_confirm_status')">
             <el-option label="无需确认" value="not_required" />
             <el-option label="待确认" value="pending" />
             <el-option label="已确认" value="confirmed" />
@@ -65,51 +65,48 @@ Design status: 按“基础档案”页面风格重做（页头卡片 / 提示�
 
       <div class="table-body">
         <el-table v-loading="loading" :data="rows" border stripe size="small" class="order-data-table">
-          <el-table-column label="订单号" width="160" fixed show-overflow-tooltip>
-            <template slot-scope="{row}">
+          <el-table-column label="订单号 / 原始单号" min-width="156">
+            <template slot-scope="{ row }">
               <el-button type="text" size="mini" class="order-no-link" @click="openSummary(row)">{{ row.sales_order_no }}</el-button>
+              <small class="muted">{{ salesOrderOriginalNo(row) || '-' }}</small>
             </template>
           </el-table-column>
-          <el-table-column label="原始单号" width="120" show-overflow-tooltip>
-            <template slot-scope="{ row }">{{ salesOrderOriginalNo(row) || '-' }}</template>
-          </el-table-column>
-          <el-table-column label="客户名称" min-width="150" show-overflow-tooltip>
+          <el-table-column label="客户 / 电话" min-width="122">
             <template slot-scope="{row}">
               <strong>{{ row.customer_name || '-' }}</strong>
               <small class="muted">{{ row.customer_phone || row.contact_phone || '-' }}</small>
             </template>
           </el-table-column>
-          <el-table-column label="销售人员" width="88" show-overflow-tooltip><template slot-scope="{row}">{{ (row.sales_user && row.sales_user.display_name) || (row.sales_user_legacy_id ? `账号 ${row.sales_user_legacy_id}` : '-') }}</template></el-table-column>
-          <el-table-column label="成交平台" width="150" show-overflow-tooltip><template slot-scope="{ row }">{{ row.platform_label || '-' }}</template></el-table-column>
-          <el-table-column label="订单日期" width="104">
-            <template slot-scope="{row}">{{ dateOnly(row.order_time || row.channel_ordered_at || row.order_date || row.created_at) }}</template>
-          </el-table-column>
-          <el-table-column label="要求交期" width="104">
-            <template slot-scope="{row}">{{ dateOnly(row.required_delivery_date) }}</template>
-          </el-table-column>
-          <el-table-column label="金额" width="110" align="right">
-            <template slot-scope="{row}">¥{{ money(row.total_amount) }}</template>
-          </el-table-column>
-          <el-table-column label="订单状态" width="88">
-            <template slot-scope="{row}"><el-tag size="mini" :type="orderStatusTag(row.order_status)">{{ orderStatusText(row.order_status) }}</el-tag></template>
-          </el-table-column>
-          <el-table-column label="订单阶段" width="150">
-            <template slot-scope="{row}">
-              <el-tag size="mini" :type="stageOf(row).type">{{ stageOf(row).label }}</el-tag>
-              <small class="muted">{{ stageOf(row).hint }}</small>
+          <el-table-column label="销售 / 平台" min-width="94">
+            <template slot-scope="{ row }">
+              {{ (row.sales_user && row.sales_user.display_name) || (row.sales_user_legacy_id ? '账号 ' + row.sales_user_legacy_id : '-') }}
+              <small class="muted">{{ row.platform_label || '-' }}</small>
             </template>
           </el-table-column>
-          <el-table-column label="生产确认" width="92">
-            <template slot-scope="{row}"><span v-if="['draft','cancelled'].includes(row.order_status)" class="muted">-</span><el-tag v-else size="mini" :type="productionTag(row.production_confirm_status)">{{ productionText(row.production_confirm_status) }}</el-tag></template>
+          <el-table-column label="订单日期" width="100">
+            <template slot="header">订单日期<br>要求交期</template>
+            <template slot-scope="{ row }">
+              {{ dateOnly(row.order_time || row.channel_ordered_at || row.order_date || row.created_at) }}
+              <small class="delivery-date">{{ dateOnly(row.required_delivery_date) }}</small>
+            </template>
           </el-table-column>
-          <el-table-column label="资金" width="92">
-            <template slot-scope="{row}">
+          <el-table-column label="金额 / 资金" min-width="108" align="right">
+            <template slot-scope="{ row }">
+              <strong class="order-amount">¥{{ money(row.total_amount) }}</strong>
               <span v-if="row.is_legacy_history" class="muted">历史收款未迁入</span>
               <span v-else-if="['draft', 'cancelled'].includes(row.order_status)" class="muted">-</span>
               <el-tag v-else size="mini" :type="row.shipment_funding_status === 'passed' ? 'success' : 'warning'">{{ row.shipment_funding_status === 'passed' ? '款项已放行' : (row.channel_type_snapshot === 'online_platform' ? '款项待确认' : '尾款未齐') }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="交付状态" width="112">
+          <el-table-column label="状态 / 阶段" min-width="106">
+            <template slot-scope="{ row }">
+              <el-tag size="mini" :type="orderStatusTag(row.order_status)">{{ orderStatusText(row.order_status) }}</el-tag>
+              <el-tooltip :content="stageOf(row).hint" :disabled="!stageOf(row).hint" placement="top">
+                <small class="stage-label">{{ stageOf(row).label }} <i v-if="stageOf(row).hint" class="el-icon-info" /></small>
+              </el-tooltip>
+            </template>
+          </el-table-column>
+          <el-table-column label="交付 / 发货" min-width="110">
             <template slot-scope="{row}">
               <el-tag size="mini" :type="fulfillmentStatusTag(row.fulfillment_status)">{{ fulfillmentStatusText(row.fulfillment_status) }}</el-tag>
               <small class="muted">发货：{{ row.order_status === 'cancelled' ? '-' : shipmentStatusText(row.shipment_status) }}</small>
@@ -117,8 +114,12 @@ Design status: 按“基础档案”页面风格重做（页头卡片 / 提示�
               <small v-if="row.order_status !== 'cancelled' && row.fulfillment_composition_label" class="muted">{{ row.fulfillment_composition_label }}</small>
             </template>
           </el-table-column>
-          <el-table-column label="标记" width="96">
-            <template slot-scope="{row}">
+          <el-table-column label="生产 / 标记" min-width="100">
+            <template slot-scope="{ row }">
+              <div>
+                <span v-if="['draft','cancelled'].includes(row.order_status)" class="muted">-</span>
+                <el-tag v-else size="mini" :type="productionTag(row.production_confirm_status)">{{ productionText(row.production_confirm_status) }}</el-tag>
+              </div>
               <el-tag v-if="row.priority && row.priority !== 3" size="mini" :type="priorityTagType(row.priority)">{{ row.priority_label }}</el-tag>
               <el-tag v-else-if="row.is_urgent" size="mini" type="danger">加急</el-tag>
               <el-tag v-if="row.is_delay" size="mini" type="warning">延期</el-tag>
@@ -126,18 +127,20 @@ Design status: 按“基础档案”页面风格重做（页头卡片 / 提示�
               <span v-if="(!row.priority || row.priority === 3) && !row.is_urgent && !row.is_delay && !row.is_customized" class="muted">-</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="230" fixed="right">
+          <el-table-column label="操作" width="204" fixed="right" align="center">
             <template slot-scope="{row}">
-              <el-button type="text" size="mini" @click.stop="$router.push(`/sales/orders/${row.id}/detail`)">查看</el-button>
-              <el-button v-if="canEdit(row)" type="text" size="mini" @click.stop="$router.push(`/sales/orders/${row.id}/edit`)">{{ editLabel(row) }}</el-button>
-              <el-button v-if="!row.is_legacy_history && row.allowed_actions && row.allowed_actions.submit_confirmation" type="text" size="mini" @click.stop="confirmOrder(row)">确认订单</el-button>
-              <el-button v-if="!row.is_legacy_history && row.allowed_actions && row.allowed_actions.production_confirmation" type="text" size="mini" @click.stop="$router.push(`/sales/orders/${row.id}/production-confirmation`)">生产确认</el-button>
-              <el-dropdown v-if="moreActions(row).length" trigger="click" @command="cmd => handleCommand(cmd, row)">
-                <span class="more-link">更多<i class="el-icon-arrow-down" /></span>
-                <el-dropdown-menu slot="dropdown">
-                  <el-dropdown-item v-for="item in moreActions(row)" :key="item.command" :command="item.command">{{ item.label }}</el-dropdown-item>
-                </el-dropdown-menu>
-              </el-dropdown>
+              <div class="order-actions">
+                <el-button type="text" size="mini" @click.stop="$router.push(`/sales/orders/${row.id}/detail`)">查看</el-button>
+                <el-button v-if="canEdit(row)" type="text" size="mini" @click.stop="$router.push(`/sales/orders/${row.id}/edit`)">{{ editLabel(row) }}</el-button>
+                <el-button v-if="!row.is_legacy_history && row.allowed_actions && row.allowed_actions.submit_confirmation" type="text" size="mini" @click.stop="confirmOrder(row)">确认订单</el-button>
+                <el-button v-if="!row.is_legacy_history && row.allowed_actions && row.allowed_actions.production_confirmation" type="text" size="mini" @click.stop="$router.push(`/sales/orders/${row.id}/production-confirmation`)">生产确认</el-button>
+                <el-dropdown v-if="moreActions(row).length" trigger="click" @command="cmd => handleCommand(cmd, row)">
+                  <span class="more-link">更多<i class="el-icon-arrow-down" /></span>
+                  <el-dropdown-menu slot="dropdown">
+                    <el-dropdown-item v-for="item in moreActions(row)" :key="item.command" :command="item.command">{{ item.label }}</el-dropdown-item>
+                  </el-dropdown-menu>
+                </el-dropdown>
+              </div>
             </template>
           </el-table-column>
         </el-table>
@@ -186,6 +189,7 @@ Design status: 按“基础档案”页面风格重做（页头卡片 / 提示�
 </template>
 
 <script>
+import { routeSearchKeyword } from '../../../utils/routeAccess'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { erpDateTime } from '@/utils/dateTime'
 import { salesOrderOriginalNo } from '@/utils/salesOrderOriginalNo'
@@ -211,10 +215,17 @@ export default {
     stageCounts: {},
     selected: null,
     summaryVisible: false,
-    activeTab: '',
+    loadSequence: 0,
     query: emptyQuery()
   }),
   computed: {
+    // 草稿由唯一的订单状态驱动，避免草稿页签残留隐藏的 stage 条件。
+    activeTab() {
+      const { order_status, fulfillment_status, stage } = this.query
+      if (order_status === 'draft') return 'draft'
+      if (stage) return stage
+      return order_status === 'confirmed' && ['pending', 'partial'].includes(fulfillment_status) ? fulfillment_status : ''
+    },
     tabs() {
       return TABS.map(tab => ({ ...tab, count: this.stageCounts[tab.countKey] || 0 }))
     },
@@ -227,6 +238,7 @@ export default {
     }
   },
   created() {
+    this.query.keyword = routeSearchKeyword(this.$route)
     this.load()
   },
   methods: {
@@ -235,15 +247,23 @@ export default {
       return { 1: 'danger', 2: 'warning', 4: 'info' }[p] || ''
     },
     async load() {
+      const sequence = ++this.loadSequence
       this.loading = true
       try {
-        const { data } = await listSalesOrders(this.query)
+        const { data } = await listSalesOrders({ ...this.query })
+        if (sequence !== this.loadSequence) return
         this.rows = data.data || []
         this.total = data.total || 0
         this.stageCounts = data.stage_counts || this.stageCounts
         if (this.selected) this.selected = this.rows.find(item => item.id === this.selected.id) || this.selected
+      } catch (error) {
+        if (sequence !== this.loadSequence) return
+        this.rows = []
+        this.total = 0
+        this.stageCounts = {}
+        this.$message.error(error.userMessage || '销售订单加载失败，请重试')
       } finally {
-        this.loading = false
+        if (sequence === this.loadSequence) this.loading = false
       }
     },
     reload() {
@@ -251,21 +271,27 @@ export default {
       this.load()
     },
     reset() {
-      this.activeTab = ''
       this.query = emptyQuery()
       this.load()
     },
     switchTab(tab) {
-      this.activeTab = tab
-      this.query.order_status = ''
+      this.query.order_status = tab === 'draft' ? 'draft' : (['pending_production', 'pending', 'partial'].includes(tab) ? 'confirmed' : '')
       this.query.production_confirm_status = ''
-      this.query.fulfillment_status = ''
+      this.query.fulfillment_status = ['pending', 'partial', 'fulfilled'].includes(tab) ? tab : ''
+      // 待生产确认还包含受阻单，已交付还包含已完结单，沿用服务端复合条件。
+      this.query.stage = ['pending_production', 'fulfilled'].includes(tab) ? tab : ''
+      this.reload()
+    },
+    changeOrderStatus() {
       this.query.stage = ''
-      if (['draft', 'pending_production', 'fulfilled'].includes(tab)) this.query.stage = tab
-      if (['pending', 'partial'].includes(tab)) {
-        this.query.order_status = 'confirmed'
-        this.query.fulfillment_status = tab
-      }
+      this.query.fulfillment_status = ''
+      this.query.production_confirm_status = ''
+      this.reload()
+    },
+    changeProgressFilter(field) {
+      if (this.query.order_status === 'draft') this.query.order_status = ''
+      const stageField = { pending_production: 'production_confirm_status', fulfilled: 'fulfillment_status' }
+      if (stageField[this.query.stage] === field) this.query.stage = ''
       this.reload()
     },
     openSummary(row) {
@@ -312,7 +338,7 @@ export default {
       // 一步确认：服务端先检查、通过后立即确认；未通过不改状态。确认订单不会生成工单。
       try {
         await this.$confirm('确认后将锁定单位换算与资金条款，订单进入核实期：此时不会生成工单，金额及结算条件修改需财务审核，其他修改按实际影响处理。系统会先自动检查，是否继续？', '确认订单', { type: 'warning' })
-      } catch (error) {
+      } catch {
         return
       }
       const response = await confirmSalesOrder(row.id)
@@ -323,12 +349,24 @@ export default {
         await this.load()
         return
       }
-      this.$alert(this.precheckHtml(result), '订单暂不能确认', { dangerouslyUseHTMLString: true, confirmButtonText: '返回编辑' })
+      const blocked = (result.checks || []).find(check => check.status === 'blocked')
+      const canEdit = this.canEdit(row) && result.can_edit === true
+      try {
+        await this.$alert(this.precheckMessage(result), '订单暂不能确认', { confirmButtonText: canEdit ? '返回编辑' : '关闭' })
+      } catch {
+        return
+      }
+      if (canEdit && !this._isDestroyed) {
+        this.$router.push({ path: `/sales/orders/${row.id}/edit`, query: blocked?.field ? { focus: blocked.field } : {} })
+      }
     },
-    precheckHtml(result) {
-      const items = (result.checks || []).map(check => `<li class="${check.status}"><b>${check.status === 'passed' ? '通过' : '阻塞'}</b> ${check.message}</li>`).join('')
-      const fallback = '<li class="blocked"><b>阻塞</b> 服务端未返回逐项检查结果，请勿进入下一阶段。</li>'
-      return `<p>${result.message || '当前仅进行确认前检查，不改变订单状态，不生成下游单据。'}</p><ul class="sales-precheck-list">${items || fallback}</ul>`
+    precheckMessage(result) {
+      const h = this.$createElement
+      const items = (result.checks || []).map(check => h('li', { class: check.status }, [
+        h('b', check.status === 'passed' ? '通过' : '阻塞'), ` ${check.message}`
+      ]))
+      if (!items.length) items.push(h('li', { class: 'blocked' }, '服务端未返回逐项检查结果，请勿进入下一阶段。'))
+      return h('div', [h('p', result.message || '确认前检查未通过'), h('ul', { class: 'sales-precheck-list' }, items)])
     },
     moreActions(row) {
       const actions = []
@@ -378,7 +416,7 @@ export default {
 .title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .page-title { margin: 0; font-size: 18px; font-weight: 700; color: #0f172a; }
 .head-tag { border-radius: 4px; font-weight: 500; }
-.head-actions { display: flex; align-items: center; gap: 10px; }
+.head-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .btn-refresh { border-color: #cbd5e1 !important; color: #475569 !important; }
 .btn-refresh:hover { border-color: #008b4b !important; color: #008b4b !important; }
 .btn-theme-create, .btn-theme-search { background: #008b4b !important; border-color: #008b4b !important; color: #fff !important; font-weight: 500; }
@@ -405,12 +443,84 @@ export default {
 .filter-select { width: 140px; }
 .filter-buttons { display: flex; gap: 8px; }
 
-.table-body { padding: 0; }
+.table-body {
+  min-width: 0;
+  overflow-x: auto;
+  padding: 0;
+}
 .order-data-table ::v-deep th { background: #f8fafc !important; color: #374151 !important; font-weight: 600; height: 40px; }
-.table-body .el-pagination { padding: 14px 18px; text-align: right; }
+.table-body .el-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 6px;
+  min-width: 0;
+  padding: 14px 18px;
+}
 .muted { display: block; color: #8b96a5; font-size: 11px; line-height: 1.4; }
-.order-no-link { color: #008b4b; font-weight: 600; }
-.more-link { margin-left: 8px; color: #008b4b; font-size: 12px; cursor: pointer; }
+.order-data-table ::v-deep .cell {
+  padding: 0 6px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.order-data-table ::v-deep th.el-table__cell {
+  height: 48px;
+}
+.order-data-table ::v-deep .el-table__fixed-right {
+  background: #fff;
+}
+.order-data-table ::v-deep .el-table__empty-block {
+  position: sticky;
+  left: 0;
+  max-width: 100%;
+}
+.order-data-table .muted {
+  color: #64748b;
+  font-size: 12px;
+}
+.order-no-link,
+.order-data-table .el-button--text {
+  color: #008b4b;
+  padding: 3px 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.order-no-link {
+  font-weight: 600;
+  max-width: 100%;
+  text-align: left;
+}
+.order-amount,
+.stage-label,
+.delivery-date {
+  display: block;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.stage-label {
+  color: #475569;
+}
+.delivery-date {
+  font-weight: 600;
+}
+.order-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.order-actions .el-button {
+  margin: 0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.more-link {
+  color: #008b4b;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
 
 /* 概要弹窗 */
 .summary-title { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }

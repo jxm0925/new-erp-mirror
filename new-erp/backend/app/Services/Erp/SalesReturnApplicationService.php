@@ -6,6 +6,7 @@ use App\Services\Erp\Inventory\SalesReturnInventoryPosting;
 use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderLine;
 use App\Models\Erp\InventoryTransactionItem;
+use App\Models\Erp\Location;
 use App\Models\Erp\SalesReturn;
 use App\Models\Erp\SalesReturnCostAllocation;
 use App\Models\Erp\SalesReturnDisposition;
@@ -13,6 +14,7 @@ use App\Models\Erp\SalesReturnItem;
 use App\Models\Erp\SalesReturnLog;
 use App\Models\Erp\SalesReturnReceipt;
 use App\Models\Erp\SalesReturnReceiptItem;
+use App\Models\Erp\Warehouse;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -195,6 +197,9 @@ class SalesReturnApplicationService
                 if ($restock > 0 && (empty($row['warehouse_id']) || empty($row['location_id']) || empty($row['batch_no']))) {
                     throw ValidationException::withMessages(['items' => '存在可重新入库数量时，必须选择仓库、库位并确认退货批次。']);
                 }
+                if (isset($row['warehouse_id']) || isset($row['location_id'])) {
+                    $this->assertStorageLocation($row['warehouse_id'] ?? null, $row['location_id'] ?? null);
+                }
 
                 $receiptLine = SalesReturnReceiptItem::create([
                     'receipt_id' => $receipt->id,
@@ -303,13 +308,16 @@ class SalesReturnApplicationService
             $target = $source;
             $receiptNo = null;
             if (in_array($disposition, ['restock', 'defective'], true)) {
-                $warehouseId = $payload['warehouse_id'] ?? $source->warehouse_id;
-                $locationId = $payload['location_id'] ?? $source->location_id;
+                // 旧调用方未指定仓位时整对沿用来源，换仓后不能单独回退到原库位。
+                $hasDestination = isset($payload['warehouse_id']) || isset($payload['location_id']);
+                $warehouseId = $hasDestination ? ($payload['warehouse_id'] ?? null) : $source->warehouse_id;
+                $locationId = $hasDestination ? ($payload['location_id'] ?? null) : $source->location_id;
                 // 序列商品入库批次必须与原发货批次一致，沿用原到货行批次。
                 $batchNo = $serialIds ? $source->batch_no : ($payload['batch_no'] ?? $source->batch_no);
                 if (!$warehouseId || !$locationId || !$batchNo) {
                     throw ValidationException::withMessages(['items' => '转入库必须选择仓库、库位并确认退货批次。']);
                 }
+                $this->assertStorageLocation($warehouseId, $locationId);
                 $receiptNo = $this->numbers->next('sales_return_receipt', 'SRR');
                 $receipt = SalesReturnReceipt::create([
                     'receipt_no' => $receiptNo,
@@ -428,6 +436,20 @@ class SalesReturnApplicationService
             // 原出库成本占用属于草稿级预留，随退货行级联删除后释放。
             $salesReturn->delete();
         }, 5);
+    }
+
+    private function assertStorageLocation(?int $warehouseId, ?int $locationId): void
+    {
+        // 在收货/处置事务中读当前档案并持共享锁，避免登记期间仓库停用或库位被移到其他仓库。
+        $enabled = ['enabled', 'active'];
+        if (!$warehouseId || !Warehouse::query()->whereKey($warehouseId)->whereIn('status', $enabled)
+            ->sharedLock()->first(['id'])) {
+            throw ValidationException::withMessages(['warehouse_id' => '请选择已启用的退货仓库。']);
+        }
+        if (!$locationId || !Location::query()->whereKey($locationId)->where('warehouse_id', $warehouseId)
+            ->whereIn('status', $enabled)->sharedLock()->first(['id'])) {
+            throw ValidationException::withMessages(['location_id' => '请选择该仓库下已启用的库位。']);
+        }
     }
 
     private function availableSalesQuantity(SalesOrderLine $line, ?int $exceptReturnId): float

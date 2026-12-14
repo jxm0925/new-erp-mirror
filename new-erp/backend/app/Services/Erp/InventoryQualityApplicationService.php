@@ -34,6 +34,11 @@ class InventoryQualityApplicationService
                 ->lockForUpdate()
                 ->findOrFail((int) $payload['inventory_balance_id']);
 
+            // 在生成事件、占用库存之前按锁定余额的真实物料判断，不能信任旧页面传入的管理模式。
+            $method = (string) $payload['handling_method'];
+            if ($method === 'exchange' && ($reason = PurchaseExchangeApplicationService::inventoryExchangeBlockReason($balance->item))) {
+                throw ValidationException::withMessages(['handling_method' => $reason]);
+            }
             $quantity = round((float) $payload['issue_qty'], 8);
             $available = $this->availability->availableForOutbound($balance);
             if ($quantity <= 0 || $quantity > $available + 0.00000001) {
@@ -79,7 +84,6 @@ class InventoryQualityApplicationService
             $source = $this->sourceTransactionLine($balance, $serial);
             $receiptItem = $source?->purchaseReceiptItem;
             $receipt = $receiptItem?->receipt;
-            $method = (string) $payload['handling_method'];
             if (!in_array($method, ['return_supplier', 'exchange'], true)) {
                 throw ValidationException::withMessages([
                     'handling_method' => '已入库库存不适用让步接收；当前阶段只开放退供应商和换货，返修、报废将在正式单据接入后开放。',

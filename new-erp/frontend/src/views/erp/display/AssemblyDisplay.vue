@@ -9,7 +9,7 @@
             <h1>车间订单与生产看板</h1>
             <span class="public-badge">免登录公共屏 · 订单下挂工单</span>
           </div>
-          <div class="brand-sub">实时同步：当前订单工作 · 下挂主/子工单进度 · 销售备注与定制要求 · 设计图纸</div>
+          <div class="brand-sub">当前订单 · 下挂主/子工单进度 · 销售备注与定制要求 · 设计图纸</div>
         </div>
       </div>
 
@@ -54,8 +54,18 @@
           <i :class="soundEnabled ? 'el-icon-bell' : 'el-icon-close-notification'" />
           {{ soundEnabled ? '语音已开启' : '开启语音' }}
         </button>
+        <div class="sync-status" role="status">
+          <div class="sync-channel">
+            <span class="pulse-dot" :class="{ disconnected: connectionState !== 'connected' || dataStale }" />
+            <span>{{ connectionLabel }}</span>
+            <strong v-if="dataStale">数据过期</strong>
+          </div>
+          <span>最后成功刷新 {{ formatDateTime(lastSuccessAt) }}</span>
+        </div>
+        <button v-if="connectionState === 'polling'" type="button" class="voice-btn" @click="connectRealtime">
+          <i class="el-icon-refresh" /> 重连实时通道
+        </button>
         <div class="live-clock">
-          <span class="pulse-dot" :class="{ disconnected: connectionState !== 'connected' }" :title="connectionLabel" />
           <span>{{ dateLabel }}</span>
           <b class="code-mono">{{ timeLabel }}</b>
         </div>
@@ -80,7 +90,6 @@
           <span v-else>待接单</span>
         </button>
       </div>
-      <span class="connection-hint">{{ connectionLabel }}</span>
     </div>
 
     <!-- 3. 状态筛选与综合搜索栏 -->
@@ -270,17 +279,17 @@
                 🚚 物流/包装: {{ row.logistics_requirement }}
               </span>
               <button
-                v-if="row.has_changed"
+                v-if="hasSalesOrder(row) && row.has_changed && row.latest_change_id"
                 type="button"
                 class="diff-alert-btn"
-                @click.stop="openOrderChangeCompare(row)"
+                @click.stop="openSpecificChange(row.latest_change_id)"
               >
                 ⚠️ 销售已修改 ({{ row.change_count }}次<template v-if="row.latest_change_by"> · {{ row.latest_change_by }}</template>) · 点击查看修改对比 &gt;
               </button>
             </div>
 
             <div class="remark-line">
-              <span class="remark-tag">销售整单备注</span>
+              <span class="remark-tag">{{ hasSalesOrder(row) ? '销售整单备注' : '备货备注' }}</span>
               <span :class="row.order_remark || row.order_note ? 'remark-text-strong' : 'text-muted'">
                 {{ row.order_remark || row.order_note || '无整单特殊备注' }}
               </span>
@@ -467,7 +476,7 @@
       <div v-loading="detailLoading" class="dialog-content">
         <div v-if="detailError" class="dialog-error" role="alert">
           {{ detailError }}
-          <el-button type="text" @click="loadDetail">重新加载</el-button>
+          <el-button type="text" @click="loadDetail()">重新加载</el-button>
         </div>
 
         <template v-else-if="detail">
@@ -505,26 +514,26 @@
                 </a>
               </div>
 
-              <template v-if="modalDrawings.length">
-                <div class="drawing-source-tabs">
-                  <button
-                    v-for="(d, idx) in modalDrawings"
-                    :key="d.id || d.url || idx"
-                    type="button"
-                    class="ds-tab"
-                    :class="{ active: activeDrawing && activeDrawing.url === d.url }"
-                    @click="pickModalDrawing(d)"
-                  >
-                    [{{ d.scope_label || (d.scope_type === 'sub' ? '子工单' : '订单/主工单') }}] {{ d.name || `图纸${idx + 1}` }}
-                  </button>
-                </div>
+              <div v-if="modalDrawings.length" class="drawing-source-tabs">
+                <button
+                  v-for="(d, idx) in modalDrawings"
+                  :key="`${d.work_order_id}-${d.scope_type}-${idx}`"
+                  type="button"
+                  class="ds-tab"
+                  :class="{ active: activeDrawing === d }"
+                  @click="pickModalDrawing(d)"
+                >
+                  [{{ drawingSource(d) }}] {{ d.name || `图纸${idx + 1}` }}
+                </button>
+              </div>
 
+              <template v-if="activeDrawing">
                 <div v-loading="drawingPreviewLoading" class="blueprint-stage">
                   <div v-if="drawingPreviewError" class="preview-error-box">
                     <i class="el-icon-warning-outline" />
                     <p>{{ drawingPreviewError }}</p>
                     <a
-                      v-if="activeDrawing && safeFileUrl(activeDrawing)"
+                      v-if="safeFileUrl(activeDrawing)"
                       class="el-button el-button--small"
                       :href="safeFileUrl(activeDrawing)"
                       target="_blank"
@@ -534,21 +543,23 @@
                     </a>
                   </div>
                   <img
-                    v-else-if="activeDrawing && isImageFile(activeDrawing)"
+                    v-else-if="isImageFile(activeDrawing)"
+                    :key="drawingLoadSeq"
+                    :data-load-seq="drawingLoadSeq"
                     :src="safeFileUrl(activeDrawing)"
                     :alt="activeDrawing.name"
                     class="stage-image"
-                    @load="drawingPreviewLoading = false"
-                    @error="onDrawingPreviewError"
+                    @load="onDrawingImageSettled"
+                    @error="onDrawingImageSettled"
                   >
                   <iframe
-                    v-else-if="activeDrawing && isPdfFile(activeDrawing) && activePdfBlobUrl"
+                    v-else-if="isPdfFile(activeDrawing) && activePdfBlobUrl"
+                    :key="activePdfBlobUrl"
                     :src="activePdfBlobUrl"
                     title="PDF 图纸预览"
                     class="stage-iframe"
-                    @load="drawingPreviewLoading = false"
                   />
-                  <div v-else-if="activeDrawing" class="preview-error-box">
+                  <div v-else-if="!drawingPreviewLoading" class="preview-error-box">
                     <i class="el-icon-document" />
                     <p>{{ activeDrawing.name }}</p>
                     <a
@@ -561,17 +572,16 @@
                       下载 / 打开查看
                     </a>
                   </div>
-
-                  <div v-if="activeDrawing" class="blueprint-caption">
-                    <span>📄 {{ activeDrawing.name }} ({{ activeDrawing.scope_label || '设计图纸' }})</span>
-                    <span v-if="activeDrawing.updated_at" class="code-mono">{{ activeDrawing.updated_at }}</span>
-                  </div>
+                </div>
+                <div class="blueprint-caption">
+                  <span>[{{ drawingSource(activeDrawing) }}] {{ activeDrawing.name }}</span>
+                  <span v-if="activeDrawing.updated_at" class="code-mono">{{ activeDrawing.updated_at }}</span>
                 </div>
               </template>
 
               <div v-else class="empty-drawing-stage">
                 <i class="el-icon-picture-outline" />
-                <p>暂无可公开展示的图纸，请在已登录的工单资料中查看。</p>
+                <p>本工单暂无专属图纸</p>
               </div>
 
               <!-- 兼容展示整单商品与附件表 -->
@@ -605,8 +615,8 @@
               <!-- 销售订单核心备注卡片 -->
               <div class="info-block highlight-sales">
                 <div class="info-block-title">
-                  <span>📌 销售订单核心信息与备注 ({{ detail.display_order_no || detail.sales_order_no || detail.work_order_no }})</span>
-                  <div class="title-actions">
+                  <span>📌 {{ hasSalesOrder(detail) ? '销售订单核心信息与备注' : '备货工单信息与备注' }} ({{ detail.display_order_no || detail.sales_order_no || detail.work_order_no }})</span>
+                  <div v-if="hasSalesOrder(detail)" class="title-actions">
                     <button
                       v-if="detail.latest_change_id"
                       type="button"
@@ -750,10 +760,7 @@
           </div>
         </template>
       </div>
-      <span slot="footer" class="detail-footer">
-        <el-button plain type="success" :disabled="!detail || !!detailError" @click="openHistory">
-          查看历史修改记录
-        </el-button>
+      <span slot="footer">
         <el-button type="success" @click="detailVisible = false">关闭</el-button>
       </span>
     </el-dialog>
@@ -843,18 +850,12 @@
 
 <script>
 import { formatMoney as displayMoney } from '../../../utils/money.js'
-import {
-  getAssemblyChange,
-  getAssemblyHistory,
-  getAssemblyWorkOrder,
-  listAssemblyWorkOrders,
-  readAssemblyPdf,
-  safeAssemblyFileUrl
-} from '@/api/erp/assemblyDisplay'
+import { getAssemblyChange, getAssemblyHistory, getAssemblyWorkOrder, listAssemblyWorkOrders, readAssemblyPdf, safeAssemblyFileUrl } from '@/api/erp/assemblyDisplay'
 import { connectAssemblyDisplay } from '@/services/assemblyDisplayRealtime'
 import AssemblyAttachments from './AssemblyAttachments.vue'
 import AssemblySnapshot from './AssemblySnapshot.vue'
 
+const POLL_INTERVAL_MS = 60000
 const localDate = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 
 const defaultFilters = () => ({
@@ -903,7 +904,7 @@ export default {
       listError: '',
       listRequest: 0,
       urgentOrders: [],
-      urgentLoadedAt: 0,
+      lastSuccessAt: 0,
       urgentSignature: '',
       now: Date.now(),
       connectionState: 'connecting',
@@ -921,6 +922,7 @@ export default {
       detailError: '',
       detail: null,
       detailId: null,
+      detailRequest: 0,
       activeModalWo: null,
       activeDrawing: null,
       activePdfBlobUrl: '',
@@ -952,12 +954,14 @@ export default {
     },
     connectionLabel() {
       return ({
-        connected: '实时同步已连接',
-        connecting: '实时通道连接中',
-        unavailable: '连接中断，正在重连',
-        disconnected: '实时通道已断开',
-        failed: '实时连接失败，自动重连中'
+        connected: '实时已订阅',
+        reconnecting: '通道重连中',
+        polling: '仅定时轮询（实时通道未连接）'
       })[this.connectionState] || '实时通道连接中'
+    },
+    dataStale() {
+      // 刷新失败立即提示。后台休眠可能暂停定时器，超过一轮轮询加 HTTP 超时也不能视作最新数据。
+      return Boolean(this.listError || (this.lastSuccessAt && this.now - this.lastSuccessAt > POLL_INTERVAL_MS + 20000))
     },
     currentVersion() {
       return this.versions[this.versionIndex] || {}
@@ -968,12 +972,24 @@ export default {
     },
     modalDrawings() {
       if (!this.detail) return []
-      if (Array.isArray(this.detail.order_drawings) && this.detail.order_drawings.length) {
-        return this.detail.order_drawings
+      const list = [...(this.detail.order_drawings || [])]
+      if (!list.length) {
+        ;(this.detail.products || []).forEach(product => list.push(...(product.attachments || [])))
       }
-      const list = []
-      ;(this.detail.products || []).forEach(p => {
-        ;(p.attachments || []).forEach(att => list.push(att))
+      // 整单按 URL 去重可能抹去同一文件的其他工单来源。节点 drawings 也混有订单行附件，
+      // 只补回服务端明确标识的工单图，不能把整组附件当作该工单专属图。
+      const known = new Set(list.map(d => d.id))
+      this.detailWorkOrders.forEach(wo => {
+        for (const file of wo.drawings || []) {
+          if (!String(file.id).startsWith('wo-drawing-') || known.has(file.id)) continue
+          known.add(file.id)
+          list.push({
+            ...file,
+            work_order_id: wo.id,
+            scope_type: wo.is_sub ? 'sub' : 'main',
+            scope_label: `${wo.is_sub ? '子工单' : '主工单'} ${wo.work_order_no}`
+          })
+        }
       })
       return list
     },
@@ -981,9 +997,8 @@ export default {
       if (!this.detail) return '订单与工单详情 · 设计图纸'
       const orderNo = this.detail.display_order_no || this.detail.sales_order_no || this.detail.work_order_no || ''
       const wo = this.activeModalWo
-      return wo
-        ? `订单 ${orderNo} · 工单 ${wo.work_order_no} (${wo.product_name || ''}) 详情与设计图`
-        : `订单 ${orderNo} 详情与设计图`
+      const source = this.hasSalesOrder(this.detail) ? `订单 ${orderNo}` : '备货'
+      return wo ? `${source} · 工单 ${wo.work_order_no} (${wo.product_name || ''}) 详情与设计图` : `${source} 详情与设计图`
     },
     changeSummaries() {
       if (!this.change) return []
@@ -1038,28 +1053,31 @@ export default {
   },
   created() {
     this.seenEvents = new Set()
+    this.changeNotifications = new Map()
+    this.realtimeSession = 0
+    this.historyRequest = 0
+    this.changeRequest = 0
     this.speechQueue = []
     this.nextUrgentAt = 0
     this.loadList()
     this.clockTimer = window.setInterval(() => {
       this.now = Date.now()
     }, 1000)
-    try {
-      this.stopRealtime = connectAssemblyDisplay(this.onRealtimeEvent, this.onConnectionState)
-    } catch (error) {
-      this.connectionState = 'failed'
-    }
+    this.connectRealtime()
   },
   beforeDestroy() {
     this.destroyed = true
     this.listRequest += 1
-    this.clearPdfBlob()
-    if (this.stopRealtime) this.stopRealtime()
+    this.detailRequest += 1
+    this.clearDrawingPreview()
+    this.changeNotifications.forEach(notification => notification.close())
+    this.realtimeSession += 1
     window.clearInterval(this.clockTimer)
     window.clearTimeout(this.urgentTimer)
     window.clearTimeout(this.refreshTimer)
     window.clearTimeout(this.speechTimer)
     if (this.speaking && window.speechSynthesis) window.speechSynthesis.cancel()
+    if (this.stopRealtime) this.stopRealtime()
   },
   methods: {
     text(value) {
@@ -1109,6 +1127,9 @@ export default {
     },
     hasUrgentTag(row) {
       return (row.tags || []).some(t => /urgent|加急/.test(String(t.code || '') + String(t.label || '')))
+    },
+    hasSalesOrder(row) {
+      return Boolean(row && row.source_type !== 'stock' && row.sales_order_id)
     },
     badgeClass(tag) {
       const code = String(tag.code || '') + String(tag.label || '')
@@ -1170,7 +1191,6 @@ export default {
     async loadList(refreshUrgentTimer = true) {
       const request = ++this.listRequest
       this.loading = true
-      this.listError = ''
       try {
         const params = { ...this.filters, page: this.page, per_page: 10 }
         Object.keys(params).forEach(k => {
@@ -1189,7 +1209,8 @@ export default {
         this.total = Number(list.total) || 0
         this.stats = data.stats || null
         this.urgentOrders = data.urgent_orders || []
-        this.urgentLoadedAt = Date.now()
+        this.lastSuccessAt = Date.now()
+        this.listError = ''
         const signature = this.urgentOrders.map(order => `${order.id}:${order.work_order_no}`).join('|')
         const changed = signature !== this.urgentSignature
         this.urgentSignature = signature
@@ -1214,10 +1235,10 @@ export default {
     },
     async openDetail(orderRow, targetWo = null, preferredDrawing = null) {
       const id = (targetWo && targetWo.id) || orderRow.id
+      this.clearDrawingPreview()
       this.detailId = id
       this.detail = null
       this.activeModalWo = null
-      this.activeDrawing = null
       this.detailVisible = true
       const clearIds = this.rowWorkOrders(orderRow).map(w => String(w.id))
       this.newWorkOrderIds = this.newWorkOrderIds.filter(item => !clearIds.includes(item) && item !== String(id))
@@ -1229,54 +1250,59 @@ export default {
     },
     async loadDetail(preferredDrawing = null) {
       const id = this.detailId
+      const request = ++this.detailRequest
       this.detailLoading = true
       this.detailError = ''
       try {
         const response = await getAssemblyWorkOrder(id)
-        if (this.detailId !== id || this.destroyed) return
+        if (request !== this.detailRequest || !this.detailVisible) return
         this.detail = response.data.data
         const wos = this.detailWorkOrders
-        this.activeModalWo = wos.find(w => Number(w.id) === Number(id)) || wos[0] || null
-        const drawings = this.modalDrawings
-        const initialDrawing =
-          (preferredDrawing && drawings.find(d => d.url === preferredDrawing.url)) ||
-          (this.activeModalWo && drawings.find(d => Number(d.work_order_id) === Number(this.activeModalWo.id))) ||
-          drawings[0] ||
-          null
-        if (initialDrawing) {
-          this.pickModalDrawing(initialDrawing)
-        } else {
-          this.clearPdfBlob()
-          this.activeDrawing = null
+        const selected = wos.find(w => String(w.id) === String(id))
+        if (!selected) {
+          this.clearDrawingPreview()
+          this.detailError = '当前工单不在返回的工单清单中，请重新加载'
+          return
         }
+        this.selectModalWorkOrder(selected, preferredDrawing)
       } catch (error) {
-        if (this.detailId === id) {
+        if (request === this.detailRequest) {
           this.detailError = error.userMessage || '详情加载失败'
         }
       } finally {
-        if (this.detailId === id) this.detailLoading = false
+        if (request === this.detailRequest) this.detailLoading = false
       }
     },
-    selectModalWorkOrder(wo) {
-      this.activeModalWo = wo
+    drawingSource(drawing) {
+      const labels = { main: '主工单', sub: '子工单', order: '订单', shared: '共享图纸' }
+      return drawing.scope_label || labels[drawing.scope_type] || '设备附件'
+    },
+    selectModalWorkOrder(wo, preferredDrawing = null) {
       const drawings = this.modalDrawings
-      const matched = drawings.find(d => Number(d.work_order_id) === Number(wo.id))
-      if (matched) {
-        this.pickModalDrawing(matched)
-      }
+      // 订单图也会带主工单 ID，只有用户主动点了具体缩略图才按该订单来源打开。
+      const requested = preferredDrawing && drawings.find(d =>
+        d.url === preferredDrawing.url && d.scope_type === preferredDrawing.scope_type &&
+        String(d.work_order_id) === String(preferredDrawing.work_order_id)
+      )
+      const own = wo && drawings.find(d => ['main', 'sub'].includes(d.scope_type) && String(d.work_order_id) === String(wo.id))
+      this.pickModalDrawing(requested || own || drawings.find(d => d.scope_type === 'shared'), wo)
     },
-    async pickModalDrawing(drawing) {
-      const seq = ++this.drawingLoadSeq
+    clearDrawingPreview() {
+      // 无图工单也必须作废上次请求，防止旧 PDF 或图片回调在新工单下回填。
+      this.drawingLoadSeq += 1
       this.clearPdfBlob()
-      this.activeDrawing = drawing
+      this.activeDrawing = null
+      this.drawingPreviewLoading = false
       this.drawingPreviewError = ''
-      if (!drawing) {
-        this.drawingPreviewLoading = false
-        return
-      }
+    },
+    async pickModalDrawing(drawing, wo = this.activeModalWo) {
+      this.clearDrawingPreview()
+      this.activeModalWo = wo
+      if (!drawing) return
+      const seq = this.drawingLoadSeq
+      this.activeDrawing = drawing
       const url = this.safeFileUrl(drawing)
       if (!url) {
-        this.drawingPreviewLoading = false
         this.drawingPreviewError = '图纸地址不可用'
         return
       }
@@ -1293,7 +1319,7 @@ export default {
             return
           }
           this.activePdfBlobUrl = blobUrl
-        } catch (e) {
+        } catch {
           if (seq === this.drawingLoadSeq) {
             this.drawingPreviewError = 'PDF 预览加载失败，请点击右上角打开原图'
           }
@@ -1302,13 +1328,12 @@ export default {
             this.drawingPreviewLoading = false
           }
         }
-        return
       }
-      this.drawingPreviewLoading = false
     },
-    onDrawingPreviewError() {
+    onDrawingImageSettled(event) {
+      if (Number(event.target.dataset.loadSeq) !== this.drawingLoadSeq) return
       this.drawingPreviewLoading = false
-      this.drawingPreviewError = '图纸加载失败，请点击右上角新窗口打开原图'
+      if (event.type === 'error') this.drawingPreviewError = '图纸加载失败，请点击右上角新窗口打开原图'
     },
     clearPdfBlob() {
       if (this.activePdfBlobUrl) {
@@ -1316,23 +1341,25 @@ export default {
         this.activePdfBlobUrl = ''
       }
     },
-    openOrderChangeCompare(row) {
-      if (row.latest_change_id) {
-        this.openSpecificChange(row.latest_change_id)
-      } else {
-        this.detailId = row.id
-        this.detail = row
-        this.openHistory()
-      }
-    },
     openSpecificChange(changeId) {
-      this.activeChangeEvent = { change_id: changeId }
+      const key = String(changeId)
+      const index = this.pendingChanges.findIndex(item => String(item.change_id) === key)
+      const event = index === -1 ? { change_id: changeId } : this.pendingChanges.splice(index, 1)[0]
+      const notification = this.changeNotifications.get(key)
+      if (notification) notification.close()
+      // 另一张通知可直接点开。原通知若尚未加载出内容，需要保留在待查看队列中。
+      const previous = this.activeChangeEvent
+      if (previous && previous.event_id && !this.change && String(previous.change_id) !== key) {
+        this.pendingChanges.unshift(previous)
+      }
+      this.activeChangeEvent = event
       this.change = null
       this.changeSide = 'after'
       this.changeVisible = true
       this.loadChange()
     },
     openHistory() {
+      if (!this.hasSalesOrder(this.detail)) return
       this.historyVisible = true
       this.versions = []
       this.versionIndex = 0
@@ -1341,32 +1368,62 @@ export default {
     async loadHistory() {
       const id = this.detailId || (this.detail && this.detail.id)
       if (!id) return
+      const request = ++this.historyRequest
+      const current = () => request === this.historyRequest && this.historyVisible && !this.destroyed
       this.historyLoading = true
       this.historyError = ''
       try {
         const response = await getAssemblyHistory(id)
-        if (!this.destroyed) this.versions = response.data.data.versions || []
+        if (current()) this.versions = response.data.data.versions || []
       } catch (error) {
-        this.historyError = error.userMessage || '修改记录加载失败'
+        if (current()) this.historyError = error.userMessage || '修改记录加载失败'
       } finally {
-        this.historyLoading = false
+        if (current()) this.historyLoading = false
       }
     },
     afterDetailClosed() {
+      if (this.detailVisible) return
+      this.detailRequest += 1
+      this.clearDrawingPreview()
       this.detailId = null
       this.detail = null
       this.activeModalWo = null
-      this.activeDrawing = null
-      this.clearPdfBlob()
       this.openPendingChange()
     },
     afterHistoryClosed() {
       this.openPendingChange()
     },
+    connectRealtime() {
+      const session = ++this.realtimeSession
+      const stop = this.stopRealtime
+      this.stopRealtime = null
+      this.connectionState = session === 1 ? 'connecting' : 'reconnecting'
+      try {
+        if (stop) stop()
+        this.stopRealtime = connectAssemblyDisplay(
+          event => {
+            if (session === this.realtimeSession) this.onRealtimeEvent(event)
+          },
+          state => {
+            if (session === this.realtimeSession) this.onConnectionState(state)
+          }
+        )
+      } catch {
+        // 构造失败后没有客户端负责重连。忽略半初始化通道的迟到回调，保留独立的 HTTP 刷新。
+        this.realtimeSession += 1
+        this.connectionState = 'polling'
+      }
+    },
     onConnectionState(state) {
-      const reconnect = state === 'connected' && this.connectionState !== 'connected'
-      this.connectionState = state
-      if (reconnect) this.scheduleRefresh()
+      // 连接建立后 Echo 仍要订阅频道，只有订阅回调才会发出 connected。
+      if (state === 'connected') {
+        if (this.connectionState !== 'connected') this.scheduleRefresh()
+        this.connectionState = 'connected'
+      } else if (['connecting', 'unavailable'].includes(state)) {
+        if (state === 'unavailable' || this.connectionState !== 'connecting') this.connectionState = 'reconnecting'
+      } else {
+        this.connectionState = 'polling'
+      }
     },
     scheduleRefresh() {
       window.clearTimeout(this.refreshTimer)
@@ -1387,34 +1444,46 @@ export default {
         if (this.activeChangeEvent && String(this.activeChangeEvent.change_id) === String(event.change_id)) return
         if (this.pendingChanges.some(item => String(item.change_id) === String(event.change_id))) return
         this.pendingChanges.push(event)
-        this.$notify({ title: '有订单被修改', message: '点击查看修改内容', type: 'warning', duration: 0, onClick: this.openPendingChange })
         this.speak('有工单被修改，请查看修改内容')
         this.openPendingChange()
+        // 已自动打开的首条不再产生常驻通知；其余通知只能打开自己的记录。
+        if (this.activeChangeEvent === event) return
+        const changeId = event.change_id
+        const key = String(changeId)
+        const notification = this.$notify({
+          title: '有订单被修改',
+          message: `修改记录 #${changeId} · 点击查看修改内容`,
+          type: 'warning',
+          duration: 0,
+          onClick: () => this.openSpecificChange(changeId),
+          onClose: () => this.changeNotifications.delete(key)
+        })
+        this.changeNotifications.set(key, notification)
       }
     },
     openPendingChange() {
       if (this.detailVisible || this.historyVisible || this.changeVisible || !this.pendingChanges.length) return
-      this.activeChangeEvent = this.pendingChanges.shift()
-      this.change = null
-      this.changeSide = 'after'
-      this.changeVisible = true
-      this.loadChange()
+      this.openSpecificChange(this.pendingChanges[0].change_id)
     },
     async loadChange() {
       const event = this.activeChangeEvent
       if (!event) return
+      // 途中切换后同一事件对象可能重新入队，不能只比较对象引用。
+      const request = ++this.changeRequest
+      const current = () => request === this.changeRequest && this.changeVisible && !this.destroyed
       this.changeLoading = true
       this.changeError = ''
       try {
         const response = await getAssemblyChange(event.change_id)
-        if (this.activeChangeEvent === event && !this.destroyed) this.change = response.data.data
+        if (current()) this.change = response.data.data
       } catch (error) {
-        if (this.activeChangeEvent === event) this.changeError = error.userMessage || '修改内容加载失败，请重试'
+        if (current()) this.changeError = error.userMessage || '修改内容加载失败，请重试'
       } finally {
-        if (this.activeChangeEvent === event) this.changeLoading = false
+        if (current()) this.changeLoading = false
       }
     },
     afterChangeClosed() {
+      if (this.changeVisible) return
       this.activeChangeEvent = null
       this.change = null
       this.openPendingChange()
@@ -1468,12 +1537,12 @@ export default {
       this.speechTimer = window.setTimeout(() => finish(true), 20000)
       try {
         window.speechSynthesis.speak(utterance)
-      } catch (error) {
+      } catch {
         finish(true)
       }
     },
     waitSeconds(order) {
-      return Math.max(0, Number(order.wait_seconds) || 0) + Math.max(0, Math.floor((this.now - this.urgentLoadedAt) / 1000))
+      return Math.max(0, Number(order.wait_seconds) || 0) + Math.max(0, Math.floor((this.now - this.lastSuccessAt) / 1000))
     },
     waitMinutes(order) {
       return Math.floor(this.waitSeconds(order) / 60)
@@ -1488,7 +1557,7 @@ export default {
       const audible = this.soundEnabled && this.urgentOrders.length
       if (!audible) this.nextUrgentAt = 0
       else if (immediate || !this.nextUrgentAt) this.nextUrgentAt = Date.now() + 1000
-      const delay = audible ? Math.min(60000, Math.max(1000, this.nextUrgentAt - Date.now())) : 60000
+      const delay = audible ? Math.min(POLL_INTERVAL_MS, Math.max(1000, this.nextUrgentAt - Date.now())) : POLL_INTERVAL_MS
       this.urgentTimer = window.setTimeout(async () => {
         const fresh = await this.loadList(false)
         if (this.destroyed) return
@@ -1509,6 +1578,8 @@ export default {
   display: flex;
   flex-direction: column;
   width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
   min-height: 100vh;
   background: #f1f5f9;
   color: #0f172a;
@@ -1527,7 +1598,7 @@ export default {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 8px 16px;
   flex-wrap: wrap;
   position: sticky;
   top: 0;
@@ -1617,8 +1688,10 @@ export default {
 
 .topbar-right {
   display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   flex-wrap: wrap;
 }
 
@@ -1639,7 +1712,7 @@ export default {
 
 .stat-pill strong {
   font-size: 15px;
-  color: #38bdf8;
+  color: #6ee7b7;
 }
 
 .pending-changes-btn {
@@ -1673,7 +1746,25 @@ export default {
   background: rgba(16, 185, 129, 0.16);
 }
 
+.sync-status {
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.sync-channel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: #fff;
+}
+
+.sync-channel strong {
+  color: #fcd34d;
+}
+
 .live-clock {
+  margin-left: auto;
   font-size: 12px;
   color: #cbd5e1;
   display: flex;
@@ -1713,6 +1804,7 @@ export default {
 
 .urgent-left {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
@@ -1731,6 +1823,8 @@ export default {
 }
 
 .urgent-chip {
+  max-width: 100%;
+  flex-wrap: wrap;
   background: #fff;
   border: 1px solid #fca5a5;
   color: #b91c1c;
@@ -1746,11 +1840,6 @@ export default {
 
 .urgent-chip:hover {
   background: #fee2e2;
-}
-
-.connection-hint {
-  font-size: 12px;
-  color: #64748b;
 }
 
 /* 3. 筛选与工具栏 */
@@ -1822,6 +1911,10 @@ export default {
   gap: 6px;
 }
 
+.date-range-box ::v-deep .el-date-editor.el-input {
+  width: 160px;
+}
+
 .date-sep {
   color: #64748b;
   font-size: 12px;
@@ -1835,6 +1928,8 @@ export default {
 /* 4. 全宽主工作区：以订单为主，内部树形下挂工单 */
 .workspace-single {
   flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 14px 20px 24px;
   max-width: 1720px;
   width: 100%;
@@ -1970,9 +2065,9 @@ export default {
 }
 
 .badge-ordinary {
-  background: #eff6ff;
-  color: #2563eb;
-  border: 1px solid #bfdbfe;
+  background: #f0fdf4;
+  color: #008b4b;
+  border: 1px solid #bbf7d0;
 }
 
 .badge-sales {
@@ -1988,9 +2083,9 @@ export default {
 }
 
 .badge-platform {
-  background: #ecfeff;
-  color: #0e7490;
-  border: 1px solid #a5f3fc;
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
 }
 
 .delivery-pill {
@@ -2070,7 +2165,7 @@ export default {
 }
 
 .spec-chip.voltage {
-  background: #1e3a8a;
+  background: #00763f;
   color: #ffffff;
 }
 
@@ -2188,7 +2283,7 @@ export default {
   display: flex;
   flex-direction: column;
   align-items: center;
-  color: #38bdf8;
+  color: #6ee7b7;
 }
 
 .drawing-file-icon i {
@@ -2379,9 +2474,9 @@ export default {
   font-weight: 700;
   padding: 2px 8px;
   border-radius: 4px;
-  background: #eff6ff;
-  color: #1d4ed8;
-  border: 1px solid #bfdbfe;
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
 }
 
 .wo-state-badge.state-done {
@@ -2391,9 +2486,9 @@ export default {
 }
 
 .wo-state-badge.state-running {
-  background: #eff6ff;
-  color: #1d4ed8;
-  border-color: #93c5fd;
+  background: #f0fdf4;
+  color: #008b4b;
+  border-color: #bbf7d0;
 }
 
 .wo-state-badge.state-wait {
@@ -2462,9 +2557,9 @@ export default {
 }
 
 .op-step.claimed {
-  background: #eff6ff;
-  border-color: #93c5fd;
-  color: #1e40af;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  color: #008b4b;
   font-weight: 600;
 }
 
@@ -2588,6 +2683,9 @@ export default {
 }
 
 .wo-switch-pill {
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   border: 1px solid #cbd5e1;
   background: #fff;
   color: #334155;
@@ -2625,13 +2723,15 @@ export default {
 
 .modal-grid-2 {
   display: grid;
-  grid-template-columns: 1.25fr 1fr;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
 
 .modal-section-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 8px;
@@ -2652,6 +2752,8 @@ export default {
 }
 
 .ds-tab {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   border: 1px solid #cbd5e1;
   background: #fff;
   color: #475569;
@@ -2718,17 +2820,17 @@ export default {
 }
 
 .blueprint-caption {
-  position: absolute;
-  bottom: 8px;
-  left: 10px;
-  right: 10px;
-  background: rgba(15, 23, 42, 0.85);
-  color: #e2e8f0;
+  color: #475569;
   padding: 5px 10px;
-  border-radius: 5px;
   font-size: 11.5px;
   display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   justify-content: space-between;
+}
+
+.modal-grid-2 > * {
+  min-width: 0;
 }
 
 .modal-info-col {
@@ -2750,6 +2852,7 @@ export default {
 }
 
 .info-block-title {
+  flex-wrap: wrap;
   font-size: 13px;
   font-weight: 700;
   color: #0f172a;
@@ -2762,6 +2865,7 @@ export default {
 
 .title-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -2864,13 +2968,9 @@ export default {
   font-weight: 600;
 }
 
-.detail-footer {
-  display: flex;
-  justify-content: space-between;
-}
-
 .version-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 14px;
   border-bottom: 1px solid #e2e8f0;
@@ -2894,6 +2994,7 @@ export default {
 
 .version-meta {
   display: flex;
+  flex-wrap: wrap;
   gap: 16px;
   padding: 10px 14px;
   background: #f8fafc;
@@ -2923,7 +3024,16 @@ export default {
   background: #fffbeb;
 }
 
-@media (max-width: 1024px) {
+@media (max-width: 1180px) {
+  .stage-tab {
+    padding: 5px 8px;
+    font-size: 12px;
+  }
+
+  .filter-input {
+    flex: 1 1 28%;
+  }
+
   .order-brief-banner,
   .modal-grid-2 {
     grid-template-columns: minmax(0, 1fr);

@@ -52,10 +52,15 @@ class PurchaseReceiptAllocationService
         if ($first) $line->update(['warehouse_id' => $first->warehouse_id, 'location_id' => $first->location_id]);
     }
 
-    public function ensureForConfirmation(PurchaseReceipt $receipt, array $pendingDraftScopeLineIds = []): void
+    public function ensureForConfirmation(PurchaseReceipt $receipt, array $pendingDraftScopeLineIds = [], ?array $onlyLineIds = null): void
     {
         app(PurchaseReceiptManagementScopeService::class)->assertReceipt($receipt, $pendingDraftScopeLineIds);
-        $receipt->load(['items.item', 'items.allocations.physicalEntries']);
+        // 仅分页补分配传入已核对版本的行号。单行仍须通过总量、序列和实物校验，
+        // 其他页尚未分配的物料不参与本次保存。到货确认及过账仍校验整单。
+        $receipt->load([
+            'items' => fn ($query) => $query->when($onlyLineIds !== null, fn ($q) => $q->whereIn('id', $onlyLineIds)),
+            'items.item', 'items.allocations.physicalEntries',
+        ]);
         foreach ($receipt->items as $line) {
             app(PurchaseReceiptManagementScopeService::class)->assertLine($line, $receipt->management_scope, $pendingDraftScopeLineIds);
             if (!(bool) $line->is_stock_item_snapshot) continue;

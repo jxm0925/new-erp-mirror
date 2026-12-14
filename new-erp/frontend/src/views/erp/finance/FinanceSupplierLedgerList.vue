@@ -122,11 +122,11 @@ export default {
 .section-head h2 { margin: 0; font-size: 15px; color: #1e293b; }
 .section-head span { color: #64748b; font-size: 12px; }
 .ledger-table { width: 100%; }
-.ledger-table >>> .cell { white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
-.ledger-table >>> .money-strong { color: #dc4b4b; font-weight: 600; }
-.ledger-page >>> .el-button--text { color: #008b4b; }
-.ledger-page >>> .el-table th { background: #f8fafc; }
-.ledger-page >>> .el-pagination.is-background .el-pager li:not(.disabled).active { background: #008b4b; }
+.ledger-table ::v-deep .cell { white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
+.ledger-table ::v-deep .money-strong { color: #dc4b4b; font-weight: 600; }
+.ledger-page ::v-deep .el-button--text { color: #008b4b; }
+.ledger-page ::v-deep .el-table th { background: #f8fafc; }
+.ledger-page ::v-deep .el-pagination.is-background .el-pager li:not(.disabled).active { background: #008b4b; }
 .pager { max-width: 100%; padding: 14px 16px; overflow-x: auto; text-align: right; }
 @media (max-width: 780px) {
   .ledger-page { padding: 12px; }

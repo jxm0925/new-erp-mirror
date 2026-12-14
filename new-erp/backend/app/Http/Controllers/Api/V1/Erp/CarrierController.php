@@ -16,27 +16,32 @@ final class CarrierController extends Controller
         $auth = app(AuthContextService::class);
         $user = $auth->currentUser($request);
         $permissions = $user ? $auth->permissionCodes($user) : [];
-        $archiveView = $user && ($auth->isSuperAdmin($user) || in_array('master.base_archive', $permissions, true));
+        $archiveView = $user && ($auth->isSuperAdmin($user) || array_intersect(['master.base_archive', 'master.base_archive.view'], $permissions));
         $salesView = array_intersect($permissions, ['sales_order.view', 'sales_order.create', 'sales.order.create', 'sales.order.edit', 'sales_order.edit_draft', 'sales_order.change', 'sales_order.change.submit']) !== [];
-        abort_unless($user && ($archiveView || $salesView), 403, '没有承运商查看权限。');
+        $aftersalesView = in_array('aftersales.handle', $permissions, true);
+        abort_unless($user && ($archiveView || $salesView || $aftersalesView), 403, '没有承运商查看权限。');
         $data = $request->validate([
             'keyword' => 'nullable|string|max:160', 'status' => 'nullable|in:enabled,disabled',
             'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100',
+            'ids' => 'nullable|array|max:100', 'ids.*' => 'required|integer|min:1|distinct',
             'include_stats' => 'sometimes|boolean',
         ]);
         $query = DB::table('erp_sales_order_deliveries');
-        // 销售选择器只读有效选项，不能借用选择权限读取停用配置或取得维护权限。
+        // 销售和售后选择器均只读有效选项，按 ID 回显时也不能绕过停用过滤。
         if (! $archiveView) $query->where('enabled', true);
         $stats = $request->boolean('include_stats') ? [
             'total' => (clone $query)->count(), 'enabled' => (clone $query)->where('enabled', true)->count(),
             'disabled' => (clone $query)->where('enabled', false)->count(),
         ] : null;
         if (! empty($data['status'])) $query->where('enabled', $data['status'] === 'enabled');
+        if (isset($data['ids'])) $query->whereIn('id', $data['ids']);
         if ($keyword = trim((string) ($data['keyword'] ?? ''))) {
             $query->where(fn ($query) => $query->where('name', 'like', "%{$keyword}%")->orWhere('code', 'like', "%{$keyword}%"));
         }
         $rows = $query->orderBy('sort')->orderBy('id')->paginate($data['per_page'] ?? 10);
-        $rows->setCollection($rows->getCollection()->map(fn ($row) => CarrierApplicationService::present($row)));
+        $rows->setCollection($rows->getCollection()->map(fn ($row) => $archiveView || $salesView
+            ? CarrierApplicationService::present($row)
+            : ['id' => (int) $row->id, 'name' => $row->name, 'code' => $row->code, 'status' => 'enabled', 'enabled' => true]));
         return response()->json([...$rows->toArray(), ...($stats === null ? [] : ['stats' => $stats])]);
     }
 

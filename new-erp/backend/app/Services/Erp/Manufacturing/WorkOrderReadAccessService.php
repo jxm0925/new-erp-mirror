@@ -10,6 +10,13 @@ final class WorkOrderReadAccessService
 {
     public function __construct(private readonly AuthContextService $auth) {}
 
+    /** 工单、配送/退料回显与提成统计共用销售资金授权，库存数量和成本权限相互独立。 */
+    public static function canViewSalesAmounts(bool $super, array $codes): bool
+    {
+        return $super || in_array('sales_order.amount.view', $codes, true)
+            || in_array('production.performance.manage', $codes, true);
+    }
+
     public function canView(object $actor, bool $allowExecution = false): bool
     {
         return $this->auth->isSuperAdmin($actor) || (bool) array_intersect(

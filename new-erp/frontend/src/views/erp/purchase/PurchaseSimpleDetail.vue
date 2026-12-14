@@ -118,18 +118,19 @@
     <purchase-price-check-panel v-if="type==='orders'" :result="priceCheck" />
 
     <!-- 审核流进度（仅采购订单） -->
-    <section v-if="type==='orders' && doc.approval_task" class="approval-card">
+    <section v-if="type==='orders' && (approval.path || approval.reason)" class="approval-card">
       <div class="card-head-title">
         <div class="title-text-group">
           <span class="bar-accent"></span>
           <h3>审核状态与进度</h3>
         </div>
-        <el-button size="mini" type="text" class="link-btn" @click="$router.push(`/approvals/tasks/${doc.approval_task.id}`)">
+        <el-button v-if="approval.path" size="mini" type="text" class="link-btn" @click="$router.push(approval.path)">
           进入审核中心 <i class="el-icon-right" />
         </el-button>
+        <span v-else class="approval-reason">{{ approval.reason }}</span>
       </div>
-      <p class="approval-tip">采购订单内仅展示审核状态、结果和节点进度，审核通过或驳回操作请统一在审核中心完成。</p>
-      <div class="steps-wrapper">
+      <p class="approval-tip">{{ auditStatusText(doc.audit_status) }}</p>
+      <div v-if="doc.approval_task && approval.path" class="steps-wrapper">
         <el-steps :active="approvalActive" finish-status="success" process-status="process" align-center>
           <el-step title="发起提交" />
           <el-step v-for="node in approvalNodes" :key="node.id" :title="node.node_name" :description="approvalNodeText(node)" />
@@ -286,6 +287,7 @@
     </section>
     <purchase-payment-plan-dialog v-if="type === 'orders'" :visible.sync="paymentPlanVisible" :order-id="Number(doc.id)" />
   </section>
+  <el-alert v-else-if="!canView" title="无权查看此采购单据" type="warning" :closable="false" show-icon />
 </template>
 
 <script>
@@ -293,6 +295,7 @@ import PurchaseSalesCustomContext from '@/components/purchase/PurchaseSalesCusto
 import { formatPurchasePrice } from '@/utils/purchaseLineAmount'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { purchaseScopeLabel, purchaseScopeIssue } from '@/utils/purchaseManagementScope.mjs'
+import { purchaseApproval, purchaseReceiptRoute } from '@/utils/purchaseDocumentAccess'
 import { getPurchase, getOrderPriceCheck, submitRequest } from '@/api/erp/purchase'
 import PurchasePriceCheckPanel from '@/components/purchase/PurchasePriceCheckPanel.vue'
 
@@ -315,6 +318,7 @@ const statusMap = {
   pending: '待审核 / 待处理',
   posted: '已库存过账',
   open: '未完成',
+  partially_planned: '部分转计划',
   planned: '已转计划'
 }
 
@@ -324,6 +328,8 @@ export default {
   props: { type: { type: String, required: true } },
   data: () => ({ doc: null, confirmingRequest: false, paymentPlanVisible: false, priceCheck: null, priceCheckError: '', viewportWidth: window.innerWidth }),
   computed: {
+    canView() { return this.$can(this.type === 'requests' ? 'purchase.request.view' : 'purchase.order.view') },
+    approval() { return purchaseApproval(this.doc, this.$can) },
     descriptionsColumns() { return this.viewportWidth >= 1920 ? 4 : this.viewportWidth >= 1200 ? 3 : this.viewportWidth >= 992 ? 2 : 1 },
     orderProgress() {
       const doc = this.doc || {}
@@ -345,13 +351,13 @@ export default {
       const canFinance = this.$can(['finance.payable.view', 'finance.payable'])
       return [
         { title: '采购需求', status: requests.length ? 'finish' : 'skip', desc: requests.length ? `${requests.length} 张需求` : '直接下单，无需求',
-          links: requests.map(row => ({ text: row.request_no, to: `/purchase/requests/${row.id}/detail` })) },
+          links: this.$can('purchase.request.view') ? requests.map(row => ({ text: row.request_no, to: `/purchase/requests/${row.id}/detail` })) : [] },
         { title: '采购计划', status: plans.length ? 'finish' : 'skip', desc: plans.length ? '已审核' : '未经计划',
-          links: plans.map(row => ({ text: row.plan_no, to: `/purchase/plans/${row.id}/detail` })) },
+          links: this.$can('purchase.plan.view') ? plans.map(row => ({ text: row.plan_no, to: `/purchase/plans/${row.id}/detail` })) : [] },
         { title: '采购订单', status: approved ? 'finish' : 'process', desc: approved ? '已确认' : (doc.audit_status === 'rejected' ? '已驳回' : doc.purchase_status === 'draft' ? '草稿' : '待审核'), links: [] },
         { title: '到货验收', status: received ? 'finish' : confirmed.length ? 'process' : approved ? 'process' : 'wait',
           desc: received ? '已全部到货' : confirmed.length ? '部分到货' : approved ? (doc.expected_arrival_date ? `预计 ${String(doc.expected_arrival_date).slice(0, 10)}` : '等待到货') : '订单确认后到货',
-          links: receipts.map(row => ({ text: row.receipt_no, to: { path: '/purchase/receipts', query: { keyword: row.receipt_no } } })) },
+          links: receipts.map(row => ({ text: row.receipt_no, to: purchaseReceiptRoute(row, this.$can) })).filter(link => link.to) },
         { title: '入库过账', status: confirmed.length && posted.length + notRequired.length === confirmed.length && received ? 'finish' : confirmed.length ? 'process' : 'wait',
           desc: confirmed.length ? `已过账 ${posted.length} 张 · 待过账 ${pendingPosting.length} 张 · 无需过账 ${notRequired.length} 张` : '到货确认后按库存管理要求过账', links: [] },
         { title: '付款', status: payable > 0 && paid + 0.005 >= payable && received ? 'finish' : paid > 0 ? 'process' : 'wait',
@@ -364,15 +370,13 @@ export default {
     no() { return this.doc?.request_no || this.doc?.purchase_order_no || '--' },
     mainStatus() { return this.doc?.request_status || this.doc?.purchase_status || this.doc?.confirm_status || this.doc?.receipt_status || '' },
     canConfirmRequest() {
-      return this.type === 'requests' && this.doc?.request_status === 'draft' && !this.doc.deleted_at &&
+      return this.canView && this.type === 'requests' && this.doc?.request_status === 'draft' && !this.doc.deleted_at &&
         !this.scopeIssue && this.$can('purchase.request.submit')
     },
     canEdit() {
-      if (!this.doc) return false
-      if (this.type === 'requests') return Boolean(this.doc.can_edit) && this.$can(['purchase.request.edit', 'purchase.request'])
-      if (this.type === 'orders') return this.doc.purchase_status === 'draft'
-      const status = this.mainStatus
-      return status === 'draft' || status === 'rejected'
+      if (!this.canView || !this.doc || this.doc.deleted_at) return false
+      if (this.type === 'requests') return this.doc.can_edit === true && this.$can('purchase.request.edit')
+      return this.type === 'orders' && this.doc.purchase_status === 'draft' && this.$can('purchase.order.edit')
     },
     totalQuantitySummary() {
       const items = this.doc?.items || []
@@ -404,6 +408,7 @@ export default {
     money(value) { return displayMoney(value || 0) },
     updateViewportWidth() { this.viewportWidth = window.innerWidth },
     async loadDetail() {
+      if (!this.canView) return
       try {
         const res = await getPurchase(this.type, this.$route.params.id)
         this.doc = res.data
@@ -421,6 +426,7 @@ export default {
           confirmButtonText: '确认需求',
           cancelButtonText: '取消'
         })
+        if (!this.canConfirmRequest) return
         const { data } = await submitRequest(this.doc.id)
         this.doc.request_status = data.data.request_status
         this.$message.success(data.message || '采购需求已确认')
@@ -509,7 +515,7 @@ export default {
     auditStatusText(v) { return ({ pending: '待审核', approved: this.type === 'orders' ? '已确认' : '已审核', rejected: '已驳回' })[v] || this.statusText(v) },
     approvalNodeText(node) { return ({ WAITING: '等待中', PENDING: '当前节点', APPROVED: '已通过', REJECTED: '已驳回', SKIPPED: '已跳过' })[node.node_status] || node.node_status || '-' },
     tagType(v) {
-      return ['confirmed', 'approved', 'received', 'posted', 'planned'].includes(v) ? 'success' : ['cancelled', 'rejected'].includes(v) ? 'danger' : ['pending', 'partially_received', 'partial', 'submitted'].includes(v) ? 'warning' : 'info'
+      return ['confirmed', 'approved', 'received', 'posted', 'planned'].includes(v) ? 'success' : ['cancelled', 'rejected'].includes(v) ? 'danger' : ['pending', 'partially_received', 'partially_planned', 'partial', 'submitted'].includes(v) ? 'warning' : 'info'
     }
   }
 }
@@ -538,10 +544,26 @@ export default {
 .progress-body small { font-size: 12px; color: #6f7b86; line-height: 1.35; }
 .is-skip .progress-body strong, .is-skip .progress-body small { color: #a3acb5; }
 .progress-links { display: flex; flex-wrap: wrap; gap: 4px 8px; }
-.progress-links a { font-size: 12px; color: #1f8f5f; cursor: pointer; }
+.progress-links a {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: #008b4b;
+  cursor: pointer;
+}
 .progress-links a:hover { text-decoration: underline; }
-@media (max-width: 900px) { .order-progress { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 14px; } .progress-step::after { display: none; } }
+@media (max-width: 1180px) {
+  .order-progress {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 14px;
+  }
+  .progress-step::after {
+    display: none;
+  }
+}
 .simple-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
   min-height: calc(100vh - 52px);
   background: #f7f9fa;
   padding: 16px 20px 40px;
@@ -554,6 +576,7 @@ export default {
 
 /* 顶部卡片 */
 .page-head {
+  flex-wrap: wrap;
   background: #ffffff;
   border-radius: 8px;
   padding: 16px 20px;
@@ -598,7 +621,8 @@ export default {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-shrink: 0;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
 /* 主题按钮 */
@@ -624,6 +648,8 @@ export default {
 
 .card-head-title {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 14px;
@@ -674,8 +700,9 @@ export default {
   padding: 16px 20px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
 }
-.approval-tip {
-  margin: 0 0 16px;
+.approval-tip,
+.approval-reason {
+  margin: 0;
   font-size: 12px;
   color: #64748b;
 }

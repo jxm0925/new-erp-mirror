@@ -19,15 +19,18 @@ class AuthContextService
                 })
                 ->first();
             if ($row) {
+                // 来源候选和联想查询只读。仍拒绝停用账号，令牌维护留给其他请求。
+                $readOnly = $request->routeIs('erp.finance.sources.resolve', 'erp.global-search',
+                    'erp.shipments.order-sources', 'erp.aftersales.order-sources', 'erp.aftersales.claim-suppliers');
                 $active = DB::table('erp_legacy_admin_users')
                     ->where('legacy_id', $row->user_legacy_id)
                     ->whereIn(DB::raw('LOWER(status)'), ['normal', 'active'])
                     ->exists();
                 if (! $active) {
-                    DB::table('erp_auth_tokens')->where('id', $row->id)->delete();
+                    if (!$readOnly) DB::table('erp_auth_tokens')->where('id', $row->id)->delete();
                     return null;
                 }
-                DB::table('erp_auth_tokens')->where('id', $row->id)->update(['last_used_at' => now()]);
+                if (!$readOnly) DB::table('erp_auth_tokens')->where('id', $row->id)->update(['last_used_at' => now()]);
                 return (int) $row->user_legacy_id;
             }
         }

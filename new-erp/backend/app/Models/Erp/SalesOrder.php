@@ -30,7 +30,7 @@ class SalesOrder extends MasterModel
         static::deleting(fn (SalesOrder $order) => $order->assertCurrentBusiness());
         // 销售勾的加急 / 延期自动对应优先级（销售负责人单独调过的不再自动改）；优先级变了，没做完的工单跟着改。
         static::saving(function (SalesOrder $order): void {
-            if (! $order->exists || $order->isDirty(['is_urgent', 'is_delay', 'delay'])) \App\Services\Erp\SalesOrderPriorityService::applyFlags($order);
+            if (! $order->exists || $order->isDirty(['is_urgent', 'quickly', 'is_delay', 'delay'])) \App\Services\Erp\SalesOrderPriorityService::applyFlags($order);
         });
         static::updated(function (SalesOrder $order): void {
             if ($order->wasChanged('priority')) app(\App\Services\Erp\SalesOrderPriorityService::class)->syncWorkOrders($order);

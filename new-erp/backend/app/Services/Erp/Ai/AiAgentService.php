@@ -31,7 +31,8 @@ final class AiAgentService
     public function ensureBuiltinAgents(): void
     {
         $builtins = [
-            ['general', '简谈 AI · 通用助手', 'general', 'L2', array_keys($this->tools->definitions()),
+            // 新安装也只默认挂载原六项能力，外部工具必须由发布人明确选择。
+            ['general', '简谈 AI · 通用助手', 'general', 'L2', array_keys($this->tools->builtins()),
                 '像自然的中文聊天助手一样交流。用户问 ERP 业务时主动调用可用只读工具，说明查询范围和时间；无数据、无权限或工具失败时如实说明。',
                 '串联销售、客户与生产记录，帮你快速查单据、看进展、理清今天的业务重点。',
                 ['列出本周待交付的销售订单，标明交期与当前进度', '帮我查看近期商机的跟进记录和待确认事项', '查看双滤高配智能款的现有 SKU 与默认 BOM']],
@@ -180,7 +181,9 @@ final class AiAgentService
                     'created_by_legacy_id' => $actor->legacy_id, 'created_by_name' => $name, 'business_version' => 0]);
             }
             $agent->fill(array_intersect_key($data, array_flip(['name', 'description', 'category', 'security_level', 'visibility_roles'])));
-            $agent->fill(['status' => 'published', 'allow_external_mcp' => false, 'updated_by_legacy_id' => $actor->legacy_id,
+            // 内容版本和启停独立。以锁内状态为准，停用中的智能体只能由显式启用操作恢复。
+            $status = $agent->exists && $agent->status === 'disabled' ? 'disabled' : 'published';
+            $agent->fill(['status' => $status, 'allow_external_mcp' => false, 'updated_by_legacy_id' => $actor->legacy_id,
                 'updated_by_name' => $name, 'business_version' => (int) $agent->business_version + 1]);
             $agent->save();
             // 父记录行锁串行化版本分配，版本历史只追加；停用、修改和删除同样取得此锁。

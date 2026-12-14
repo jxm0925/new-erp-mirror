@@ -8,6 +8,14 @@ use Illuminate\Support\Facades\DB;
 
 final class SalesOrderDepositApplicationService
 {
+    /** 预览和独立修改共用纯快照转换。null 恢复默认，零元是明确约定。 */
+    public static function withAmount(array $snapshot, ?string $amount): array
+    {
+        if ($amount === null) unset($snapshot['agreed_deposit_amount']);
+        else $snapshot['agreed_deposit_amount'] = $amount;
+        return $snapshot;
+    }
+
     /** 权限和经办人回调保留原调用位置，避免改变数据范围校验及认证令牌的加锁顺序。 */
     public function update(int $id, ?string $amount, string $reason, \Closure $operatorName, \Closure $authorize): void
     {
@@ -21,15 +29,11 @@ final class SalesOrderDepositApplicationService
 
             $gate = app(SalesOrderFundingGateService::class);
             $before = $gate->status($order);
-            if ($amount === null) unset($snapshot['agreed_deposit_amount']);
-            else $snapshot['agreed_deposit_amount'] = $amount;
-            $updates = ['funding_policy_snapshot' => $snapshot];
+            $updates = ['funding_policy_snapshot' => self::withAmount($snapshot, $amount)];
             // 确认后付款规则快照与资金策略快照保持一致；草稿只记录付款条件名称。
             $terms = (array) $order->payment_terms_snapshot;
             if (array_key_exists('policy_type', $terms)) {
-                if ($amount === null) unset($terms['agreed_deposit_amount']);
-                else $terms['agreed_deposit_amount'] = $amount;
-                $updates['payment_terms_snapshot'] = $terms;
+                $updates['payment_terms_snapshot'] = self::withAmount($terms, $amount);
             }
             $order->update($updates);
             $after = app(SalesOrderStateCoordinator::class)->handle(SalesOrderStateCoordinator::ORDER_TERMS_CHANGED, $order);

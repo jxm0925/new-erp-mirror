@@ -97,6 +97,7 @@ class ApprovalFormController extends Controller
         $payload = $request->validate([
             'subject' => ['nullable', 'string', 'max:240'],
             'form_data' => ['required', 'array'],
+            'client_command_id' => ['nullable', 'string', 'max:100'],
         ]);
         return response()->json(['message' => '表单申请已提交审核。', 'data' => $service->submit($id, $payload, $user)], 201);
     }

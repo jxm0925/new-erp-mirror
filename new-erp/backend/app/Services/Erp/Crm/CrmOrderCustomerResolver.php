@@ -29,7 +29,7 @@ final class CrmOrderCustomerResolver
         private readonly SalesCustomerOrderDetailsService $details,
     ) {}
 
-    public function resolve(array &$payload, ?int $currentCustomerId = null, ?object $actor = null): SalesCustomer
+    public function resolve(array &$payload, ?int $currentCustomerId = null, ?object $actor = null, bool $receiverOnly = false): SalesCustomer
     {
         $actor ??= request() ? app(AuthContextService::class)->currentUser(request()) : null;
         $created = false;
@@ -80,7 +80,8 @@ final class CrmOrderCustomerResolver
         $contactPhone = trim((string) ($payload['contact_phone'] ?? $payload['customer_phone'] ?? '')) ?: null;
         $fullAddress = trim((string) ($payload['full_address'] ?? $payload['address'] ?? ''));
         // 订单协作只允许维护本单快照，不能借自动整理覆盖客户主档或默认联系人、地址。
-        $writeDetails = $created || !empty($abilities['edit']);
+        // 商机带出的客户可能只有联系人、没有地址 ID。本单收件地址不能据此变成客户默认地址。
+        $writeDetails = $created || (!$receiverOnly && !empty($abilities['edit']));
         if ($writeDetails && empty($payload['customer_contact_id'])) {
             $payload['customer_contact_id'] = $this->details->contact($customer, $contactName, $contactPhone)?->id;
         }

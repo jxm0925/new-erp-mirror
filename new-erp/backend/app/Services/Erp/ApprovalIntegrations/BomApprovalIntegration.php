@@ -3,13 +3,25 @@
 namespace App\Services\Erp\ApprovalIntegrations;
 
 use App\Models\Erp\{ApprovalFlowTemplate, ApprovalFlowVersion, ApprovalTask, Bom};
+use App\Services\Erp\ApprovalTaskApplicationService;
 use App\Services\Erp\ApprovalTriggerEngine;
 use Illuminate\Validation\ValidationException;
 
 /** BOM 只接业务事件，流程设计、处理人和节点决策仍由统一审批引擎管理。 */
 class BomApprovalIntegration
 {
-    public function __construct(private readonly ApprovalTriggerEngine $triggers) {}
+    public function __construct(
+        private readonly ApprovalTriggerEngine $triggers,
+        private readonly ApprovalTaskApplicationService $tasks,
+    ) {}
+
+    /** 调用方已锁定受影响的草稿 BOM，撤回范围与编辑、重提时的在途任务检查一致。 */
+    public function withdrawForOperationDisable(Bom $bom, int $operationId, string $operationName, ?int $operatorId): bool
+    {
+        return $this->tasks->cancelPendingForSourceChange('BOM', (int) $bom->id,
+            "工序【{$operationName}】已停用，BOM 用料工序绑定发生变化，系统已撤回本次审批。",
+            ['operation_id' => $operationId, 'disabled_by' => $operatorId]);
+    }
 
     public function submitted(Bom $bom, object $actor, bool $setDefault): ?ApprovalTask
     {

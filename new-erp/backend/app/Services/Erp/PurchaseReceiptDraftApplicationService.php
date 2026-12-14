@@ -161,7 +161,12 @@ final class PurchaseReceiptDraftApplicationService
                     $stockManaged ? ($line['allocations'] ?? []) : [],
                 );
             }
-            app(PurchaseAttachmentApplicationService::class)->bindDraft('receipt', $receipt->id, $payload['attachment_draft_token'] ?? null);
+            // 编辑已有到货单时按单据 ID 直接上传，只有新建才需要认领本人的临时附件。
+            if ($created) {
+                app(PurchaseAttachmentApplicationService::class)->bindDraft(
+                    'receipt', $receipt->id, $payload['attachment_draft_token'] ?? null, $payload['_operator_id'] ?? null,
+                );
+            }
             $this->refreshReceiptTotal($receipt->id);
             $this->documents->log('purchase_receipt', $receipt->id, $action, $action === 'create' ? '新增到货单' : '编辑到货单');
             return $receipt->fresh(['items.item.unit', 'items.orderItem', 'items.receipt:id,settlement_mode', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries', 'order', 'supplier', 'attachments']);

@@ -26,9 +26,9 @@ final class AiAttachmentService
             'type' => $extension, 'size' => $file->getSize(), 'oss_key' => null];
         if (in_array($extension, ['jpg', 'jpeg', 'png', 'webp'], true)) {
             return ['supported' => false, 'metadata' => $metadata, 'text' => '',
-                'message' => '当前已接入 DeepSeek 文本推理模型，暂不支持直接识图；您可粘贴文字或上传 Word/Excel/TXT 文档，后续在第三方服务补配视觉模型后即可直接识图'];
+                'message' => '暂不支持图片，请粘贴文字或上传 TXT、MD、CSV、JSON、DOCX、XLSX、XLS 文档。'];
         }
-        abort_unless(in_array($extension, ['txt', 'md', 'csv', 'json', 'docx', 'xlsx', 'xls'], true), 422, '支持 Word、Excel、TXT、Markdown、CSV 和 JSON 文件。');
+        abort_unless(in_array($extension, ['txt', 'md', 'csv', 'json', 'docx', 'xlsx', 'xls'], true), 422, '支持 TXT、MD、CSV、JSON、DOCX、XLSX、XLS 文档。');
         $path = $file->getRealPath();
         try {
             if (in_array($extension, ['docx', 'xlsx'], true)) $this->inspectZip($path);

@@ -1,6 +1,7 @@
 <template>
   <section class="base-archives-page">
-    <div class="archives-workspace">
+    <el-empty v-if="!access" description="暂无查看权限" />
+    <div v-else :key="sessionVersion" class="archives-workspace">
       <!-- 页面全局头部：图标、标题、当前模块与主要操作 -->
       <header class="page-head">
         <div class="head-left">
@@ -159,14 +160,16 @@ import { listCrmStageTemplates } from '@/api/erp/crmStageTemplates'
 import { listEntity } from '../../../api/erp/master'
 import { listArchives } from '../../../api/erp/base-archives'
 
-// 模块级缓存，杜绝切换页签与跨次访问时的微标闪烁与重渲染抖动
-const countsCache = {
-  units: 9,
-  categories: 0,
-  payments: 6,
-  platforms: 1,
-  carriers: 0,
-  'business-lines': 0, 'customer-pools': 0, 'crm-stage-templates': 0
+const emptyCounts = () => ({
+  units: '—', categories: '—', payments: '—', platforms: '—', carriers: '—',
+  'business-lines': '—', 'customer-pools': '—', 'crm-stage-templates': '—'
+})
+
+function archiveSessionKey () {
+  const token = localStorage.getItem('erp_token')
+  if (!token) return null
+  const user = JSON.parse(localStorage.getItem('erp_user') || '{}') || {}
+  return JSON.stringify([token, user.legacy_id || user.id, localStorage.getItem('erp_permissions'), localStorage.getItem('erp_me')])
 }
 
 export default {
@@ -175,8 +178,10 @@ export default {
   data () {
     return {
       activeTab: 'units',
-      visited: { units: true },
-      counts: { ...countsCache }
+      visited: {},
+      counts: emptyCounts(),
+      sessionVersion: 0,
+      access: null
     }
   },
   computed: {
@@ -193,7 +198,7 @@ export default {
     },
     currentTabCount () {
       const c = this.counts[this.activeTab]
-      return `${c !== null && c !== undefined ? c : 0} 项`
+      return typeof c === 'number' ? `${c} 项` : c
     },
     currentCreateBtnText () {
       const map = {
@@ -207,68 +212,64 @@ export default {
       return map[this.activeTab] || '新增档案'
     },
     canCreateCurrent () {
-      if (this.activeTab === 'units') return this.$can('master.base_archive.create')
-      if (this.activeTab === 'categories') return this.$can('master.base_archive.create') || this.$can('master.base_archive')
-      if (this.activeTab === 'payments') return this.$can('finance.payment_method.manage')
-      if (this.activeTab === 'platforms') return this.$can('master.base_archive.create') || this.$can('master.base_archive')
-      if (this.activeTab === 'carriers') return this.$can('master.base_archive.create')
-      if (this.activeTab === 'customer-pools') return this.$can('master.base_archive.create')
-      if (this.activeTab === 'crm-stage-templates') return this.$can('master.base_archive.create')
-      if (this.activeTab === 'business-lines') return this.$can('master.base_archive.create')
-      return false
+      return this.access && (this.activeTab === 'payments' ? this.access.managePayments : this.access.manageArchives)
     }
   },
   created () {
     const queryTab = this.$route.query.tab
-    if (queryTab && ['units', 'categories', 'payments', 'platforms', 'carriers', 'business-lines', 'customer-pools', 'crm-stage-templates'].includes(queryTab)) {
-      this.activeTab = queryTab
-      this.$set(this.visited, queryTab, true)
-    }
-    this.prefetchCounts()
+    if (Object.keys(this.counts).includes(queryTab)) this.activeTab = queryTab
+    this.syncSession()
+    window.addEventListener('storage', this.syncSession)
+    window.addEventListener('erp:session-cleared', this.syncSession)
+  },
+  beforeDestroy () {
+    this.sessionVersion++
+    window.removeEventListener('storage', this.syncSession)
+    window.removeEventListener('erp:session-cleared', this.syncSession)
   },
   methods: {
+    syncSession (event) {
+      if (event?.key && !['erp_token', 'erp_user', 'erp_permissions', 'erp_me'].includes(event.key)) return
+      const key = archiveSessionKey()
+      if (this.archiveSession === key) return
+      // 只在当前页面实例内缓存。切号时连同已访问子表一起重建，旧会话的响应不能覆盖新计数。
+      this.archiveSession = key
+      this.sessionVersion++
+      this.counts = emptyCounts()
+      this.visited = { [this.activeTab]: true }
+      this.access = key && this.$can(['master.base_archive', 'master.base_archive.view']) ? {
+        manageArchives: this.$can('master.base_archive.create'),
+        managePayments: this.$can('finance.payment_method.manage')
+      } : null
+      if (this.access) Object.keys(this.counts).forEach(tab => this.prefetchCount(tab))
+    },
     // 纯组件内状态切换，不触发外部路由变更，避免 App.vue 中 router-view key 重建整个页面组件
     visit (tab) {
       this.$set(this.visited, tab.name, true)
     },
     updateCount (tab, count) {
-      const num = Number(count || 0)
-      this.$set(this.counts, tab, num)
-      countsCache[tab] = num
+      // 同一窗口刷新登录资料不会触发 storage，响应落地前也要校验一次会话。
+      if (this.archiveSession !== archiveSessionKey()) return this.syncSession()
+      if (!this.access) return
+      this.counts[tab] = Number.isSafeInteger(count) && count >= 0 ? count : '加载失败'
     },
-    async prefetchCounts () {
+    async prefetchCount (tab) {
+      // 已挂载的页签由列表回传总数，避免重复查询和迟到的预取覆盖最新筛选结果。
+      if (this.visited[tab]) return
+      if (tab === 'payments' && !this.access.managePayments && !this.$can('finance.payment_method.view')) return
+      const version = this.sessionVersion
+      const params = { per_page: 10 }
+      let count
       try {
-        const [uRes, cRes, pRes, plRes, carrierRes, businessLineRes, customerPoolRes, stageTemplateRes] = await Promise.allSettled([
-          listEntity('units', { per_page: 1 }),
-          listArchives('categories', { per_page: 1 }),
-          this.$can('finance.payment_method.view') || this.$can('finance.payment_method.manage')
-            ? listArchives('payments', { per_page: 1 })
-            : Promise.resolve({ data: { total: 0 } }),
-          listArchives('platforms', { per_page: 1 }),
-          listArchives('carriers', { per_page: 1 }),
-          this.$can('master.base_archive') || this.$can('master.base_archive.view') || this.$can('master.base_archive.create')
-            ? listArchives('business-lines', { per_page: 1 })
-            : Promise.resolve({ data: { total: 0 } }),
-          this.$can('master.base_archive') || this.$can('master.base_archive.view') || this.$can('master.base_archive.create') ? listArchives('customer-pools', { per_page: 1 }) : Promise.resolve({ data: { total: 0 } }),
-          this.$can('master.base_archive') || this.$can('master.base_archive.view') || this.$can('master.base_archive.create') ? listCrmStageTemplates({ per_page: 1 }) : Promise.resolve({ data: { total: 0 } })
-        ])
-        if (uRes.status === 'fulfilled' && uRes.value && uRes.value.data) {
-          this.updateCount('units', Number(uRes.value.data.total || 0))
-        }
-        if (cRes.status === 'fulfilled' && cRes.value && cRes.value.data) {
-          this.updateCount('categories', Number(cRes.value.data.total || 0))
-        }
-        if (pRes.status === 'fulfilled' && pRes.value && pRes.value.data) {
-          this.updateCount('payments', Number(pRes.value.data.total || 0))
-        }
-        if (plRes.status === 'fulfilled' && plRes.value && plRes.value.data) {
-          this.updateCount('platforms', Number(plRes.value.data.total || 0))
-        }
-        if (carrierRes.status === 'fulfilled' && carrierRes.value && carrierRes.value.data) this.updateCount('carriers', Number(carrierRes.value.data.total || 0))
-        if (customerPoolRes.status === 'fulfilled' && customerPoolRes.value && customerPoolRes.value.data) this.updateCount('customer-pools', Number(customerPoolRes.value.data.total || 0))
-        if (stageTemplateRes.status === 'fulfilled' && stageTemplateRes.value && stageTemplateRes.value.data) this.updateCount('crm-stage-templates', Number(stageTemplateRes.value.data.total || 0))
-        if (businessLineRes.status === 'fulfilled' && businessLineRes.value && businessLineRes.value.data) this.updateCount('business-lines', Number(businessLineRes.value.data.total || 0))
-      } catch (_) {}
+        let response
+        if (tab === 'units') response = await listEntity('units', params)
+        else if (tab === 'crm-stage-templates') response = await listCrmStageTemplates(params)
+        else response = await listArchives(tab, params)
+        count = response.data.total
+      } catch (_) {
+        count = null
+      }
+      if (version === this.sessionVersion && !this.visited[tab]) this.updateCount(tab, count)
     },
     getRefComp (ref) {
       return Array.isArray(ref) ? ref[0] : ref
@@ -301,6 +302,7 @@ export default {
       }
     },
     createInActiveTab () {
+      if (!this.canCreateCurrent) return
       if (this.activeTab === 'units') {
         const comp = this.getRefComp(this.$refs.unitList)
         if (comp && comp.openCreate) comp.openCreate()
@@ -348,6 +350,8 @@ export default {
 /* 页面头部 */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
   justify-content: space-between;
   align-items: center;
   padding: 16px 20px;
@@ -360,6 +364,7 @@ export default {
 
 .head-left {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 12px;
 }

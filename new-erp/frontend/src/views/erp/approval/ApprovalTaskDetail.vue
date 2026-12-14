@@ -69,8 +69,31 @@
     </section>
 
     <div class="content-grid">
-      <main>
-        <section class="card diff-card">
+      <section>
+        <section v-if="isFormTask" class="card form-body">
+          <h2>申请正文</h2>
+          <el-alert
+            v-if="formBodyMissing"
+            type="error"
+            show-icon
+            :closable="false"
+            title="申请正文缺失，暂时无法审核。请联系管理员核对申请快照。"
+          />
+          <dl v-else class="form-fields">
+            <div v-for="field in formRows" :key="field.key" :class="{ wide: field.wide }">
+              <dt>{{ field.label }}</dt>
+              <dd>
+                <span v-for="(part, index) in field.parts" :key="index">
+                  <a v-if="part.href" :href="part.href" target="_blank" rel="noopener noreferrer">
+                    <i class="el-icon-paperclip" /> {{ part.text }}
+                  </a>
+                  <template v-else>{{ part.text }}</template>
+                </span>
+              </dd>
+            </div>
+          </dl>
+        </section>
+        <section v-if="!isFormTask || diffRows.length || summaryRows.length" class="card diff-card">
           <h2>{{ diffRows.length ? "变更内容与业务影响" : "申请业务数据" }}</h2>
           <el-table v-if="diffRows.length" :data="diffRows" border size="mini"
             ><el-table-column
@@ -115,7 +138,7 @@
           </div>
         </section>
 
-        <section v-if="task.can_decide" class="card opinion-card">
+        <section v-if="canDecide" class="card opinion-card">
           <h2>审核意见</h2>
           <el-form label-width="100px"
             ><el-form-item label="快速操作" required
@@ -161,7 +184,7 @@
             :closable="false"
           />
         </section>
-        <section v-else class="card opinion-card readonly-result">
+        <section v-else-if="!formBodyMissing" class="card opinion-card readonly-result">
           <h2>审核结果</h2>
           <div class="readonly-result__body">
             <el-result
@@ -177,7 +200,7 @@
             />
           </div>
         </section>
-      </main>
+      </section>
 
       <aside>
         <section class="card side-card">
@@ -192,9 +215,6 @@
             <dt>数据来源</dt>
             <dd>{{ sourceTable }}</dd>
           </dl>
-          <el-button v-if="task.source_route" type="text" @click="openSource"
-            >查看原业务记录 <i class="el-icon-top-right"
-          /></el-button>
         </section>
         <section class="card side-card">
           <h2>当前节点与权限</h2>
@@ -212,7 +232,7 @@
             <dt>SLA 剩余时间</dt>
             <dd class="orange">{{ dueText(currentNode.due_at) }}</dd>
             <dt>是否可驳回</dt>
-            <dd>{{ task.can_reject ? "是" : "否" }}</dd>
+            <dd>{{ canDecide && task.can_reject ? "是" : "否" }}</dd>
             <dt>是否可转交</dt>
             <dd>{{ task.can_transfer ? "是" : "否" }}</dd>
             <dt>是否可自审</dt>
@@ -252,53 +272,150 @@
       </aside>
     </div>
 
-    <footer v-if="task.can_decide || task.can_transfer || task.can_retry_action" class="fixed-actions">
+    <footer v-if="canDecide || task.can_transfer || task.can_retry_action" class="fixed-actions">
       <p>
         <i class="el-icon-info" />
         通过全部必需节点后执行流程中配置的业务动作；审核任务始终保留版本快照和操作记录。
       </p>
       <div>
-        <el-button v-if="task.can_transfer" size="medium" @click="transferDialog.visible = true">转交</el-button>
+        <el-button v-if="task.can_transfer" :disabled="busy" size="medium" @click="openTransfer">转交</el-button>
         <el-button v-if="task.can_retry_action && !task.can_decide" size="medium" type="danger" @click="retryAction">重试失败动作</el-button>
-        <template v-else-if="task.can_decide">
+        <template v-else-if="canDecide">
         <el-button
           v-if="task.can_reject"
+          :disabled="busy"
           size="medium"
           @click="submit('reject')"
           >驳回</el-button
-        ><el-button size="medium" type="success" @click="submit('approve')"
+        ><el-button size="medium" type="success" :disabled="busy" @click="submit('approve')"
           >通过当前节点</el-button
         >
         </template>
       </div>
     </footer>
-    <el-dialog title="转交审核任务" :visible.sync="transferDialog.visible" width="520px" append-to-body>
-      <el-form label-width="90px" size="small">
-        <el-form-item label="原处理人" required><el-select v-model="transferDialog.source_assignee_id" placeholder="选择被替换的当前待处理人"><el-option v-for="row in pendingAssignees" :key="row.id" :label="row.user_name" :value="row.id" /></el-select></el-form-item>
-        <el-form-item label="转交给" required><el-select v-model="transferDialog.target_user_id" filterable placeholder="选择启用账号"><el-option v-for="user in users" :key="user.value" :label="user.label" :value="user.value" /></el-select></el-form-item>
-        <el-form-item label="转交原因" required><el-input v-model.trim="transferDialog.reason" type="textarea" :rows="4" maxlength="500" show-word-limit /></el-form-item>
+    <el-dialog
+      class="approval-transfer"
+      title="转交审核任务"
+      :visible.sync="transferDialog.visible"
+      width="min(560px, calc(100vw - 32px))"
+      :close-on-click-modal="false"
+      :show-close="!submitting"
+      :close-on-press-escape="!submitting"
+      append-to-body
+    >
+      <el-form label-width="90px" size="small" :disabled="submitting">
+        <el-form-item v-if="task.transfer_requires_source" label="原处理人" required>
+          <el-select v-model="transferDialog.source_assignee_id" placeholder="选择被替换的当前待处理人">
+            <el-option v-for="row in pendingAssignees" :key="row.id" class="approval-transfer-source" :label="row.user_name" :value="row.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="转交给" required>
+          <el-input :value="transferTargetName" readonly placeholder="请选择处理人" @click.native="openCandidatePicker">
+            <el-button slot="append" icon="el-icon-user" @click.stop="openCandidatePicker">选择</el-button>
+          </el-input>
+        </el-form-item>
+        <el-form-item label="转交原因" required>
+          <el-input v-model.trim="transferDialog.reason" type="textarea" :rows="4" maxlength="500" show-word-limit />
+        </el-form-item>
       </el-form>
-      <span slot="footer"><el-button @click="transferDialog.visible = false">取消</el-button><el-button type="success" @click="confirmTransfer">确认转交</el-button></span>
+      <span slot="footer">
+        <el-button :disabled="submitting" @click="transferDialog.visible = false">取消</el-button>
+        <el-button type="success" :loading="submitting" @click="confirmTransfer">确认转交</el-button>
+      </span>
     </el-dialog>
+    <system-record-picker
+      :visible.sync="pickingCandidate"
+      :config="{ title: '选择转交处理人', placeholder: '姓名 / 登录账号' }"
+      :columns="candidateColumns"
+      :request="loadCandidates"
+      :multiple="false"
+      :value="transferDialog.target ? [transferDialog.target] : []"
+      @confirm="transferDialog.target = $event[0]"
+    />
   </div>
 </template>
 
 <script>
 import { erpDateTime } from '../../../utils/dateTime'
-import {
-  deleteApprovalAttachment,
-  decideApprovalTask,
-  getApprovalTask,
-  getApprovalFlowConfigOptions,
-  previewApprovalAttachment,
-  uploadApprovalAttachment,
-  transferApprovalTask,
-  retryApprovalTaskAction,
-} from "@/api/erp/approval";
+import { approvalDecisionCommand, deleteApprovalAttachment, decideApprovalTask, getApprovalTask, listApprovalTransferCandidates, previewApprovalAttachment, uploadApprovalAttachment, transferApprovalTask, retryApprovalTaskAction } from "@/api/erp/approval";
+import { parseSystemArray } from "@/utils/systemManagement";
+import SystemRecordPicker from "@/components/system/SystemRecordPicker.vue";
+
+const transferForm = () => ({ visible: false, source_assignee_id: null, target: null, reason: "" });
+const filled = value => Array.isArray(value)
+  ? value.some(filled)
+  : value != null && (typeof value !== "string" || value.trim() !== "");
+
+function formPart(value, field) {
+  const item = value && typeof value === "object" ? value : {};
+  const option = (field.options || []).find(row => String(row.value) === String(value));
+  const text = option?.label ?? (typeof value === "object" ? JSON.stringify(value) : String(value));
+  if (field.type !== "attachment") return { text };
+  const path = String(item.url || item.href || item.path || value).trim();
+  // 附件地址来自申请人，只将 HTTP(S) 及站内路径渲染为链接，其余原样展示。
+  if (/^(https?:\/\/|\/(?![\/\\]))/i.test(path)) {
+    try {
+      const url = new URL(path, window.location.origin);
+      if (["http:", "https:"].includes(url.protocol)) {
+        return { href: url.href, text: item.name || item.original_name || path };
+      }
+    } catch (_) { /* 保留不完整地址供核对 */ }
+  }
+  return { text };
+}
+
 export default {
   name: "ApprovalTaskDetail",
-  data: () => ({ loading: false, task: {}, decision: "approve", comment: "", users: [], transferDialog: { visible: false, source_assignee_id: null, target_user_id: null, reason: "" } }),
+  components: { SystemRecordPicker },
+  data: () => ({
+    loading: false,
+    submitting: false,
+    task: {},
+    decision: "approve",
+    comment: "",
+    transferDialog: transferForm(),
+    pickingCandidate: false,
+    candidateColumns: [
+      { prop: "username", label: "登录账号" },
+      { prop: "nickname", label: "姓名" },
+      { prop: "department_names", label: "所属部门", format: row => parseSystemArray(row.department_names).join("、") || "—" },
+    ],
+  }),
   computed: {
+    busy() { return this.loading || this.submitting; },
+    canDecide() { return this.task.can_decide && this.$can("approval.task.decide") && !this.formBodyMissing; },
+    transferTargetName() {
+      const target = this.transferDialog.target;
+      return target ? [target.nickname, target.username].filter(Boolean).join(" · ") : "";
+    },
+    isFormTask() {
+      return [this.task.business_object_code, this.task.business_type].some(code => ["CUSTOM_FORM_SUBMISSION", "custom_form"].includes(code))
+        || this.task.metadata?.source_mode === "custom_form"
+        || this.task.flow_snapshot?.definition?.source_mode === "custom_form"
+        || Object.prototype.hasOwnProperty.call(this.task.business_snapshot || {}, "form_data");
+    },
+    formBodyMissing() {
+      return this.isFormTask && (this.task.missing_form_body || !this.formRows.length);
+    },
+    formRows() {
+      const snapshot = this.task.business_snapshot || {};
+      const data = snapshot.form_data;
+      if (!data || typeof data !== "object") return [];
+      const fields = Array.isArray(snapshot.form_fields) ? snapshot.form_fields : [];
+      // 按冻结的字段顺序排列，缺少字段定义的历史答案也要完整展示。
+      const byKey = new Map(fields.map(field => [field.key, field]));
+      const keys = new Set([...byKey.keys(), ...Object.keys(data)]);
+      return Array.from(keys).filter(key => Object.prototype.hasOwnProperty.call(data, key) && filled(data[key])).map(key => {
+        const field = byKey.get(key) || {};
+        const values = Array.isArray(data[key]) ? data[key] : [data[key]];
+        return {
+          key,
+          label: field.label || snapshot.form_field_labels?.[key] || key,
+          parts: values.filter(filled).map(value => formPart(value, field)),
+          wide: ["textarea", "attachment"].includes(field.type),
+        };
+      });
+    },
     pendingAssignees() { return (((this.task || {}).current_node || {}).assignees || []).filter(row => row.status === "PENDING"); },
     decisionHistory() {
       return (this.task.nodes || [])
@@ -357,6 +474,8 @@ export default {
         "form_template_id",
         "form_code",
         "form_field_labels",
+        "form_fields",
+        "form_data",
       ];
       const labels = {
         supplier_code: "供应商编码",
@@ -368,6 +487,8 @@ export default {
         order_amount: "订单金额",
         required_delivery_date: "计划交货日期",
         submission_no: "申请单号",
+        subject: "申请主题",
+        submission_status: "提交时状态",
         form_name: "表单名称",
       };
       return Object.entries(snapshot)
@@ -382,7 +503,7 @@ export default {
         .map(([key, value]) => ({
           key,
           label: formFieldLabels[key] || labels[key] || key.replace(/_/g, " "),
-          value: this.display(value),
+          value: key === "submission_status" && value === "submitted" ? "已提交" : this.display(value),
         }));
     },
     progressSteps() {
@@ -439,16 +560,8 @@ export default {
         const response = await getApprovalTask(this.$route.params.id);
         this.task = (response && response.data && response.data.data) ||
           (response && response.data) || {};
-        if (Array.isArray(this.task.transfer_users)) {
-          this.users = this.task.transfer_users;
-        } else if (this.task.can_transfer && this.$can('approval.flow.view')) {
-          const options = await getApprovalFlowConfigOptions();
-          const optionPayload = (options && options.data && options.data.data) ||
-            (options && options.data) || {};
-          this.users = optionPayload.users || [];
-        } else {
-          this.users = [];
-        }
+        this.transferDialog = transferForm();
+        this.pickingCandidate = false;
       } catch (error) {
         this.task = {};
         this.$message.error(error.userMessage || "审核任务加载失败，请刷新后重试");
@@ -457,7 +570,11 @@ export default {
       }
     },
     async submit(decision) {
+      if (this.busy || !this.canDecide) return;
       if (!this.comment.trim()) return this.$message.warning("请填写审核意见");
+      this.submitting = true;
+      const task = this.task;
+      const command = approvalDecisionCommand(task, decision, this.comment);
       try {
         await this.$confirm(
           decision === "approve"
@@ -466,28 +583,58 @@ export default {
           "提交审核决策",
           { type: decision === "approve" ? "warning" : "error" }
         );
-        await decideApprovalTask(this.task.id, {
-          decision,
-          comment: this.comment,
-        });
+        const { data } = await decideApprovalTask(task.id, command);
         this.comment = "";
         await this.load();
         if (this.task.task_status === "CONFLICTED") {
           this.$message.warning((this.task.result_snapshot || {}).conflict_reason || "订单状态或审核要求已变化，请重新提交修改");
         } else {
-          this.$message.success(decision === "approve" ? "当前节点已通过" : "审核任务已驳回");
+          this.$message.success(data.message);
         }
       } catch (e) {
-        if (e !== "cancel" && e !== "close" && e.userMessage)
-          this.$message.error(e.userMessage);
+        if (e !== "cancel" && e !== "close") this.$message.error(e.userMessage || "提交审核意见失败");
+        if (e.response?.status === 409) {
+          this.comment = "";
+          await this.load();
+        }
+      } finally {
+        this.submitting = false;
       }
     },
+    openTransfer() {
+      if (this.busy || !this.task.can_transfer) return;
+      this.transferDialog = { ...transferForm(), visible: true };
+      if (this.pendingAssignees.length === 1) this.transferDialog.source_assignee_id = this.pendingAssignees[0].id;
+    },
+    openCandidatePicker() {
+      if (!this.busy && this.transferDialog.visible) this.pickingCandidate = true;
+    },
+    loadCandidates(params) {
+      return listApprovalTransferCandidates(this.task.id, params);
+    },
     async confirmTransfer() {
-      if (!this.transferDialog.source_assignee_id || !this.transferDialog.target_user_id || !this.transferDialog.reason) return this.$message.warning("请选择原处理人、目标处理人并填写转交原因");
-      await transferApprovalTask(this.task.id, { source_assignee_id: this.transferDialog.source_assignee_id, target_user_id: this.transferDialog.target_user_id, reason: this.transferDialog.reason });
-      this.$message.success("审核任务已转交");
-      this.transferDialog = { visible: false, source_assignee_id: null, target_user_id: null, reason: "" };
-      await this.load();
+      if (this.busy || !this.transferDialog.visible) return;
+      const { source_assignee_id, target, reason } = this.transferDialog;
+      if (this.task.transfer_requires_source && !source_assignee_id) return this.$message.warning("请选择原处理人");
+      if (!target || !reason) return this.$message.warning("请选择目标处理人并填写转交原因");
+      this.submitting = true;
+      try {
+        await transferApprovalTask(this.task.id, {
+          expected_node_id: this.currentNode.id,
+          expected_round_no: this.currentNode.current_round,
+          source_assignee_id: this.task.transfer_requires_source ? source_assignee_id : null,
+          target_user_id: target.id,
+          reason,
+        });
+        this.$message.success("审核任务已转交");
+        this.transferDialog = transferForm();
+        await this.load();
+      } catch (error) {
+        this.$message.error(error.userMessage || "转交失败，请重试");
+        if (error.response?.status === 409) await this.load();
+      } finally {
+        this.submitting = false;
+      }
     },
     async retryAction() {
       await this.$confirm("确认重新执行失败的业务动作？", "重试业务动作", { type: "warning" });
@@ -613,14 +760,24 @@ export default {
 </script>
 
 <style scoped>
+.task-detail,
+.task-detail * {
+  box-sizing: border-box;
+}
 .task-detail {
-  min-height: calc(100vh - 52px);
-  padding: 14px 18px 78px;
+  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 90px);
+  padding: 14px 18px 0;
   background: #f7f8fa;
   color: #172535;
 }
 .task-title {
-  height: 72px;
+  min-height: 72px;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
@@ -640,7 +797,8 @@ export default {
 }
 .task-meta {
   display: grid;
-  grid-template-columns: repeat(7, 1fr);
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 12px;
   padding: 17px 20px;
   margin-bottom: 12px;
 }
@@ -654,7 +812,8 @@ export default {
   font-size: 15px;
 }
 .progress-card {
-  height: 116px;
+  min-height: 116px;
+  overflow-x: auto;
   padding: 22px 38px;
   display: flex;
   margin-bottom: 12px;
@@ -662,6 +821,7 @@ export default {
 .progress-step {
   position: relative;
   flex: 1;
+  min-width: 100px;
   text-align: center;
 }
 .step-line {
@@ -728,7 +888,7 @@ export default {
   grid-template-columns: minmax(0, 1fr) 310px;
   gap: 12px;
 }
-.content-grid main,
+.content-grid > section,
 .content-grid aside {
   min-width: 0;
 }
@@ -740,6 +900,65 @@ export default {
   margin: 0;
   padding: 13px 16px;
   border-bottom: 1px solid #e6eaee;
+}
+.form-body {
+  padding-bottom: 14px;
+}
+.form-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 24px;
+  margin: 16px;
+}
+.form-fields > div,
+.task-meta > div,
+.history-row > div {
+  min-width: 0;
+}
+.form-fields .wide {
+  grid-column: 1 / -1;
+}
+.form-fields dt {
+  color: #64748b;
+  font-size: 13px;
+}
+.form-fields dd {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #1e293b;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.form-fields dd span {
+  display: block;
+}
+.form-fields a,
+.side-card .el-button--text,
+.approval-transfer ::v-deep .el-input-group__append .el-button,
+.opinion-card ::v-deep .el-radio__input.is-checked + .el-radio__label {
+  color: #008b4b;
+}
+.opinion-card ::v-deep .el-radio__input.is-checked .el-radio__inner {
+  background: #008b4b;
+  border-color: #008b4b;
+}
+.approval-transfer .el-select {
+  width: 100%;
+}
+.approval-transfer ::v-deep .el-button--default:not(.is-disabled):hover,
+.approval-transfer ::v-deep .el-button--default:not(.is-disabled):focus,
+.task-detail .el-button--default:not(.is-disabled):hover,
+.task-detail .el-button--default:not(.is-disabled):focus {
+  color: #008b4b;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+.approval-transfer ::v-deep .el-select .el-input.is-focus .el-input__inner,
+.approval-transfer ::v-deep .el-textarea__inner:focus,
+.approval-transfer ::v-deep .el-input__inner:focus,
+.opinion-card ::v-deep .el-textarea__inner:focus {
+  border-color: #008b4b;
 }
 .diff-card {
   padding-bottom: 12px;
@@ -775,7 +994,7 @@ export default {
   border-radius: 3px;
 }
 .attachment-list a {
-  color: #1681e8;
+  color: #008b4b;
   cursor: pointer;
 }
 .attachment-list i {
@@ -787,7 +1006,7 @@ export default {
 }
 .side-card dl {
   display: grid;
-  grid-template-columns: 110px 1fr;
+  grid-template-columns: 110px minmax(0, 1fr);
   gap: 10px;
   margin: 14px 16px;
   font-size: 12px;
@@ -838,7 +1057,7 @@ export default {
   color: #e44f4f;
 }
 .info {
-  color: #498bd8;
+  color: #64748b;
 }
 .empty {
   padding: 16px;
@@ -846,20 +1065,35 @@ export default {
   color: #9aa6b2;
 }
 .fixed-actions {
-  position: fixed;
+  /* 让底栏沿内容区吸底，展开或收起侧栏时宽度由外壳同步。 */
+  position: sticky;
   z-index: 9;
   bottom: 0;
-  right: 0;
-  left: var(--erp-sidebar-width, 190px);
-  height: 64px;
-  padding: 0 24px;
+  margin: auto -18px 0;
+  min-height: 64px;
+  padding: 8px 24px;
+  gap: 12px;
   background: #fff;
   border-top: 1px solid #dfe5ea;
   display: flex;
   justify-content: space-between;
   align-items: center;
 }
+.fixed-actions > div {
+  display: flex;
+  max-width: 100%;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.fixed-actions .el-button {
+  margin-left: 0;
+}
 .fixed-actions p {
+  min-width: 0;
+  margin: 0;
+  line-height: 1.5;
   font-size: 12px;
   color: #627184;
 }
@@ -868,7 +1102,7 @@ export default {
 }
 @media (max-width: 1500px) {
   .task-meta {
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 14px;
   }
   .progress-card {
@@ -878,21 +1112,18 @@ export default {
     grid-template-columns: minmax(0, 1fr) 280px;
   }
 }
-@media (max-width: 1100px) {
+@media (max-width: 1180px) {
   .content-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .task-meta {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .fixed-actions {
-    left: 64px;
-  }
-  .progress-card {
-    overflow-x: auto;
+    padding-inline: 14px;
   }
   .progress-step {
-    min-width: 130px;
+    min-width: 112px;
   }
 }
 .readonly-result__body {
@@ -949,5 +1180,21 @@ export default {
   .snapshot-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+@media (max-width: 780px) {
+  .form-fields,
+  .snapshot-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fixed-actions {
+    justify-content: flex-end;
+  }
+  .fixed-actions p {
+    display: none;
+  }
+}
+/* 下拉菜单挂在 body，直接限定选项根节点，避免依赖页面祖先。 */
+.approval-transfer-source.el-select-dropdown__item.selected {
+  color: #008b4b;
 }
 </style>

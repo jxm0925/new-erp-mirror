@@ -26,6 +26,8 @@ class ItemIntegratedFormApplicationService
             $locationIds = $itemPayload['storage_location_ids'] ?? null;
             $expectedIds = $itemPayload['expected_storage_location_ids'] ?? null;
             unset($itemPayload['storage_location_ids'], $itemPayload['expected_storage_location_ids']);
+            // 两种操作均立即保存主档（含库存、追溯、生产方式和库位）。activate 仅决定策略是否生效，
+            // 主档启停始终使用表单明确提交的 item.status，允许停用期间先配置生效策略。
             $previousScope = $item?->managementScope();
             $itemPayload['is_stock_item'] = (bool) $policyPayload['is_stock_managed'];
             $itemPayload['serial_tracking_mode'] = $policyPayload['serial_tracking_mode'];
@@ -35,7 +37,6 @@ class ItemIntegratedFormApplicationService
             $itemPayload['serial_generation_stage'] = 'before_finished_goods_posting';
             $itemPayload['serial_generation_routing_operation_id'] = null;
             if ($policyPayload['serial_tracking_mode'] === 'none') $itemPayload['serial_number_prefix'] = null;
-            if ($activate) $itemPayload['status'] = 'enabled';
 
             $saved = $item
                 ? $this->masterData->update('items', $item, $itemPayload, $operatorLegacyId, $managementContext)
@@ -53,7 +54,7 @@ class ItemIntegratedFormApplicationService
 
             $result = $saved->fresh([
                 'category', 'unit.standardUnit', 'activeMaterialPolicy', 'storageLocations.warehouse:id,warehouse_code,warehouse_name',
-                'materialPolicies' => fn ($query) => $query->latest('version_no')->limit(5),
+                'materialPolicies' => fn ($query) => $query->limit(10),
             ]);
             return app(ItemManagementScopeService::class)->exposeCategoryScope($result);
         }, 5);

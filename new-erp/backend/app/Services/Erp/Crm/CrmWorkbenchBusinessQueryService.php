@@ -5,6 +5,7 @@ namespace App\Services\Erp\Crm;
 use App\Models\Erp\AftersalesCase;
 use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderLine;
+use App\Services\Erp\Manufacturing\WorkOrderReadAccessService;
 use App\Services\Erp\SalesOrderFulfillmentPolicy;
 use App\Services\Erp\SalesOrderVisibilityService;
 use Illuminate\Database\Eloquent\Builder;
@@ -19,6 +20,7 @@ final class CrmWorkbenchBusinessQueryService
         private readonly CrmCustomerAccessService $customers,
         private readonly CrmOrderAmountQueryService $amounts,
         private readonly SalesOrderVisibilityService $visibility,
+        private readonly WorkOrderReadAccessService $workOrders,
     ) {}
 
     public function results(object $actor): array
@@ -58,8 +60,11 @@ final class CrmWorkbenchBusinessQueryService
         $shipped = $this->shippedLines()->whereIn('sales_order_line_id', $orders->flatMap(fn ($order) => $order->lines->pluck('id')))
             ->selectRaw('sales_order_line_id, SUM(sales_qty) AS qty')->groupBy('sales_order_line_id')->pluck('qty', 'sales_order_line_id');
         $customerIds = $this->visibleCustomerIds($actor, $orders->pluck('customer_id')->all());
-        $page['data'] = array_map(function (array $row) use ($orders, $shipped, $customerIds, $abilities): array {
+        // 待发货摘要沿用订单读权，生产交付下钻另取客户可见范围和工单查看权的交集。
+        $canViewDelivery = $abilities['orders'] && $this->workOrders->canView($actor);
+        $page['data'] = array_map(function (array $row) use ($orders, $shipped, $customerIds, $abilities, $canViewDelivery): array {
             $order = $orders[$row['id']];
+            $canViewCustomer = in_array((int) $order->customer_id, $customerIds, true);
             $delivery = $this->deliverySummary($order, $shipped->all());
             return [
                 'id' => (int) $order->id, 'order_id' => (int) $order->id, 'sales_order_no' => $row['sales_order_no'],
@@ -70,8 +75,8 @@ final class CrmWorkbenchBusinessQueryService
                 'amounts' => $abilities['amounts'] ? array_intersect_key($row, array_flip([
                     'deal_amount', 'received_amount', 'outstanding_amount', 'needs_verification', 'verification_reasons',
                 ])) : null,
-                'can_view' => true, 'can_view_customer' => in_array((int) $order->customer_id, $customerIds, true),
-                'can_view_delivery' => true,
+                'can_view' => true, 'can_view_customer' => $canViewCustomer,
+                'can_view_delivery' => $canViewCustomer && $canViewDelivery,
             ];
         }, $page['data']);
         $page['abilities'] = $abilities;

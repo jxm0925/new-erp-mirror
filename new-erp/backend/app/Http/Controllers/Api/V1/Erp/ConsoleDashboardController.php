@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\ConsoleDashboardQueryService;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 
 class ConsoleDashboardController extends Controller
 {
@@ -16,7 +17,7 @@ class ConsoleDashboardController extends Controller
         abort_unless($user, 401, '请先登录。');
         $filters = $request->validate([
             'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100',
-            'type' => 'nullable|in:requests,plans,orders,receipts,adjustments,boms',
+            'type' => ['nullable', Rule::in(array_keys(ConsoleDashboardQueryService::TODO_TYPES))],
             'priority' => 'nullable|in:high',
         ]);
         return response()->json(['data' => $query->dashboard($filters, $auth->permissionCodes($user), $auth->isSuperAdmin($user), (int) $user->legacy_id)]);

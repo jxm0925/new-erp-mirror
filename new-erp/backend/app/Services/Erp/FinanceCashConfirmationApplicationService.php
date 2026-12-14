@@ -18,12 +18,16 @@ class FinanceCashConfirmationApplicationService
         private readonly FinanceCashPurchaseAllocationApplicationService $purchasePurposes,
     ) {}
 
-    public function confirm(int $id, array $items, ?int $operatorId, ?string $operatorName): FinanceCashDocument
+    public function confirm(int $id, array $items, ?int $operatorId, ?string $operatorName, int $expectedVersion, ?string $expectedAmount = null): FinanceCashDocument
     {
         Validator::make(['items' => $items], FinanceAllocationApplicationService::itemRules('items', 'present|array|max:100'))->validate();
-        if ($items === []) {
-            return DB::transaction(function () use ($id, $operatorId, $operatorName): FinanceCashDocument {
-                $document = FinanceCashDocument::query()->lockForUpdate()->findOrFail($id);
+        return DB::transaction(function () use ($id, $items, $operatorId, $operatorName, $expectedVersion, $expectedAmount): FinanceCashDocument {
+            // 先锁来源再锁资金单。带核销与不带核销均在同一锁内核对用户确认的快照，
+            // 之后才可复用已完成结果或写入流水；任一项失败均回滚整个确认。
+            if ($items !== []) $this->allocations->lockSources($items);
+            $document = FinanceCashDocument::query()->lockForUpdate()->findOrFail($id);
+            $this->cashDocuments->assertExpectedSnapshot($document, $expectedVersion, $expectedAmount);
+            if ($items === []) {
                 // Purchase purposes are already frozen on this exact document.
                 // A lost confirmation response is safe to replay without posting again.
                 if ($document->status === FinanceConstants::STATUS_CONFIRMED && (int) $document->purchase_order_allocation_version > 0) return $this->currentDocument($id);
@@ -32,15 +36,8 @@ class FinanceCashConfirmationApplicationService
                     throw ValidationException::withMessages(['items' => '本单登记了待核销业务，请在单据页逐项核对核销金额后再确认；不核销请先在草稿中移除。']);
                 }
                 return $this->cashDocuments->confirm($id, $operatorId, $operatorName);
-            }, 5);
-        }
+            }
 
-        return DB::transaction(function () use ($id, $items, $operatorId, $operatorName): FinanceCashDocument {
-            // Keep the same source -> cash -> allocation locks as shipment/funding
-            // changes. The outer transaction owns both nested services, so any
-            // failed allocation also rolls back confirmation, fees and ledger rows.
-            $this->allocations->lockSources($items);
-            $document = FinanceCashDocument::query()->lockForUpdate()->findOrFail($id);
             $existing = FinanceAllocation::query()->whereIn('idempotency_key', array_column($items, 'idempotency_key'))
                 ->lockForUpdate()->get()->keyBy('idempotency_key');
 

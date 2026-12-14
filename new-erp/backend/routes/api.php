@@ -1,5 +1,7 @@
 <?php
 
+use App\Http\Controllers\Api\V1\Erp\{AiMcpServerController, AiToolsMcpController};
+use App\Http\Middleware\{EnsureErpAuthenticated, FilterInventoryAmounts};
 use App\Http\Controllers\Api\V1\Erp\ImportController;
 use App\Http\Controllers\Api\V1\Erp\BomController;
 use App\Http\Controllers\Api\V1\Erp\AuthController;
@@ -9,6 +11,7 @@ use App\Http\Controllers\Api\V1\Erp\BusinessStaffController;
 use App\Http\Controllers\Api\V1\Erp\DepartmentController;
 use App\Http\Controllers\Api\V1\Erp\DocumentNumberController;
 use App\Http\Controllers\Api\V1\Erp\FinanceController;
+use App\Http\Controllers\Api\V1\Erp\GlobalSearchController;
 use App\Http\Controllers\Api\V1\Erp\InventoryAdjustmentController;
 use App\Http\Controllers\Api\V1\Erp\InventoryStocktakeController;
 use App\Http\Controllers\Api\V1\Erp\InventoryTransferController;
@@ -65,6 +68,7 @@ require __DIR__.'/erp_finance_dashboard.php';
 require __DIR__.'/erp_assembly_display.php';
 
 Route::get('v1/erp/console/dashboard', [\App\Http\Controllers\Api\V1\Erp\ConsoleDashboardController::class, 'show']);
+Route::get('v1/erp/global-search', [GlobalSearchController::class, 'index'])->name('erp.global-search');
 
 Route::prefix('v1/erp/approvals')->group(function () {
     Route::get('forms', [ApprovalFormController::class, 'index']);
@@ -89,6 +93,7 @@ Route::prefix('v1/erp/approvals')->group(function () {
     Route::post('tasks/batch-decision', [ApprovalController::class, 'batchDecide']);
     Route::get('tasks/{id}', [ApprovalController::class, 'showTask'])->whereNumber('id');
     Route::post('tasks/{id}/decision', [ApprovalController::class, 'decideTask'])->whereNumber('id');
+    Route::get('tasks/{id}/transfer-candidates', [ApprovalController::class, 'transferCandidates'])->whereNumber('id');
     Route::post('tasks/{id}/transfer', [ApprovalController::class, 'transferTask'])->whereNumber('id');
     Route::post('tasks/{id}/retry-action', [ApprovalController::class, 'retryTaskAction'])->whereNumber('id');
     Route::post('tasks/submit/{businessType}', [ApprovalController::class, 'submitBusinessFlow'])->where('businessType', '[A-Z][A-Z0-9_]*');
@@ -186,6 +191,7 @@ Route::prefix('v1/erp/purchase')->group(function () {
 
     Route::get('returns/sources', [PurchaseReturnController::class, 'sources']);
     Route::get('returns/sources/{transactionItemId}/serials', [PurchaseReturnController::class, 'sourceSerials'])->whereNumber('transactionItemId');
+    Route::get('returns/sources/{transactionItemId}/physicals', [PurchaseReturnController::class, 'sourcePhysicals'])->whereNumber('transactionItemId');
     Route::get('returns', [PurchaseReturnController::class, 'index']);
     Route::post('returns', [PurchaseReturnController::class, 'store']);
     Route::get('returns/{id}', [PurchaseReturnController::class, 'show'])->whereNumber('id');
@@ -254,7 +260,7 @@ Route::prefix('v1/erp/finance')->group(function () {
     Route::delete('cash-documents/{id}', [FinanceController::class, 'deleteCashDocumentDraft'])->whereNumber('id');
     Route::post('cash-documents/{id}/allocations', [FinanceController::class, 'allocate'])->whereNumber('id');
     Route::post('allocations/{id}/reverse', [FinanceController::class, 'reverseAllocation'])->whereNumber('id');
-    Route::get('sources/resolve', [FinanceController::class, 'source']);
+    Route::get('sources/resolve', [FinanceController::class, 'source'])->name('erp.finance.sources.resolve');
     Route::get('sources', [FinanceController::class, 'sources']);
     Route::get('payables', [FinanceController::class, 'payables']);
     Route::post('payables/{id}/actual-amount/preview', [FinanceController::class, 'previewPurchaseActualAmount'])->whereNumber('id');
@@ -574,6 +580,7 @@ Route::prefix('v1/erp/sales')->group(function () {
     Route::get('shipments', [SalesShipmentController::class, 'index']);
     Route::post('shipments', [SalesShipmentController::class, 'store']);
     Route::post('shipments/pending', [SalesShipmentController::class, 'plan']);
+    Route::get('shipments/order-sources', [SalesShipmentController::class, 'orderSources'])->name('erp.shipments.order-sources');
     Route::get('shipments/sources', [SalesShipmentController::class, 'sources']);
     Route::get('shipments/sources/{fulfillmentId}/serials', [SalesShipmentController::class, 'sourceSerials'])->whereNumber('fulfillmentId');
     Route::get('shipments/{id}', [SalesShipmentController::class, 'show'])->whereNumber('id');
@@ -879,12 +886,13 @@ Route::prefix('v1/erp/departments')->group(function () {
     Route::post('', [DepartmentController::class, 'store']);
     Route::put('{legacyId}', [DepartmentController::class, 'update'])->whereNumber('legacyId');
     Route::delete('{legacyId}', [DepartmentController::class, 'destroy'])->whereNumber('legacyId');
-    Route::post('sync', [DepartmentController::class, 'sync']);
     Route::get('{legacyId}/members', [DepartmentController::class, 'members'])->whereNumber('legacyId');
     Route::post('{legacyId}/principals', [DepartmentController::class, 'savePrincipals'])->whereNumber('legacyId');
 });
 
 Route::prefix('v1/erp/aftersales')->group(function () {
+    Route::get('order-sources', [\App\Http\Controllers\Api\V1\Erp\AftersalesController::class, 'orderSources'])->name('erp.aftersales.order-sources');
+    Route::get('claim-suppliers', [\App\Http\Controllers\Api\V1\Erp\AftersalesController::class, 'claimSuppliers'])->name('erp.aftersales.claim-suppliers');
     Route::get('cases', [\App\Http\Controllers\Api\V1\Erp\AftersalesController::class, 'index']);
     Route::post('cases', [\App\Http\Controllers\Api\V1\Erp\AftersalesController::class, 'store']);
     Route::get('cases/{id}', [\App\Http\Controllers\Api\V1\Erp\AftersalesController::class, 'show'])->whereNumber('id');
@@ -998,6 +1006,44 @@ Route::prefix('v1/erp/master')->group(function () {
 
 
 Route::prefix('v1/erp/ai')->group(function () {
+    // 两个全局 API 中间件都会解析 ERP 登录身份。仅这三个入口独立验证 PAT，不接受 Cookie 或内部用户头。
+    Route::withoutMiddleware([EnsureErpAuthenticated::class, FilterInventoryAmounts::class])->group(function () {
+        Route::post('mcp', [AiMcpServerController::class, 'mcp']);
+        Route::get('openapi.json', [AiMcpServerController::class, 'openapi']);
+        Route::post('tools/{toolCode}/invoke', [AiMcpServerController::class, 'invoke']);
+    });
+
+    Route::controller(AiToolsMcpController::class)->group(function () {
+        Route::get('tools', 'tools');
+        Route::get('tools/meta', 'meta');
+        Route::post('tools', 'createTool');
+        Route::patch('tools/builtin/{code}', 'updateBuiltin');
+        Route::post('tools/{code}/test', 'testTool');
+        Route::patch('tools/{id}', 'updateTool')->whereNumber('id');
+        Route::delete('tools/{id}', 'deleteTool')->whereNumber('id');
+
+        Route::get('data-sources', 'dataSources');
+        Route::get('data-sources/tables', 'dataSourceTables');
+        Route::get('data-sources/tables/{table}/columns', 'dataSourceColumns');
+        Route::get('data-sources/permissions', 'dataSourcePermissions');
+        Route::post('data-sources', 'createDataSource');
+        Route::patch('data-sources/{id}', 'updateDataSource')->whereNumber('id');
+        Route::delete('data-sources/{id}', 'deleteDataSource')->whereNumber('id');
+
+        Route::get('tokens', 'tokens');
+        Route::get('tokens/employees', 'employees');
+        Route::post('tokens', 'issueToken');
+        Route::patch('tokens/{id}', 'updateToken')->whereNumber('id');
+        Route::post('tokens/{id}/revoke', 'revokeToken')->whereNumber('id');
+
+        Route::get('connectors', 'connectors');
+        Route::post('connectors', 'createConnector');
+        Route::patch('connectors/{id}', 'updateConnector')->whereNumber('id');
+        Route::delete('connectors/{id}', 'deleteConnector')->whereNumber('id');
+        Route::post('connectors/{id}/sync', 'syncTools')->whereNumber('id');
+        Route::post('connectors/{id}/enable-tools', 'enableTools')->whereNumber('id');
+    });
+
     Route::get('bootstrap', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'bootstrap']);
     Route::get('sessions', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'sessions']);
     Route::post('sessions', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'createSession']);

@@ -10,6 +10,7 @@ use App\Models\Erp\BomItemOperation;
 use App\Models\Erp\BomLog;
 use App\Models\Erp\ProductionRouting;
 use App\Models\Erp\ProductionOperation;
+use App\Services\Erp\ApprovalIntegrations\BomApprovalIntegration;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -135,9 +136,12 @@ class BomOperationBindingService
         if ($bindings->isEmpty()) return [];
         $boms = Bom::query()->whereIn('id', $bindings->pluck('bom_id')->unique())->orderBy('id')->lockForUpdate()->get();
         BomItemOperation::query()->whereIn('id', $bindings->pluck('id'))->delete();
+        $approvals = app(BomApprovalIntegration::class);
         foreach ($boms as $bom) {
             $names = $bindings->where('bom_id', $bom->id)->pluck('component_item_name')->unique()->implode('、');
-            $withdrawn = (bool) $bom->submitted_at;
+            // 历史草稿可能已经清空提交时间，仍要按正式任务核对，避免残留活动键挡住再次提交。
+            $cancelled = $approvals->withdrawForOperationDisable($bom, $operationId, $operationName, $operatorId);
+            $withdrawn = $cancelled || (bool) $bom->submitted_at;
             if ($withdrawn) $bom->update(['submitted_at' => null, 'audit_status' => 'pending']);
             $bom->touch();
             BomLog::create(['bom_id' => $bom->id, 'action' => 'operation_unbound', 'created_by' => $operatorId,

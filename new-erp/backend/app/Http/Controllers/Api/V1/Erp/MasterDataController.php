@@ -36,7 +36,8 @@ class MasterDataController extends Controller
     public function index(Request $request)
     {
         [$model, $code, $name, $relations] = $this->config($request);
-        app(MasterDataAccessService::class)->authorizeRead($request, (string) $request->route('entity'));
+        $access = app(MasterDataAccessService::class);
+        $user = $access->authorizeRead($request, (string) $request->route('entity'));
         // Product/SKU selectors only need Product master fields. Loading every SKU
         // and Item relation makes a selector wait on the entire master catalogue.
         if ($request->route('entity') === 'products' && !$request->boolean('include_skus')) {
@@ -77,15 +78,17 @@ class MasterDataController extends Controller
             $query->where('is_legacy', false);
         }
         if ($request->route('entity') === 'items' && !$request->boolean('include_test_data')) {
-            $query->whereDoesntHave('category', fn (Builder $category) => $category->whereIn('category_name', [
-                '权限闭环一级类目', '权限闭环子类目（已编辑）', '最终收口一级类目',
-            ]));
+            $query->withoutTestCategories();
         }
         $keyword = trim((string) $request->input('keyword'));
         if ($keyword !== '') {
             $query->where(function (Builder $q) use ($request, $code, $name, $keyword): void {
                 $q->where($code, 'like', "%{$keyword}%")->orWhere($name, 'like', "%{$keyword}%");
+                if ($request->route('entity') === 'products') $q->orWhere('model', 'like', "%{$keyword}%");
                 if ($request->route('entity') === 'skus') $q->orWhere('spec_text', 'like', "%{$keyword}%");
+                if ($request->route('entity') === 'suppliers') {
+                    $q->orWhere('contact_phone', 'like', "%{$keyword}%")->orWhere('phone', 'like', "%{$keyword}%");
+                }
                 if ($request->route('entity') === 'warehouses') {
                     $q->orWhere('manager', 'like', "%{$keyword}%")->orWhereHas('managerUser', fn ($account) => $account
                         ->where('nickname', 'like', "%{$keyword}%")->orWhere('username', 'like', "%{$keyword}%"));
@@ -128,8 +131,7 @@ class MasterDataController extends Controller
             if (!$request->filled($field)) continue;
             if ($request->route('entity') === 'suppliers' && $field === 'category_id') {
                 $categoryId = $request->integer('category_id');
-                $query->whereHas('categoryCapabilities', fn ($scope) => $scope
-                    ->where('item_category_id', $categoryId)->where('status', 'active'));
+                $query->whereHas('categoryCapabilities', fn ($scope) => $scope->where('item_category_id', $categoryId));
                 continue;
             }
             if (in_array($request->route('entity'), ['products', 'skus', 'items'], true) && $field === 'category_id') {
@@ -219,6 +221,10 @@ class MasterDataController extends Controller
         }
         $stats = $request->boolean('include_stats')
             ? app(MasterDataSummaryService::class)->summarize((string) $request->route('entity'), $query) : null;
+        if ($request->route('entity') === 'products' && $stats !== null) {
+            // 业务选择器也可能有 SKU 列表读取权，不能用商品读权或 SKU 详情路由替代接口判权。
+            $stats['can_read_skus'] = $access->canRead($user, 'skus');
+        }
         if ($request->route('entity') === 'items' && $stats !== null) {
             $stats['stock_managed'] = (clone $query)->where('is_stock_item', true)->count();
             $scopeBase = Item::query();
@@ -272,6 +278,15 @@ class MasterDataController extends Controller
         if ($record instanceof Item) {
             $record->setAttribute('base_unit_locked', $this->itemBaseUnitLocked((int) $record->id));
             $record->load('activeMaterialPolicy');
+            // 用服务器时间对齐列表 active_sku_relation_count 的左闭右开区间，保留原始状态和历史关联。
+            $at = now();
+            foreach ($record->skuRelations as $relation) {
+                $relation->setAttribute('validity', match (true) {
+                    $relation->status !== 'active', $relation->expired_at?->lte($at) => 'inactive',
+                    $relation->effective_at?->gt($at) => 'pending',
+                    default => 'active',
+                });
+            }
             app(ItemManagementScopeService::class)->exposeCategoryScope($record);
         }
         if ($record instanceof Sku) {
@@ -714,6 +729,8 @@ class MasterDataController extends Controller
                 'quality_frozen_until' => 'nullable|date',
                 'category_ids' => 'nullable|array',
                 'category_ids.*' => 'integer|exists:erp_item_categories,id',
+                'expected_category_ids' => 'sometimes|array',
+                'expected_category_ids.*' => 'integer|min:1|distinct',
                 'reservation_token' => 'nullable|uuid',
                 'creation_session_id' => 'nullable|uuid',
                 'status' => 'required|in:enabled,disabled', 'remark' => 'nullable|string',

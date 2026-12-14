@@ -5,7 +5,6 @@ namespace App\Services\Erp;
 use App\Models\Erp\ApprovalNodeAssignee;
 use App\Models\Erp\ApprovalTask;
 use App\Models\Erp\ApprovalTaskNode;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -19,8 +18,8 @@ class ApprovalAssigneeResolver
             'user', 'specified_users' => array_map('intval', (array) $value),
             'role' => $this->usersByRole((string) $value),
             'department' => $this->usersByDepartment((int) $value),
-            'department_manager' => $this->departmentManagers((int) $value),
-            'department_principal', 'initiator_department_manager', 'initiator_manager' => $this->departmentManagers((int) $task->department_id),
+            'department_principal', 'department_manager' => $this->ruleDepartmentManagers($value, (int) $task->department_id),
+            'initiator_department_manager', 'initiator_manager' => $this->departmentManagers((int) $task->department_id),
             'business_record_owner', 'field_user' => array_map('intval', (array) data_get($context, (string) ($rule['field'] ?? $value))),
             'business_record_department_manager', 'field_department_manager' => $this->departmentManagers((int) data_get($context, (string) ($rule['field'] ?? $value))),
             'field_user_manager' => $this->managersForUsers(array_map('intval', (array) data_get($context, (string) ($rule['field'] ?? $value)))),
@@ -29,8 +28,9 @@ class ApprovalAssigneeResolver
         };
         $ids = array_values(array_unique(array_filter($ids)));
         if (!$ids) throw ValidationException::withMessages(['approver_rule' => '当前节点审批人规则没有解析出任何启用账号。']);
+        $departmentRule = in_array($type, ['department_principal', 'department_manager'], true);
         $resolved = DB::table('erp_legacy_admin_users')->whereIn('legacy_id', $ids)
-            ->where('status', 'normal')
+            ->whereNull('deleted_at')->whereIn('status', $departmentRule ? ['normal', 'active'] : ['normal'])
             ->get(['legacy_id', 'nickname', 'username'])->map(fn ($user) => [
                 'user_id' => (int) $user->legacy_id, 'user_name' => $user->nickname ?: $user->username,
                 'source_type' => $type, 'source_value' => is_scalar($value) ? (string) $value : json_encode($value, JSON_UNESCAPED_UNICODE),
@@ -39,6 +39,28 @@ class ApprovalAssigneeResolver
             throw ValidationException::withMessages(['approver_rule' => '当前节点处理人均不存在或已停用，流程不能启动。']);
         }
         return $resolved;
+    }
+
+    public function validateDepartmentRule(array $rule): void
+    {
+        // 校验草稿和发布时尚无发起人，动态部门只能等实例化后按冻结的部门验证。
+        if (($rule['value'] ?? null) === 'task_department') return;
+        $this->resolve($rule, new ApprovalTask(), []);
+    }
+
+    private function ruleDepartmentManagers(mixed $value, int $taskDepartment): array
+    {
+        if ($value === 'task_department') {
+            $department = $taskDepartment;
+        } elseif ((is_int($value) || is_string($value)) && ctype_digit((string) $value)) {
+            $department = (int) $value;
+        } else {
+            throw ValidationException::withMessages(['approver_rule' => '请指定负责人所属部门或选择发起人所属部门。']);
+        }
+        if ($department < 1 || !DB::table('erp_departments')->where('legacy_id', $department)->whereNull('deleted_at')->where('status', 'normal')->exists()) {
+            throw ValidationException::withMessages(['approver_rule' => '负责人所属部门不存在或已停用。']);
+        }
+        return $this->departmentManagers($department);
     }
 
     public function snapshot(ApprovalTask $task, ApprovalTaskNode $node, array $rule, array $context): Collection
@@ -58,6 +80,10 @@ class ApprovalAssigneeResolver
     {
         // 超级管理员可处理所有节点，分配快照只约束普通审核人。
         if ($super) return true;
+        if ($lock) {
+            return $node->assignees()->where('user_id', $userId)->where('status', 'PENDING')
+                ->lockForUpdate()->first() !== null;
+        }
         return $node->relationLoaded('assignees')
             ? $node->assignees->contains(fn ($row) => (int) $row->user_id === $userId && $row->status === 'PENDING')
             : $node->assignees()->where('user_id', $userId)->where('status', 'PENDING')->exists();

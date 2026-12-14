@@ -29,8 +29,8 @@
       <div class="metric-grid four">
         <article><i class="el-icon-download green" /><span>今日入库流水</span><strong>{{ transactionStats.today_in_count }}</strong></article>
         <article><i class="el-icon-refresh orange" /><span>今日调整流水</span><strong>{{ transactionStats.today_adjust_count }}</strong></article>
-        <article><i class="el-icon-time blue" /><span>待过账调整</span><strong>{{ transactionStats.pending_adjustment_count }}</strong></article>
-        <article><i class="el-icon-refresh-left purple" /><span>今日出库流水</span><strong>{{ transactionStats.today_out_count || 0 }}</strong></article>
+        <article><i class="el-icon-time orange" /><span>待过账调整</span><strong>{{ transactionStats.pending_adjustment_count }}</strong></article>
+        <article><i class="el-icon-refresh-left neutral" /><span>今日出库流水</span><strong>{{ transactionStats.today_out_count || 0 }}</strong></article>
       </div>
 
       <section class="filter-panel tx-filter">

@@ -28,9 +28,9 @@
 
       <div class="metric-grid four">
         <article :class="{ 'clickable-card': true, 'active-metric': !adjustmentQuery.status }" @click="filterAdjustmentByStatus('')"><i class="el-icon-download green" /><span>调整单数</span><strong>{{ adjustmentPagination.total }}</strong></article>
-        <article :class="{ 'clickable-card': true, 'active-metric': adjustmentQuery.status === 'posted' }" @click="filterAdjustmentByStatus('posted')"><i class="el-icon-refresh orange" /><span>已过账调整</span><strong>{{ adjustmentStats.posted_count }}</strong></article>
-        <article :class="{ 'clickable-card': true, 'active-metric': adjustmentQuery.status === 'submitted' }" @click="filterAdjustmentByStatus('submitted')"><i class="el-icon-time blue" /><span>待审批或过账</span><strong>{{ adjustmentStats.submitted_count }}</strong></article>
-        <article :class="{ 'clickable-card': true, 'active-metric': adjustmentQuery.status === 'draft' }" @click="filterAdjustmentByStatus('draft')"><i class="el-icon-refresh-left purple" /><span>草稿调整</span><strong>{{ adjustmentStats.draft_count }}</strong></article>
+        <article :class="{ 'clickable-card': true, 'active-metric': adjustmentQuery.status === 'posted' }" @click="filterAdjustmentByStatus('posted')"><i class="el-icon-refresh green" /><span>已过账调整</span><strong>{{ adjustmentStats.posted_count }}</strong></article>
+        <article :class="{ 'clickable-card': true, 'active-metric': adjustmentQuery.status === 'submitted' }" @click="filterAdjustmentByStatus('submitted')"><i class="el-icon-time orange" /><span>待审批或过账</span><strong>{{ adjustmentStats.submitted_count }}</strong></article>
+        <article :class="{ 'clickable-card': true, 'active-metric': adjustmentQuery.status === 'draft' }" @click="filterAdjustmentByStatus('draft')"><i class="el-icon-refresh-left neutral" /><span>草稿调整</span><strong>{{ adjustmentStats.draft_count }}</strong></article>
       </div>
 
       <section class="filter-panel tx-filter">
@@ -375,7 +375,7 @@ export default {
           map[reason.value] = reason.label
           return map
         }, {})
-      } catch (error) {
+      } catch {
         this.adjustmentReasons = []
         this.adjustmentReasonMap = {}
         this.$message.error('调整原因加载失败，请刷新后重试。')

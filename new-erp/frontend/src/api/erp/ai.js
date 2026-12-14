@@ -22,6 +22,51 @@ export const updateAiAgent = (id, payload) => api.patch(`${base}/agents/${id}`, 
 export const deleteAiAgent = (id, businessVersion) => api.delete(`${base}/agents/${id}`, { data: { business_version: businessVersion } })
 export const listAiAuditLogs = (params = {}) => api.get(`${base}/audit-logs`, { params: { per_page: 10, ...params } })
 
+function managementList(path, params = {}) {
+  const query = { per_page: 10 }
+  for (const [key, value] of Object.entries(params)) {
+    const filter = typeof value === 'string' ? value.trim() : value
+    if (filter === undefined || filter === null || filter === '') continue
+    // 从密钥或接入配置误粘贴到搜索框时，GET 地址也只能携带后端公开的 16 位前缀。
+    const prefix = key === 'keyword' && typeof filter === 'string' && filter.match(/jterp_pat_[0-9a-f]{6}(?=[0-9a-f])/i)
+    query[key] = prefix ? prefix[0] : typeof filter === 'boolean' ? Number(filter) : filter
+  }
+  return api.get(`${base}/${path}`, { params: query })
+}
+
+// 远端检索与 MCP 握手可配置到 60 秒，给服务端脱敏、审计和网络往返留出余量。
+const remoteTimeout = 75000
+export const listAiTools = params => managementList('tools', params)
+export const getAiToolsMeta = () => api.get(`${base}/tools/meta`)
+export const createAiTool = payload => api.post(`${base}/tools`, payload)
+export const updateBuiltinAiTool = (code, payload) => api.patch(`${base}/tools/builtin/${encodeURIComponent(code)}`, payload)
+export const updateCustomAiTool = (id, payload) => api.patch(`${base}/tools/${id}`, payload)
+export const deleteCustomAiTool = (id, businessVersion) => api.delete(`${base}/tools/${id}`, { data: { business_version: businessVersion } })
+export const testAiTool = (code, argumentsObj = {}) => api.post(`${base}/tools/${encodeURIComponent(code)}/test`, { arguments: argumentsObj }, { timeout: remoteTimeout })
+
+export const listAiTokens = params => managementList('tokens', params)
+export const searchAiTokenEmployees = params => managementList('tokens/employees', params)
+export const issueAiToken = payload => api.post(`${base}/tokens`, payload)
+export const updateAiToken = (id, payload) => api.patch(`${base}/tokens/${id}`, payload)
+export const revokeAiToken = (id, businessVersion) => api.post(`${base}/tokens/${id}/revoke`, { business_version: businessVersion })
+
+export const listAiConnectors = params => managementList('connectors', params)
+export const createAiConnector = payload => api.post(`${base}/connectors`, payload)
+export const updateAiConnector = (id, payload) => api.patch(`${base}/connectors/${id}`, payload)
+export const deleteAiConnector = (id, businessVersion) => api.delete(`${base}/connectors/${id}`, { data: { business_version: businessVersion } })
+export const syncAiConnector = id => api.post(`${base}/connectors/${id}/sync`, {}, { timeout: remoteTimeout })
+export const enableAiConnectorTools = (id, remoteToolNames, businessVersion) => api.post(`${base}/connectors/${id}/enable-tools`, {
+  remote_tool_names: remoteToolNames, business_version: businessVersion
+})
+
+export const listAiDataSources = params => managementList('data-sources', params)
+export const listAiDataSourceTables = params => managementList('data-sources/tables', params)
+export const inspectAiDataSourceColumns = table => api.get(`${base}/data-sources/tables/${encodeURIComponent(table)}/columns`)
+export const listAiDataSourcePermissions = params => managementList('data-sources/permissions', params)
+export const createAiDataSource = payload => api.post(`${base}/data-sources`, payload)
+export const updateAiDataSource = (id, payload) => api.patch(`${base}/data-sources/${id}`, payload)
+export const deleteAiDataSource = (id, businessVersion) => api.delete(`${base}/data-sources/${id}`, { data: { business_version: businessVersion } })
+
 function requestError(body, status) {
   const message = Object.values(body?.errors || {}).flat().find(Boolean) || body?.message || fallbackMessage
   return Object.assign(new Error(message), { userMessage: message, status, errorCode: body?.error_code })

@@ -385,8 +385,8 @@ class BomController extends Controller
         $data = $request->validate([
             'bom_ids' => 'required|array|min:1|max:100', 'bom_ids.*' => 'integer|min:1|distinct',
             'source_type' => 'required|in:template,bom',
-            'template_id' => 'required_if:source_type,template|integer|min:1',
-            'source_bom_id' => 'required_if:source_type,bom|integer|min:1',
+            'template_id' => 'exclude_unless:source_type,template|required|integer|min:1',
+            'source_bom_id' => 'exclude_unless:source_type,bom|required|integer|min:1',
             'scope' => 'required|array|min:1', 'scope.*' => 'in:minutes,rates',
             'overwrite' => 'nullable|boolean',
         ]);

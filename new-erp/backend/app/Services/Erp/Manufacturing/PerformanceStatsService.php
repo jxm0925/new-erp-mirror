@@ -76,7 +76,8 @@ final class PerformanceStatsService
             if (bccomp($qty, '0', 8) <= 0) continue;
             $amount = $rate === null || $line->amount_incl_tax === null ? null : bcmul((string) $line->amount_incl_tax, $rate, 12);
             if ($amount !== null) $goodsAmount = bcadd($goodsAmount, $amount, 12);
-            $ctx = ['amount' => $amount, 'qty' => $qty, 'issues' => &$issues, 'employees' => &$employees, 'line' => $line, 'blocks' => &$blocks, 'order_id' => $id];
+            $ctx = ['amount' => $amount, 'amount_visible' => $amounts, 'qty' => $qty, 'issues' => &$issues,
+                'employees' => &$employees, 'blocks' => &$blocks, 'order_id' => $id];
             $sources = [];
             $covered = '0';
             foreach ($this->lineSources($line, $qty) as $src) {
@@ -138,7 +139,7 @@ final class PerformanceStatsService
         unset($line);
         return [
             'order' => ['id' => (int) $order->id, 'sales_order_no' => $order->sales_order_no, 'customer_name' => $order->customer_name,
-                'order_date' => $order->order_date, 'currency' => $order->currency, 'exchange_rate' => $foreign ? $rate : null],
+                'order_date' => $order->order_date, 'currency' => $order->currency, 'exchange_rate' => $amounts && $foreign ? $rate : null],
             'status' => $settleable ? 'settleable' : 'estimate', 'status_label' => $settleable ? '已全部发货，可结算' : '未全部发货，以下为预估',
             'readiness' => ['goods_lines_total' => $readiness['goods_lines_total'], 'fully_shipped_lines' => $readiness['fully_shipped_lines']],
             'rule' => '订单折后含税金额 × 工序提成比例 × 占比；用库存半成品/备货整机的，按库存批次找到当初的工单，用了多少取多少（工时 = 那批总工时 × 用量 ÷ 那批产出）。',
@@ -520,6 +521,8 @@ final class PerformanceStatsService
         $hasRate = $rate !== null && bccomp((string) $rate, '0', 8) > 0;
         $pool = $hasRate && $ctx['amount'] !== null ? bcmul(bcmul($ctx['amount'], $fraction, 12), (string) $rate, 12) : '0';
         $allocated = $this->calc->splitCommission($pool, $shares);
+        // 内部仍按原精度分摊和累计。先裁剪来源树和包装作业，展开、去重和可调整清单才不会复制未授权金额。
+        $showAmounts = $ctx['amount_visible'] && $ctx['amount'] !== null;
         $employees = [];
         $totalMinutes = 0.0;
         $attributedTotal = 0.0;
@@ -535,7 +538,7 @@ final class PerformanceStatsService
                 'role' => ! $eligible ? 'removed' : ($id === $resolved['owner_legacy_id'] ? 'owner' : 'collaborator'),
                 'share_eligible' => $eligible,
                 'share_mode' => $resolved['mode'], 'labor_minutes_total' => round($p['minutes'], 1),
-                'labor_minutes' => round($minutes, 1), 'performance_amount' => $ctx['amount'] === null ? null : $this->calc->round($amount)];
+                'labor_minutes' => round($minutes, 1), 'performance_amount' => $showAmounts ? $this->calc->round($amount) : null];
             $ctx['employees'][$id] ??= ['employee_legacy_id' => $id, 'employee_name' => $p['name'], 'labor_minutes' => 0.0, 'rework_minutes' => 0.0, 'performance_amount' => '0', 'operations' => 0];
             $ctx['employees'][$id]['labor_minutes'] += $minutes;
             $ctx['employees'][$id]['performance_amount'] = bcadd($ctx['employees'][$id]['performance_amount'], $amount, 12);
@@ -552,10 +555,9 @@ final class PerformanceStatsService
                 'rework_minutes' => round($minutes, 1)];
             $this->addRework($ctx, $id, $p['name'], $minutes);
         }
-        $redact = ! isset($ctx['line']) || $ctx['amount'] === null;
         return ['operation_name' => $name, 'status' => $status, 'performance_rate' => $hasRate ? (float) $rate : null,
-            'basis_amount' => $redact || ! $hasRate ? null : $this->calc->round(bcmul($ctx['amount'], $fraction, 12)),
-            'performance_pool_amount' => $redact || ! $hasRate ? null : $this->calc->round($pool),
+            'basis_amount' => $showAmounts && $hasRate ? $this->calc->round(bcmul($ctx['amount'], $fraction, 12)) : null,
+            'performance_pool_amount' => $showAmounts && $hasRate ? $this->calc->round($pool) : null,
             'labor_minutes_total' => round($totalMinutes, 1), 'labor_minutes' => round($attributedTotal, 1),
             'share_mode' => $resolved['mode'], 'employees' => $employees,
             'share_source' => $source && ($source['type'] ?? null) ? ['type' => $source['type'], 'id' => (int) $source['id']] : null,

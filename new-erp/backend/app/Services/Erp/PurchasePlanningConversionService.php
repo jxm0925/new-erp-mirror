@@ -56,7 +56,19 @@ class PurchasePlanningConversionService
             $factor = (float) $snapshot['conversion_factor_snapshot'];
             $purchasePrecision = (int) $snapshot['purchase_decimal_places'];
             $basePrecision = (int) $snapshot['base_decimal_places'];
-            $required = $direct ? ($requiredBase ?? (float) bcmul(sprintf('%.8F', (float) ($line['purchase_quantity'] ?? 0)), (string) $snapshot['conversion_factor_snapshot'], 8)) : (float) ($line['required_qty'] ?? 0);
+            $required = $direct
+                ? (float) bcmul(sprintf('%.8F', (float) ($line['purchase_quantity'] ?? 0)), (string) $snapshot['conversion_factor_snapshot'], 8)
+                : (float) ($line['required_qty'] ?? 0);
+            // 来源额度只限制需求占用。直接调小采购量时按实际折合量释放，整包装超出的部分仍记多采。
+            if ($direct && $requiredBase !== null) {
+                abort_if($requiredBase <= 0, 422, '来源采购需求已无可转数量，请核对计划明细');
+                // 别的计划释放数量后，仅改备注或供应商不能把本行原先的整包装多采量改算成需求占用。
+                if (isset($trustedSnapshot['required_base_qty'], $trustedSnapshot['planned_base_qty'])
+                    && $required <= (float) $trustedSnapshot['planned_base_qty']) {
+                    $requiredBase = min($requiredBase, (float) $trustedSnapshot['required_base_qty']);
+                }
+                $required = min($required, $requiredBase);
+            }
             if ($direct) $this->assertBaseQuantityFits((float) ($line['purchase_quantity'] ?? 0), $required, $snapshot, $factor);
             $this->assertPrecision($required, $basePrecision, 'required_qty', $snapshot['base_unit_name_snapshot']);
             abort_if(($direct ? $required < 0 : $required <= 0) || $factor <= 0, 422, '需求数量和换算因子无效');
@@ -111,12 +123,13 @@ class PurchasePlanningConversionService
         });
     }
 
-    /** Keep the original source allocation in base units while suppliers enter actual purchase quantities. */
+    /** 来源按基本单位占用，供应商拆分按实际采购数量分配。 */
     public function preparePlanLine(array $line, ?array $trustedSnapshot, ?float $sourceRequired, $priorSplits): array
     {
         $direct = isset($line['purchase_quantity']);
         $snapshot = $direct ? $this->fromPurchaseQuantity($line, $trustedSnapshot, $sourceRequired) : $this->calculate($line, $trustedSnapshot);
         $required = (float) $snapshot['required_base_qty'];
+        abort_if($sourceRequired !== null && $required > $sourceRequired, 422, '计划需求数量超过来源采购需求可转数量');
         $allocated = 0.0;
         $planned = 0.0;
         $splits = [];

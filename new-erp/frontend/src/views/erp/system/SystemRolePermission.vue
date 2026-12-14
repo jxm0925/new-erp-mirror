@@ -66,7 +66,7 @@
             :row-class-name="roleRowClassName"
             @row-click="selectRole"
           >
-            <el-table-column label="角色信息" min-width="155">
+            <el-table-column label="角色信息" min-width="136">
               <template slot-scope="{ row }">
                 <div class="role-item-main">
                   <div class="role-name-row">
@@ -80,7 +80,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="数据范围" width="96" align="center">
+            <el-table-column label="数据范围" width="82" align="center">
               <template slot-scope="{ row }">
                 <span class="scope-pill" :class="`scope-${row.data_scope}`">
                   {{ scopeText(row.data_scope) }}
@@ -88,7 +88,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="状态" width="65" align="center">
+            <el-table-column label="状态" width="48" align="center">
               <template slot-scope="{ row }">
                 <span class="status-indicator" :class="row.enabled ? 'is-enabled' : 'is-disabled'">
                   {{ row.enabled ? '启用' : '停用' }}
@@ -104,7 +104,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="操作" width="65" align="center">
+            <el-table-column label="操作" width="50" align="center">
               <template slot-scope="{ row }">
                 <el-button type="text" class="btn-select-role" @click.stop="selectRole(row)">
                   {{ currentRole && currentRole.id === row.id ? '当前' : '配置' }}
@@ -129,7 +129,7 @@
       </aside>
 
       <!-- 右侧：当前选中角色详情与权限配置面板 -->
-      <main class="role-editor" v-if="currentRole">
+      <section class="role-editor" v-if="currentRole">
         <!-- 顶部角色身份条：含顶部保存权限快捷按钮 -->
         <div class="role-profile-banner">
           <div class="profile-left">
@@ -386,7 +386,7 @@
             </el-button>
           </div>
         </div>
-      </main>
+      </section>
 
       <div v-else class="empty-state">
         <i class="el-icon-s-custom" />
@@ -954,9 +954,6 @@ export default {
     },
     scopeText(scope) {
       return ({ all: '全部数据', department: '本部门数据', self: '本人数据' })[scope] || '本人数据'
-    },
-    scopeType(scope) {
-      return ({ all: 'success', department: 'primary', self: 'warning' })[scope] || 'info'
     }
   }
 }
@@ -1129,6 +1126,7 @@ export default {
 
 .list-card-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 10px;
@@ -1193,15 +1191,16 @@ export default {
 .role-table-wrap {
   border: 1px solid #f1f5f9;
   border-radius: 6px;
-  overflow: hidden;
+  min-width: 0;
 }
 
 .role-table-wrap ::v-deep .el-table {
   border: none;
 }
 
-.role-table-wrap ::v-deep .el-table__body-wrapper {
-  overflow-x: hidden !important;
+.role-table-wrap ::v-deep .el-table .el-table__cell .cell {
+  padding-right: 4px;
+  padding-left: 4px;
 }
 
 .role-table-wrap ::v-deep .el-table th {
@@ -1209,11 +1208,11 @@ export default {
   color: #475569;
   font-weight: 600;
   font-size: 12px;
-  padding: 6px 4px !important;
+  padding: 6px 0 !important;
 }
 
 .role-table-wrap ::v-deep .el-table td {
-  padding: 6px 4px !important;
+  padding: 6px 0 !important;
 }
 
 .role-table-wrap ::v-deep .active-role-row {
@@ -1238,6 +1237,7 @@ export default {
 .role-name-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -1245,7 +1245,7 @@ export default {
   font-size: 13px;
   color: #1e293b;
   font-weight: 600;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .sys-badge {
@@ -1271,11 +1271,9 @@ export default {
   background: #f8fafc;
   padding: 1px 4px;
   border-radius: 3px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   display: inline-block;
-  max-width: 135px;
+  max-width: 100%;
   vertical-align: middle;
 }
 
@@ -1322,8 +1320,8 @@ export default {
 }
 
 .member-count-badge.has-members {
-  background: #e0f2fe;
-  color: #0284c7;
+  background: #f0fdf4;
+  color: #008b4b;
 }
 
 .status-indicator {
@@ -1359,6 +1357,7 @@ export default {
 
 .role-pager {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   padding-top: 10px;
@@ -1434,6 +1433,12 @@ export default {
   flex-wrap: wrap;
 }
 
+.current-role-title,
+.current-role-code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .current-role-title {
   margin: 0;
   font-size: 17px;
@@ -1485,6 +1490,11 @@ export default {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.profile-actions .el-button + .el-button,
+.tree-btn-group .el-button + .el-button {
+  margin-left: 0;
 }
 
 .btn-save-perm-top {
@@ -1566,6 +1576,7 @@ export default {
 
 /* 5.3 权限树区域 */
 .permission-section {
+  min-width: 0;
   padding: 14px 18px;
   border-bottom: 1px solid #f1f5f9;
 }
@@ -1580,8 +1591,8 @@ export default {
 }
 
 .tree-search-box {
-  flex: 1;
-  min-width: 220px;
+  flex: 1 1 240px;
+  min-width: 0;
 }
 
 .tree-btn-group {
@@ -1611,13 +1622,13 @@ export default {
 
 .rbac-tree-wrapper ::v-deep .el-tree {
   height: 380px;
-  overflow-y: auto;
-  overflow-x: auto;
+  overflow: auto;
   padding: 8px 12px;
 }
 
 .rbac-perm-tree ::v-deep .el-tree-node__content {
-  height: 32px;
+  min-height: 32px;
+  height: auto;
   border-radius: 4px;
   margin-bottom: 1px;
 }
@@ -1639,10 +1650,13 @@ export default {
 .tree-node-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 4px 0;
   font-size: 13px;
-  width: 100%;
-  min-width: 440px;
+  min-width: 0;
+  white-space: normal;
 }
 
 .tree-node-row > .el-checkbox {
@@ -1682,6 +1696,8 @@ export default {
 .node-main {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
   gap: 6px;
 }
 
@@ -1720,6 +1736,7 @@ export default {
 }
 
 .node-label {
+  overflow-wrap: anywhere;
   color: #1e293b;
 }
 
@@ -1757,6 +1774,9 @@ export default {
 
 .perm-code-tag {
   display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 1px 5px;
   background: #f8fafc;
   color: #64748b;
@@ -1765,7 +1785,6 @@ export default {
   font-family: Consolas, Monaco, monospace;
   font-size: 11px;
   margin-left: auto;
-  margin-right: 10px;
 }
 
 /* 5.4 紧凑单行式数据范围控制栏 */
@@ -2025,6 +2044,7 @@ export default {
   }
 
   .tree-search-box {
+    flex-basis: auto;
     width: 100%;
   }
 

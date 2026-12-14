@@ -142,18 +142,6 @@ class DepartmentController extends Controller
         return [$user, $auth->permissionCodes($user), $auth->isSuperAdmin($user)];
     }
 
-    public function sync(Request $request, RbacBootstrapService $rbac)
-    {
-        $this->authorizePermission($request, 'system.department.save');
-        $rbac->syncDepartments(true);
-
-        return response()->json([
-            'message' => '旧系统部门已手动同步',
-            'total' => DB::table('erp_departments')->count(),
-            'members' => DB::table('erp_department_users')->count(),
-        ]);
-    }
-
     private function perPage(Request $request): int
     {
         return max(1, min(100, (int) $request->input('per_page', 10)));

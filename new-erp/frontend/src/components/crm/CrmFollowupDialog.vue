@@ -18,7 +18,11 @@
         <h3 class="crm-section-title crm-span-all">推进进度</h3>
         <el-form-item label="当前推进阶段"><el-input v-if="subject.subject_type === 'customer'" :value="currentStageLabel || '未设置阶段'" disabled /><el-select v-else v-model="form.nine_step_stage" :disabled="!canChangeStage" popper-class="crm-select-popper" @change="stageChanged"><el-option v-for="item in stages" :key="item.value" :value="item.value" :label="item.label" :disabled="item.historical" /></el-select></el-form-item>
         <el-form-item label="所在客户池"><el-select v-model="form.customer_pool" :disabled="!canChangePool" clearable popper-class="crm-select-popper"><el-option v-for="item in pools" :key="item" :value="item" :label="item" /></el-select></el-form-item>
-        <el-form-item v-if="subject.subject_type !== 'customer'" label="成交概率"><el-select v-model="form.win_probability" :disabled="!canChangeStage" filterable allow-create clearable popper-class="crm-select-popper"><el-option v-for="item in probabilityOptions" :key="item" :value="item" :label="item" /></el-select></el-form-item>
+        <el-form-item v-if="subject.subject_type !== 'customer'" label="成交概率" :error="probabilityError">
+          <el-select v-model="form.win_probability" :disabled="!canChangeStage" filterable allow-create default-first-option clearable popper-class="crm-select-popper" placeholder="请选择或输入 0% 至 100% 的整数" @change="probabilityChanged">
+            <el-option v-for="item in probabilityOptions" :key="item" :value="item" :label="item" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="当前最大卡点"><el-select v-model="form.current_blocker" :disabled="!canChangeDetails" filterable clearable popper-class="crm-select-popper"><el-option v-for="item in blockerOptions" :key="item" :value="item" :label="item" /></el-select></el-form-item>
         <el-form-item label="客户承诺" class="crm-span-all"><el-input v-model.trim="form.customer_promise" :disabled="!canChangeDetails" maxlength="2000" placeholder="选填，如周五确认图纸后付定金" /></el-form-item>
         <el-form-item label="预计打款日期"><el-date-picker v-model="form.expected_pay_date" :disabled="!canChangeStage" type="date" value-format="yyyy-MM-dd" popper-class="crm-date-popper" /></el-form-item>
@@ -42,6 +46,11 @@ import { poolNames, stageOptions, stageLabel } from '@/utils/crmProgress'
 import { probabilities, applyCombatDictionaries, actions, blockers } from './combatTemplates'
 import '@/styles/crm.css'
 const blank = () => ({ id: null, version: null, contact_id: null, contact_name: '', method: '', contacted_at: '', content: '', result: '', next_contact_at: '', next_plan: '', reason: '', customer_pool: '', nine_step_stage: '', win_probability: '', current_blocker: '', customer_promise: '', expected_pay_date: '', followup_schedule_mode: 'scheduled' })
+// 与 CrmProgressApplicationService 的整数百分比和阶段说明格式一致，不能把小数四舍五入成另一项业务事实。
+const normalizeProbability = value => {
+  const text = String(value ?? '').trim().replace(/^(\d+)％/, '$1%')
+  return /^(100|[1-9]?[0-9])$/.test(text) ? `${text}%` : text
+}
 const followupTime = value => {
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) return ''
@@ -61,7 +70,7 @@ const followupTime = value => {
 export default {
   name: 'CrmFollowupDialog',
   components: { CrmAttachments },
-  data: () => ({ loadError: '', visible: false, saving: false, loading: false, uploading: false, session: 0, subject: {}, metadata: {}, target: {}, probabilities, contacts: [], form: blank(), attachments: [], methods: actions, results: ['已联系', '未接通', '已约见', '待回复', '继续跟进'], contactTimeOptions: { disabledDate: date => date.getTime() > Date.now() } }),
+  data: () => ({ loadError: '', visible: false, saving: false, loading: false, uploading: false, session: 0, subject: {}, metadata: {}, target: {}, probabilities, contacts: [], form: blank(), originalPayDate: '', attachments: [], methods: actions, results: ['已联系', '未接通', '已约见', '待回复', '继续跟进'], contactTimeOptions: { disabledDate: date => date.getTime() > Date.now() } }),
   computed: {
     targetAbilities() { return this.target.abilities || {} },
     canChangePool() { return this.subject.subject_type === 'customer' ? !!this.targetAbilities.edit : this.subject.subject_type === 'opportunity' ? !!this.targetAbilities.stage : !!this.targetAbilities.pool },
@@ -71,6 +80,12 @@ export default {
     stages() { return stageOptions(this.metadata, this.subject.subject_type, this.target, this.form.nine_step_stage, this.target.stage_label || this.target.lifecycle_stage_label) },
     currentStageLabel() { return stageLabel(this.metadata, this.subject.subject_type, this.target, this.form.nine_step_stage, this.target.stage_label || this.target.lifecycle_stage_label) },
     probabilityOptions() { return [...new Set([...this.stages.map(item => item.probability), ...this.probabilities, this.form.win_probability].filter(Boolean))] },
+    probabilityError() {
+      if (!this.canChangeStage || this.form.win_probability === this.target.win_probability) return ''
+      const value = normalizeProbability(this.form.win_probability)
+      if (value && !/^(100|[1-9]?[0-9])%([｜|].*)?$/.test(value)) return '请输入 0% 至 100% 的整数百分比，如 50%'
+      return Array.from(value).length > 80 ? '成交概率及说明不能超过 80 字' : ''
+    },
     blockerOptions() { return [...new Set([...blockers, this.form.current_blocker].filter(Boolean))] }
   },
   beforeDestroy() { this.session += 1 },
@@ -80,7 +95,8 @@ export default {
       this.subject = { ...subject }
       this.target = { ...subject }
       this.metadata = {}
-      this.form = { ...blank(), ...(row || {}), reason: '' }
+      const { combat_snapshot: snapshot, ...fields } = row || {}
+      this.form = { ...blank(), ...fields, reason: '' }
       const initialContactAt = this.form.contacted_at
       this.form.contacted_at = followupTime(!this.form.id && (initialContactAt === '' || initialContactAt == null) ? new Date() : initialContactAt)
       this.form.next_contact_at = followupTime(this.form.next_contact_at)
@@ -110,7 +126,9 @@ export default {
         this.form.win_probability = this.target.win_probability || ''
         this.form.current_blocker = this.target.current_blocker || ''
         this.form.customer_promise = this.target.customer_promise || ''
-        this.form.expected_pay_date = erpDateTime(this.target.expected_deal_date || this.target.expected_close_date, 10) || ''
+        // 打款日期属于本次跟进，修改时连空值也以原快照为准。新增跟进可能带有无 id 的预填内容。
+        this.originalPayDate = erpDateTime(this.form.id ? (snapshot || {}).expected_pay_date : this.target.expected_deal_date || this.target.expected_close_date, 10)
+        this.form.expected_pay_date = this.originalPayDate
         this.form.followup_schedule_mode = row ? (row.followup_schedule_mode || (row.next_contact_at ? 'scheduled' : 'nurture')) : (this.target.next_contact_at ? 'scheduled' : 'nurture')
         if (!row && !this.form.next_contact_at) { this.form.next_contact_at = followupTime(this.target.next_contact_at); this.form.next_plan = this.target.next_plan || '' }
         this.form.contact_name = this.form.contact_name || this.target.contact_name || ''
@@ -125,6 +143,9 @@ export default {
       } finally { if (session === this.session) this.loading = false }
     },
     stageChanged(value) { const stage = this.stages.find(item => item.value === value); if (stage && stage.probability) this.form.win_probability = stage.probability },
+    probabilityChanged(value) {
+      this.form.win_probability = normalizeProbability(value)
+    },
     scheduleChanged() {
       if (this.form.followup_schedule_mode === 'closed') this.form.followup_schedule_mode = 'completed'
       if (this.form.followup_schedule_mode !== 'scheduled') { this.form.next_contact_at = ''; this.form.next_plan = '' }
@@ -142,11 +163,16 @@ export default {
       if (contactedAt > followupTime(new Date())) return this.$message.warning('实际联系时间不能晚于当前时间')
       if (this.form.followup_schedule_mode === 'scheduled' && !nextContactAt) return this.$message.warning('请选择有效的下次联系时间')
       if (nextContactAt && nextContactAt <= contactedAt) return this.$message.warning('下次联系时间必须晚于实际联系时间')
+      if (this.probabilityError) return this.$message.warning(this.probabilityError)
       const session = this.session
       const subject = { ...this.subject }
       const payload = { ...this.form, contacted_at: contactedAt, next_contact_at: nextContactAt, next_plan: nextContactAt ? this.form.next_plan : null, stage: subject.subject_type === 'opportunity' ? this.form.nine_step_stage : undefined, business_version: this.target.version || this.target.business_version || this.target.crm_version, subject_type: subject.subject_type, subject_id: subject.subject_id, attachment_ids: this.attachments.map(file => file.id) }
       const currentStage = subject.subject_type === 'opportunity' ? this.target.stage : subject.subject_type === 'customer' ? this.target.lifecycle_stage : this.target.nine_step_stage
-      const currentProgress = { customer_pool: this.target.customer_pool, nine_step_stage: currentStage, win_probability: this.target.win_probability, current_blocker: this.target.current_blocker, customer_promise: this.target.customer_promise, expected_pay_date: erpDateTime(this.target.expected_deal_date || this.target.expected_close_date, 10) }
+      const currentProgress = { customer_pool: this.target.customer_pool, nine_step_stage: currentStage, win_probability: this.target.win_probability, current_blocker: this.target.current_blocker, customer_promise: this.target.customer_promise, expected_pay_date: this.originalPayDate }
+      payload.expected_pay_date = this.form.expected_pay_date || null
+      if (this.canChangeStage && payload.win_probability !== currentProgress.win_probability) {
+        payload.win_probability = normalizeProbability(payload.win_probability) || null
+      }
       // 只提交用户实际改动的推进字段；普通沟通不能因回显空串或旧状态取得额外写权限。
       for (const [field, value] of Object.entries(currentProgress)) {
         if (String(payload[field] || '') === String(value || '')) {

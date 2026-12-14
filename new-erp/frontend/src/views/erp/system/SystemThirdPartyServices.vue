@@ -69,7 +69,7 @@
       </aside>
 
       <!-- 右侧配置工作区 -->
-      <main class="service-workspace">
+      <section class="service-workspace">
         <crm-ai-provider-settings
           ref="ai"
           v-show="activeService === 'crm_ai'"
@@ -242,7 +242,7 @@
                           <i class="el-icon-view" /> 已解密明文
                         </span>
                         <span v-else-if="meta.has_secret_password" class="secret-chip chip-encrypted">
-                          <i class="el-icon-lock" /> SHA-256 加密
+                          <i class="el-icon-lock" /> AES 加密存储
                         </span>
                         <span v-else class="secret-chip chip-legacy">
                           <i class="el-icon-warning-outline" /> 旧版未设密码
@@ -293,7 +293,7 @@
                           <i class="el-icon-view" /> 已解密明文
                         </span>
                         <span v-else-if="meta.has_secret_password" class="secret-chip chip-encrypted">
-                          <i class="el-icon-lock" /> SHA-256 加密
+                          <i class="el-icon-lock" /> AES 加密存储
                         </span>
                         <span v-else class="secret-chip chip-legacy">
                           <i class="el-icon-warning-outline" /> 旧版未设密码
@@ -406,7 +406,7 @@
                       v-model="form.encryption_password"
                       type="password"
                       show-password
-                      placeholder="至少 4 位，解密复制时需输入此密码"
+                      placeholder="4 至 128 个字符，解密复制时需输入"
                       autocomplete="new-password"
                     />
                   </el-form-item>
@@ -532,7 +532,7 @@
             </el-collapse>
           </el-form>
         </section>
-      </main>
+      </section>
     </div>
 
     <!-- 居中遮罩弹窗：更换访问密钥 -->
@@ -548,7 +548,7 @@
       <div class="dialog-warn-banner">
         <i class="el-icon-lock" />
         <span>
-          保存时使用下方设置的加密密码（SHA-256）加密存储，解密复制时需输入同一密码。
+          密钥采用 AES 加密存储。解密复制时需输入本次设置的加密密码。
         </span>
       </div>
 
@@ -606,7 +606,7 @@
               v-model="rotate.encryption_password"
               type="password"
               show-password
-              placeholder="至少 4 位，解密复制时凭此密码验证"
+              placeholder="4 至 128 个字符，解密复制时需输入"
               autocomplete="new-password"
             />
           </el-form-item>
@@ -667,13 +667,7 @@
 import CrmAiProviderSettings from '@/components/system/CrmAiProviderSettings.vue'
 import SecretDecryptDialog from '@/components/system/SecretDecryptDialog.vue'
 import { copyPlainText } from '@/utils/clipboard'
-import {
-  getAliyunOssConfig,
-  saveAliyunOssConfig,
-  rotateAliyunOssSecret,
-  checkAliyunOssConnection,
-  decryptAliyunOssSecret
-} from '../../../api/erp/thirdPartyService'
+import { getAliyunOssConfig, saveAliyunOssConfig, rotateAliyunOssSecret, checkAliyunOssConnection, decryptAliyunOssSecret } from '../../../api/erp/thirdPartyService'
 
 export default {
   name: 'SystemThirdPartyServices',
@@ -699,12 +693,15 @@ export default {
       }
       callback()
     }
+    const validateEncPassword = (rule, value, callback) => {
+      const length = Array.from(String(value || '').trim()).length
+      if (!length) return callback(new Error('请设置密钥加密密码'))
+      if (length < 4 || length > 128) return callback(new Error('加密密码去除首尾空格后须为 4 至 128 个字符'))
+      callback()
+    }
     const validateFirstEncPassword = (rule, value, callback) => {
       if (this.meta.has_credentials) return callback()
-      const val = String(value || '')
-      if (!val) return callback(new Error('首次配置密钥时请设置加密密码'))
-      if (val.length < 4) return callback(new Error('密钥加密密码长度不能少于 4 位'))
-      callback()
+      validateEncPassword(rule, value, callback)
     }
     const validateFirstEncPasswordConfirm = (rule, value, callback) => {
       if (this.meta.has_credentials) return callback()
@@ -803,10 +800,7 @@ export default {
           { required: true, message: '请输入新的 AccessKey Secret', trigger: 'blur' },
           { min: 8, message: 'AccessKey Secret 长度不能少于 8 位', trigger: 'blur' }
         ],
-        encryption_password: [
-          { required: true, message: '请设置密钥加密密码', trigger: 'blur' },
-          { min: 4, message: '密钥加密密码长度不能少于 4 位', trigger: 'blur' }
-        ],
+        encryption_password: [{ required: true, validator: validateEncPassword, trigger: 'blur' }],
         encryption_password_confirm: [
           { required: true, validator: validateRotateEncPasswordConfirm, trigger: 'blur' }
         ]
@@ -1849,9 +1843,9 @@ export default {
   line-height: 1.4;
 }
 
-@media (max-width: 1024px) {
+@media (max-width: 1180px) {
   .service-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

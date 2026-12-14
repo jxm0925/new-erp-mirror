@@ -2,6 +2,8 @@
 
 namespace App\Models\Erp;
 
+use Illuminate\Database\Eloquent\Builder;
+
 class Item extends MasterModel
 {
     protected $table = 'erp_items';
@@ -29,6 +31,13 @@ class Item extends MasterModel
                 ->when($item->exists, fn ($q) => $q->whereKeyNot($item->getKey()))->value('item_code');
             if ($used) throw \Illuminate\Validation\ValidationException::withMessages(['serial_number_prefix' => "序列号前缀 {$prefix} 已被物料 {$used} 使用，请换一个。"]);
         });
+    }
+
+    public function scopeWithoutTestCategories(Builder $query): Builder
+    {
+        return $query->whereDoesntHave('category', fn (Builder $category) => $category->whereIn('category_name', [
+            '权限闭环一级类目', '权限闭环子类目（已编辑）', '最终收口一级类目',
+        ]));
     }
 
     public function serialTrackingMode(): string

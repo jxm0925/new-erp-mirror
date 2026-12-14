@@ -32,7 +32,8 @@
           :loading="submitLoading"
           @click="submitForAudit"
         >提交计划</el-button>
-        <el-button v-if="plan.approval_task && $can('approval.task.view')" size="small" icon="el-icon-time" @click="$router.push(`/approvals/tasks/${plan.approval_task.id}`)">查看审核进度</el-button>
+        <el-button v-if="approval.path" size="small" icon="el-icon-time" @click="$router.push(approval.path)">查看审核进度</el-button>
+        <span v-else-if="approval.reason" class="head-sub">{{ approval.reason }}</span>
         <el-button
           v-if="canGenerate"
           size="small"
@@ -210,13 +211,14 @@
                 <el-table-column label="关联采购订单" min-width="160">
                   <template slot-scope="scope">
                     <el-button
-                      v-if="scope.row.order"
+                      v-if="scope.row.order && $can('purchase.order.view')"
                       type="text"
                       size="mini"
                       icon="el-icon-document"
                       class="order-link-btn"
                       @click="$router.push(`/purchase/orders/${scope.row.order.id}/detail`)"
                     >{{ scope.row.order.purchase_order_no }}</el-button>
+                    <span v-else-if="scope.row.order">{{ scope.row.order.purchase_order_no }}</span>
                     <el-tag v-else size="mini" type="info">未生成订单</el-tag>
                   </template>
                 </el-table-column>
@@ -303,13 +305,13 @@
     </section>
 
     <!-- 采购订单生成追踪 / 预览 -->
-    <section class="form-card orders-section">
+    <section v-if="generatedOrders.length || canPreview" class="form-card orders-section">
       <div class="card-head-title">
         <div class="title-left">
           <span class="bar-accent"></span>
           <h3>{{ generatedOrders.length ? '已生成采购订单' : '采购订单生成预览' }}</h3>
           <el-tag size="mini" :type="generatedOrders.length ? 'success' : 'info'">
-            {{ generatedOrders.length ? `已生成 ${generatedOrders.length} 张订单` : '审核通过后可一键拆单生成' }}
+            {{ generatedOrders.length ? `已生成 ${generatedOrders.length} 张订单` : '按供应商拆分生成' }}
           </el-tag>
         </div>
       </div>
@@ -340,11 +342,12 @@
         </div>
         <div v-if="!orderCards.length" class="empty-orders-hint">
           <i class="el-icon-info" />
-          <span>暂无供应商拆分信息，无法生成订单预览。</span>
+          <span>{{ previewError || (preview === null ? '正在预览订单…' : '无可生成订单') }}</span>
         </div>
       </div>
     </section>
   </section>
+  <el-alert v-else-if="!$can('purchase.plan.view')" title="无权查看采购计划" type="warning" :closable="false" show-icon />
 </template>
 
 <script>
@@ -353,6 +356,7 @@ import { sumInvoiceAmounts } from '@/utils/financeInvoiceAmount'
 import { formatPurchasePrice } from '@/utils/purchaseLineAmount'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { purchaseScopeLabel, purchaseScopeIssue } from '@/utils/purchaseManagementScope.mjs'
+import { purchaseApproval } from '@/utils/purchaseDocumentAccess'
 import { planAllocation, planAllocationLabel, planAllocationTag } from '@/utils/purchasePlanAllocation'
 import { getPurchase, previewPlanOrders, generatePlanOrders, submitPlan } from '@/api/erp/purchase'
 
@@ -380,7 +384,8 @@ export default {
   name: 'PurchasePlanDetail',
   data: () => ({
     plan: null,
-    preview: [],
+    preview: null,
+    previewError: '',
     generateLoading: false,
     submitLoading: false,
     isAllExpanded: false
@@ -388,15 +393,20 @@ export default {
   computed: {
     planRequestNos() { return this.plan ? this.requestNosOf(this.plan.items) : [] },
     scopeIssue() { return purchaseScopeIssue(this.plan) },
+    approval() { return purchaseApproval(this.plan, this.$can) },
     canEdit() {
-      return this.plan && (this.plan.plan_status === 'draft' || this.plan.audit_status === 'rejected') && this.$can(['purchase.plan.edit', 'purchase.plan'])
+      return this.plan?.plan_status === 'draft' && !this.plan.deleted_at && this.$can('purchase.plan.view') && this.$can('purchase.plan.edit')
     },
     canSubmit() {
-      return this.plan && !this.scopeIssue && (this.plan.plan_status === 'draft' || this.plan.audit_status === 'rejected') && this.$can(['purchase.plan.edit', 'purchase.plan'])
+      return this.canEdit && !this.scopeIssue
     },
-    canGenerate() {
-      return this.plan && !this.scopeIssue && this.plan.audit_status === 'approved' && ['not_ordered', 'partially_ordered'].includes(this.plan.order_status) && !['closed', 'cancelled'].includes(this.plan.plan_status) && this.$can(['purchase.order.generate', 'purchase.plan'])
+    canPreview() {
+      return this.plan && !this.plan.deleted_at && !this.scopeIssue && this.plan.audit_status === 'approved'
+        && ['not_ordered', 'partially_ordered'].includes(this.plan.order_status)
+        && !['closed', 'cancelled'].includes(this.plan.plan_status)
+        && this.$can('purchase.plan.view') && this.$can(['purchase.plan.generate_order', 'purchase.order.generate'])
     },
+    canGenerate() { return this.canPreview && (this.preview === null || this.preview.length > 0) },
     generatedOrders() {
       return Array.from(new Map((this.plan?.items || []).flatMap(i => i.splits || []).filter(s => s.order).map(s => [s.order.id, s.order])).values())
     },
@@ -446,7 +456,7 @@ export default {
         })
         return Object.values(map).map(card => ({ ...card, qty: this.orderQuantitySummary(card.quantities) }))
       }
-      return this.preview.map(p => ({
+      return (this.preview || []).map(p => ({
         key: p.supplier_id,
         supplier: p.supplier_name,
         lines: p.line_count,
@@ -469,20 +479,30 @@ export default {
     allocationLabel(row) { return planAllocationLabel(planAllocation(row)) },
     allocationTag(row) { return planAllocationTag(planAllocation(row)) },
     async load() {
+      if (!this.$can('purchase.plan.view')) return
       try {
         const res = await getPurchase('plans', this.$route.params.id)
         this.plan = res.data
-        if (this.scopeIssue) { this.preview = []; return }
-        const pre = await previewPlanOrders(this.plan.id).catch(() => ({ data: { data: [] } }))
-        this.preview = pre.data?.data || []
       } catch (e) {
-        this.$message.error(e?.userMessage || e?.response?.data?.message || '加载计划详情失败')
+        return this.$message.error(e?.userMessage || e?.response?.data?.message || '加载计划详情失败')
+      }
+      this.preview = null
+      this.previewError = ''
+      if (!this.canPreview) return
+      const plan = this.plan
+      try {
+        const pre = await previewPlanOrders(plan.id)
+        if (this.plan === plan) this.preview = pre.data?.data || []
+      } catch (e) {
+        if (this.plan === plan) this.previewError = e.userMessage || '订单预览失败，请稍后重试'
       }
     },
     async generate() {
       if (this.scopeIssue) return this.$message.warning(this.scopeIssue)
+      if (!this.canGenerate || this.generateLoading) return
       try {
         await this.$confirm('确定按供应商分组生成采购订单？', '生成采购订单确认', { type: 'warning' })
+        if (!this.canGenerate || this.generateLoading) return
         this.generateLoading = true
         await generatePlanOrders(this.plan.id)
         this.$message.success('采购订单生成成功')
@@ -496,8 +516,10 @@ export default {
     },
     async submitForAudit() {
       if (this.scopeIssue) return this.$message.warning(this.scopeIssue)
+      if (!this.canSubmit || this.submitLoading) return
       try {
         await this.$confirm(`确认提交采购计划 ${this.plan.plan_no}？匹配已发布审核流程时进入审核，否则直接通过，可生成采购订单。`, '提交计划', { type: 'warning' })
+        if (!this.canSubmit || this.submitLoading) return
         this.submitLoading = true
         const { data } = await submitPlan(this.plan.id)
         this.$message.success(data.message || '采购计划已提交')
@@ -616,12 +638,14 @@ export default {
 }
 
 .head-left {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 14px;
 }
 
 .head-text {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -656,6 +680,8 @@ export default {
 
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 8px;
 }
@@ -743,6 +769,8 @@ export default {
 
 .card-head-title {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 14px;
@@ -752,6 +780,8 @@ export default {
 
 .title-left {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 8px;
 }
@@ -778,6 +808,8 @@ export default {
 }
 
 .spec-item {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1023,7 +1055,7 @@ export default {
 
 .order-card-metrics {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   padding-top: 8px;
   border-top: 1px dashed #e2e8f0;
@@ -1031,6 +1063,8 @@ export default {
 }
 
 .order-metric-item {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 2px;

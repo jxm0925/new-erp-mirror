@@ -5,14 +5,15 @@ namespace App\Services\Erp;
 use App\Models\Erp\PurchasePlan;
 use App\Models\Erp\PurchasePlanItem;
 use App\Models\Erp\PurchasePlanSupplierSplit;
-use App\Models\Erp\PurchaseRequest;
-use App\Models\Erp\PurchaseRequestItem;
 use App\Models\Erp\Supplier;
 use Illuminate\Support\Facades\DB;
 
 final class PurchasePlanApplicationService
 {
-    public function __construct(private readonly PurchaseDocumentApplicationService $documents) {}
+    public function __construct(
+        private readonly PurchaseDocumentApplicationService $documents,
+        private readonly PurchasePlanSourceAllocationService $allocations,
+    ) {}
 
     public function create(array $payload, DocumentNumberService $numbers, ?int $operatorId, ?string $operator, object $actor): PurchasePlan
     {
@@ -33,7 +34,7 @@ final class PurchasePlanApplicationService
             }
             $this->documents->log('purchase_plan', $plan->id, 'create', '新增采购计划');
             return $plan->fresh(['items.item.unit', 'items.splits.supplier']);
-        });
+        }, 5);
     }
 
     public function update(int $id, array $payload, object $actor): PurchasePlan
@@ -47,9 +48,7 @@ final class PurchasePlanApplicationService
                 'plan_date' => $payload['plan_date'] ?? $plan->plan_date,
                 'remark' => $payload['remark'] ?? null,
             ]);
-            $priorItems = $plan->items()->with('splits')->lockForUpdate()->get()->keyBy('id');
-            PurchasePlanSupplierSplit::where('plan_id', $plan->id)->delete();
-            PurchasePlanItem::where('plan_id', $plan->id)->delete();
+            $priorItems = $plan->items()->with(['splits' => fn ($query) => $query->lockForUpdate()])->lockForUpdate()->get()->keyBy('id');
             $this->saveItems($plan, $payload['items'], $priorItems, $actor);
             $this->documents->log('purchase_plan', $plan->id, 'update', '编辑采购计划及供应商拆分');
             return $plan->fresh(['items.item.unit', 'items.splits.supplier']);
@@ -58,30 +57,37 @@ final class PurchasePlanApplicationService
 
     private function saveItems(PurchasePlan $plan, array $items, $priorItems = null, ?object $actor = null): void
     {
+        $requests = $this->allocations->lockRequests($priorItems ?? [], $items);
+        // 在替换明细之前核对保留的来源，生产缺口计算需要看到完整的原计划。
+        foreach (collect($items)->pluck('request_id')->filter()->unique() as $requestId) {
+            $sourceRequest = $requests->get((int) $requestId);
+            abort_unless($sourceRequest, 422, '来源采购需求已删除，不能用于采购计划');
+            app(PurchaseRequestSalesAllocationService::class)->assertCanAdvance($sourceRequest, $actor);
+            app(PurchaseRequestProductionSourceService::class)->assertCanAdvance($sourceRequest, $actor);
+            abort_if(app(PurchaseManagementScopeService::class)->assertDocumentScope($sourceRequest) !== $plan->management_scope,
+                422, '采购计划管理范围必须与来源采购需求一致');
+        }
+        if ($priorItems !== null) {
+            PurchasePlanSupplierSplit::where('plan_id', $plan->id)->delete();
+            PurchasePlanItem::where('plan_id', $plan->id)->delete();
+        }
+        $saved = [];
         foreach ($items as $line) {
             $item = app(PurchaseManagementScopeService::class)->assertItemScope((int) $line['item_id'], $plan->management_scope)->load('unit.standardUnit');
             $line['management_scope'] = $plan->management_scope;
             if (!empty($line['warehouse_id'])) app(\App\Services\Erp\WarehouseManagementScopeService::class)
                 ->assertWarehouseItem($item, (int) $line['warehouse_id'], 'warehouse_id', $plan->management_scope);
-            $baseUnit = app(\App\Services\Erp\UnitConversionDomainService::class)->canonicalUnit($item->unit);
             $prior = $priorItems?->get($line['id'] ?? 0);
             abort_if(!empty($line['id']) && !$prior, 422, '采购计划明细不属于当前计划');
-            // 与需求编辑、删除共用主单锁，避免校验后需求被删，再写入孤立的计划来源。
-            if (!empty($line['request_id'])) {
-                $sourceRequest = PurchaseRequest::query()->lockForUpdate()->find($line['request_id']);
-                abort_unless($sourceRequest, 422, '来源采购需求已删除，不能用于采购计划');
-                app(\App\Services\Erp\PurchaseRequestSalesAllocationService::class)->assertCanAdvance($sourceRequest, $actor);
-                app(\App\Services\Erp\PurchaseRequestProductionSourceService::class)->assertCanAdvance($sourceRequest, $actor);
-                abort_if(app(PurchaseManagementScopeService::class)->assertDocumentScope($sourceRequest) !== $plan->management_scope,
-                    422, '采购计划管理范围必须与来源采购需求一致');
-            }
-            $source = !empty($line['request_item_id']) ? PurchaseRequestItem::findOrFail($line['request_item_id']) : null;
-            abort_if($source && !$source->request()->exists(), 422, '来源采购需求已删除，不能用于采购计划');
             abort_if($prior?->request_item_id && (int) $prior->request_item_id !== (int) ($line['request_item_id'] ?? 0), 422, '需求生成的计划须保留原需求来源');
-            abort_if($source && ((int) $source->item_id !== (int) $item->id || (int) $source->request_id !== (int) ($line['request_id'] ?? 0)), 422, '采购需求来源与物料不一致');
+            $source = null;
+            if (!empty($line['request_item_id'])) {
+                $source = $requests->get((int) ($line['request_id'] ?? 0))?->items->firstWhere('id', $line['request_item_id']);
+                abort_if(!$source || (int) $source->item_id !== (int) $item->id, 422, '采购需求来源与物料不一致');
+            }
             $planning = app(\App\Services\Erp\PurchasePlanningConversionService::class);
             $prepared = $planning->preparePlanLine($line, $prior?->purchase_conversion_snapshot ?? $source?->purchase_conversion_snapshot,
-                $source ? (float) ($prior?->required_qty ?? $source->request_qty) : null, $prior?->splits);
+                $source ? $this->allocations->availableBase($source, $prior) : null, $prior?->splits);
             $snapshot = $prepared['snapshot'];
             $requiredQty = (float) $snapshot['required_base_qty'];
             $splits = $prepared['splits'];
@@ -107,6 +113,7 @@ final class PurchasePlanApplicationService
                 'data_source' => 'manual',
                 ...$this->documents->materialPolicySnapshotForPlanLine($item, $line),
             ]);
+            $saved[] = $planItem;
             foreach ($splits as $split) {
                 $supplier = Supplier::find($split['supplier_id']);
                 $this->documents->assertSupplierValid((int) $split['supplier_id']);
@@ -148,6 +155,7 @@ final class PurchasePlanApplicationService
                 ]);
             }
         }
+        $this->allocations->reconcile($requests, $priorItems ?? [], $saved);
         $this->refreshPlanTotal($plan->id);
     }
 

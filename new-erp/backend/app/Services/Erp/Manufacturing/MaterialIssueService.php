@@ -249,22 +249,67 @@ final class MaterialIssueService
         return $need > 0 ? $this->receive((int) $wo->id, (int) $op->id, null, $remark, $actor, [], $unitIds) : null;
     }
 
+    /** 每种料可能只分给部分设备。核对每行分配与数量后取并集，不能把单头台数当成每行的分母。 */
+    public function allocationUnitIds(array $lines): array
+    {
+        $scope = [];
+        $message = '按台配料的编号或分配数量不完整，请刷新。原配料单缺少分配时，请取消后按编号重新配料。';
+        foreach ($lines as $line) {
+            $ids = $line['unit_ids'] ?? null;
+            $allocations = $line['unit_allocations'] ?? null;
+            if (! is_array($ids) || ! $ids || ! is_array($allocations) || count($ids) !== count($allocations)) {
+                $this->fail('delivery_allocation_invalid', $message, 409);
+            }
+            $remaining = [];
+            foreach ($ids as $id) {
+                if (! is_int($id) || $id < 1 || isset($remaining[$id])) $this->fail('delivery_allocation_invalid', $message, 409);
+                $remaining[$id] = true;
+            }
+            $total = 0;
+            foreach ($allocations as $allocation) {
+                $id = $allocation['unit_id'] ?? null;
+                $qty = $allocation['qty'] ?? null;
+                if (! is_int($id) || ! isset($remaining[$id]) || ! is_numeric($qty) || (float) $qty <= 0
+                    || ! is_finite((float) $qty) || (float) $qty !== round((float) $qty, 4)) {
+                    $this->fail('delivery_allocation_invalid', $message, 409);
+                }
+                unset($remaining[$id]);
+                $scope[$id] = true;
+                $total += (int) round((float) $qty * 10000);
+            }
+            if (! is_numeric($line['qty'] ?? null) || abs($total / 10000 - (float) $line['qty']) > self::EPS) {
+                $this->fail('delivery_allocation_invalid', $message, 409);
+            }
+        }
+        if (! $scope) $this->fail('delivery_allocation_invalid', $message, 409);
+        return array_keys($scope);
+    }
+
     /**
      * 发料过账：写领料单、冲减库存、累加已领、把编号登记到设备。调用方须在事务内并已锁定工单、工序和物料行。
      * @param array<int, array{material: MfgWorkOrderMaterial, qty: float, picks: array}> $plan
      */
     public function post(MfgWorkOrder $wo, MfgWorkOrderOperation $op, array $plan, float $unitQty, ?string $remark, object $actor, array $selections = [], ?array $unitIds = null): MfgMaterialIssue
     {
-        $unitIds ??= CancellationProductionService::productionUnitIds((int) $wo->id);
+        // 只有未指定设备范围的半成品直接交接沿用原均摊口径。配送或自领不能在分配缺失时扩大到整单。
+        if ($unitIds === null) {
+            $unitIds = CancellationProductionService::productionUnitIds((int) $wo->id);
+            foreach ($plan as &$line) {
+                $line['unit_ids'] ??= $unitIds;
+                $line['unit_allocations'] ??= array_map(fn ($id) => ['unit_id' => (int) $id,
+                    'qty' => $line['qty'] / max(1, count($line['unit_ids']))], $line['unit_ids']);
+            }
+            unset($line);
+        } elseif (array_diff($this->allocationUnitIds($plan), $unitIds)) {
+            $this->fail('delivery_allocation_invalid', '按台分配超出本次领料范围，请刷新后核对。', 409);
+        }
         CancellationProductionService::assertProductionAllowed((int) $wo->id, $unitIds);
         $issue = MfgMaterialIssue::create([
             'issue_no' => $this->numbers->next('material_issue', 'MI'), 'work_order_id' => $wo->id, 'work_order_operation_id' => $op->id,
             'unit_qty' => $unitQty,
             'issue_lines' => array_map(fn ($p) => ['material_id' => $p['material']->id, 'component_item_id' => (int) $p['material']->component_item_id,
                 'component_item_name' => $p['material']->component_item_name, 'unit_name' => $p['material']->unit_name, 'qty' => $p['qty'],
-                'unit_ids' => array_values(array_map('intval', $p['unit_ids'] ?? $unitIds)),
-                'unit_allocations' => $p['unit_allocations'] ?? array_map(fn ($unitId) => ['unit_id' => (int) $unitId,
-                    'qty' => $p['qty'] / max(1, count($p['unit_ids'] ?? $unitIds))], $p['unit_ids'] ?? $unitIds),
+                'unit_ids' => array_values($p['unit_ids']), 'unit_allocations' => $p['unit_allocations'],
                 'picks' => array_map(fn ($pick) => ['balance_id' => $pick['balance_id'], 'qty' => $pick['qty'], 'serial_ids' => $pick['serial_ids']], $p['picks'])], $plan),
             'operator_legacy_id' => $this->actorId($actor), 'operator_name' => $this->actorName($actor), 'remark' => $remark ? mb_substr($remark, 0, 500) : null,
         ]);

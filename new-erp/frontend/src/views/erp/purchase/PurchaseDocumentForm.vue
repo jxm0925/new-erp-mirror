@@ -1,5 +1,8 @@
 <template>
-<section v-loading="loadingExisting" class="purchase-form-page">
+<el-result v-if="accessIssue || documentIssue" icon="warning" :title="accessIssue || documentIssue">
+  <el-button slot="extra" size="small" @click="$router.back()">返回</el-button>
+</el-result>
+<section v-else v-loading="loadingExisting" class="purchase-form-page">
   <header class="page-head">
     <div class="head-left">
       <el-button size="small" icon="el-icon-arrow-left" circle @click="$router.back()" />
@@ -32,12 +35,13 @@
 
     <div class="head-actions">
       <el-button size="small" @click="$router.back()">取消返回</el-button>
-      <el-button size="small" :disabled="!!scopeIssue || scopeChanging || saving" @click="save(false)">保存草稿</el-button>
-      <el-button size="small" type="success" icon="el-icon-check" :disabled="!!scopeIssue || scopeChanging || saving" @click="save(true)">{{ submitActionText }}</el-button>
+      <el-button size="small" :disabled="saveDisabled" @click="save(false)">保存草稿</el-button>
+      <el-button v-if="canSubmitDocument" size="small" type="success" icon="el-icon-check" :disabled="saveDisabled" @click="save(true)">{{ submitActionText }}</el-button>
     </div>
   </header>
 
   <el-alert v-if="scopeIssue" :title="scopeIssue" type="warning" :closable="false" show-icon class="form-alert-banner" />
+  <el-alert v-if="orderConflict" :title="orderConflict" type="warning" :closable="false" show-icon class="form-alert-banner" />
 
   <!-- 全局统一页面提示条 (对齐主数据中心规范) -->
   <div v-if="type==='request' && form.id && form.request_status!=='draft'" class="erp-page-tip">
@@ -186,7 +190,7 @@
       </el-form>
     </section>
 
-    <main class="detail-workspace">
+    <section class="detail-workspace">
       <section v-if="type==='request'" class="form-card items-card">
         <div class="section-title">
           <div class="title-with-bar">
@@ -374,11 +378,11 @@
             <template v-if="type==='order'">
               <el-button size="small" type="success" icon="el-icon-plus" :disabled="Boolean(form.plan_id)" @click="openBatchItemPicker">选择物料 (多选)</el-button>
               <el-button size="small" icon="el-icon-circle-plus-outline" :disabled="Boolean(form.plan_id)" @click="addLine">添加空白行</el-button>
-              <el-button size="small" plain type="success" icon="el-icon-magic-stick" @click="toggleOrderRecommendPanel">{{ showOrderRecommend ? '收起供应商推荐' : '展开供应商推荐' }}</el-button>
+              <el-button v-if="canViewRecommendations()" size="small" plain type="success" icon="el-icon-magic-stick" @click="toggleOrderRecommendPanel">{{ showOrderRecommend ? '收起供应商推荐' : '展开供应商推荐' }}</el-button>
             </template>
           </div>
         </div>
-        <div v-if="type==='order' && showOrderRecommend" class="recommend-card">
+        <div v-if="type==='order' && canViewRecommendations() && showOrderRecommend" class="recommend-card">
           <div class="section-title">
             <div><h3>当前行供应商推荐</h3><span>点击采购明细行后查询；按统一权重综合价格、质量、交付、退货和合作表现</span></div>
             <el-button size="mini" :loading="recommendLoading" @click="loadRecommendations">刷新推荐</el-button>
@@ -442,7 +446,7 @@
           </div>
         </div>
       </section>
-    </main>
+    </section>
 
     <aside v-if="!['request', 'plan'].includes(type)">
       <section class="form-card summary-card">
@@ -471,11 +475,17 @@
 
   <purchase-attachment-panel
     v-if="type==='order'"
+    :key="documentRevision"
     title="采购附件"
     document-type="order"
-    :document-id="$route.params.id || null"
+    :document-id="form.id || $route.params.id || null"
     :draft-token="attachmentDraftToken"
-    :initial-attachments="form.attachments || []"
+    :initial-attachments="form.attachments"
+    :editable="canSaveDraft"
+    :can-delete="canDeleteAttachment"
+    :disabled="saving || loadingExisting"
+    @uploading-change="attachmentUploading = $event"
+    @change="$set(form, 'attachments', $event)"
   />
 
   <purchase-supplier-override-dialog ref="recommendationOverrides" />
@@ -539,14 +549,14 @@
         </div>
         <div class="toolbar-btns">
           <el-button size="mini" type="success" icon="el-icon-plus" @click="addSplitToActiveRow">添加供应商</el-button>
-          <el-button v-if="$can('purchase.supplier_recommendation.view')" size="mini" plain type="success" icon="el-icon-magic-stick" @click="toggleRecommendInDialog">
+          <el-button v-if="canViewRecommendations()" size="mini" plain type="success" icon="el-icon-magic-stick" @click="toggleRecommendInDialog">
             {{ showRecommendInDialog ? '收起推荐' : '智能推荐供应商' }}
           </el-button>
         </div>
       </div>
 
       <!-- 推荐面板 -->
-      <div v-if="showRecommendInDialog" class="dialog-recommend-box">
+      <div v-if="showRecommendInDialog && canViewRecommendations()" class="dialog-recommend-box">
         <div class="recommend-head">
           <span><i class="el-icon-magic-stick"></i> 系统智能推荐供应商候选（基于历史采购、质量评分与交付率）</span>
           <el-button size="mini" type="text" :loading="recommendLoading" @click="loadRecommendations">刷新推荐</el-button>
@@ -704,8 +714,8 @@
     </div>
     <div class="bottom-actions-right">
       <el-button size="small" @click="$router.back()">取消返回</el-button>
-      <el-button size="small" :disabled="!!scopeIssue || scopeChanging || saving" @click="save(false)">保存草稿</el-button>
-      <el-button size="small" type="success" icon="el-icon-check" :disabled="!!scopeIssue || scopeChanging || saving" @click="save(true)">{{ submitActionText }}</el-button>
+      <el-button size="small" :disabled="saveDisabled" @click="save(false)">保存草稿</el-button>
+      <el-button v-if="canSubmitDocument" size="small" type="success" icon="el-icon-check" :disabled="saveDisabled" @click="save(true)">{{ submitActionText }}</el-button>
     </div>
   </footer>
 </section>
@@ -721,7 +731,6 @@ import { roundInvoiceAmount, sumInvoiceAmounts } from '@/utils/financeInvoiceAmo
 import { listPurchaseSalesDemands, listPurchaseSalesCandidates, listPurchaseWorkOrderCandidates, checkPurchasePrices, listPriceHistories, batchPreviewPurchaseConversions, getPurchase, getSupplierRecommendations, savePurchaseRequest, savePurchasePlan, savePurchaseOrder, submitRequest, submitPlan, submitOrder } from '@/api/erp/purchase'
 import { reserveForCreatePage, clearCreatePageReservation } from '@/utils/documentNumberReservation'
 import PurchaseItemPicker from '@/components/purchase/PurchaseItemPicker.vue'
-import PurchaseConversionFacts from '@/components/purchase/PurchaseConversionFacts.vue'
 import PurchaseAttachmentPanel from '@/components/purchase/PurchaseAttachmentPanel.vue'
 import { purchaseScopes, purchaseScopeLabel, purchaseScopeIssue, purchaseSourceLocked, purchaseScopeMatches, validPurchaseScope } from '@/utils/purchaseManagementScope.mjs'
 import { planAllocation } from '@/utils/purchasePlanAllocation'
@@ -730,7 +739,7 @@ import PurchaseSupplierOverrideDialog from '@/components/purchase/PurchaseSuppli
 import purchaseDocumentLineMethods from '@/components/purchase/purchaseDocumentLineMethods'
 
 export default {
-  components: { PagedRecordSelect, PurchaseItemPicker, PurchaseAttachmentPanel, PurchaseConversionFacts, PurchaseDocumentLines, PurchaseSupplierOverrideDialog },
+  components: { PagedRecordSelect, PurchaseItemPicker, PurchaseAttachmentPanel, PurchaseDocumentLines, PurchaseSupplierOverrideDialog },
   props: { type: { type: String, required: true } },
   data: () => ({
     form: { management_scope: 'factory', items: [] },
@@ -738,6 +747,9 @@ export default {
     warehouseRevision: 0,
     scopeChanging: false,
     saving: false,
+    documentIssue: '',
+    orderConflict: '',
+    attachmentUploading: false,
     items: [],
     suppliers: [],
     warehouses: [],
@@ -764,6 +776,25 @@ export default {
     showOrderRecommend: true
   }),
   computed: {
+    accessIssue() {
+      if (!this.$route.params.id) return this.$can(`purchase.${this.type}.create`) ? '' : '没有该采购单据的创建权限'
+      return this.canEditDocument() ? '' : '编辑该采购单据需要同时具备查看和编辑权限'
+    },
+    canSaveDraft() {
+      if (this.documentIssue || this.accessIssue) return false
+      if (this.$route.params.id && Number(this.$route.params.id) !== Number(this.form.id)) return false
+      return !this.form.id || (this.canEditDocument() && this.editableState(this.form))
+    },
+    canSubmitDocument() {
+      return this.canSaveDraft && this.hasSubmitPermission()
+    },
+    canDeleteAttachment() {
+      if (this.type !== 'order' || !this.$can('purchase.order.view')
+        || !this.$can(['purchase.order.edit', 'purchase.order.delete'])) return false
+      if (!this.form.id) return !this.$route.params.id && !!this.attachmentDraftToken
+      return this.form.purchase_status === 'draft' && (!this.$route.params.id || Number(this.$route.params.id) === Number(this.form.id))
+    },
+    saveDisabled() { return !this.canSaveDraft || !!this.scopeIssue || this.scopeChanging || this.saving || this.attachmentUploading || this.loadingExisting },
     flowSteps() {
       return [
         { key: 'request', label: '采购需求' },
@@ -933,6 +964,20 @@ export default {
   beforeDestroy() { ++this.documentRevision; ++this.warehouseRevision; this.$refs.recommendationOverrides?.cancel() },
   methods: {
     ...purchaseDocumentLineMethods,
+    canEditDocument() {
+      const permission = `purchase.${this.type}`
+      return this.$can(`${permission}.view`) && this.$can(`${permission}.edit`)
+    },
+    hasSubmitPermission() {
+      return this.$can({ request: 'purchase.request.submit', plan: 'purchase.plan.edit', order: 'purchase.order.edit' }[this.type])
+    },
+    editableState(row) {
+      if (row.deleted_at) return false
+      if (this.type === 'request') return row.can_edit === true
+      if (this.type === 'plan') return row.plan_status === 'draft'
+      return row.purchase_status === 'draft'
+    },
+    canViewRecommendations() { return this.$can('purchase.supplier_recommendation.view') },
     listPurchaseSalesCandidates,
     listPurchaseWorkOrderCandidates,
     salesCandidateLabel(row) { return [row.sales_order_no, row.customer_name].filter(Boolean).join(' · ') },
@@ -1157,6 +1202,10 @@ export default {
     },
     async initializeDocument() {
       const revision = ++this.documentRevision
+      this.documentIssue = ''
+      this.attachmentDraftToken = ''
+      this.attachmentUploading = false
+      this.orderConflict = ''
       this.$refs.recommendationOverrides?.cancel()
       this.warehouseRevision++
       this.pickerTarget = null
@@ -1175,12 +1224,13 @@ export default {
       this.activeIndex = 0
       this.recommendations = []
       this.reservation = null
+      if (this.accessIssue) return
       if (this.$route.params.id) {
         this.loadingExisting = true
         this.form = { management_scope: 'factory', items: [] }
         try { await this.loadExisting() }
         catch (error) {
-          if (revision === this.documentRevision) this.$message.error(error.userMessage || '采购单据加载失败，请刷新后重试')
+          if (revision === this.documentRevision) this.documentIssue = error.userMessage || '采购单据加载失败，请刷新后重试'
           return
         }
         finally { if (revision === this.documentRevision) this.loadingExisting = false }
@@ -1201,7 +1251,7 @@ export default {
         }
         if (revision === this.documentRevision) await this.reserveNumber()
       }
-      if (revision === this.documentRevision) await this.loadScopedWarehouses()
+      if (revision === this.documentRevision && !this.documentIssue) await this.loadScopedWarehouses()
     },
     async applySalesDemand(revision) {
       const { data } = await listPurchaseSalesDemands({ fulfillment_id: this.$route.query.sales_demand_id, per_page: 10 })
@@ -1249,9 +1299,9 @@ export default {
       const res = await getPurchase(map[this.type], this.$route.params.id)
       if (revision !== this.documentRevision) return
       const data = res.data
-      if (this.type === 'order' && data.purchase_status !== 'draft') {
-        this.$message.error('只有草稿采购订单可以编辑或提交')
-        return this.$router.replace('/purchase/orders')
+      if (!this.editableState(data)) {
+        this.documentIssue = this.type === 'request' ? '当前采购需求已不可编辑' : '只有草稿状态的采购计划或订单可以编辑'
+        return
       }
       if (data.supplier) this.suppliers = [data.supplier]
       this.attachmentDraftToken = ''
@@ -1521,7 +1571,7 @@ export default {
     selectLine(row) {
       const index = this.form.items.indexOf(row)
       if (index >= 0) this.activeIndex = index
-      if (this.type === 'order') this.loadRecommendations()
+      if (this.type === 'order' && this.canViewRecommendations()) this.loadRecommendations()
     },
     linesForAmount() {
       const rows = this.type === 'plan' ? this.form.items.flatMap(line => line.splits || []) : this.form.items
@@ -1544,6 +1594,7 @@ export default {
       const revision = ++this.recommendationRevision
       this.recommendations = []
       this.recommendLoading = false
+      if (!this.canViewRecommendations()) return
       const line = this.activeLine
       if (!line || !line.item_id) return this.$message.warning('请先选择当前采购物料')
       const item = this.items.find(row => Number(row.id) === Number(line.item_id))
@@ -1624,7 +1675,7 @@ export default {
       this.activeIndex = this.form.items.indexOf(row)
       this.showRecommendInDialog = false
       this.supplierDialogVisible = true
-      this.loadRecommendations()
+      if (this.canViewRecommendations()) this.loadRecommendations()
     },
     addSplitToActiveRow() {
       if (!this.activeSplitRow) return
@@ -1844,13 +1895,26 @@ export default {
         payload.reservation_token = this.reservation.reservation_token
         payload.creation_session_id = this.reservation.creation_session_id
       }
-      if (this.type === 'order') payload.attachment_draft_token = this.attachmentDraftToken
+      if (this.type === 'order') {
+        payload.attachment_draft_token = this.attachmentDraftToken
+        if (this.form.id) payload.expected_version = this.form.expected_version
+      }
       return payload
+    },
+    showOrderConflict(error, prefix = '') {
+      if (this.type !== 'order' || error.response?.status !== 409) return false
+      // 保留原版本和输入，不能用冲突响应中的最新版本无条件重试整单覆盖。
+      this.orderConflict = prefix + (error.userMessage || '采购订单已变更，请核对最新单据。') + '本页填写的内容已保留。'
+      this.$message.warning(this.orderConflict)
+      return true
     },
     newDraftToken() { return window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : `purchase-${Date.now()}-${Math.random().toString(16).slice(2)}` },
     async save(submit) {
       if (this.scopeChanging || this.saving || this.loadingExisting) return
-      if (this.type === 'order' && this.$route.params.id && this.form.purchase_status !== 'draft') return this.$message.error('只有草稿采购订单可以编辑或提交')
+      if (!this.canSaveDraft || (submit && !this.canSubmitDocument)) return
+      if (this.attachmentUploading) return this.$message.warning('附件正在上传，请稍后保存')
+      const revision = this.documentRevision
+      const document = this.form
       if (this.scopeIssue) return this.$message.error(this.scopeIssue)
       if (this.form.items.some(line => line.warehouse_id && !this.scopedWarehouses.some(row => Number(row.id) === Number(line.warehouse_id)))) return this.$message.error('目标仓库与单据管理类型不一致或不可用，请重新选择')
       if (!this.form.items.length) return this.$message.error('请至少添加一行采购物料')
@@ -1890,8 +1954,7 @@ export default {
           await this.$confirm(`<p>${escape(summary)}</p>${warningHtml}`, warnings.length ? `${label}（有价格预警）` : label, { type: 'warning', dangerouslyUseHTMLString: true, confirmButtonText: warnings.length ? '确认价格无误并提交' : label, cancelButtonText: '再检查一下' })
         } catch (e) { return }
       }
-      const revision = this.documentRevision
-      const document = this.form
+      if (revision !== this.documentRevision || document !== this.form || this.saving || this.attachmentUploading) return
       this.saving = true
       try {
         try {
@@ -1901,12 +1964,44 @@ export default {
           return
         }
         if (revision !== this.documentRevision || document !== this.form || this.scopeIssue) return
+        // 确认价格或供应商调整期间权限可能变化，保存前复核两个请求，避免只完成第一步。
+        const writable = document.id ? this.canEditDocument() : this.$can(`purchase.${this.type}.create`)
+        if (!writable || (submit && !this.hasSubmitPermission())) return this.$message.warning('当前操作权限已变化，请刷新页面')
         const api = this.type === 'request' ? savePurchaseRequest : this.type === 'plan' ? savePurchasePlan : savePurchaseOrder
+        const orderLines = this.type === 'order' ? document.items.slice() : []
         let res
-        try { res = await api(this.payload()) } catch (e) { this.$message.error(e.userMessage || '保存失败'); return }
-        const savedId = res.data.data.id
-        const created = !this.$route.params.id
+        try {
+          res = await api(this.payload())
+        } catch (e) {
+          if (revision === this.documentRevision && !this.showOrderConflict(e)) this.$message.error(e.userMessage || '保存失败')
+          return
+        }
+        if (revision !== this.documentRevision || document !== this.form) return
+        const saved = res.data.data
+        const savedId = saved.id
+        const numberField = { request: 'request_no', plan: 'plan_no', order: 'purchase_order_no' }[this.type]
+        const savedNumber = saved[numberField] || document[numberField] || `ID ${savedId}`
+        const created = !document.id
         this.$set(document, 'id', savedId)
+        if (saved[numberField]) this.$set(document, numberField, saved[numberField])
+        if (this.type === 'request') {
+          this.$set(document, 'request_status', saved.request_status)
+          this.$set(document, 'can_edit', saved.can_edit)
+        }
+        if (this.type === 'order') {
+          // 保存成功、提交失败时仍在本页，按请求顺序回填新行身份，重试不能删除刚落库的行。
+          orderLines.forEach((line, index) => {
+            const id = saved.saved_item_ids?.[index]
+            if (!line.id && id && document.items.includes(line)) this.$set(line, 'id', id)
+          })
+          this.$set(document, 'expected_version', saved.expected_version)
+          this.$set(document, 'purchase_status', saved.purchase_status)
+          if (created && document.attachments) {
+            this.$set(document, 'attachments', document.attachments.map(row => ({ ...row, document_id: savedId })))
+          }
+          this.attachmentDraftToken = ''
+          this.orderConflict = ''
+        }
         if (created) {
           clearCreatePageReservation(this.reservation)
           this.reservation = null
@@ -1914,16 +2009,27 @@ export default {
         try {
           if (submit && this.type === 'request') await submitRequest(savedId)
           if (submit && this.type === 'plan') res = await submitPlan(savedId)
-          if (submit && this.type === 'order') res = await submitOrder(savedId)
+          if (submit && this.type === 'order') res = await submitOrder(savedId, document.expected_version)
         } catch (e) {
-          this.$message.error(e.userMessage || '提交失败，请检查当前状态和必填信息')
-          // 保存已成功，提交失败时进入这个草稿，避免再次点击生成第二张单据。
-          if (created && revision === this.documentRevision) {
-            const section = { request: 'requests', plan: 'plans', order: 'orders' }[this.type]
-            await this.$router.replace(`/purchase/${section}/${savedId}/edit`)
+          if (revision !== this.documentRevision) return
+          // 超时或网关中断时提交可能已经完成，不把未收到响应误报为明确失败。
+          const prefix = !e.response || e.response.status >= 500
+            ? `${savedNumber} 已存草稿，提交结果未确认，请先核对最新状态。`
+            : `${savedNumber} 已存草稿，尚未提交。`
+          const message = prefix + (e.userMessage || '提交失败，请核对单据最新状态')
+          // 保存后已是现有单据。保留版本冲突现场，其他失败只进入当前账号能读取的页面。
+          if (created && !this.canEditDocument()) {
+            this.$message.error(message)
+            if (this.$can(`purchase.${this.type}.view`)) await this.$router.replace(`/purchase/${this.type}s/${savedId}/detail`)
+            else this.documentIssue = message
+            return
           }
+          if (this.showOrderConflict(e, prefix)) return
+          this.$message.error(message)
+          if (created) await this.$router.replace(`/purchase/${this.type}s/${savedId}/edit`)
           return
         }
+        if (revision !== this.documentRevision) return
         this.$message.success(submit && this.type === 'request' ? '需求已确认，已锁定需求，可转采购计划' : submit && ['plan', 'order'].includes(this.type) ? res.data.message || '单据已提交' : '保存成功')
         this.$router.push(this.type === 'request' ? '/purchase/requests' : this.type === 'plan' ? '/purchase/plans' : '/purchase/orders')
       } finally { this.saving = false }
@@ -1935,9 +2041,20 @@ export default {
 <style scoped src="@/components/purchase/purchase-document-base.css"></style>
 <style scoped src="./purchase-form-shared.css"></style>
 <style scoped src="@/components/purchase/purchase-document-detail.css"></style>
-<style>
-/* 供应商分配模态弹窗全局样式 (针对 append-to-body 弹窗) */
-.supplier-split-dialog {
+<style scoped>
+.doc-no-pill,
+.bottom-actions-right,
+::v-deep .supplier-split-dialog .mat-title-area {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+}
+.bottom-actions-right {
+  flex-wrap: wrap;
+}
+/* 供应商分配弹窗挂到 body，使用弹窗根节点的作用域限制样式。 */
+::v-deep .supplier-split-dialog {
   box-sizing: border-box;
   max-width: calc(100% - 32px);
   max-height: 90vh;
@@ -1947,30 +2064,30 @@ export default {
   overflow: hidden;
   box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
 }
-.supplier-split-dialog .el-dialog__header {
+::v-deep .supplier-split-dialog .el-dialog__header {
   padding: 18px 24px;
   background: #f8fafc;
   border-bottom: 1px solid #e2e8f0;
 }
-.supplier-split-dialog .el-dialog__title {
+::v-deep .supplier-split-dialog .el-dialog__title {
   font-size: 17px;
   font-weight: 700;
   color: #0f172a;
 }
-.supplier-split-dialog .el-dialog__body {
+::v-deep .supplier-split-dialog .el-dialog__body {
   min-height: 0;
   overflow-y: auto;
   padding: 20px 24px;
   background: #fff;
 }
-.supplier-split-dialog .split-mat-card {
+::v-deep .supplier-split-dialog .split-mat-card {
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   padding: 16px 20px;
   margin-bottom: 18px;
 }
-.supplier-split-dialog .mat-card-header {
+::v-deep .supplier-split-dialog .mat-card-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -1978,13 +2095,13 @@ export default {
   gap: 12px;
   margin-bottom: 14px;
 }
-.supplier-split-dialog .mat-title-area {
+::v-deep .supplier-split-dialog .mat-title-area {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
 }
-.supplier-split-dialog .mat-order-badge {
+::v-deep .supplier-split-dialog .mat-order-badge {
   background: #008b4b;
   color: #fff;
   font-size: 12px;
@@ -1992,7 +2109,7 @@ export default {
   padding: 2px 8px;
   border-radius: 4px;
 }
-.supplier-split-dialog .mat-title-area .code-badge {
+::v-deep .supplier-split-dialog .mat-title-area .code-badge {
   background: #f0fdf4;
   color: #166534;
   border: 1px solid #bbf7d0;
@@ -2001,11 +2118,11 @@ export default {
   padding: 2px 6px;
   border-radius: 4px;
 }
-.supplier-split-dialog .mat-name-txt {
+::v-deep .supplier-split-dialog .mat-name-txt {
   font-size: 16px;
   color: #1e293b;
 }
-.supplier-split-dialog .mat-spec-pill {
+::v-deep .supplier-split-dialog .mat-spec-pill {
   background: #e2e8f0;
   color: #334155;
   font-size: 12px;
@@ -2013,25 +2130,25 @@ export default {
   padding: 3px 10px;
   border-radius: 4px;
 }
-.supplier-split-dialog .mat-qty-pills {
+::v-deep .supplier-split-dialog .mat-qty-pills {
   display: flex;
   flex-wrap: wrap;
   gap: 14px;
   font-size: 13px;
   color: #64748b;
 }
-.supplier-split-dialog .mat-qty-pills strong {
+::v-deep .supplier-split-dialog .mat-qty-pills strong {
   white-space: nowrap;
   color: #0f172a;
   font-size: 14px;
 }
-.supplier-split-dialog .mat-balance-banner {
+::v-deep .supplier-split-dialog .mat-balance-banner {
   background: #fff;
   border: 1px solid #cbd5e1;
   border-radius: 6px;
   padding: 12px 16px;
 }
-.supplier-split-dialog .balance-labels {
+::v-deep .supplier-split-dialog .balance-labels {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -2040,27 +2157,27 @@ export default {
   margin-bottom: 10px;
   flex-wrap: wrap;
 }
-.supplier-split-dialog .balance-labels strong {
+::v-deep .supplier-split-dialog .balance-labels strong {
   font-size: 14px;
 }
-.supplier-split-dialog .text-green {
+::v-deep .supplier-split-dialog .text-green {
   color: #008b4b !important;
 }
-.supplier-split-dialog .text-danger {
+::v-deep .supplier-split-dialog .text-danger {
   color: #ef4444 !important;
 }
-.supplier-split-dialog .progress-bar-track {
+::v-deep .supplier-split-dialog .progress-bar-track {
   width: 100%;
   height: 8px;
   background: #f1f5f9;
   border-radius: 4px;
   overflow: hidden;
 }
-.supplier-split-dialog .progress-bar-fill {
+::v-deep .supplier-split-dialog .progress-bar-fill {
   height: 100%;
   transition: width 0.3s ease, background-color 0.3s ease;
 }
-.supplier-split-dialog .split-table-toolbar {
+::v-deep .supplier-split-dialog .split-table-toolbar {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
@@ -2068,28 +2185,28 @@ export default {
   align-items: center;
   margin-bottom: 12px;
 }
-.supplier-split-dialog .toolbar-title {
+::v-deep .supplier-split-dialog .toolbar-title {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
-.supplier-split-dialog .toolbar-title strong {
+::v-deep .supplier-split-dialog .toolbar-title strong {
   font-size: 14px;
   color: #1e293b;
 }
-.supplier-split-dialog .hint-text {
+::v-deep .supplier-split-dialog .hint-text {
   font-size: 12px;
   color: #94a3b8;
 }
-.supplier-split-dialog .dialog-recommend-box {
+::v-deep .supplier-split-dialog .dialog-recommend-box {
   background: #f0fdf4;
   border: 1px solid #bbf7d0;
   border-radius: 6px;
   padding: 12px;
   margin-bottom: 14px;
 }
-.supplier-split-dialog .recommend-head {
+::v-deep .supplier-split-dialog .recommend-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -2098,20 +2215,20 @@ export default {
   color: #166534;
   font-weight: 600;
 }
-.supplier-split-dialog .dialog-splits-table th {
+::v-deep .supplier-split-dialog .dialog-splits-table th {
   background: #f8fafc !important;
   color: #475569;
   font-weight: 600;
 }
-.supplier-split-dialog .el-input-number.is-controls-right .el-input__inner {
+::v-deep .supplier-split-dialog .el-input-number.is-controls-right .el-input__inner {
   padding-left: 6px;
   padding-right: 34px;
 }
-.supplier-split-dialog .el-input-number.is-controls-right .el-input-number__increase,
-.supplier-split-dialog .el-input-number.is-controls-right .el-input-number__decrease {
+::v-deep .supplier-split-dialog .el-input-number.is-controls-right .el-input-number__increase,
+::v-deep .supplier-split-dialog .el-input-number.is-controls-right .el-input-number__decrease {
   width: 28px;
 }
-.supplier-split-dialog .dialog-split-footer {
+::v-deep .supplier-split-dialog .dialog-split-footer {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
@@ -2119,13 +2236,13 @@ export default {
   align-items: center;
   padding: 12px 10px 6px;
 }
-.supplier-split-dialog .footer-nav {
+::v-deep .supplier-split-dialog .footer-nav {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
-.supplier-split-dialog .nav-indicator {
+::v-deep .supplier-split-dialog .nav-indicator {
   font-size: 13px;
   color: #64748b;
   font-weight: 600;

@@ -23,6 +23,11 @@ class SalesOrderSnapshotService
     {
         $actor ??= request() ? app(AuthContextService::class)->currentUser(request()) : null;
         if ($current && !array_key_exists('customer_id', $payload)) $payload['customer_id'] = $current->customer_id;
+        // CRM 解析器也会读取 contact_phone，须在解析之前统一别名。显式清空不能回退到旧联系人或地址电话。
+        $phoneSupplied = array_key_exists('customer_phone', $payload);
+        if ($phoneSupplied) {
+            $payload['contact_phone'] = $payload['customer_phone'] = trim((string) $payload['customer_phone']) ?: null;
+        }
         $addressSupplied = array_key_exists('full_address', $payload) || array_key_exists('address', $payload);
         $enteredAddress = trim((string) (array_key_exists('full_address', $payload) ? $payload['full_address'] : ($payload['address'] ?? '')));
         if ($addressSupplied) {
@@ -30,7 +35,10 @@ class SalesOrderSnapshotService
             $payload['full_address'] = $enteredAddress ?: null;
             $payload['address'] = $enteredAddress ?: null;
         }
-        $customer = $this->resolveAndUpsertCustomer($payload, $current, $actor);
+        // 已有关联在 guardOrderUpdate 校验后会从载荷移除，编辑草稿时以正式商机关联为准。
+        $receiverOnly = !empty($payload['opportunity_id']) || ($current && $current->crmOpportunityOrder()->exists());
+        $customer = app(\App\Services\Erp\Crm\CrmOrderCustomerResolver::class)
+            ->resolve($payload, $current?->customer_id, $actor, $receiverOnly);
         abort_if($customer->status === 'blacklisted', 422, '该客户已在黑名单，不能创建销售订单');
 
         if ($current && (int) $current->customer_id === (int) $customer->id && $actor
@@ -41,7 +49,8 @@ class SalesOrderSnapshotService
                 if (!array_key_exists($field, $payload)) $payload[$field] = $current->{$field};
             }
             $contactName = trim((string) ($payload['contact_name'] ?? $current->contact_name_snapshot ?? $current->contact_name));
-            $contactPhone = trim((string) ($payload['contact_phone'] ?? $payload['customer_phone'] ?? $current->contact_phone_snapshot ?? $current->contact_phone));
+            $contactPhone = $phoneSupplied ? $payload['customer_phone']
+                : trim((string) ($payload['contact_phone'] ?? $current->contact_phone_snapshot ?? $current->contact_phone));
             $fullAddress = $addressSupplied ? $enteredAddress : $current->full_address;
             $shipping = array_replace((array) $current->shipping_address_snapshot, [
                 'address_id' => $payload['customer_address_id'],
@@ -69,13 +78,14 @@ class SalesOrderSnapshotService
 
         $contextOnly = !$current && $actor && !empty($payload['opportunity_id'])
             && app(CrmCustomerAccessService::class)->relation($customer, $actor) === null;
-        $contact = $contextOnly && empty($payload['customer_contact_id']) ? null : $this->contact($customer, $payload['customer_contact_id'] ?? null);
-        $address = $contextOnly || ($addressSupplied && $enteredAddress === '') ? null : $this->address($customer, $payload['customer_address_id'] ?? null);
+        $contact = $receiverOnly && empty($payload['customer_contact_id']) ? null : $this->contact($customer, $payload['customer_contact_id'] ?? null);
+        $address = $contextOnly || ($receiverOnly && empty($payload['customer_address_id'])) || ($addressSupplied && $enteredAddress === '')
+            ? null : $this->address($customer, $payload['customer_address_id'] ?? null);
 
         $contactName = trim((string) ($payload['contact_name'] ?? ''))
             ?: ($contact?->contact_name ?: ($contextOnly ? null : $customer->contact_name));
-        $contactPhone = trim((string) ($payload['contact_phone'] ?? $payload['customer_phone'] ?? ''))
-            ?: ($contact?->mobile ?: $contact?->phone ?: ($contextOnly ? null : $customer->contact_phone));
+        $contactPhone = $phoneSupplied ? $payload['customer_phone'] : (trim((string) ($payload['contact_phone'] ?? ''))
+            ?: ($contact?->mobile ?: $contact?->phone ?: ($contextOnly ? null : $customer->contact_phone)));
         $fullAddress = $addressSupplied ? $enteredAddress : ($address?->full_address ?: ($contextOnly ? null : $customer->full_address));
 
         $payload['customer_contact_id'] = $contact?->id;
@@ -91,7 +101,7 @@ class SalesOrderSnapshotService
         $payload['shipping_address_snapshot'] = [
             'address_id' => $address?->id,
             'receiver_name' => $contactName ?: $address?->receiver_name,
-            'receiver_phone' => $contactPhone ?: $address?->receiver_phone,
+            'receiver_phone' => $phoneSupplied ? $contactPhone : ($contactPhone ?: $address?->receiver_phone),
             'province' => $address?->province,
             'city' => $address?->city,
             'district' => $address?->district,
@@ -232,15 +242,6 @@ class SalesOrderSnapshotService
         ];
         if ($receivableAmount !== null) $snapshot += ['receivable_amount' => $receivableAmount, 'frozen_at' => now()->toISOString()];
         return $snapshot;
-    }
-
-    /**
-     * 客户识别统一交给 CRM 共用解析器：不覆盖客户主资料、买家ID冲突拒绝、不可见客户需协作。
-     * 编辑已有订单时原客户保持可用，避免可见范围调整后旧单无法保存。
-     */
-    private function resolveAndUpsertCustomer(array &$payload, ?SalesOrder $current = null, ?object $actor = null): SalesCustomer
-    {
-        return app(\App\Services\Erp\Crm\CrmOrderCustomerResolver::class)->resolve($payload, $current?->customer_id, $actor);
     }
 
     private function contact(SalesCustomer $customer, ?int $id): ?SalesCustomerContact

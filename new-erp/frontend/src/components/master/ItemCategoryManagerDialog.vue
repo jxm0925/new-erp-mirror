@@ -2,7 +2,7 @@
   <el-dialog
     title="管理分类"
     :visible.sync="visible"
-    width="1280px"
+    width="min(1280px, 100%)"
     top="5vh"
     append-to-body
     destroy-on-close
@@ -85,14 +85,20 @@ export default {
 
 .item-category-manager-dialog ::v-deep .el-dialog__body {
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   padding: 16px;
 }
 
+@media (max-width: 1180px) {
+  .item-category-manager-dialog ::v-deep .el-dialog__body {
+    padding: 12px;
+  }
+}
+
 @media (max-width: 767px) {
   .item-category-manager-dialog ::v-deep .el-dialog__header,
-  .item-category-manager-dialog ::v-deep .el-dialog__body,
   .item-category-manager-dialog ::v-deep .el-dialog__footer {
     padding: 12px;
   }

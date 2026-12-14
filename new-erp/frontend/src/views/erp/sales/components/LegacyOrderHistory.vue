@@ -189,7 +189,7 @@ export default {
   gap: 12px;
 }
 .history-attachments a,
-.legacy-order-history :deep(.el-button--text) {
+.legacy-order-history ::v-deep .el-button--text {
   color: #008b4b;
 }
 </style>

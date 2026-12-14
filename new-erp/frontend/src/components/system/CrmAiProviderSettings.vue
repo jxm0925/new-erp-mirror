@@ -294,7 +294,7 @@
                   <i class="el-icon-view" /> 已解密
                 </span>
                 <span v-else-if="savedRow.has_secret_password" class="secret-chip chip-encrypted">
-                  <i class="el-icon-lock" /> SHA-256 加密
+                  <i class="el-icon-lock" /> AES 加密存储
                 </span>
                 <span v-else class="secret-chip chip-legacy">
                   <i class="el-icon-warning-outline" /> 旧版未设密码
@@ -379,7 +379,7 @@
                 type="password"
                 show-password
                 autocomplete="new-password"
-                placeholder="至少 4 位，解密复制时需输入此密码"
+                placeholder="4 至 128 个字符，解密复制时需输入"
               />
             </el-form-item>
 
@@ -633,15 +633,7 @@
 <script>
 import SecretDecryptDialog from '@/components/system/SecretDecryptDialog.vue'
 import { copyPlainText } from '@/utils/clipboard'
-import {
-  getCrmAiConfig,
-  saveCrmAiConfig,
-  listCrmAiModels,
-  checkCrmAiModel,
-  decryptCrmAiSecret,
-  setDefaultCrmAi,
-  deleteCrmAi
-} from '@/api/erp/thirdPartyService'
+import { getCrmAiConfig, saveCrmAiConfig, listCrmAiModels, checkCrmAiModel, decryptCrmAiSecret, setDefaultCrmAi, deleteCrmAi } from '@/api/erp/thirdPartyService'
 
 const FALLBACK_PRESETS = [
   { code: 'deepseek', name: 'DeepSeek', base_url: 'https://api.deepseek.com', default_model: 'deepseek-chat', editable_url: false },
@@ -660,9 +652,9 @@ export default {
   data() {
     const validateEncPassword = (rule, value, callback) => {
       if (!this.needsNewSecretEncryption) return callback()
-      const val = String(value || '')
-      if (!val) return callback(new Error('保存新 API Key 时请设置加密密码'))
-      if (val.length < 4) return callback(new Error('密钥加密密码长度不能少于 4 位'))
+      const length = Array.from(String(value || '').trim()).length
+      if (!length) return callback(new Error('保存新 API Key 时请设置加密密码'))
+      if (length < 4 || length > 128) return callback(new Error('加密密码去除首尾空格后须为 4 至 128 个字符'))
       callback()
     }
     const validateEncPasswordConfirm = (rule, value, callback) => {

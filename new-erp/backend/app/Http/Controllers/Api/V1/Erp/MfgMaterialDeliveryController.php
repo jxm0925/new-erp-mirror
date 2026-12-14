@@ -8,6 +8,7 @@ use App\Services\Erp\AuthContextService;
 use App\Services\Erp\Manufacturing\MaterialDeliveryService;
 use App\Services\Erp\Manufacturing\ShortageService;
 use App\Services\Erp\Manufacturing\WorkOrderQueryService;
+use App\Services\Erp\Manufacturing\WorkOrderReadAccessService;
 use Illuminate\Http\Request;
 
 /** 仓库配料配送：库管配料、发出、重新送达、收回、取消（production.material_delivery.manage）；车间签收、拒收（报工或编辑工单权限）。 */
@@ -73,11 +74,11 @@ class MfgMaterialDeliveryController extends Controller
     {
         [$user] = $this->user($request, self::MANAGE);
         $data = $request->validate(['units' => 'nullable|integer|min:1|max:100000', 'remark' => 'nullable|string|max:500', 'dispatch' => 'nullable|boolean',
+            'unit_ids' => 'nullable|array|min:1|max:1000', 'unit_ids.*' => 'integer|min:1|distinct',
             'expected_source_revision' => 'nullable|string|regex:/^[a-f0-9]{64}$/'] + MaterialDeliveryService::selectionRules());
         $delivery = $deliveries->prepare($id, $operationId, isset($data['units']) ? (int) $data['units'] : null, $data['remark'] ?? null, $user,
-            $data['expected_source_revision'] ?? null, $data['selections'] ?? [], $request->validate(['unit_ids' => 'nullable|array|min:1|max:1000', 'unit_ids.*' => 'integer|min:1|distinct'])['unit_ids'] ?? null);
+            $data['expected_source_revision'] ?? null, $data['selections'] ?? [], $data['unit_ids'] ?? null, ! empty($data['dispatch']));
         if (! empty($data['dispatch'])) {
-            $delivery = $deliveries->dispatch($delivery->id, $user, $data['expected_source_revision'] ?? null);
             return response()->json(['message' => "配料单 {$delivery->delivery_no} 已发出，已扣库存，等车间签收。", 'data' => $deliveries->row($delivery)], 201);
         }
         return response()->json(['message' => "配料单 {$delivery->delivery_no} 已生成，照单拣货后点“发出”。", 'data' => $deliveries->row($delivery)], 201);
@@ -86,7 +87,8 @@ class MfgMaterialDeliveryController extends Controller
     public function dispatch(Request $request, int $id, MaterialDeliveryService $deliveries)
     {
         [$user] = $this->user($request, self::MANAGE);
-        $delivery = $deliveries->dispatch($id, $user);
+        $data = $request->validate(['expected_source_revision' => 'nullable|string']);
+        $delivery = $deliveries->dispatch($id, $user, $data['expected_source_revision'] ?? null);
         return response()->json(['message' => "配料单 {$delivery->delivery_no} 已发出，已扣库存，等车间签收。", 'data' => $deliveries->row($delivery)]);
     }
 
@@ -154,7 +156,7 @@ class MfgMaterialDeliveryController extends Controller
         $super = $auth->isSuperAdmin($user);
         $codes = $auth->permissionCodes($user);
         if (! $super && ! array_intersect((array) $permission, $codes)) throw new WorkOrderDomainException('permission_denied', '当前账号没有这个配料配送操作的权限。', 403);
-        $amounts = $super || in_array('sales_order.amount.view', $codes, true) || in_array('production.performance.manage', $codes, true) || in_array('inventory.balance.view', $codes, true);
+        $amounts = WorkOrderReadAccessService::canViewSalesAmounts($super, $codes);
         return [$user, $super || in_array(self::MANAGE, $codes, true), $amounts];
     }
 }

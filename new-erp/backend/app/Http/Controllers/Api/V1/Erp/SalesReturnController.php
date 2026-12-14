@@ -11,7 +11,7 @@ use App\Services\Erp\AuthContextService;
 use App\Services\Erp\SalesReturnApplicationService;
 use App\Services\Erp\SalesReturnSettlementService;
 use App\Services\Erp\SalesReturnIdentityService;
-use App\Services\Erp\SalesCostVisibilityService;
+use App\Services\Erp\SalesOrderVisibilityService;
 use App\Services\Erp\SalesAmountVisibilityService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -20,8 +20,8 @@ class SalesReturnController extends Controller
 {
     public function index(Request $request)
     {
-        $this->authorizePermission($request, 'sales_return.view');
-        $query = SalesReturn::query()
+        $user = $this->authorizePermission($request, 'sales_return.view');
+        $query = $this->returnsWithActionFacts($user)
             ->with(['order', 'customer', 'items.item', 'items.baseUnit',
                 $this->canViewAmounts($request) ? 'terms' : 'terms:id,sales_return_id,return_type'])
             ->latest('updated_at');
@@ -36,22 +36,9 @@ class SalesReturnController extends Controller
                         ->orWhere('origin_order_no', 'like', "%{$keyword}%"));
             });
         }
-        if ($request->filled('order_no')) {
-            $orderNo = trim((string) $request->input('order_no'));
-            $query->whereHas('order', fn ($order) => $order->where(fn ($builder) => $builder
-                ->where('sales_order_no', 'like', "%{$orderNo}%")
-                ->orWhere('origin_order_no', 'like', "%{$orderNo}%")));
+        if ($request->anyFilled(['order_no', 'customer_keyword', 'order_date_from', 'order_date_to', 'shipment_status'])) {
+            $query->whereHas('order', fn (Builder $order) => $this->applyOrderFilters($order, $request));
         }
-        if ($request->filled('customer_keyword')) {
-            $customerKeyword = trim((string) $request->input('customer_keyword'));
-            // 退货单本身不存客户名/订单日期/发货状态，这些条件都落在原销售订单上。
-            $query->whereHas('order', fn ($order) => $order->where(fn ($builder) => $builder
-                ->where('customer_name', 'like', "%{$customerKeyword}%")
-                ->orWhere('customer_phone', 'like', "%{$customerKeyword}%")));
-        }
-        if ($request->filled('order_date_from')) $query->whereHas('order', fn ($order) => $order->whereDate('order_date', '>=', $request->input('order_date_from')));
-        if ($request->filled('order_date_to')) $query->whereHas('order', fn ($order) => $order->whereDate('order_date', '<=', $request->input('order_date_to')));
-        if ($request->filled('shipment_status')) $query->whereHas('order', fn ($order) => $order->where('shipment_status', $request->input('shipment_status')));
         if ($request->filled('return_type')) $query->whereHas('terms', fn ($terms) => $terms->where('return_type', $request->input('return_type')));
         if ($request->filled('return_status')) $query->where('return_status', $request->input('return_status'));
         if ($request->filled('customer_id')) $query->where('customer_id', $request->integer('customer_id'));
@@ -62,12 +49,21 @@ class SalesReturnController extends Controller
         if ($request->filled('date_from')) $query->whereDate('return_date', '>=', $request->input('date_from'));
         if ($request->filled('date_to')) $query->whereDate('return_date', '<=', $request->input('date_to'));
 
-        return $this->costSafeJson($request, $query->paginate($this->perPage($request)));
+        $page = $query->paginate($this->perPage($request));
+        $this->setActions($page->getCollection(), $user);
+        return $this->costSafeJson($request, $page);
     }
 
     public function sources(Request $request)
     {
         $this->authorizePermission($request, 'sales_return.view');
+        $request->validate([
+            'order_no' => 'nullable|string',
+            'customer_keyword' => 'nullable|string',
+            'order_date_from' => 'nullable|date_format:Y-m-d',
+            'order_date_to' => 'nullable|date_format:Y-m-d',
+            'shipment_status' => 'nullable|in:shipped,partially_shipped,not_shipped,not_required',
+        ]);
         $query = SalesOrder::query()
             ->with(['lines' => fn ($lines) => $lines
                 ->where('shipped_qty', '>', 0)
@@ -75,6 +71,7 @@ class SalesReturnController extends Controller
             ->whereHas('lines', fn ($lines) => $lines->where('shipped_qty', '>', 0))
             ->latest('updated_at');
         $this->applySalesOrderVisibility($query, $request);
+        $this->applyOrderFilters($query, $request);
 
         if ($request->filled('keyword')) {
             $keyword = trim((string) $request->input('keyword'));
@@ -131,8 +128,8 @@ class SalesReturnController extends Controller
 
     public function show(Request $request, int $id)
     {
-        $this->authorizePermission($request, 'sales_return.view');
-        $query = SalesReturn::with([
+        $user = $this->authorizePermission($request, 'sales_return.view');
+        $query = $this->returnsWithActionFacts($user)->with([
             'order',
             'customer',
             'items.orderLine',
@@ -151,6 +148,7 @@ class SalesReturnController extends Controller
         ])->whereKey($id);
         $this->applyOrderVisibility($query, $request, true);
         $return = $query->firstOrFail();
+        $this->setActions([$return], $user);
         $data = $return->toArray();
         // 售后关联：处置弹窗按售后处理里的计划处置预填，页头显示来源售后单号。
         if ($return->aftersales_case_id) {
@@ -177,19 +175,18 @@ class SalesReturnController extends Controller
 
     public function orderReturns(Request $request, int $orderId)
     {
-        $this->authorizePermission($request, 'sales_return.view');
+        $user = $this->authorizePermission($request, 'sales_return.view');
         $orderQuery = SalesOrder::query()->whereKey($orderId);
         $this->applySalesOrderVisibility($orderQuery, $request, true);
         abort_unless($orderQuery->exists(), 403, '无权查看该订单的退货记录。');
 
-        return $this->costSafeJson(
-            $request,
-            SalesReturn::query()
-                ->with(['items.item', 'receipts'])
-                ->where('sales_order_id', $orderId)
-                ->latest('updated_at')
-                ->paginate($this->perPage($request))
-        );
+        $page = $this->returnsWithActionFacts($user)
+            ->with(['items.item', 'receipts'])
+            ->where('sales_order_id', $orderId)
+            ->latest('updated_at')
+            ->paginate($this->perPage($request));
+        $this->setActions($page->getCollection(), $user);
+        return $this->costSafeJson($request, $page);
     }
 
     public function store(Request $request, SalesReturnApplicationService $service)
@@ -241,14 +238,14 @@ class SalesReturnController extends Controller
             'receipt_date' => 'nullable|date',
             'remark' => 'nullable|string',
             'items' => 'required|array|min:1',
-            'items.*.sales_return_item_id' => 'required|exists:erp_sales_return_items,id',
+            'items.*.sales_return_item_id' => 'required|integer|exists:erp_sales_return_items,id',
             'items.*.received_base_qty' => 'required|numeric|min:0.00000001',
             'items.*.restock_base_qty' => 'nullable|numeric|min:0',
             'items.*.pending_base_qty' => 'nullable|numeric|min:0',
             'items.*.scrap_base_qty' => 'nullable|numeric|min:0',
             'items.*.rejected_base_qty' => 'nullable|numeric|min:0',
-            'items.*.warehouse_id' => 'nullable|exists:erp_warehouses,id',
-            'items.*.location_id' => 'nullable|exists:erp_locations,id',
+            'items.*.warehouse_id' => 'nullable|integer|min:1',
+            'items.*.location_id' => 'nullable|integer|min:1',
             'items.*.batch_no' => 'nullable|string|max:80',
             'items.*.inspection_remark' => 'nullable|string',
             'items.*.serial_dispositions' => 'nullable|array:restock,pending,scrap,rejected',
@@ -305,8 +302,8 @@ class SalesReturnController extends Controller
             'receipt_item_id' => 'required|integer|exists:erp_sales_return_receipt_items,id',
             'disposition' => 'required|in:restock,defective,scrap,rejected',
             'base_qty' => 'required|numeric|min:0.00000001',
-            'warehouse_id' => 'nullable|exists:erp_warehouses,id',
-            'location_id' => 'nullable|exists:erp_locations,id',
+            'warehouse_id' => 'nullable|integer|min:1',
+            'location_id' => 'nullable|integer|min:1',
             'batch_no' => 'nullable|string|max:80',
             'serial_ids' => 'nullable|array|max:1000',
             'serial_ids.*' => 'integer|min:1|distinct',
@@ -359,6 +356,41 @@ class SalesReturnController extends Controller
         return response()->json($payload, $status);
     }
 
+    /** 共享仅扩展查询范围。用关联 EXISTS 同批计算每张单的写范围和待过账事实，不逐行查权。 */
+    private function returnsWithActionFacts(object $user): Builder
+    {
+        return SalesReturn::query()->withExists([
+            'order as writable_order' => fn (Builder $orders) => app(SalesOrderVisibilityService::class)->apply($orders, $user, false),
+            'receipts as pending_post' => fn (Builder $receipts) => $receipts->where('stock_post_status', 'pending'),
+            'receipts as postable' => fn (Builder $receipts) => $receipts->where('stock_post_status', 'pending')
+                ->where('receipt_status', 'confirmed')->whereHas('items', fn (Builder $items) => $items
+                    ->whereRaw("CASE WHEN stock_quality = 'defective' THEN defective_base_qty ELSE restock_base_qty END > 0")),
+        ]);
+    }
+
+    private function setActions(iterable $returns, object $user): void
+    {
+        $auth = app(AuthContextService::class);
+        $super = $auth->isSuperAdmin($user);
+        $permissions = $super ? [] : $auth->permissionCodes($user);
+        $can = fn (string $action) => $super || in_array('sales_return.'.$action, $permissions, true);
+        foreach ($returns as $return) {
+            $writable = (bool) $return->writable_order;
+            $status = $return->return_status;
+            $pending = $return->items->contains(fn (SalesReturnItem $item) => (float) $item->pending_base_qty > 0);
+            $return->can_confirm = $writable && $can('confirm') && $status === 'draft';
+            $return->can_receive = $writable && $can('receive') && in_array($status, ['pending_receipt', 'partial_received'], true)
+                && $return->items->contains(fn (SalesReturnItem $item) => (float) $item->requested_base_qty > (float) $item->received_base_qty);
+            $return->can_dispose = $writable && $can('receive') && in_array($status, ['partial_received', 'received'], true) && $pending;
+            $return->can_post = $writable && $can('post') && $return->postable;
+            $return->can_cancel = $writable && $can('cancel') && in_array($status, ['draft', 'pending_receipt'], true)
+                && $return->items->sum('received_base_qty') <= 0;
+            $return->can_close = $writable && $can('close') && in_array($status, ['pending_receipt', 'partial_received', 'received'], true)
+                && !$pending && !$return->pending_post;
+            $return->makeHidden(['writable_order', 'pending_post', 'postable']);
+        }
+    }
+
     private function assertReturnVisible(Request $request, int $id, bool $includeShared = false): void
     {
         $query = SalesReturn::query()->whereKey($id);
@@ -393,6 +425,24 @@ class SalesReturnController extends Controller
         return $user;
     }
 
+    /** 来源弹窗和退货列表使用同一套原单筛选。各 OR 分支单独分组，不能绕过订单可见范围。 */
+    private function applyOrderFilters(Builder $query, Request $request): void
+    {
+        if ($request->filled('order_no')) {
+            $number = trim((string) $request->input('order_no'));
+            $query->where(fn (Builder $order) => $order->where('sales_order_no', 'like', "%{$number}%")
+                ->orWhere('origin_order_no', 'like', "%{$number}%"));
+        }
+        if ($request->filled('customer_keyword')) {
+            $customer = trim((string) $request->input('customer_keyword'));
+            $query->where(fn (Builder $order) => $order->where('customer_name', 'like', "%{$customer}%")
+                ->orWhere('customer_phone', 'like', "%{$customer}%"));
+        }
+        if ($request->filled('order_date_from')) $query->whereDate('order_date', '>=', $request->input('order_date_from'));
+        if ($request->filled('order_date_to')) $query->whereDate('order_date', '<=', $request->input('order_date_to'));
+        if ($request->filled('shipment_status')) $query->where('shipment_status', $request->input('shipment_status'));
+    }
+
     private function applyOrderVisibility(Builder $query, Request $request, bool $includeShared = false): void
     {
         $query->whereHas('order', function (Builder $orders) use ($request, $includeShared): void {
@@ -405,7 +455,7 @@ class SalesReturnController extends Controller
         $auth = app(AuthContextService::class);
         $user = $auth->currentUser($request);
         abort_unless($user, 401, '未登录或登录已过期。');
-        app(\App\Services\Erp\SalesOrderVisibilityService::class)->apply($query, $user, $includeShared);
+        app(SalesOrderVisibilityService::class)->apply($query, $user, $includeShared);
     }
 
     private function perPage(Request $request): int

@@ -15,8 +15,10 @@
         <el-button v-if="canViewItems" size="small" icon="el-icon-refresh" class="btn-refresh" @click="load">刷新</el-button>
         <el-button v-if="canViewItems" size="small" icon="el-icon-printer" :disabled="!selectedLabelRows.length" @click="openLabelPrint">打印标签</el-button>
         <el-button v-if="canViewCategories" size="small" icon="el-icon-folder-opened" @click="openCategories">管理分类</el-button>
-        <el-button v-if="canViewItems && ($can('master.import') || $can('master.import.upload'))" size="small" icon="el-icon-upload2" class="btn-import" @click="openImport">导入物料</el-button>
-        <el-button v-if="$can('master.item.create')" size="small" type="success" icon="el-icon-plus" class="btn-theme-create" @click="openCreate">新增物料</el-button>
+        <el-button v-if="canViewItems && ($can('master.import') || canUpload)" size="small" :icon="canUpload ? 'el-icon-upload2' : 'el-icon-download'" class="btn-import" @click="openImport">
+          {{ canUpload ? '导入物料' : '物料模板' }}
+        </el-button>
+        <el-button v-if="canCreateItems" size="small" type="success" icon="el-icon-plus" class="btn-theme-create" @click="openCreate">新增物料</el-button>
       </div>
     </header>
 
@@ -177,7 +179,6 @@
         <div class="filter-actions">
           <el-button size="small" type="success" icon="el-icon-search" class="btn-theme-query" @click="search">查询</el-button>
           <el-button size="small" icon="el-icon-refresh-left" @click="reset">重置</el-button>
-          <el-button size="small" icon="el-icon-refresh" circle title="刷新列表" @click="load" />
         </div>
       </div>
 
@@ -300,7 +301,7 @@
           <el-table-column label="操作" width="220" fixed="right" align="center">
             <template slot-scope="{ row }">
               <el-button type="text" size="small" icon="el-icon-view" class="action-link-theme" @click="openDetail(row)">详情</el-button>
-              <el-button v-if="$can('master.item.edit')" type="text" size="small" icon="el-icon-edit" class="action-link-theme" @click="openEdit(row)">编辑</el-button>
+              <el-button v-if="canEditItems" type="text" size="small" icon="el-icon-edit" class="action-link-theme" @click="openEdit(row)">编辑</el-button>
               <el-button
                 v-if="$can('master.item.edit')"
                 type="text"
@@ -352,7 +353,8 @@
       :close-on-click-modal="true"
       destroy-on-close
     >
-      <div v-if="selected.id" class="modal-detail-content">
+      <div v-if="!selected.id"><i class="el-icon-loading" /> 正在加载物料档案</div>
+      <div v-else class="modal-detail-content">
         <!-- 弹窗顶栏摘要 -->
         <div class="modal-summary-banner">
           <el-image v-if="selected.image_url" class="banner-icon" :src="ossImageThumbUrl(selected.image_url, { width: 320 })" :alt="selected.item_name" fit="contain" :preview-src-list="[selected.image_url]" title="点击查看大图" tabindex="0" @keydown.enter.native="$event.target.click()">
@@ -389,7 +391,7 @@
               <div v-if="!selectedIsOffice" class="info-item"><span class="info-label">材质牌号</span><span class="info-val">{{ selected.material_grade || '-' }}</span></div>
               <div v-if="!selectedIsOffice" class="info-item"><span class="info-label">下料分类</span><span class="info-val">{{ cuttingModeText(selected) }}</span></div>
               <div v-if="!selectedIsOffice && cuttingMode(selected) === 'length'" class="info-item"><span class="info-label">标准定长</span><span class="info-val">{{ Number(selected.standard_stock_length_mm).toLocaleString('zh-CN') }} mm</span></div>
-              <div v-if="!selectedIsOffice" class="info-item"><span class="info-label">关联SKU数</span><span class="info-val">{{ (selected.sku_relations || []).length }} 款</span></div>
+              <div v-if="!selectedIsOffice" class="info-item"><span class="info-label">有效关联SKU</span><span class="info-val">{{ activeSkuRelations.length }} 款</span></div>
               <div class="info-item"><span class="info-label">更新时间</span><span class="info-val">{{ formatDate(selected.updated_at) }}</span></div>
               <div class="info-item full-width"><span class="info-label">备注说明</span><span class="info-val">{{ selected.remark || selected.spec || '-' }}</span></div>
             </div>
@@ -404,7 +406,7 @@
             <div class="info-grid">
               <div class="info-item"><span class="info-label">是否可采购</span><span class="info-val">{{ selected.is_purchase_item ? '是' : '否' }}</span></div>
               <div class="info-item"><span class="info-label">是否管理库存</span><span class="info-val">{{ selected.is_stock_item ? '是' : '否' }}</span></div>
-              <div class="info-item"><span class="info-label">安全库存</span><span class="info-val">{{ Number(selected.safety_stock || 0).toFixed(unitPlaces(selected.unit)) }} {{ canonicalUnitSymbol(selected.unit) }}</span></div>
+              <div class="info-item"><span class="info-label">安全库存</span><span class="info-val">{{ safetyStockText }}</span></div>
               <div class="info-item"><span class="info-label">默认供应商</span><span class="info-val">{{ (selected.default_supplier && selected.default_supplier.supplier_name) || '未设置' }}</span></div>
             </div>
           </section>
@@ -476,12 +478,12 @@
           </section>
 
           <!-- 属性卡片 5：关联 SKU 档案 -->
-          <section v-if="!selectedIsOffice" class="detail-card">
+          <section v-for="group in skuRelationGroups" :key="group.status" class="detail-card">
             <div class="card-title-bar">
               <span class="card-icon-badge"><i class="el-icon-connection" /></span>
-              <h3>关联商品 SKU 列表</h3>
+              <h3>{{ group.title }}</h3>
             </div>
-            <el-table :data="selected.sku_relations || []" border size="mini" empty-text="当前物料尚未关联任何商品规格 SKU">
+            <el-table :data="group.rows" border size="mini" empty-text="暂无有效关联 SKU">
               <el-table-column label="SKU编码" min-width="140">
                 <template slot-scope="{ row }">
                   <span class="font-mono">{{ row.sku && row.sku.sku_code }}</span>
@@ -490,9 +492,10 @@
               <el-table-column label="SKU名称" min-width="180">
                 <template slot-scope="{ row }">{{ row.sku && row.sku.sku_name }}</template>
               </el-table-column>
-              <el-table-column label="是否主物料" width="90" align="center">
+              <el-table-column :label="group.status === 'active' ? '物料角色' : '关系状态'" width="90" align="center">
                 <template slot-scope="{ row }">
-                  <el-tag size="mini" :type="row.is_primary ? 'success' : 'info'" effect="plain">
+                  <el-tag v-if="group.status !== 'active'" size="mini" type="info" effect="plain">{{ group.label }}</el-tag>
+                  <el-tag v-else size="mini" :type="row.is_primary ? 'success' : 'info'" effect="plain">
                     {{ row.is_primary ? '主物料' : '辅料' }}
                   </el-tag>
                 </template>
@@ -504,8 +507,8 @@
 
       <div slot="footer" class="dialog-footer">
         <el-button size="small" @click="detailDialogVisible = false">关闭</el-button>
-        <el-button v-if="$can('master.item.edit')" size="small" icon="el-icon-edit" @click="openEdit(selected)">编辑物料</el-button>
-        <el-button v-if="!selectedIsOffice && ($can('master.sku_item_relation') || $can('master.sku_item_relation.view'))" size="small" type="success" class="btn-theme-primary" @click="$router.push('/master/sku-item-relations')">
+        <el-button v-if="selected.id && canEditItems" size="small" icon="el-icon-edit" @click="openEdit(selected)">编辑物料</el-button>
+        <el-button v-if="selected.id && !selectedIsOffice && ($can('master.sku_item_relation') || $can('master.sku_item_relation.view'))" size="small" type="success" class="btn-theme-primary" @click="$router.push('/master/sku-item-relations')">
           去关联SKU
         </el-button>
       </div>
@@ -583,6 +586,8 @@
 </template>
 
 <script>
+import { routeSearchKeyword } from '../../../utils/routeAccess'
+import { canViewItemList, canEditItemForm } from '../../../utils/masterItemAccess'
 import { ossImageThumbUrl } from '@/utils/legacyMedia'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import WarehouseLabelPrintDialog from '@/components/common/WarehouseLabelPrintDialog.vue'
@@ -681,7 +686,10 @@ export default {
     }
   },
   computed: {
-    canViewItems () { return this.$can('master.item.view') },
+    canViewItems () { return canViewItemList(this.$can) },
+    canUpload () { return this.$can('master.import.upload') },
+    canCreateItems () { return this.$can('master.item.create') },
+    canEditItems () { return canEditItemForm(this.$can) },
     canViewCategories () { return this.$can('item_category.view') },
     managementScope () { return this.query.management_scope || '' },
     activeScopeTab: {
@@ -698,6 +706,23 @@ export default {
     listPath () { return materialListPath(this.managementScope) },
     itemTypes () { return materialTypesForScope(this.managementScope) },
     selectedIsOffice () { return materialRecordScope(this.selected) === 'office' },
+    safetyStockText () {
+      const value = String(this.selected.safety_stock ?? '').trim()
+      if (!value || !Number.isFinite(Number(value))) return '未配置'
+      return `${Number(value).toFixed(this.unitPlaces(this.selected.unit))} ${this.canonicalUnitSymbol(this.selected.unit)}`
+    },
+    activeSkuRelations () {
+      return (this.selected.sku_relations || []).filter(row => row.validity === 'active')
+    },
+    skuRelationGroups () {
+      if (this.selectedIsOffice) return []
+      const rows = this.selected.sku_relations || []
+      return [
+        { status: 'active', title: '有效关联 SKU', rows: this.activeSkuRelations },
+        { status: 'pending', title: '待生效关联 SKU', label: '待生效', rows: rows.filter(row => row.validity === 'pending') },
+        { status: 'inactive', title: '历史失效关联 SKU', label: '已失效', rows: rows.filter(row => row.validity === 'inactive') }
+      ].filter(group => group.status === 'active' || group.rows.length)
+    },
     businessUnits () {
       return this.units.filter(row => !row.is_legacy)
     },
@@ -754,9 +779,15 @@ export default {
     }
   },
   created () {
+    this.query.keyword = routeSearchKeyword(this.$route)
     this.load()
     this.loadOptions()
-    if (this.canViewCategories && (!this.canViewItems || this.pageRoute.query.manage_categories === '1')) this.openCategories()
+    const detailId = Number(this.pageRoute.query.detail_id)
+    if (this.canViewItems && Number.isSafeInteger(detailId) && detailId > 0) {
+      this.openDetail({ id: detailId, management_scope: this.managementScope })
+    } else if (this.canViewCategories && (!this.canViewItems || this.pageRoute.query.manage_categories === '1')) {
+      this.openCategories()
+    }
   },
   activated () {
     if (this.listLoaded) {
@@ -937,30 +968,31 @@ export default {
       if (!this.canViewItems) return
       const version = ++this.detailVersion
       this.selectedId = row.id
-      this.selected = { ...row }
+      this.selected = {}
       this.conversions = []
       this.conversionTotal = 0
       this.detailDialogVisible = true
       try {
         const selected = await this.fetchItem(row)
         // 范围或当前记录变化后，旧请求不能替换新弹窗的物料和采购换算。
-        if (version !== this.detailVersion || this.selectedId !== row.id || !this.detailDialogVisible) return
+        if (this._isDestroyed || version !== this.detailVersion || this.selectedId !== row.id || !this.detailDialogVisible) return
         this.selected = selected
         this.conversionQuery.page = 1
         await this.loadConversions()
       } catch (e) {
-        if (version === this.detailVersion && this.selectedId === row.id && this.detailDialogVisible) {
+        if (!this._isDestroyed && version === this.detailVersion && this.selectedId === row.id && this.detailDialogVisible) {
+          if (!this.selected.id) this.detailDialogVisible = false
           this.$message.error(e.userMessage || '物料详情加载失败')
         }
       }
     },
     openEdit (row) {
-      if (!this.canViewItems) return
+      if (!this.canEditItems || !row.id) return
       this.detailDialogVisible = false
       this.$router.push(`${this.listPath}/${row.id}/edit`)
     },
     openCreate () {
-      if (!this.canViewItems) return
+      if (!this.canCreateItems) return
       this.$router.push({ path: `${this.listPath}/new`, query: this.scopeParams() })
     },
     openCategories () {
@@ -988,7 +1020,7 @@ export default {
       this.load()
     },
     openImport () {
-      if (!this.canViewItems) return
+      if (!this.canViewItems || !(this.$can('master.import') || this.canUpload)) return
       this.$router.push({ path: '/master/imports', query: { type: 'Item', ...this.scopeParams() } })
     },
     async loadConversions () {
@@ -1171,6 +1203,9 @@ export default {
 /* 页面头部 */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
   justify-content: space-between;
   align-items: center;
   padding: 16px 20px;
@@ -1228,6 +1263,8 @@ export default {
 
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 10px;
 }
@@ -1938,6 +1975,7 @@ export default {
 }
 
 .detail-card {
+  min-width: 0;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -1981,7 +2019,7 @@ export default {
 
 .info-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px 18px;
 }
 

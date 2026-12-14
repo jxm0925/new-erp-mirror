@@ -103,6 +103,25 @@ class SkuItemDefaultRelationService
         });
     }
 
+    public function unbindForTypeChange(int $skuId, int $relationId, ?int $operatorId, string $operatorName): void
+    {
+        DB::transaction(function () use ($skuId, $relationId, $operatorId, $operatorName) {
+            // 启用中的实物必须有默认物料。只解绑用户点选的那一条，不能误删并发更换后的新绑定。
+            $sku = Sku::lockForUpdate()->findOrFail($skuId);
+            abort_unless($sku->line_type === 'physical' && in_array($sku->status, ['draft', 'disabled'], true),
+                422, '只能手动解绑草稿或已停用的实物 SKU，请刷新并核对 SKU 状态。');
+            $relation = $sku->itemRelations()->whereKey($relationId)->where('status', 'active')
+                ->where('is_primary', true)->lockForUpdate()->first();
+            abort_unless($relation, 409, '默认物料关系已变化，请刷新后重试。');
+            $reason = '调整 SKU 类型';
+            $relation->update([
+                'status' => 'inactive', 'is_primary' => false, 'expired_at' => now(),
+                'operator_name' => $operatorName, 'change_reason' => $reason,
+            ]);
+            $this->log($skuId, $relationId, $relation->item_id, null, 'remove_primary', $reason, null, $operatorId, $operatorName);
+        });
+    }
+
     public function removeWrongBindings(int $skuId, string $reason, ?string $remark, ?int $operatorId, string $operatorName): void
     {
         $this->ensureReasonRemark($reason, $remark);

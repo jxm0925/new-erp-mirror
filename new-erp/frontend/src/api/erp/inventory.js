@@ -43,8 +43,8 @@ export const addStocktakeLine = (id, data) => api.post(`/v1/erp/inventory/stockt
 export const saveStocktakeCounts = (id, lines, expected_version) => api.put(`/v1/erp/inventory/stocktakes/${id}/counts`, { lines, expected_version })
 export const listStocktakeEntries = (id, lineId, params) => api.get(`/v1/erp/inventory/stocktakes/${id}/lines/${lineId}/entries`, { params })
 export const listStocktakeSourceEntries = (id, params) => api.get(`/v1/erp/inventory/stocktakes/${id}/source-entries`, { params })
-export const completeStocktake = id => api.post(`/v1/erp/inventory/stocktakes/${id}/complete`)
-export const cancelStocktake = id => api.post(`/v1/erp/inventory/stocktakes/${id}/cancel`)
+export const completeStocktake = (id, expected_version) => api.post(`/v1/erp/inventory/stocktakes/${id}/complete`, { expected_version })
+export const cancelStocktake = (id, expected_version) => api.post(`/v1/erp/inventory/stocktakes/${id}/cancel`, { expected_version })
 
 export const listTransfers = params => api.get('/v1/erp/inventory/transfers', { params })
 export const getTransferOptions = () => api.get('/v1/erp/inventory/transfers/options')

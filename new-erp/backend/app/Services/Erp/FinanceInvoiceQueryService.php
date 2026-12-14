@@ -215,7 +215,7 @@ class FinanceInvoiceQueryService
     }
 
     /** Read-only source of truth for the red-invoice page. */
-    public function redPreview(int $invoiceId): array
+    public function redPreview(int $invoiceId, ?int $draftId = null): array
     {
         $invoice = FinanceInvoice::query()->findOrFail($invoiceId);
         if ($invoice->invoice_direction !== FinanceConstants::INVOICE_PURCHASE
@@ -224,22 +224,39 @@ class FinanceInvoiceQueryService
             || $invoice->red_invoice_of_id !== null) {
             throw \Illuminate\Validation\ValidationException::withMessages(['invoice_id' => '仅已确认的 CNY 采购蓝票可开具红字发票。']);
         }
-        $redTotal = Money::normalize((string) FinanceInvoice::query()
-            ->where('red_invoice_of_id', $invoice->id)->where('status', FinanceConstants::STATUS_RED)
-            ->sum('amount_incl_tax'));
-        $redExcl = Money::normalize((string) FinanceInvoice::query()
-            ->where('red_invoice_of_id', $invoice->id)->where('status', FinanceConstants::STATUS_RED)
-            ->sum('amount_excl_tax'));
-        $redTax = Money::normalize((string) FinanceInvoice::query()
-            ->where('red_invoice_of_id', $invoice->id)->where('status', FinanceConstants::STATUS_RED)
-            ->sum('tax_amount'));
+        $draft = null;
+        if ($draftId !== null) {
+            $draft = $invoice->redInvoices()->where('status', FinanceConstants::STATUS_DRAFT)->find($draftId);
+            if (!$draft) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['draft_id' => '红冲草稿不存在、已确认或不属于当前蓝票。']);
+            }
+        }
+        // 其他草稿预占可红冲额度，但尚未入账。继续当前草稿时不能再减去自身金额。
+        $used = $invoice->redInvoices()->whereIn('status', [FinanceConstants::STATUS_RED, FinanceConstants::STATUS_DRAFT])
+            ->when($draftId, fn ($q) => $q->whereKeyNot($draftId))
+            ->selectRaw('SUM(amount_incl_tax) AS gross, SUM(amount_excl_tax) AS net, SUM(tax_amount) AS tax')
+            ->selectRaw('SUM(CASE WHEN status = ? THEN amount_incl_tax ELSE 0 END) AS confirmed_gross', [FinanceConstants::STATUS_RED])
+            ->selectRaw('SUM(CASE WHEN status = ? THEN amount_excl_tax ELSE 0 END) AS confirmed_net', [FinanceConstants::STATUS_RED])
+            ->first();
 
         return [
             'invoice' => $this->payload($invoice, $this->matchedTotals([$invoice->id])[$invoice->id] ?? '0.0000'),
-            'red_total_amount' => $redTotal,
-            'red_remaining_amount' => Money::maxZero(Money::sub((string) $invoice->amount_incl_tax, $redTotal)),
-            'red_remaining_excl_tax' => Money::maxZero(Money::sub((string) $invoice->amount_excl_tax, $redExcl)),
-            'red_remaining_tax_amount' => Money::maxZero(Money::sub((string) $invoice->tax_amount, $redTax)),
+            'draft' => $draft ? $this->redDraftPayload($draft) : null,
+            'red_total_amount' => Money::normalize((string) ($used->confirmed_gross ?? '0')),
+            'red_total_excl_tax' => Money::normalize((string) ($used->confirmed_net ?? '0')),
+            'red_reserved_amount' => Money::sub((string) ($used->gross ?? '0'), (string) ($used->confirmed_gross ?? '0')),
+            'red_remaining_amount' => Money::maxZero(Money::sub((string) $invoice->amount_incl_tax, (string) ($used->gross ?? '0'))),
+            'red_remaining_excl_tax' => Money::maxZero(Money::sub((string) $invoice->amount_excl_tax, (string) ($used->net ?? '0'))),
+            'red_remaining_tax_amount' => Money::maxZero(Money::sub((string) $invoice->tax_amount, (string) ($used->tax ?? '0'))),
+        ];
+    }
+
+    public function redDraftPayload(FinanceInvoice $draft): array
+    {
+        return [
+            ...$draft->toArray(),
+            'draft_token' => $draft->redDraftToken(),
+            'logs' => $draft->logs()->latest('id')->limit(10)->get(['id', 'action', 'operator_name', 'content', 'created_at']),
         ];
     }
 
@@ -260,15 +277,15 @@ class FinanceInvoiceQueryService
             ->when($filters['received_date_end'] ?? null, fn (Builder $q, string $value) => $q->whereDate('received_date', '<=', $value));
 
         if (($filters['match_status'] ?? null) === 'unmatched') {
-            $query->where('status', '!=', FinanceConstants::STATUS_RED);
+            $query->whereNull('red_invoice_of_id')->where('status', '!=', FinanceConstants::STATUS_RED);
             $query->whereRaw('(amount_incl_tax - (select COALESCE(sum(allocated_amount), 0) from erp_finance_invoice_allocations where invoice_id = erp_finance_invoices.id and status = ?)) > 0', [FinanceConstants::ALLOCATION_ACTIVE]);
         }
         if (($filters['match_status'] ?? null) === 'matched') {
-            $query->where('status', '!=', FinanceConstants::STATUS_RED);
+            $query->whereNull('red_invoice_of_id')->where('status', '!=', FinanceConstants::STATUS_RED);
             $query->whereRaw('(amount_incl_tax - (select COALESCE(sum(allocated_amount), 0) from erp_finance_invoice_allocations where invoice_id = erp_finance_invoices.id and status = ?)) <= 0', [FinanceConstants::ALLOCATION_ACTIVE]);
         }
         if (($filters['match_status'] ?? null) === 'partial') {
-            $query->where('status', '!=', FinanceConstants::STATUS_RED);
+            $query->whereNull('red_invoice_of_id')->where('status', '!=', FinanceConstants::STATUS_RED);
             $query->whereRaw('(select COALESCE(sum(allocated_amount), 0) from erp_finance_invoice_allocations where invoice_id = erp_finance_invoices.id and status = ?) > 0', [FinanceConstants::ALLOCATION_ACTIVE]);
             $query->whereRaw('(amount_incl_tax - (select COALESCE(sum(allocated_amount), 0) from erp_finance_invoice_allocations where invoice_id = erp_finance_invoices.id and status = ?)) > 0', [FinanceConstants::ALLOCATION_ACTIVE]);
         }
@@ -278,12 +295,16 @@ class FinanceInvoiceQueryService
 
     private function summary(Builder $query): array
     {
-        $rows = $query->get(['id', 'amount_incl_tax', 'status']);
+        $rows = $query->get(['id', 'amount_incl_tax', 'status', 'red_invoice_of_id']);
         $ids = $rows->pluck('id')->all();
         $matched = $this->matchedTotals($ids);
         $total = '0.0000'; $confirmed = '0.0000'; $unmatched = '0.0000'; $pendingRed = '0.0000';
         foreach ($rows as $invoice) {
             $amount = Money::normalize((string) $invoice->amount_incl_tax);
+            if ($invoice->status === FinanceConstants::STATUS_DRAFT && $invoice->red_invoice_of_id !== null) {
+                $pendingRed = Money::add($pendingRed, $amount);
+                continue;
+            }
             $isRed = $invoice->status === FinanceConstants::STATUS_RED;
             $signedAmount = $isRed ? Money::negate($amount) : $amount;
             $total = Money::add($total, $signedAmount);
@@ -302,7 +323,7 @@ class FinanceInvoiceQueryService
     private function payload(FinanceInvoice $invoice, string $matched): array
     {
         $amount = Money::normalize((string) $invoice->amount_incl_tax);
-        $isRed = $invoice->status === FinanceConstants::STATUS_RED;
+        $isRed = $invoice->status === FinanceConstants::STATUS_RED || $invoice->red_invoice_of_id !== null;
         $unmatched = $isRed ? '0.0000' : Money::maxZero(Money::sub($amount, $matched));
         return [
             ...$invoice->toArray(),

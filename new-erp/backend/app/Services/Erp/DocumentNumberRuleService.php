@@ -42,11 +42,11 @@ class DocumentNumberRuleService
     {
         return DB::transaction(function () use ($data, $operator) {
             $this->assertBusinessType($data['document_type']);
-            $this->assertConfiguration($data);
+            $normalized = $this->normalizeAndValidate($data);
             if (DocumentNumberRule::where('document_type', $data['document_type'])->lockForUpdate()->exists()) {
                 throw ValidationException::withMessages(['document_type' => '该业务类型已经存在编号规则。']);
             }
-            $rule = DocumentNumberRule::create($this->normalize($data) + ['allow_manual_edit' => false]);
+            $rule = DocumentNumberRule::create($normalized + ['allow_manual_edit' => false]);
             $this->log('create', $rule, null, $rule->toArray(), $data['change_reason'] ?? null, $operator);
             return $this->present($rule->fresh());
         }, 5);
@@ -56,8 +56,7 @@ class DocumentNumberRuleService
     {
         return DB::transaction(function () use ($rule, $data, $operator) {
             $locked = DocumentNumberRule::whereKey($rule->id)->lockForUpdate()->firstOrFail();
-            $normalized = $this->normalize($data, $locked->document_type);
-            $this->assertConfiguration($normalized);
+            $normalized = $this->normalizeAndValidate($data, $locked->document_type);
             $old = Arr::only($locked->toArray(), self::EDITABLE);
             $new = Arr::only(array_merge($locked->toArray(), $normalized), self::EDITABLE);
             $changes = array_diff_assoc($new, $old);
@@ -111,24 +110,26 @@ class DocumentNumberRuleService
 
     public function preview(array $data): array
     {
-        $normalized = $this->normalize($data, $data['document_type'] ?? null);
-        $this->assertConfiguration($normalized);
+        $normalized = $this->normalizeAndValidate($data);
         return ['format_example' => $this->formatExample($normalized, 1)];
     }
 
-    private function normalize(array $data, ?string $documentType = null): array
+    private function normalizeAndValidate(array $data, ?string $documentType = null): array
     {
         $result = Arr::only($data, self::EDITABLE);
         if ($documentType || isset($data['document_type'])) $result['document_type'] = $documentType ?: $data['document_type'];
         if (isset($result['prefix'])) $result['prefix'] = strtoupper(trim((string) $result['prefix']));
         if (array_key_exists('date_format', $result)) {
-            $result['date_format'] = match ($result['date_format']) {
-                'none', '' => '', 'YYYY', 'Y' => 'Y', 'YYYYMM', 'Ym' => 'Ym', 'YYYYMMDD', 'Ymd' => 'Ymd',
-                default => (string) $result['date_format'],
-            };
+            $result['date_format'] = $this->normalizeDateFormat((string) $result['date_format']);
         }
         if (isset($result['enabled'])) $result['enabled'] = (bool) $result['enabled'];
+        $this->assertConfiguration($result);
         return $result;
+    }
+
+    private function normalizeDateFormat(string $format): string
+    {
+        return ['none' => '', 'YYYY' => 'Y', 'YYYYMM' => 'Ym', 'YYYYMMDD' => 'Ymd'][$format] ?? $format;
     }
 
     private function assertBusinessType(string $type): void

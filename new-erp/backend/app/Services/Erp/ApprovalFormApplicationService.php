@@ -5,15 +5,22 @@ namespace App\Services\Erp;
 use App\Models\Erp\ApprovalFormSubmission;
 use App\Models\Erp\ApprovalFormTemplate;
 use App\Models\Erp\ApprovalFormVersion;
+use App\Models\Erp\ApprovalTask;
+use App\Services\Erp\ApprovalProviders\CustomFormSubmissionProvider;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 class ApprovalFormApplicationService
 {
+    public const NO_MATCHING_FLOW = '当前未匹配到已启用的审批流程，请核对审批流配置或联系管理员';
+
     public function __construct(private readonly ApprovalTriggerEngine $triggers) {}
 
     public function paginate(array $filters): LengthAwarePaginator
@@ -183,29 +190,75 @@ class ApprovalFormApplicationService
     {
         return DB::transaction(function () use ($id, $payload, $user, $flowTemplateId) {
             $form = ApprovalFormTemplate::query()->lockForUpdate()->findOrFail($id);
+            $data = (array) ($payload['form_data'] ?? []);
+            $subject = trim((string) ($payload['subject'] ?? ''));
+            $commandId = trim((string) ($payload['client_command_id'] ?? ''));
+            $command = [];
+            if ($commandId !== '') {
+                // 同一表单由模板行锁串行化。先查已提交的命令，再校验当前版本，防止响应丢失后重试产生新申请。
+                $key = 'custom_form:'.hash('sha256', $user->legacy_id.':'.$commandId);
+                $hash = hash('sha256', json_encode([$id, $flowTemplateId, $subject, $this->orderedFields($data)], JSON_THROW_ON_ERROR));
+                $task = ApprovalTask::query()->where('idempotency_key', $key)->lockForUpdate()->first();
+                if ($task) {
+                    if ($task->business_object_code !== 'CUSTOM_FORM_SUBMISSION'
+                        || (int) $task->initiator_id !== (int) $user->legacy_id
+                        || ($flowTemplateId !== null && (int) $task->flow_template_id !== $flowTemplateId)
+                        || !hash_equals((string) ($task->metadata['submission_hash'] ?? ''), $hash)) {
+                        throw new ConflictHttpException('该提交命令号已用于其他申请，请核对后重新提交。');
+                    }
+                    $submission = ApprovalFormSubmission::query()->where('submitted_by', $user->legacy_id)
+                        ->where('form_template_id', $id)->find($task->business_id);
+                    if (!$submission) throw new ConflictHttpException('原申请记录与任务不一致，请联系管理员核对。');
+                    return $submission->setAttribute('approval_task', $task);
+                }
+                $command = ['form_command_key' => $key, 'submission_hash' => $hash];
+            }
             if ($form->status !== 'enabled' || $form->current_version < 1) {
                 throw ValidationException::withMessages(['form' => '自定义表单未启用，不能提交申请。']);
             }
             $version = ApprovalFormVersion::query()->where('form_template_id', $form->id)
                 ->where('version_no', $form->current_version)->where('version_status', 'published')->firstOrFail();
-            $data = (array) ($payload['form_data'] ?? []);
             $this->validateSubmission((array) $version->schema_snapshot, $data);
             $operator = (string) ($user->nickname ?: $user->username ?: '系统');
             $submission = ApprovalFormSubmission::create([
                 'form_template_id' => $form->id, 'form_version_id' => $version->id,
-                'subject' => trim((string) ($payload['subject'] ?? '')) ?: $form->form_name,
+                'subject' => $subject !== '' ? $subject : $form->form_name,
                 'submission_status' => 'submitted', 'form_data' => $data,
                 'submitted_by' => $user->legacy_id, 'submitted_by_name' => $operator, 'submitted_at' => now(),
             ]);
             $submission->update(['submission_no' => 'AF'.now()->format('Ymd').str_pad((string) $submission->id, 6, '0', STR_PAD_LEFT)]);
 
-            $trigger = $this->triggers->dispatch('CUSTOM_FORM_SUBMISSION', $submission->id, 'submit_form', $user, [
-                'source_mode' => 'custom_form', 'form_template_id' => $form->id,
-            ], 'MANUAL_START', $flowTemplateId);
+            try {
+                $trigger = $this->triggers->dispatch('CUSTOM_FORM_SUBMISSION', $submission->id, 'submit_form', $user, [
+                    ...$command,
+                    'source_mode' => 'custom_form', 'form_template_id' => $form->id,
+                    'subject' => $submission->subject, 'business_no' => $submission->submission_no,
+                ], 'MANUAL_START', $flowTemplateId);
+            } catch (UniqueConstraintViolationException $exception) {
+                // 跨表单误用同一命令时模板锁不同，仍由任务唯一键拦截并回滚，不吞掉无关的唯一约束异常。
+                if (!$command || !ApprovalTask::query()->where('idempotency_key', $command['form_command_key'])->lockForUpdate()->first()) {
+                    throw $exception;
+                }
+                throw new ConflictHttpException('该提交命令号已用于其他申请，请核对后重新提交。');
+            }
             $task = $trigger['task'] ?? null;
+            // 手动申请没有免审落单路径，必须在创建申请的事务内回滚，避免重试留下多张无任务的申请。
+            if ($task === null) {
+                throw ValidationException::withMessages(['approval_flow' => self::NO_MATCHING_FLOW]);
+            }
             $submission->setAttribute('approval_task', $task);
             return $submission;
-        });
+        }, 3);
+    }
+
+    private function orderedFields(array $data): array
+    {
+        // 字段键的排列不影响内容，附件和多选数组的顺序则应保留。
+        if (!array_is_list($data)) ksort($data, SORT_STRING);
+        foreach ($data as $key => $value) {
+            if (is_array($value)) $data[$key] = $this->orderedFields($value);
+        }
+        return $data;
     }
 
     public function validateSchema(array $schema): array
@@ -241,12 +294,21 @@ class ApprovalFormApplicationService
             $type = (string) ($field['type'] ?? 'text');
             if ($type === 'number') $rule[] = 'numeric';
             elseif ($type === 'date') $rule[] = 'date';
-            elseif (in_array($type, ['multi_select', 'attachment'], true)) $rule[] = 'array';
+            elseif (in_array($type, ['user', 'department'], true)) {
+                $table = $type === 'user' ? 'erp_legacy_admin_users' : 'erp_departments';
+                $rule = [...$rule, 'integer', 'min:1', Rule::exists($table, 'legacy_id')->whereNull('deleted_at')->where('status', 'normal')];
+            } elseif (in_array($type, ['multi_select', 'attachment'], true)) $rule[] = 'array';
             elseif ($type === 'select' && !empty($field['options'])) $rule[] = 'in:'.collect($field['options'])->pluck('value')->implode(',');
             else $rule[] = 'string';
             $rules[$key] = $rule;
             $attributes[$key] = (string) ($field['label'] ?? $key);
         }
         Validator::make($data, $rules, [], $attributes)->validate();
+        if (array_diff_key($data, $rules)) {
+            throw ValidationException::withMessages(['form_data' => '申请中有当前表单未定义的字段，请刷新后重新填写。']);
+        }
+        if (!CustomFormSubmissionProvider::hasFormData($data)) {
+            throw ValidationException::withMessages(['form_data' => '请至少填写一项申请内容。']);
+        }
     }
 }

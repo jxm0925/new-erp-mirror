@@ -2,11 +2,11 @@
   <section class="purchase-attachment-panel">
     <header>
       <div><h3>{{ title }}</h3><span>支持 PDF、图片、Word、Excel、压缩包，单个文件不超过 50MB，文件保存至 OSS。</span></div>
-      <el-tag size="mini" type="info">已上传 {{ attachments.length }} 个</el-tag>
+      <el-tag size="mini" type="info">{{ uploading ? '上传中…' : `已上传 ${attachments.length} 个` }}</el-tag>
     </header>
 
     <div v-if="editable" class="attachment-upload-grid">
-      <el-upload v-for="entry in uploadTypes" :key="entry.value" action="#" :show-file-list="false" :http-request="request => upload(request, entry.value)" :disabled="uploading">
+      <el-upload v-for="entry in uploadTypes" :key="entry.value" action="#" :show-file-list="false" :http-request="request => upload(request, entry.value)" :disabled="uploading || disabled">
         <div class="attachment-upload-card">
           <i :class="entry.icon" />
           <b>{{ entry.label }}</b>
@@ -23,16 +23,16 @@
       <el-empty v-if="!attachments.length" description="暂无采购附件" :image-size="48" />
     </div>
     <el-table v-else :data="attachments" size="mini" empty-text="暂无采购附件">
-      <el-table-column prop="original_name" label="文件名称" min-width="220" />
-      <el-table-column label="附件类型" width="110"><template slot-scope="{row}">{{ typeText(row.attachment_type) }}</template></el-table-column>
-      <el-table-column label="大小" width="90"><template slot-scope="{row}">{{ fileSize(row.file_size) }}</template></el-table-column>
-      <el-table-column prop="uploaded_by" label="上传人" width="100" />
-      <el-table-column label="上传时间" width="160"><template slot-scope="{row}">{{ timeText(row.uploaded_at) }}</template></el-table-column>
-      <el-table-column label="操作" width="150" fixed="right">
+      <el-table-column prop="original_name" label="文件名称" min-width="118" />
+      <el-table-column label="附件类型" min-width="82"><template slot-scope="{row}">{{ typeText(row.attachment_type) }}</template></el-table-column>
+      <el-table-column label="大小" min-width="74"><template slot-scope="{row}">{{ fileSize(row.file_size) }}</template></el-table-column>
+      <el-table-column prop="uploaded_by" label="上传人" min-width="72" />
+      <el-table-column label="上传时间" min-width="102"><template slot-scope="{row}">{{ timeText(row.uploaded_at) }}</template></el-table-column>
+      <el-table-column label="操作" :width="canDelete ? 138 : 96" fixed="right">
         <template slot-scope="{row}">
           <el-button v-if="row.previewable || isPreviewable(row)" type="text" size="mini" @click="preview(row)">预览</el-button>
           <el-button type="text" size="mini" @click="download(row)">下载</el-button>
-          <el-button v-if="editable" type="text" size="mini" class="danger-link" @click="remove(row)">删除</el-button>
+          <el-button v-if="canRemove(row)" type="text" size="mini" class="danger-link" :disabled="disabled || uploading" @click="remove(row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -52,6 +52,8 @@ export default {
     draftToken: { type: String, default: '' },
     initialAttachments: { type: Array, default: () => [] },
     editable: { type: Boolean, default: true },
+    canDelete: { type: Boolean, default: false },
+    disabled: { type: Boolean, default: false },
     compact: { type: Boolean, default: false },
     title: { type: String, default: '采购附件' }
   },
@@ -68,6 +70,7 @@ export default {
   },
   methods: {
     async upload(request, attachmentType) {
+      if (this.disabled || this.uploading || !this.editable) return
       if (!this.documentId && !this.draftToken) return this.$message.error('附件草稿标识尚未准备好，请稍后重试')
       const form = new FormData()
       form.append('file', request.file)
@@ -76,12 +79,18 @@ export default {
       if (this.documentId) form.append('document_id', this.documentId)
       else form.append('draft_token', this.draftToken)
       this.uploading = true
+      this.$emit('uploading-change', true)
       try {
         const response = await uploadPurchaseAttachment(form)
         this.attachments.unshift(response.data.data)
         this.$emit('change', this.attachments)
         this.$message.success('附件已上传到 OSS')
-      } catch (error) { this.$message.error(error.userMessage || '附件上传失败') } finally { this.uploading = false }
+      } catch (error) {
+        this.$message.error(error.userMessage || '附件上传失败')
+      } finally {
+        this.uploading = false
+        this.$emit('uploading-change', false)
+      }
     },
     async preview(row) {
       try { this.openBlob((await previewPurchaseAttachment(row.id)).data, row.original_name, true) } catch (error) { this.$message.error(error.userMessage || '附件预览失败') }
@@ -89,10 +98,24 @@ export default {
     async download(row) {
       try { this.openBlob((await downloadPurchaseAttachment(row.id)).data, row.original_name, false) } catch (error) { this.$message.error(error.userMessage || '附件下载失败') }
     },
+    canRemove(row) {
+      if (!this.canDelete || row.status !== 'active' || row.document_type !== this.documentType) return false
+      if (this.documentId) return Number(row.document_id) === Number(this.documentId)
+      // 临时附件仅限本人的当前批次。上传成功、能预览都不代表有删除权。
+      if (row.document_id != null || !this.draftToken || row.draft_token !== this.draftToken) return false
+      try {
+        const user = JSON.parse(localStorage.getItem('erp_user') || '{}')
+        const owner = Number(row.uploaded_by_legacy_id)
+        return owner > 0 && owner === Number(user.legacy_id)
+      } catch (_) { return false }
+    },
     async remove(row) {
+      if (this.disabled || this.uploading || !this.canRemove(row)) return
       try {
         await this.$confirm(`确认删除附件“${row.original_name}”？`, '删除采购附件', { type: 'warning' })
+        if (this.disabled || this.uploading || !this.canRemove(row)) return
         await deletePurchaseAttachment(row.id)
+        if (!this.attachments.includes(row)) return
         this.attachments = this.attachments.filter(item => Number(item.id) !== Number(row.id))
         this.$emit('change', this.attachments)
         this.$message.success('附件已删除')
@@ -113,7 +136,142 @@ export default {
 </script>
 
 <style scoped>
-.purchase-attachment-panel{margin-top:12px;padding:14px;background:#fff;border:1px solid #e2e6ea;border-radius:5px;min-width:0}.purchase-attachment-panel>header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px}.purchase-attachment-panel h3{margin:0 0 4px;font-size:13px}.purchase-attachment-panel header span{color:#78838d;font-size:11px}.attachment-upload-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:12px}.attachment-upload-grid ::v-deep .el-upload{display:block;width:100%}.attachment-upload-card{height:70px;display:grid;grid-template-columns:28px 1fr;grid-template-rows:24px 20px;align-content:center;padding:0 14px;border:1px dashed #cfd9d3;border-radius:4px;background:#fbfdfc;text-align:left}.attachment-upload-card:hover{border-color:#07883f;background:#f1faf5}.attachment-upload-card i{grid-row:1/3;align-self:center;color:#07883f;font-size:20px}.attachment-upload-card b{font-size:12px;color:#26313b}.attachment-upload-card span{font-size:10px;color:#87919a}.danger-link{color:#e34b4f!important}.purchase-attachment-panel ::v-deep .el-table td .cell,.purchase-attachment-panel ::v-deep .el-table th .cell{white-space:normal;word-break:break-word}
-.compact-attachment-list{display:grid;gap:7px}.compact-attachment-row{display:flex;justify-content:space-between;gap:8px;padding:8px;border:1px solid #e4e9e6;border-radius:4px;background:#fbfdfc}.compact-attachment-row>div:first-child{min-width:0;display:grid;gap:4px}.compact-attachment-row b{font-size:11px;word-break:break-all}.compact-attachment-row span{font-size:10px;color:#7a858e}.compact-attachment-row>div:last-child{flex:0 0 auto;white-space:nowrap}
-@media(max-width:900px){.attachment-upload-grid{grid-template-columns:1fr}}
+.purchase-attachment-panel {
+  box-sizing: border-box;
+  margin-top: 12px;
+  padding: 14px;
+  background: #fff;
+  border: 1px solid #e2e6ea;
+  border-radius: 5px;
+  min-width: 0;
+}
+
+.purchase-attachment-panel > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.purchase-attachment-panel h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.purchase-attachment-panel header span {
+  color: #78838d;
+  font-size: 11px;
+}
+
+.attachment-upload-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.attachment-upload-grid ::v-deep .el-upload {
+  display: block;
+  width: 100%;
+}
+
+.attachment-upload-card {
+  box-sizing: border-box;
+  min-height: 70px;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  grid-template-rows: minmax(24px, auto) minmax(20px, auto);
+  align-content: center;
+  padding: 0 14px;
+  border: 1px dashed #cfd9d3;
+  border-radius: 4px;
+  background: #fbfdfc;
+  text-align: left;
+}
+
+.attachment-upload-card:hover {
+  border-color: #008b4b;
+  background: #f1faf5;
+}
+
+.attachment-upload-card i {
+  grid-row: 1/3;
+  align-self: center;
+  color: #008b4b;
+  font-size: 20px;
+}
+
+.attachment-upload-card b {
+  font-size: 12px;
+  color: #26313b;
+}
+
+.attachment-upload-card span {
+  font-size: 10px;
+  color: #87919a;
+}
+
+.danger-link {
+  color: #e34b4f !important;
+}
+
+.purchase-attachment-panel .el-button--text:not(.danger-link) {
+  color: #008b4b;
+}
+
+.purchase-attachment-panel ::v-deep .el-table td .cell,
+.purchase-attachment-panel ::v-deep .el-table th .cell {
+  white-space: normal;
+  word-break: break-word;
+}
+
+.compact-attachment-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+}
+
+.compact-attachment-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid #e4e9e6;
+  border-radius: 4px;
+  background: #fbfdfc;
+}
+
+.compact-attachment-row > div:first-child {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.compact-attachment-row b {
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.compact-attachment-row span {
+  font-size: 10px;
+  color: #7a858e;
+}
+
+.compact-attachment-row > div:last-child {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.attachment-upload-grid > * {
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  .attachment-upload-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 </style>

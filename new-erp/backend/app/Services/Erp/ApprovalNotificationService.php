@@ -8,6 +8,7 @@ use App\Models\Erp\ApprovalTask;
 use App\Models\Erp\ApprovalTaskNode;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Support\Facades\DB;
 
 class ApprovalNotificationService
 {
@@ -35,7 +36,10 @@ class ApprovalNotificationService
     {
         if ((bool) data_get($task->flow_snapshot, 'definition.notifications.in_app', true)) {
             foreach ($node->assignees()->where('status', 'PENDING')->get() as $assignee) {
-                ApprovalNotification::query()->firstOrCreate(['dedup_key' => implode(':', [$type, $task->id, $node->id, $assignee->user_id])], [
+                // 首轮沿用历史键，重审须生成新的未读通知。
+                $key = implode(':', [$type, $task->id, $node->id, $assignee->user_id]);
+                if ($node->current_round > 1) $key .= ':'.$node->current_round;
+                ApprovalNotification::query()->firstOrCreate(['dedup_key' => $key], [
                     'approval_task_id' => $task->id, 'approval_task_node_id' => $node->id, 'user_id' => $assignee->user_id,
                     'notification_type' => $type, 'title' => $type === 'REMINDER' ? '审核任务催办' : ($type === 'CC' ? '审批抄送通知' : '新的待审核任务'),
                     'content' => $task->subject.' · '.$node->node_name, 'status' => 'UNREAD', 'notified_at' => now(),
@@ -43,6 +47,13 @@ class ApprovalNotificationService
             }
         }
         event(new ApprovalTaskChanged($task));
+    }
+
+    public function closePending(ApprovalTask $task): void
+    {
+        ApprovalNotification::query()->where('approval_task_id', $task->id)->where('status', 'UNREAD')
+            ->whereIn('notification_type', ['ASSIGNED', 'RETURNED', 'TRANSFERRED', 'REMINDER'])
+            ->update(['status' => 'READ', 'read_at' => now()]);
     }
 
     public function sendDueReminders(): int
@@ -53,17 +64,24 @@ class ApprovalNotificationService
                 foreach ($nodes as $node) {
                     $definition = collect(data_get($node->task->flow_snapshot, 'definition.nodes', []))->firstWhere('key', $node->node_key) ?: [];
                     if (!($definition['reminder_enabled'] ?? false)) continue;
-                    $interval = max(1, (int) ($definition['reminder_hours'] ?? 1));
-                    $bucket = now()->floorHours($interval)->format('YmdH');
-                    foreach ($node->assignees()->where('status', 'PENDING')->get() as $assignee) {
-                        $created = ApprovalNotification::query()->firstOrCreate(['dedup_key' => "REMINDER:{$node->task->id}:{$node->id}:{$assignee->user_id}:{$bucket}"], [
-                            'approval_task_id' => $node->task->id, 'approval_task_node_id' => $node->id, 'user_id' => $assignee->user_id,
-                            'notification_type' => 'REMINDER', 'title' => '审核任务已超时', 'content' => $node->task->subject.' · '.$node->node_name,
-                            'status' => 'UNREAD', 'notified_at' => now(),
-                        ]);
-                        if ($created->wasRecentlyCreated) $count++;
-                    }
-                    event(new ApprovalTaskChanged($node->task));
+                    // 扫描和发出催办之间可能已撤回。与任务流转共用行锁，防止撤回后补发旧待办。
+                    $count += DB::transaction(function () use ($node, $definition): int {
+                        $task = $node->task()->where('task_status', 'PENDING')->lockForUpdate()->first();
+                        if (!$task || !$task->nodes()->whereKey($node->id)->where('node_status', 'PENDING')->where('due_at', '<=', now())->exists()) return 0;
+                        $interval = max(1, (int) ($definition['reminder_hours'] ?? 1));
+                        $bucket = now()->floorHours($interval)->format('YmdH');
+                        $sent = 0;
+                        foreach ($node->assignees()->where('status', 'PENDING')->get() as $assignee) {
+                            $created = ApprovalNotification::query()->firstOrCreate(['dedup_key' => "REMINDER:{$task->id}:{$node->id}:{$assignee->user_id}:{$bucket}"], [
+                                'approval_task_id' => $task->id, 'approval_task_node_id' => $node->id, 'user_id' => $assignee->user_id,
+                                'notification_type' => 'REMINDER', 'title' => '审核任务已超时', 'content' => $task->subject.' · '.$node->node_name,
+                                'status' => 'UNREAD', 'notified_at' => now(),
+                            ]);
+                            if ($created->wasRecentlyCreated) $sent++;
+                        }
+                        event(new ApprovalTaskChanged($task));
+                        return $sent;
+                    });
                 }
             });
         return $count;

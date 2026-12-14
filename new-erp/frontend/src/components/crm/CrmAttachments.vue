@@ -14,7 +14,7 @@
 import { uploadCrmAttachment, downloadCrmAttachment, crmError } from '@/api/erp/crm'
 export default {
   name: 'CrmAttachments',
-  props: { value: { type: Array, default: () => [] }, readonly: Boolean, images: Boolean, downloadRequest: { type: Function, default: downloadCrmAttachment } },
+  props: { value: { type: Array, default: () => [] }, readonly: Boolean, images: Boolean, transferLeadId: [Number, String], downloadRequest: { type: Function, default: downloadCrmAttachment } },
   data: () => ({ uploading: false, session: 0 }),
   computed: { accept() { return this.images ? 'image/*' : '' } },
   beforeDestroy() { this.session += 1 },
@@ -25,6 +25,10 @@ export default {
       const session = this.session
       const form = new FormData()
       form.append('file', request.file)
+      if (this.transferLeadId) {
+        form.append('scene', 'lead_transfer')
+        form.append('lead_id', this.transferLeadId)
+      }
       this.uploading = true
       this.$emit('busy', true)
       try {

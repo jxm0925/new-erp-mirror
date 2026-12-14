@@ -257,7 +257,7 @@
             class="enterprise-table custom-payable-table"
             empty-text="暂无匹配的应付结算单据数据。"
           >
-            <el-table-column label="供应商" min-width="180">
+            <el-table-column label="供应商" min-width="120">
               <template slot-scope="{ row }">
                 <div class="supplier-cell" @click="openDetail(row)">
                   <span class="supplier-name" :title="row.supplier_name">{{ row.supplier_name }}</span>
@@ -266,72 +266,66 @@
               </template>
             </el-table-column>
 
-            <el-table-column prop="source_document_no" label="来源单据号" min-width="155">
+            <el-table-column label="来源单据 / 采购订单" min-width="146">
               <template slot-scope="{ row }">
-                <span class="doc-code-link font-tabular" :title="row.source_document_no" @click="openDetail(row)">
-                  <i class="el-icon-document" /> {{ row.source_document_no }}
-                </span>
+                <div class="doc-code-link font-tabular" @click="openDetail(row)">{{ row.source_document_no || '—' }}</div>
+                <div class="order-code-text font-tabular">{{ row.purchase_order_no || '—' }}</div>
+                <div class="date-text font-tabular">业务日期 {{ row.business_date || '—' }}</div>
               </template>
             </el-table-column>
 
-            <el-table-column prop="purchase_order_no" label="采购订单号" min-width="155">
+            <el-table-column label="物料 / 规格" min-width="116">
               <template slot-scope="{ row }">
-                <span v-if="row.purchase_order_no" class="order-code-text font-tabular">
-                  <i class="el-icon-tickets" /> {{ row.purchase_order_no }}
-                </span>
-                <span v-else class="text-muted">—</span>
+                <div>{{ row.item_name || '—' }}</div>
+                <div class="text-muted">{{ row.item_code }} {{ row.spec_model }}</div>
               </template>
             </el-table-column>
 
-            <el-table-column prop="business_date" label="业务日期" width="110" align="center">
+            <el-table-column label="应付与付款" min-width="126" align="right">
               <template slot-scope="{ row }">
-                <span class="date-text font-tabular">{{ row.business_date || '—' }}</span>
+                <div class="amount-line"><span>应付</span><strong>{{ amount(row.current_payable_amount) }}</strong></div>
+                <div class="amount-line"><span>已付</span><span class="text-success">{{ amount(row.paid_amount) }}</span></div>
+                <div class="amount-line"><span>未付</span><strong class="text-danger">{{ amount(row.unpaid_amount) }}</strong></div>
               </template>
             </el-table-column>
 
-            <el-table-column label="物料" min-width="200"><template slot-scope="{ row }"><div>{{ row.item_name || '—' }}</div><div class="text-muted">{{ row.item_code }} {{ row.spec_model }}</div></template></el-table-column>
+            <el-table-column label="冻结与冲抵" min-width="138" align="right">
+              <template slot-scope="{ row }">
+                <div class="amount-line"><span>质量冻结</span><span class="text-warning">{{ amount(row.quality_frozen_amount) }}</span></div>
+                <div class="amount-line"><span>退货抵扣</span><span>{{ amount(row.ap_offset_amount) }}</span></div>
+                <div class="amount-line"><span>预付核销</span><span>{{ amount(row.prepayment_applied_amount) }}</span></div>
+              </template>
+            </el-table-column>
 
-            <money-column label="当前应付" prop="current_payable_amount" strong color-type="dark" />
-            <money-column label="未付款" prop="unpaid_amount" strong color-type="danger" />
-            <money-column label="已付款" prop="paid_amount" color-type="success" />
-            <money-column label="质量冻结" prop="quality_frozen_amount" color-type="warning" />
-            <money-column label="退货抵扣" prop="ap_offset_amount" />
-            <money-column label="预付款核销" prop="prepayment_applied_amount" />
-            <money-column label="待退款" prop="pending_refund_amount" />
-            <money-column label="已收发票" prop="received_invoice_amount" />
-            <money-column label="未收发票" prop="unreceived_invoice_amount" />
+            <el-table-column label="发票与退款" min-width="132" align="right">
+              <template slot-scope="{ row }">
+                <div class="amount-line"><span>已收票</span><span>{{ amount(row.received_invoice_amount) }}</span></div>
+                <div class="amount-line"><span>未收票</span><span>{{ amount(row.unreceived_invoice_amount) }}</span></div>
+                <div class="amount-line"><span>待退款</span><span>{{ amount(row.pending_refund_amount) }}</span></div>
+              </template>
+            </el-table-column>
 
-            <el-table-column label="付款状态" width="96" align="center">
+            <el-table-column label="状态" width="82" align="center">
               <template slot-scope="{ row }">
                 <el-tag size="mini" :type="paymentTag(row.payment_status)" effect="light" class="status-pill">
                   {{ paymentLabel(row.payment_status) }}
                 </el-tag>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="发票状态" width="96" align="center">
-              <template slot-scope="{ row }">
                 <el-tag size="mini" :type="invoiceTag(row.invoice_status)" effect="light" class="status-pill">
                   {{ invoiceLabel(row.invoice_status) }}
                 </el-tag>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="财务状态" width="96" align="center">
-              <template slot-scope="{ row }">
                 <el-tag size="mini" :type="financeTag(row.finance_status)" effect="plain" class="status-pill">
                   {{ financeLabel(row.finance_status, row) }}
                 </el-tag>
               </template>
             </el-table-column>
 
-            <el-table-column label="操作" width="360" fixed="right">
+            <el-table-column label="操作" width="224" fixed="right" align="center">
               <template slot-scope="{ row }">
                 <div class="row-actions">
-                  <el-button type="text" size="small" icon="el-icon-view" class="action-btn theme-link" @click="openDetail(row)">查看明细</el-button>
-                  <el-button v-if="canPay(row)" type="text" size="small" icon="el-icon-money" class="action-btn success-link" @click="pay(row)">付款</el-button>
-                  <el-button v-if="canUsePrepayment(row)" type="text" size="small" icon="el-icon-bank-card" class="action-btn theme-link" @click="usePrepayment(row)">使用预付款</el-button>
-                  <el-button v-if="canViewActualAmount(row)" type="text" size="small" icon="el-icon-edit-outline" class="action-btn theme-link" @click="openActualAmount(row)">{{ $can('finance.payment.confirm') ? '修正实际金额' : '金额记录' }}</el-button>
+                  <el-button type="text" size="small" icon="el-icon-view" class="action-btn theme-link" @click="openDetail(row)">详情</el-button>
+                  <el-button v-if="canPay(row)" type="text" size="small" class="action-btn success-link" @click="pay(row)">付款</el-button>
+                  <el-button v-if="canUsePrepayment(row)" type="text" size="small" class="action-btn theme-link" @click="usePrepayment(row)">使用预付款</el-button>
+                  <el-button v-if="canViewActualAmount(row)" type="text" size="small" class="action-btn theme-link" @click="openActualAmount(row)">{{ $can('finance.payment.confirm') ? '修正金额' : '金额记录' }}</el-button>
                 </div>
               </template>
             </el-table-column>
@@ -504,7 +498,6 @@
 <script>
 import { formatMoney as displayMoney, settlementAmount } from '../../../utils/money.js'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
-import Vue from 'vue'
 import { listFinancePayables } from '../../../api/erp/finance'
 import FinanceSupplierLedgerList from './FinanceSupplierLedgerList.vue'
 import PurchaseActualAmountDialog from '@/components/finance/PurchaseActualAmountDialog.vue'
@@ -516,11 +509,6 @@ const blankFilters = () => ({
   payment_status: '',
   invoice_status: '',
   has_balance: '',
-})
-
-Vue.component('money-column', {
-  props: ['label', 'prop', 'strong', 'colorType'],
-  template: '<el-table-column :label="label" min-width="112" align="right"><template slot-scope="{row}"><span :class="[\'font-tabular\', strong ? \'money-strong\' : \'\', colorType ? \'money-\' + colorType : (strong ? \'money-danger\' : \'money-normal\')]">{{ Number(row[prop] || 0).toLocaleString(\'zh-CN\',{minimumFractionDigits:2,maximumFractionDigits:2}) }}</span></template></el-table-column>',
 })
 
 export default {
@@ -573,6 +561,7 @@ export default {
     },
   },
   methods: {
+    amount(value) { return displayMoney(value || 0) },
     money(v) {
       return '¥ ' + displayMoney(v || 0)
     },
@@ -850,6 +839,10 @@ export default {
 }
 
 .head-tag {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  overflow-wrap: anywhere;
   font-size: 12px;
 }
 
@@ -897,15 +890,15 @@ export default {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
 }
 
-.archive-tabs >>> .el-tabs__header {
+.archive-tabs ::v-deep .el-tabs__header {
   margin: 0;
 }
 
-.archive-tabs >>> .el-tabs__nav-wrap::after {
+.archive-tabs ::v-deep .el-tabs__nav-wrap::after {
   display: none;
 }
 
-.archive-tabs >>> .el-tabs__item {
+.archive-tabs ::v-deep .el-tabs__item {
   height: 46px;
   line-height: 46px;
   font-size: 14px;
@@ -915,16 +908,16 @@ export default {
   transition: color 0.2s ease;
 }
 
-.archive-tabs >>> .el-tabs__item:hover {
+.archive-tabs ::v-deep .el-tabs__item:hover {
   color: #008b4b;
 }
 
-.archive-tabs >>> .el-tabs__item.is-active {
+.archive-tabs ::v-deep .el-tabs__item.is-active {
   color: #008b4b;
   font-weight: 600;
 }
 
-.archive-tabs >>> .el-tabs__active-bar {
+.archive-tabs ::v-deep .el-tabs__active-bar {
   background-color: #008b4b;
   height: 3px;
   border-radius: 3px 3px 0 0;
@@ -1021,18 +1014,14 @@ export default {
   color: #0f172a;
   line-height: 28px;
   margin: 2px 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .metric-sub {
   font-size: 12px;
   color: #94a3b8;
   line-height: 16px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* 表格容器与筛选工具栏 */
@@ -1154,16 +1143,47 @@ export default {
   width: 100%;
 }
 
-.custom-payable-table >>> th {
+.custom-payable-table ::v-deep th {
   background-color: #f8fafc !important;
   color: #475569 !important;
   font-weight: 600 !important;
   padding: 10px 0 !important;
 }
 
-.custom-payable-table >>> td {
-  padding: 8px 0 !important;
+.custom-payable-table ::v-deep td {
+  padding: 6px 0 !important;
   color: #1e293b;
+}
+
+.custom-payable-table ::v-deep .el-table__cell .cell {
+  padding: 0 6px;
+  line-height: 21px;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.custom-payable-table ::v-deep .el-table__fixed-right td {
+  background: #fff;
+}
+
+.custom-payable-table ::v-deep .el-table__empty-block {
+  position: sticky;
+  left: 0;
+  width: 100% !important;
+}
+
+.amount-line {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.amount-line > :first-child {
+  margin-right: auto;
+  color: #64748b;
 }
 
 .supplier-cell {
@@ -1191,15 +1211,13 @@ export default {
   font-size: 11px;
   border-radius: 4px;
   width: fit-content;
+  max-width: 100%;
 }
 
 .doc-code-link {
   color: #008b4b;
   font-weight: 600;
   cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .doc-code-link:hover {
@@ -1209,9 +1227,6 @@ export default {
 
 .order-code-text {
   color: #334155;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .date-text {
@@ -1220,15 +1235,18 @@ export default {
 }
 
 .status-pill {
-  border-radius: 12px !important;
-  padding: 0 8px !important;
-  font-weight: 500 !important;
+  display: block;
+  width: fit-content;
+  margin: 1px auto;
+  border-radius: 12px;
+  font-weight: 500;
 }
 
 .row-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  justify-content: center;
+  gap: 8px;
   white-space: nowrap;
 }
 
@@ -1269,39 +1287,21 @@ export default {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-.money-strong {
-  font-weight: 700;
-}
-
-.money-danger,
 .text-danger {
   color: #ef4444 !important;
 }
 
-.money-success,
 .text-success {
   color: #008b4b !important;
 }
 
-.money-warning,
-.text-warning {
-  color: #d97706 !important;
-}
-
+.text-warning,
 .text-amber {
   color: #d97706 !important;
 }
 
-.money-dark {
-  color: #0f172a;
-}
-
-.money-normal {
-  color: #334155;
-}
-
 .text-muted {
-  color: #94a3b8;
+  color: #64748b;
 }
 
 /* 分页栏 */
@@ -1314,6 +1314,13 @@ export default {
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.table-pagination-footer .el-pagination {
+  max-width: 100%;
+  white-space: normal;
+  margin-left: auto;
+  text-align: right;
 }
 
 .total-text {
@@ -1361,7 +1368,7 @@ export default {
   font-weight: 600;
 }
 
-::v-deep .el-pagination.is-background .el-pager li:not(.disabled):hover {
+::v-deep .el-pagination.is-background .el-pager li:not(.disabled):not(.active):hover {
   color: #008b4b !important;
 }
 

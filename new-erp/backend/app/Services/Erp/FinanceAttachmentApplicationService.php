@@ -2,13 +2,49 @@
 
 namespace App\Services\Erp;
 
+use App\Domain\Finance\FinanceConstants;
+use App\Models\Erp\FinanceAccountTransfer;
 use App\Models\Erp\FinanceAttachment;
+use App\Models\Erp\FinanceCashDocument;
+use App\Models\Erp\FinanceInvoice;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class FinanceAttachmentApplicationService
 {
+    public function deleteDraftAttachment(int $id, bool $invoiceOnly, \Closure $authorize): void
+    {
+        // 初查只用于定位父单。与确认、删除草稿统一先锁父单，再锁附件并复核归属及有效状态。
+        $target = FinanceAttachment::query()->where('status', 'active')->findOrFail($id);
+        $type = $target->document_type;
+        $allowed = $invoiceOnly ? ['finance_invoice'] : ['cash_document', 'account_transfer'];
+        abort_unless(in_array($type, $allowed, true), 422, '该附件不属于此接口支持的单据类型。');
+
+        DB::transaction(function () use ($id, $type, $target, $authorize): void {
+            $document = match ($type) {
+                'finance_invoice' => FinanceInvoice::query()->lockForUpdate()->findOrFail($target->document_id),
+                'account_transfer' => FinanceAccountTransfer::query()->lockForUpdate()->findOrFail($target->document_id),
+                'cash_document' => FinanceCashDocument::query()->lockForUpdate()->findOrFail($target->document_id),
+            };
+            $authorize(match ($type) {
+                'finance_invoice' => 'finance.invoice.edit_draft',
+                'account_transfer' => 'finance.payment.create',
+                'cash_document' => match ($document->direction) {
+                    FinanceConstants::DIRECTION_RECEIPT => 'finance.receipt.create',
+                    FinanceConstants::DIRECTION_PAYMENT => 'finance.payment.create',
+                    default => abort(422, '资金单收付方向无效，不能删除附件。'),
+                },
+            });
+            abort_unless($document->status === FinanceConstants::STATUS_DRAFT && $document->confirmed_at === null,
+                422, '仅未确认的草稿单据允许删除附件。');
+            $attachment = FinanceAttachment::query()->where('document_type', $type)->where('document_id', $document->id)
+                ->where('status', 'active')->lockForUpdate()->findOrFail($id);
+            $attachment->update(['status' => 'deleted']);
+        }, 5);
+    }
+
     public function upload(UploadedFile $file, string $documentType, int $documentId, string $attachmentType, ?int $operatorId): FinanceAttachment
     {
         $disk = 'oss';

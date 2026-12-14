@@ -37,7 +37,7 @@ class MasterDataApplicationService
                 [$documentType, $codeField] = $this->numberConfig($entity);
                 $data[$codeField] = $this->numbers->reservedNumber($reservationToken, $documentType, $operatorLegacyId, $data['creation_session_id'] ?? null);
             }
-            unset($data['category_ids'], $data['reservation_token'], $data['creation_session_id']);
+            unset($data['category_ids'], $data['expected_category_ids'], $data['reservation_token'], $data['creation_session_id']);
 
             /** @var Model $record */
             $record = $modelClass::create($data);
@@ -132,7 +132,8 @@ class MasterDataApplicationService
             if ($entity === 'items') $this->assertItemInventoryIdentityChangeAllowed($record, $data);
             if ($entity === 'items') $this->assertManufacturingStrategy($data, $record);
             $categoryIds = $data['category_ids'] ?? null;
-            unset($data['category_ids'], $data['reservation_token'], $data['creation_session_id']);
+            $expectedCategoryIds = $data['expected_category_ids'] ?? null;
+            unset($data['category_ids'], $data['expected_category_ids'], $data['reservation_token'], $data['creation_session_id']);
             $record->update($data);
 
             if ($entity === 'suppliers' && is_array($categoryIds)) {
@@ -140,7 +141,10 @@ class MasterDataApplicationService
                     (int) $record->getKey(),
                     $categoryIds,
                     $operatorLegacyId,
-                    '供应商主数据维护'
+                    '供应商主数据维护',
+                    $expectedCategoryIds,
+                    // 旧主档表单会把所有历史行混入选中项，没有原范围时不能将其当作主动重新勾选。
+                    preserveCancelled: $expectedCategoryIds === null
                 );
             }
 

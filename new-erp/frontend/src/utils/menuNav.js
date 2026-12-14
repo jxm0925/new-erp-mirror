@@ -2,14 +2,21 @@ import { canAccessRoute, routeDeclaresPermission } from './routeAccess'
 
 export const UNGROUPED_MENU_MARKER = '__UNGROUPED__'
 
+const aiMenuPaths = new Map([['ai.chat', '/ai/chat'], ['ai.tools', '/ai/tools-mcp']])
+
+function menuPath(node) {
+  return node.path || aiMenuPaths.get(node.code)
+}
+
 function leaves(nodes) {
-  return (nodes || []).reduce((list, node) => list.concat(node.children && node.children.length ? leaves(node.children) : (node.path ? [node] : [])), [])
+  return (nodes || []).reduce((list, node) => list.concat(node.children && node.children.length ? leaves(node.children) : (menuPath(node) ? [node] : [])), [])
 }
 
 // 菜单路径解析成真实页面（已合并的旧入口跟着跳转、带上查询参数）；可见与否和路由守卫同一规则，路由没声明权限时看后台菜单授权。
 function entry(node, router, access) {
-  if (!node.path) return null
-  const route = router.resolve(node.path).route
+  const path = menuPath(node)
+  if (!path) return null
+  const route = router.resolve(path).route
   if (!route.matched.length || route.path === '/console') return null
   const visible = routeDeclaresPermission(route) ? canAccessRoute(route, access) : (!!access.profile.is_super_admin || node.granted !== false)
   if (!visible) return null
@@ -21,7 +28,7 @@ function entry(node, router, access) {
     icon: node.icon,
     path: route.path,
     to: route.fullPath,
-    direct: route.path === node.path,
+    direct: route.path === path,
     rawGroupName
   }
 }
@@ -32,7 +39,7 @@ function entry(node, router, access) {
  * - 未单独配置时自动回退到此默认业务分组与排序，未列入此映射的自定义菜单归入「其他功能」。
  */
 export const SECTION_GROUPS = {
-  ai: [{ name: '智能体对话', paths: ['/ai/chat'] }],
+  ai: [{ name: '智能体对话', paths: Array.from(aiMenuPaths.values()) }],
   production: [
     { name: '工单与车间执行', paths: ['/production/work-orders', '/production/board', '/production/serials'] },
     { name: '技术与绩效统计', paths: ['/production/tech', '/production/drawing-statistics', '/production/performance/orders'] },
@@ -171,7 +178,6 @@ export function buildMenuSections(menus, router, access) {
     const keep = item => seen[item.path] === item
     const dedupedFlat = flat.filter(keep)
     const items = groupSectionItems(node.code, dedupedFlat, raw, keep)
-    const firstPath = dedupedFlat.map(item => item.path).find(Boolean) || ''
-    return { key: node.code, title: node.name, icon: node.icon || 'el-icon-menu', items, match: firstPath ? `/${firstPath.split('/')[1]}` : `/${node.code}` }
+    return { key: node.code, title: node.name, icon: node.icon || 'el-icon-menu', items }
   }).filter(section => section.items.length)
 }

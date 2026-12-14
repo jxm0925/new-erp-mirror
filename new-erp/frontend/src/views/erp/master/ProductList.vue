@@ -13,7 +13,7 @@
       </div>
       <div class="head-actions">
         <el-button size="small" icon="el-icon-refresh" class="btn-refresh" @click="fetchAll">刷新</el-button>
-        <el-button v-if="$can('master.import') || $can('master.import.upload')" size="small" icon="el-icon-upload2" class="btn-import" @click="$router.push({ path: '/master/imports', query: { type: 'Product' } })">导入商品</el-button>
+        <el-button v-if="$can('master.import') || $can('master.import.upload')" size="small" :icon="$can('master.import.upload') ? 'el-icon-upload2' : 'el-icon-download'" class="btn-import" @click="$router.push({ path: '/master/imports', query: { type: 'Product' } })">{{ $can('master.import.upload') ? '导入商品' : '商品模板' }}</el-button>
         <el-button v-if="$can('master.product.create')" size="small" type="success" icon="el-icon-plus" class="btn-theme-create" @click="openProductCreate">新增商品</el-button>
       </div>
     </header>
@@ -108,11 +108,11 @@
           row-key="id"
           :expand-row-keys="expandedKeys"
           class="custom-product-table"
-          empty-text="暂无商品档案，请点击上方“新增商品”录入或“导入商品”。"
+          empty-text="暂无商品档案"
           @expand-change="onExpandChange"
         >
           <!-- 展开行：对应商品的 SKU 规格子表格 -->
-          <el-table-column type="expand" width="48">
+          <el-table-column v-if="canReadSkus" key="sku-expand" type="expand" width="48">
             <template slot-scope="{ row }">
               <div class="sku-nested-panel">
                 <div class="nested-panel-header">
@@ -120,11 +120,11 @@
                     <span class="icon-chip"><i class="el-icon-box" /></span>
                     <strong>「{{ row.product_name }}」规格 SKU 列表</strong>
                     <el-tag size="mini" type="info" effect="plain">共 {{ skuTotal(row) }} 条规格</el-tag>
-                    <span class="sub-hint"><i class="el-icon-info" /> 点击行或操作按钮可直达 SKU 独立详情与编辑页</span>
+                    <span v-if="canOpenSkuDetail" class="sub-hint"><i class="el-icon-info" /> 点击行可查看 SKU 详情</span>
                   </div>
-                  <div class="nested-actions">
-                    <el-button v-if="$can('master.sku.create')" size="mini" type="success" plain icon="el-icon-plus" @click.stop="openSkuCreate(row)">单独新增SKU</el-button>
-                    <el-button v-if="$can('master.sku.create')" size="mini" type="success" plain icon="el-icon-s-grid" @click.stop="openSkuMatrix(row)">生成SKU矩阵</el-button>
+                  <div v-if="$can('master.sku.create')" class="nested-actions">
+                    <el-button size="mini" type="success" plain icon="el-icon-plus" @click.stop="openSkuCreate(row)">单独新增SKU</el-button>
+                    <el-button size="mini" type="success" plain icon="el-icon-s-grid" @click.stop="openSkuMatrix(row)">生成SKU矩阵</el-button>
                   </div>
                 </div>
 
@@ -134,8 +134,8 @@
                   size="mini"
                   border
                   class="sku-inner-table"
-                  empty-text="当前商品尚未添加规格 SKU，可点击右上角新增或矩阵生成。"
-                  @row-click="onSkuRowClick(row, $event)"
+                  :empty-text="skuPage(row).failed ? '规格 SKU 加载失败' : '该商品暂未配置规格 SKU'"
+                  v-on="canOpenSkuDetail ? { 'row-click': openSkuDetail } : {}"
                 >
                   <el-table-column prop="sku_code" label="SKU编码" min-width="130">
                     <template slot-scope="{ row: sku }">
@@ -168,9 +168,9 @@
                       <span class="status-pill" :class="sku.status">{{ statusText(sku.status) }}</span>
                     </template>
                   </el-table-column>
-                  <el-table-column label="操作" min-width="210" align="center">
+                  <el-table-column v-if="canOpenSkuDetail || $can('master.sku.delete')" label="操作" min-width="210" align="center">
                     <template slot-scope="{ row: sku }">
-                      <el-button type="text" size="mini" icon="el-icon-view" @click.stop="openSkuDetail(sku)">详情</el-button>
+                      <el-button v-if="canOpenSkuDetail" type="text" size="mini" icon="el-icon-view" @click.stop="openSkuDetail(sku)">详情</el-button>
                       <el-button v-if="$can('master.sku.edit')" type="text" size="mini" icon="el-icon-edit" @click.stop="openSkuEdit(sku)">{{ sku.status === 'draft' ? '去补全' : '编辑' }}</el-button>
                       <el-button
                         v-if="sku.status !== 'draft' && $can('master.sku.edit')"
@@ -240,9 +240,10 @@
           </el-table-column>
           <el-table-column label="SKU规格数" width="125" align="center">
             <template slot-scope="{ row }">
-              <button type="button" class="sku-count-chip" title="点击展开/收起 SKU 列表" @click.stop="toggleRowExpand(row)">
+              <button v-if="canReadSkus" type="button" class="sku-count-chip" title="点击展开/收起 SKU 列表" @click.stop="toggleRowExpand(row)">
                 <i class="el-icon-menu" /> {{ skuTotal(row) }} 款 SKU
               </button>
+              <span v-else>{{ row.skus_count }} 款 SKU</span>
             </template>
           </el-table-column>
           <el-table-column label="销售状态" width="95" align="center">
@@ -300,26 +301,6 @@
       destroy-on-close
     >
       <div v-if="selectedProduct.id" class="product-modal-content">
-        <!-- 弹窗头部高亮看板 -->
-        <div class="modal-summary-banner">
-          <div class="banner-icon"><i class="el-icon-goods" /></div>
-          <div class="banner-main">
-            <div class="banner-title-line">
-              <h2>{{ selectedProduct.product_name }}</h2>
-              <span class="status-pill" :class="selectedProduct.status">{{ statusText(selectedProduct.status) }}</span>
-              <el-tag size="mini" :type="selectedProduct.product_type === 'bundle' ? 'warning' : 'success'" effect="plain">
-                {{ selectedProduct.product_type === 'bundle' ? '套装商品' : '标准商品' }}
-              </el-tag>
-            </div>
-            <div class="banner-sub-meta">
-              <span>商品编码：<strong>{{ selectedProduct.product_code }}</strong></span>
-              <span v-if="selectedProduct.model">型号：<strong>{{ selectedProduct.model }}</strong></span>
-              <span>计量单位：<strong>{{ selectedProduct.unit ? selectedProduct.unit.unit_name : '-' }}</strong></span>
-            </div>
-          </div>
-        </div>
-
-        <!-- 详细信息卡片 -->
         <div class="modal-detail-sections">
           <div class="detail-section-card">
             <h4 class="sec-title"><i class="el-icon-document" /> 基本档案资料</h4>
@@ -327,6 +308,7 @@
               <div class="prop-item"><span class="prop-label">商品编码</span><span class="prop-value font-mono">{{ selectedProduct.product_code }}</span></div>
               <div class="prop-item"><span class="prop-label">商品名称</span><span class="prop-value">{{ selectedProduct.product_name }}</span></div>
               <div class="prop-item"><span class="prop-label">所属分类</span><span class="prop-value">{{ selectedProduct.category ? selectedProduct.category.category_name : '-' }}</span></div>
+              <div class="prop-item"><span class="prop-label">商品类型</span><span class="prop-value">{{ selectedProduct.product_type === 'bundle' ? '套装商品' : '标准商品' }}</span></div>
               <div class="prop-item"><span class="prop-label">计量单位</span><span class="prop-value">{{ selectedProduct.unit ? selectedProduct.unit.unit_name : '-' }}</span></div>
               <div class="prop-item"><span class="prop-label">规格型号</span><span class="prop-value">{{ selectedProduct.model || '-' }}</span></div>
               <div class="prop-item"><span class="prop-label">销售状态</span><span class="prop-value">{{ statusText(selectedProduct.status) }}</span></div>
@@ -336,7 +318,7 @@
             </div>
           </div>
 
-          <div class="detail-section-card">
+          <div v-if="canReadSkus" v-loading="skuPage(selectedProduct).loading" class="detail-section-card">
             <div class="sec-title-bar">
               <h4 class="sec-title"><i class="el-icon-connection" /> SKU 规格结构速览（共 {{ skuTotal(selectedProduct) }} 条）</h4>
               <el-button v-if="$can('master.sku.create')" type="text" size="mini" icon="el-icon-plus" @click="openSkuCreate(selectedProduct)">新增SKU</el-button>
@@ -357,7 +339,7 @@
                     <span class="status-pill" :class="row.status">{{ statusText(row.status) }}</span>
                   </template>
                 </el-table-column>
-                <el-table-column label="操作" width="110" align="center">
+                <el-table-column v-if="canOpenSkuDetail" label="操作" width="110" align="center">
                   <template slot-scope="{ row }">
                     <el-button type="text" size="mini" @click="openSkuDetail(row)">详情</el-button>
                     <el-button v-if="$can('master.sku.edit')" type="text" size="mini" @click="openSkuEdit(row)">编辑</el-button>
@@ -365,14 +347,13 @@
                 </el-table-column>
               </el-table>
             </div>
-            <p v-else class="empty-sku-hint">该商品暂未配置规格 SKU，可点击下方按钮单独新增或批量生成 SKU 矩阵。</p>
+            <p v-else-if="!skuPage(selectedProduct).loading" class="empty-sku-hint">{{ skuPage(selectedProduct).failed ? '规格 SKU 加载失败' : '该商品暂未配置规格 SKU' }}</p>
           </div>
         </div>
       </div>
       <div slot="footer" class="dialog-footer">
         <el-button size="small" @click="detailDialogVisible = false">关闭</el-button>
         <el-button v-if="$can('master.sku.create')" size="small" icon="el-icon-s-grid" @click="openSkuMatrix(selectedProduct)">生成SKU矩阵</el-button>
-        <el-button v-if="$can('master.sku.create')" size="small" icon="el-icon-plus" @click="openSkuCreate(selectedProduct)">新增SKU</el-button>
         <el-button v-if="$can('master.product.edit')" size="small" type="success" icon="el-icon-edit" @click="openProductEdit(selectedProduct)">编辑此商品</el-button>
       </div>
     </el-dialog>
@@ -447,6 +428,7 @@
 </template>
 
 <script>
+import { routeSearchKeyword } from '../../../utils/routeAccess'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
 import { listProductSkuSpecs, saveProductSkuMatrix, listEntity, disableEntity, enableEntity, deleteEntity } from '../../../api/erp/master'
@@ -474,6 +456,12 @@ export default {
     }
   },
   computed: {
+    canReadSkus() {
+      return this.stats.can_read_skus === true
+    },
+    canOpenSkuDetail() {
+      return this.canReadSkus && this.$can(['master.sku', 'master.sku.view', 'master.sku.edit'])
+    },
     enabledCount () {
       return Number(this.stats.enabled || 0)
     },
@@ -524,6 +512,7 @@ export default {
     }
   },
   async created() {
+    this.filters.keyword = routeSearchKeyword(this.$route)
     await this.fetchAll()
   },
   methods: {
@@ -534,7 +523,11 @@ export default {
         this.products = products.data.data || []
         this.total = products.data.total || 0
         this.stats = products.data.stats || {}
-
+        if (!this.canReadSkus) {
+          this.expandedKeys = []
+          this.skuPages = {}
+          return
+        }
         for (const expandedId of this.expandedKeys) {
           const expandedProduct = this.products.find(item => Number(item.id) === Number(expandedId))
           if (expandedProduct) await this.loadSkuPage(expandedProduct, this.skuPage(expandedProduct).page)
@@ -573,11 +566,13 @@ export default {
       return page ? Number(page.total || 0) : Number(row.skus_count || 0)
     },
     async loadSkuPage(row, page = 1, perPage = null) {
+      if (!this.canReadSkus) return
       const current = this.skuPage(row)
       const state = { ...current, page, per_page: perPage || current.per_page || 10, loading: true }
       this.$set(this.skuPages, row.id, state)
       try {
         const response = await listEntity('skus', { product_id: row.id, page: state.page, per_page: state.per_page })
+        if (this.skuPages[row.id] !== state) return
         this.$set(this.skuPages, row.id, {
           rows: response.data.data || [],
           total: Number(response.data.total || 0),
@@ -586,7 +581,8 @@ export default {
           loading: false
         })
       } catch (e) {
-        this.$set(this.skuPages, row.id, { ...state, loading: false })
+        if (this.skuPages[row.id] !== state) return
+        this.$set(this.skuPages, row.id, { ...state, rows: [], loading: false, failed: true })
         this.$message.error(e.userMessage || 'SKU 列表加载失败')
       }
     },
@@ -600,12 +596,14 @@ export default {
       return (sku.item_relations || sku.itemRelations || []).filter(relation => relation.status === 'active')
     },
     onExpandChange(row, expanded) {
+      if (!this.canReadSkus) return
       this.expandedKeys = expanded.map(item => item.id)
       if (expanded.some(item => Number(item.id) === Number(row.id))) {
         this.loadSkuPage(row, this.skuPage(row).page)
       }
     },
     toggleRowExpand(row) {
+      if (!this.canReadSkus) return
       const isExpanded = this.expandedKeys.includes(row.id)
       if (isExpanded) {
         this.expandedKeys = this.expandedKeys.filter(id => id !== row.id)
@@ -617,7 +615,7 @@ export default {
     openProductDetail(row) {
       this.selectedProduct = { ...row }
       this.detailDialogVisible = true
-      this.loadSkuPage(row, 1)
+      if (this.canReadSkus) this.loadSkuPage(row, 1)
     },
     openProductCreate() {
       this.$router.push('/master/products/new')
@@ -652,15 +650,13 @@ export default {
       this.skuMatrix.dimensions.push({ name: '', valuesText: '' })
     },
     openSkuDetail(sku) {
+      if (!this.canOpenSkuDetail) return
       this.detailDialogVisible = false
       this.$router.push({ path: `/master/skus/${sku.id}`, query: { from: 'product' } })
     },
     openSkuEdit(sku) {
       this.detailDialogVisible = false
       this.$router.push({ path: `/master/skus/${sku.id}/edit`, query: { from: 'product' } })
-    },
-    onSkuRowClick(row, sku) {
-      this.openSkuDetail(sku)
     },
     async saveSkuMatrix() {
       if (this.saving) return
@@ -682,7 +678,7 @@ export default {
         this.matrixDialogVisible = false
         await this.fetchAll()
         const p = this.products.find(x => x.id === this.selectedProduct.id)
-        if (p) this.loadSkuPage(p, 1)
+        if (p && this.detailDialogVisible && !this.expandedKeys.includes(p.id)) this.loadSkuPage(p, 1)
       } catch (e) {
         this.$message.error(e.userMessage || 'SKU矩阵生成失败')
       } finally {
@@ -768,6 +764,7 @@ export default {
 
 <style scoped>
 .product-page-container {
+  min-width: 0;
   padding: 16px 20px;
   background: #f8fafc;
   min-height: calc(100vh - 90px);
@@ -777,6 +774,9 @@ export default {
 /* 页面头部 */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
   justify-content: space-between;
   align-items: center;
   padding: 16px 20px;
@@ -832,6 +832,8 @@ export default {
 
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 10px;
 }
@@ -871,7 +873,7 @@ export default {
 /* 概览统计指标卡 */
 .metric-overview-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 16px;
 }
@@ -948,6 +950,7 @@ export default {
 }
 
 .filter-fields {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1113,7 +1116,7 @@ export default {
   background: #f8fafc;
   border-radius: 6px;
   border: 1px solid #e2e8f0;
-  margin: 6px 10px;
+  margin: 6px 0;
 }
 
 .nested-panel-header {
@@ -1313,60 +1316,6 @@ export default {
   overflow-y: auto;
 }
 
-.modal-summary-banner {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  padding: 14px 16px;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-bottom: 14px;
-}
-
-.banner-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 10px;
-  background: #eaf7ef;
-  color: #008b4b;
-  display: grid;
-  place-items: center;
-  font-size: 22px;
-  flex-shrink: 0;
-}
-
-.banner-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.banner-title-line {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 4px;
-}
-
-.banner-title-line h2 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
-  color: #0f172a;
-}
-
-.banner-sub-meta {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  font-size: 12px;
-  color: #64748b;
-}
-
-.banner-sub-meta strong {
-  color: #1e293b;
-}
-
 .modal-detail-sections {
   display: flex;
   flex-direction: column;
@@ -1374,6 +1323,7 @@ export default {
 }
 
 .detail-section-card {
+  min-width: 0;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -1381,6 +1331,7 @@ export default {
 }
 
 .sec-title-bar {
+  flex-wrap: wrap;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -1399,11 +1350,12 @@ export default {
 
 .property-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px 18px;
 }
 
 .prop-item {
+  min-width: 0;
   display: flex;
   align-items: baseline;
   font-size: 13px;
@@ -1519,6 +1471,8 @@ export default {
 }
 
 .nested-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1546,6 +1500,7 @@ export default {
 }
 
 .nested-actions {
+  flex-wrap: wrap;
   display: flex;
   gap: 8px;
 }
@@ -1558,6 +1513,7 @@ export default {
 }
 
 .nested-pagination {
+  flex-wrap: wrap;
   margin-top: 10px;
   display: flex;
   justify-content: space-between;
@@ -1569,7 +1525,7 @@ export default {
 /* 响应式适配 */
 @media (max-width: 1024px) {
   .metric-overview-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .filter-input-search {
     width: 220px;

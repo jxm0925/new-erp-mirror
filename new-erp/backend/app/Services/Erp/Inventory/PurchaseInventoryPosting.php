@@ -396,6 +396,10 @@ class PurchaseInventoryPosting
                     ->firstOrFail();
                 $unitCost = (float) ($balance->average_unit_cost ?: $line->unit_cost_snapshot);
                 if ($line->item?->materialManagementMode() === 'physical') {
+                    // 多行可能共用一条库存余额，每行过账前按最新余量复核，避免扣走锁定、待定或不良库存。
+                    if ($this->physicalMaterials->purchaseReturnBalanceLimit($balance) + 0.00000001 < $quantity) {
+                        throw ValidationException::withMessages(['stock' => '采购退货实物所在批次的可用库存不足。']);
+                    }
                     $lineCost = '0';
                     foreach ($line->physicalLinks as $link) {
                         $physical = $this->physicalMaterials->assertWarehousePhysical(
@@ -426,34 +430,31 @@ class PurchaseInventoryPosting
                         $this->physicalMaterials->completePurchaseReturn($link, $line, $transactionItem, (int) ($operatorId ?? 0));
                         $lineCost = bcadd($lineCost, (string) $physical->total_cost, 4);
                     }
-                    $line->update([
-                        'posted_base_qty' => $quantity,
-                        'inventory_cost_amount' => $lineCost,
-                        'finance_fact_status' => 'frozen',
+                } else {
+                    $returnCost = CuttingDecimal::share((string) $balance->inventory_value, (string) $balance->quantity_on_hand, number_format($quantity, 8, '.', ''));
+                    app(PurchaseFinancialFactService::class)->assertUnitPrice(bcdiv($returnCost, number_format($quantity, 8, '.', ''), 8));
+                    $transactionItem = $this->kernel->apply($transaction, [
+                        'item_id' => $line->item_id,
+                        'warehouse_id' => $line->warehouse_id,
+                        'location_id' => $line->location_id,
+                        'batch_no' => $line->batch_no,
+                        'unit_id' => $line->base_unit_id ?: $line->item?->unit_id,
+                        'change_qty' => -$quantity,
+                        'unit_cost' => $unitCost,
+                        'cost_amount' => bcsub('0', $returnCost, 4),
+                        'purchase_amount_snapshot' => bcsub('0', (string) $line->settlement_amount, 4),
+                        'cost_source_type' => 'purchase_return_frozen_fact',
+                        'source_type' => 'purchase_return',
+                        'source_id' => $purchaseReturn->id,
+                        'source_item_id' => $line->id,
+                        'outbound_serial_ids' => $line->sourceInventoryQualityEvent?->inventory_serial_id
+                            ? [(int) $line->sourceInventoryQualityEvent->inventory_serial_id]
+                            : ($lockedReturnSerials[$line->id] ?? collect())->pluck('id')->map(fn ($id) => (int) $id)->all(),
+                        'remark' => '采购退货出库',
                     ]);
-                    continue;
+                    $lineCost = ltrim((string) $transactionItem->cost_amount, '-');
                 }
-                $returnCost = CuttingDecimal::share((string) $balance->inventory_value, (string) $balance->quantity_on_hand, number_format($quantity, 8, '.', ''));
-                app(PurchaseFinancialFactService::class)->assertUnitPrice(bcdiv($returnCost, number_format($quantity, 8, '.', ''), 8));
-                $transactionItem = $this->kernel->apply($transaction, [
-                    'item_id' => $line->item_id,
-                    'warehouse_id' => $line->warehouse_id,
-                    'location_id' => $line->location_id,
-                    'batch_no' => $line->batch_no,
-                    'unit_id' => $line->base_unit_id ?: $line->item?->unit_id,
-                    'change_qty' => -$quantity,
-                    'unit_cost' => $unitCost,
-                    'cost_amount' => bcsub('0', $returnCost, 4),
-                    'purchase_amount_snapshot' => bcsub('0', (string) $line->settlement_amount, 4),
-                    'cost_source_type' => 'purchase_return_frozen_fact',
-                    'source_type' => 'purchase_return',
-                    'source_id' => $purchaseReturn->id,
-                    'source_item_id' => $line->id,
-                    'outbound_serial_ids' => $line->sourceInventoryQualityEvent?->inventory_serial_id
-                        ? [(int) $line->sourceInventoryQualityEvent->inventory_serial_id]
-                        : ($lockedReturnSerials[$line->id] ?? collect())->pluck('id')->map(fn ($id) => (int) $id)->all(),
-                    'remark' => '采购退货出库',
-                ]);
+                // 实物和设备编号可同时启用。实物独立核算成本，已锁定的设备编号仍随明细同步退回。
                 foreach ($lockedReturnSerials[$line->id] ?? [] as $serial) {
                     $serial->update(['serial_status' => 'returned', 'outbound_at' => now()]);
                     InventorySerialEvent::create([
@@ -474,7 +475,7 @@ class PurchaseInventoryPosting
                 }
                 $line->update([
                     'posted_base_qty' => $quantity,
-                    'inventory_cost_amount' => ltrim((string) $transactionItem->cost_amount, '-'),
+                    'inventory_cost_amount' => $lineCost,
                     'finance_fact_status' => 'frozen',
                 ]);
             }

@@ -1,6 +1,6 @@
 <template>
-  <el-dialog :title="title" :visible="visible" :width="width" append-to-body :close-on-click-modal="false" :before-close="close">
-    <div v-if="line" v-loading="loading">
+  <el-dialog :title="title" :visible="visible" width="min(760px, 96vw)" append-to-body :close-on-click-modal="false" :before-close="close">
+    <div v-if="line" v-loading="loading" class="entry-body">
       <div class="entry-meta">
         <span>账面 {{ line.book_qty == null || line.book_qty === '' ? '—' : num(line.book_qty) }}</span>
         <span v-if="stats">在账{{ isSerial ? '编号' : '实物' }} {{ stats.book }} 件，已确认 {{ stats.present + stats.missing }}，不在 {{ stats.missing }}，补录 {{ stats.new }}<template v-if="stats.locked">，业务占用 {{ stats.locked }}</template></span>
@@ -92,8 +92,7 @@ export default {
     return {
       loading: false, saving: false, rows: [], total: 0, page: 1, keyword: '', filter: '',
       changes: {}, pendingNew: [], deleteIds: [], unnumbered: undefined, unnumberedChanged: false, serialNo: '', loadSequence: 0,
-      physical: { length_mm: '', width_mm: '', thickness_mm: '', total_cost: '' },
-      width: window.innerWidth < 768 ? '96%' : '760px'
+      physical: { length_mm: '', width_mm: '', thickness_mm: '', total_cost: '' }
     }
   },
   computed: {
@@ -202,7 +201,7 @@ export default {
         this.pendingNew = []
         this.deleteIds = []
         this.unnumberedChanged = false
-        this.$emit('saved', data.data.business_version)
+        this.$emit('saved', data.data)
         this.$emit('update:visible', false)
       } catch (e) {
         this.$message.error((e && e.userMessage) || '保存失败')
@@ -215,6 +214,22 @@ export default {
 </script>
 
 <style scoped>
+.entry-body,
+.entry-meta > span,
+.entry-pending .el-tag {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+.entry-pending .el-tag {
+  height: auto;
+  white-space: normal;
+}
+.entry-body ::v-deep .el-table__body-wrapper,
+.entry-body .simple-pager {
+  overflow-x: auto;
+}
 .entry-meta {
   display: flex;
   flex-wrap: wrap;

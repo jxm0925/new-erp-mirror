@@ -88,7 +88,7 @@
       </aside>
 
       <!-- 右侧模板配置器 -->
-      <main class="form-card perf-tpl-editor" v-loading="saving || detailLoading">
+      <section class="form-card perf-tpl-editor" v-loading="saving || detailLoading">
         <div v-if="!form" class="perf-tpl-empty big">
           <i class="el-icon-document" />
           <p class="empty-title">{{ canEdit ? '请选择左侧模板查看与编辑，或新建提成模板' : '请选择左侧模板查看' }}</p>
@@ -185,7 +185,7 @@
             <el-button type="success" icon="el-icon-check" class="btn-theme-create" @click="save">保存模板</el-button>
           </div>
         </template>
-      </main>
+      </section>
     </div>
 
     <!-- 选择商品分类弹窗 -->

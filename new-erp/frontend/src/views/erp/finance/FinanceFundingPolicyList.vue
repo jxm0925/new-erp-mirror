@@ -150,7 +150,25 @@ export default {
 .page-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin: 0 0 20px; }
 .page-title h1 { margin: 0 0 7px; font-size: 27px; line-height: 1.25; color: #151d2b; }
 .page-title p { margin: 0; font-size: 14px; color: #728095; }
-.primary { background: #008c4a; border-color: #008c4a; }
+.primary {
+  background: #008b4b;
+  border-color: #008b4b;
+}
+
+.funding-page ::v-deep .el-radio:focus:not(.is-focus):not(:active):not(.is-disabled) .el-radio__inner {
+  box-shadow: 0 0 0 2px #008b4b;
+}
+
+.funding-page ::v-deep .el-input-number__decrease:hover:not(.is-disabled),
+.funding-page ::v-deep .el-input-number__increase:hover:not(.is-disabled) {
+  color: #008b4b;
+}
+
+.funding-page ::v-deep .el-input-number__decrease:hover:not(.is-disabled) ~ .el-input .el-input__inner:not(.is-disabled),
+.funding-page ::v-deep .el-input-number__increase:hover:not(.is-disabled) ~ .el-input .el-input__inner:not(.is-disabled) {
+  border-color: #008b4b;
+}
+
 .filter-card, .table-card { background: #fff; border: 1px solid #e0e6ee; border-radius: 6px; box-shadow: 0 2px 6px rgba(16, 24, 40, .04); }
 .filter-card { display: grid; grid-template-columns: repeat(3, minmax(150px, 1fr)); gap: 18px 40px; padding: 20px 24px; margin-bottom: 10px; }
 .filter-card label { display: block; font-size: 14px; font-weight: 600; color: #343d4a; }
@@ -162,7 +180,9 @@ export default {
 .unit { margin-left: 8px; color: #728095; }
 .hint { color: #728095; font-size: 12px; margin: 0; }
 .danger-text { color: #f04438; }
-.success-text { color: #079455; }
+.success-text {
+  color: #008b4b;
+}
 @media (max-width: 820px) {
   .funding-page { padding: 18px 14px; }
   .filter-card { grid-template-columns: 1fr; padding: 16px; }

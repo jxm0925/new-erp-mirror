@@ -18,6 +18,7 @@ use App\Models\Erp\SalesChannel;
 use App\Models\Erp\SalesFundingPolicy;
 use App\Models\Erp\PaymentMethod;
 use App\Models\Erp\Sku;
+use App\Services\Erp\AftersalesCaseApplicationService;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\InventoryAvailabilityService;
 use App\Services\Erp\ItemCategoryApplicationService;
@@ -145,16 +146,25 @@ class SalesOrderController extends Controller
         return SalesOrderFundingGateService::normalizeAgreedDeposit($request->input('agreed_deposit_amount'));
     }
 
+    private function confirmedEditPayload(Request $request, SalesOrder $order): array
+    {
+        $payload = $this->attachCurrentOperator($this->validateOrder($request, true), $request)
+            + $request->validate(['expected_version' => 'required|integer|min:1']);
+        $this->assertTradePlatform($payload, $order, true);
+        if ($request->has('agreed_deposit_amount')) {
+            $payload['agreed_deposit_amount'] = $this->validatedAgreedDeposit($request);
+            $payload += $request->validate(['expected_agreed_deposit_amount' => 'nullable|numeric|min:0']);
+        }
+        return $payload;
+    }
+
     /** Real server-side Before/After analysis; it never writes a confirmed order. */
     public function previewEditImpact(Request $request, int $id, SalesOrderEditImpactService $service)
     {
         $order = SalesOrder::with(['lines', 'shipments', 'salesReturns'])->findOrFail($id);
         $this->abortUnlessOrderVisible($request, $order);
         $this->authorizeConfirmedEdit($request, $order, $service);
-        $payload = $this->attachCurrentOperator($this->validateOrder($request, true), $request)
-            + $request->validate(['expected_version' => 'required|integer|min:1']);
-        $this->assertTradePlatform($payload, $order, true);
-        if (array_key_exists('agreed_deposit_amount', $request->all())) $payload['agreed_deposit_amount'] = $this->validatedAgreedDeposit($request);
+        $payload = $this->confirmedEditPayload($request, $order);
         return response()->json(['data' => $service->preview($order, $payload, app(AuthContextService::class)->currentUser($request))]);
     }
 
@@ -176,10 +186,7 @@ class SalesOrderController extends Controller
         $order = SalesOrder::findOrFail($id);
         $this->abortUnlessOrderVisible($request, $order);
         $this->authorizeConfirmedEdit($request, $order, $service);
-        $payload = $this->attachCurrentOperator($this->validateOrder($request, true), $request)
-            + $request->validate(['expected_version' => 'required|integer|min:1']);
-        $this->assertTradePlatform($payload, $order, true);
-        if (array_key_exists('agreed_deposit_amount', $request->all())) $payload['agreed_deposit_amount'] = $this->validatedAgreedDeposit($request);
+        $payload = $this->confirmedEditPayload($request, $order);
         $payload['change_reason'] = $request->validate(['change_reason' => 'nullable|string|max:500'])['change_reason'] ?? null;
         $actor = app(AuthContextService::class)->currentUser($request);
         abort_unless($actor, 401, '未登录或登录已过期');
@@ -327,6 +334,8 @@ class SalesOrderController extends Controller
         $result = $service->precheckConfirmation($order);
         if (!$result['passed']) {
             $result['message'] = '确认前检查未通过，请按下列提示处理后重新确认。';
+            // 列表打开后订单可能已变更，不能沿用旧行的编辑权限。
+            $result['can_edit'] = $this->orderAllowedActions($request, $order)['edit_draft'];
             // 检查未通过属于业务校验失败，返回 422；data.checks 保留逐项结果供页面展示。
             return response()->json([
                 'message' => $result['message'],
@@ -527,6 +536,7 @@ class SalesOrderController extends Controller
                     ->orWhere('origin_order_no', 'like', "%{$keyword}%")
                     ->orWhere('external_order_no', 'like', "%{$keyword}%")
                     ->orWhere('customer_name', 'like', "%{$keyword}%")
+                    ->orWhere('customer_phone', 'like', "%{$keyword}%")
                     ->orWhereHas('lines', function (Builder $line) use ($keyword) {
                         $line->where('product_name', 'like', "%{$keyword}%")
                             ->orWhere('sku_name', 'like', "%{$keyword}%")
@@ -579,7 +589,7 @@ class SalesOrderController extends Controller
 
     public function options(Request $request)
     {
-        $this->abortUnlessPermission($request, 'sales_order.view');
+        $this->abortUnlessAnyPermission($request, ['sales_order.view', 'sales_order.create', 'sales_order.edit_draft']);
         return response()->json([
             'delegated_sales_users' => DB::table('erp_legacy_admin_users')
                 ->whereIn('legacy_id', app(\App\Services\Erp\Crm\CrmSalesDelegationService::class)->activeOwners(app(AuthContextService::class)->currentUser($request)))
@@ -1104,7 +1114,7 @@ class SalesOrderController extends Controller
         $validated = $request->validate([
             'sales_order_no' => 'nullable|string|max:80',
             'reservation_token' => 'nullable|uuid',
-            'creation_session_id' => 'nullable|uuid',
+            'creation_session_id' => $isUpdate ? 'nullable|uuid' : 'required_without_all:reservation_token,draft_token|nullable|uuid',
             'origin_order_no' => 'nullable|string|max:120',
             'legacy_order_no' => 'nullable|string|max:120',
             'legacy_order_id' => 'nullable|integer|min:1',
@@ -1277,6 +1287,10 @@ class SalesOrderController extends Controller
         $canChange = in_array('sales_order.change', $codes, true) || in_array('sales_order.change.submit', $codes, true);
         $released = $order->order_status === 'confirmed'
             && app(SalesOrderEditImpactService::class)->productionReleased($order);
+        $hasShipped = $order->lines->contains(fn ($line) => (float) $line->shipped_qty > 0);
+        $hasPhysical = $order->order_status === 'confirmed'
+            && $order->lines->contains(fn ($line) => SalesOrderFulfillmentPolicy::isPhysical((string) $line->line_type));
+        $canEditNotes = $hasPhysical && (bool) array_intersect(['sales_order.edit', 'sales_order.production_confirm'], $codes);
         $actions = [
             'edit_draft' => $draft && in_array('sales_order.edit_draft', $codes, true),
             'delete_draft' => $draft && in_array('sales_order.delete_draft', $codes, true),
@@ -1304,8 +1318,16 @@ class SalesOrderController extends Controller
                 && SalesOrderFundingGateService::supportsAgreedDeposit(data_get($order->funding_policy_snapshot, 'policy_type'))
                 && (in_array('sales_order.edit_draft', $codes, true) || $canChange),
             'change' => false,
+            // 这些入口与写操作共用下方非共享范围。短交的实时阻塞原因仍由预览接口给出。
+            'can_view_operation_notes' => $hasPhysical && ($canEditNotes || in_array('sales_order.view', $codes, true)),
+            'can_edit_operation_notes' => $canEditNotes,
+            'can_short_close' => $hasPhysical && $hasShipped && !$order->short_closed_at && in_array('sales_order.short_close', $codes, true),
+            'can_create_shipment' => $hasPhysical && !$order->short_closed_at && in_array('sales_order.shipment.create', $codes, true),
+            'can_create_aftersales' => $order->order_status !== 'cancelled' && in_array('aftersales.create', $codes, true)
+                && $order->lines->contains(fn ($line) => AftersalesCaseApplicationService::isEligibleLine($line)),
             'view_attachment' => in_array('sales_order.view_attachment', $codes, true),
-            'upload_attachment' => $draft && in_array('sales_order.upload_attachment', $codes, true),
+            'upload_attachment' => in_array($order->order_status, ['draft', 'confirmed'], true)
+                && in_array('sales_order.upload_attachment', $codes, true),
             'delete_attachment' => $draft && in_array('sales_order.delete_attachment', $codes, true),
             'adjust_priority' => ! in_array($order->order_status, ['cancelled', 'closed'], true)
                 && in_array('sales_order.priority', $codes, true),

@@ -33,14 +33,30 @@
         <el-timeline><el-timeline-item v-for="row in followups.rows" :key="row.id" :timestamp="date(row.contacted_at) + ' · ' + (row.operator_name || row.created_by_name || '')" color="#008b4b"><div class="crm-box"><div class="crm-inline"><b>{{ row.method }} · {{ row.contact_name }}</b><el-tag size="mini" type="success">{{ row.result }}</el-tag><el-button v-if="row.can_edit" type="text" size="mini" class="crm-actions" @click="openFollowup(row)">修改</el-button></div><p class="crm-opportunity-content">{{ row.content }}</p><span class="crm-sub">下次联系 {{ date(row.next_contact_at) }} · {{ row.next_plan }}</span><crm-attachments v-if="(row.attachments || []).length" :value="row.attachments" readonly /></div></el-timeline-item></el-timeline><el-empty v-if="!followups.loading && !followups.rows.length" description="暂无跟进记录" :image-size="65" />
         <div class="crm-pager"><el-pagination background layout="total, prev, pager, next" :total="followups.total" :current-page.sync="followups.page" :page-size="10" @current-change="loadFollowups" /></div>
       </section>
-      <section v-if="tab === 'logs'" v-loading="logs.loading"><el-timeline><el-timeline-item v-for="row in logs.rows" :key="row.id" :timestamp="date(row.created_at) + ' · ' + (row.operator_name || '系统')" color="#008b4b"><b>{{ row.summary || row.action }}</b><span v-if="row.reason" class="crm-sub">{{ row.reason }}</span><span v-if="row.from_stage || row.to_stage" class="crm-sub">{{ historicalStage(row.from_stage, row.from_stage_label) }} → {{ historicalStage(row.to_stage, row.to_stage_label) }}</span></el-timeline-item></el-timeline><el-empty v-if="!logs.loading && !logs.rows.length" description="暂无阶段历史" :image-size="65" /><div class="crm-pager"><el-pagination background layout="total, prev, pager, next" :total="logs.total" :current-page.sync="logs.page" :page-size="10" @current-change="loadLogs" /></div></section>
+      <section v-if="tab === 'logs'" v-loading="logs.loading"><el-timeline><el-timeline-item v-for="row in logs.rows" :key="row.id" :timestamp="date(row.created_at) + ' · ' + (row.operator_name || '系统')" color="#008b4b"><b class="crm-opportunity-content">{{ row.summary || row.action }}</b><span v-if="row.reason" class="crm-sub crm-opportunity-content">{{ row.reason }}</span><span v-if="row.from_stage || row.to_stage" class="crm-sub">{{ historicalStage(row.from_stage, row.from_stage_label) }} → {{ historicalStage(row.to_stage, row.to_stage_label) }}</span></el-timeline-item></el-timeline><el-empty v-if="!logs.loading && !logs.rows.length" description="暂无阶段历史" :image-size="65" /><div class="crm-pager"><el-pagination background layout="total, prev, pager, next" :total="logs.total" :current-page.sync="logs.page" :page-size="10" @current-change="loadLogs" /></div></section>
     </div>
     <div slot="footer" class="crm-footer"><el-button v-if="allowed.edit" size="small" :disabled="loading" @click="$refs.form.open({id: opportunity.id})">编辑</el-button><el-button v-if="allowed.lose" size="small" type="danger" plain :disabled="loading" @click="openAction('lose')">丢单</el-button><el-button v-if="allowed.follow" size="small" :disabled="loading" @click="openFollowup()">记录跟进</el-button><el-button v-if="allowed.stage" size="small" type="success" :disabled="loading" @click="openAction('stage')">推进阶段</el-button><el-button size="small" @click="close">关闭</el-button></div>
     <template v-if="visible"><crm-opportunity-form-dialog :key="'form-' + session" ref="form" @saved="changed" /><crm-followup-dialog :key="'follow-' + session" ref="follow" @saved="changed" /><sales-order-attachment-preview-dialog :key="'preview-' + session" :visible.sync="previewVisible" :file="previewFile" :preview-request="downloadAttachment" :download-request="downloadAttachment" /></template>
     <el-dialog class="crm-dialog" :title="actionTitle" :visible.sync="action.visible" :width="action.mode === 'stage' ? '660px' : '620px'" append-to-body :close-on-click-modal="false" :before-close="closeAction">
       <el-descriptions :column="1" border size="small"><el-descriptions-item label="商机">{{ action.subject.name }}</el-descriptions-item><el-descriptions-item label="当前阶段">{{ action.subject.stage_label }}</el-descriptions-item></el-descriptions>
       <el-form label-width="100px" size="small" :disabled="action.saving">
-        <template v-if="action.mode === 'stage'"><el-form-item label="目标阶段"><el-select v-model="action.form.target_stage" popper-class="crm-select-popper"><el-option v-for="item in actionStages" :key="item.value" :value="item.value" :label="item.label" :disabled="item.historical" /></el-select></el-form-item><el-form-item label="阶段说明"><el-input v-model.trim="action.form.reason" type="textarea" :rows="2" maxlength="2000" /></el-form-item><el-form-item label="关联附件"><paged-record-select v-if="action.visible" :key="'stage-file-' + actionSession" v-model="action.form.file_id" :request="loadActionFiles" :columns="fileColumns" :label="fileLabel" title="选择关联附件" /></el-form-item><el-form-item label="预计金额"><erp-money-input v-model="action.form.expected_amount"><template slot="prepend">{{ action.subject.currency }}</template></erp-money-input></el-form-item><el-form-item label="预计成交日期"><el-date-picker v-model="action.form.expected_close_date" type="date" value-format="yyyy-MM-dd" popper-class="crm-date-popper" /></el-form-item><div class="crm-note">阶段变化自动记入历史；关联订单生效后自动标记已成交。</div></template>
+        <template v-if="action.mode === 'stage'">
+          <el-form-item label="目标阶段">
+            <el-select v-model="action.form.target_stage" popper-class="crm-select-popper">
+              <el-option v-for="item in actionStages" :key="item.value" :value="item.value" :label="item.label" :disabled="item.historical" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="阶段说明"><el-input v-model.trim="action.form.reason" type="textarea" :rows="2" maxlength="2000" /></el-form-item>
+          <el-form-item v-if="allowed.stage_file" label="关联附件">
+            <paged-record-select v-if="action.visible" :key="'stage-file-' + actionSession" v-model="action.form.file_id" :disabled="action.saving"
+              :request="loadActionFiles" :columns="fileColumns" :label="fileLabel" title="选择关联附件" />
+          </el-form-item>
+          <el-form-item v-if="allowed.stage_amount" label="预计金额">
+            <erp-money-input v-model="action.form.expected_amount"><template slot="append">{{ action.subject.currency }}</template></erp-money-input>
+          </el-form-item>
+          <el-form-item label="预计成交日期"><el-date-picker v-model="action.form.expected_close_date" type="date" value-format="yyyy-MM-dd" popper-class="crm-date-popper" /></el-form-item>
+          <div class="crm-note">阶段变化自动记入历史，关联订单生效后自动标记已成交。</div>
+        </template>
         <template v-if="action.mode === 'lose'"><el-form-item label="丢单原因" required><el-select v-model="action.form.lost_reason" filterable allow-create default-first-option popper-class="crm-select-popper"><el-option v-for="item in ['选择竞品','价格原因','需求取消','暂缓采购','其他']" :key="item" :value="item" :label="item" /></el-select></el-form-item><el-form-item label="竞品 / 去向"><el-input v-model.trim="action.form.lost_destination" maxlength="200" /></el-form-item><el-form-item label="说明" required><el-input v-model.trim="action.form.lost_note" type="textarea" :rows="3" maxlength="2000" /></el-form-item><div class="crm-note warning">丢单后进入“已丢单”，阶段历史和跟进记录保留；已有生效关联订单的商机不能丢单。</div></template>
         <template v-if="action.mode === 'file'"><el-form-item label="类型" required><el-select v-model="action.form.category" popper-class="crm-select-popper"><el-option v-for="(label,key) in salesFileCategories" :key="key" :value="key" :label="label" /></el-select></el-form-item><el-form-item v-if="action.form.category !== 'requirement'" label="状态"><el-radio-group v-model="action.form.status"><el-radio label="current">当前版</el-radio><el-radio label="pending">待客户确认</el-radio></el-radio-group></el-form-item><el-form-item label="附件" required><crm-attachments v-if="action.visible" :key="'upload-' + actionSession" v-model="action.attachments" @busy="action.uploading = $event" /></el-form-item><el-form-item label="说明"><el-input v-model.trim="action.form.note" type="textarea" :rows="2" maxlength="1000" /></el-form-item></template>
         <el-form-item v-if="action.mode === 'confirm'" label="确认说明" required><el-input v-model.trim="action.form.reason" type="textarea" :rows="2" maxlength="2000" /></el-form-item>
@@ -173,14 +189,22 @@ export default {
       if (action.mode === 'confirm' && !form.reason) return this.$message.warning('请填写说明')
       if (action.mode === 'lose' && (!form.lost_reason || !form.lost_note)) return this.$message.warning('请填写丢单原因及说明')
       if (action.mode === 'file' && action.attachments.length !== 1) return this.$message.warning('每次请选择一个新版本附件')
-      if (action.mode === 'stage' && form.expected_amount !== null && form.expected_amount !== '' && (!Number.isFinite(Number(form.expected_amount)) || Number(form.expected_amount) < 0)) return this.$message.warning('预计金额须为不小于零的数字')
-      if (form.expected_amount === '') form.expected_amount = null
+      let stagePayload
+      if (action.mode === 'stage') {
+        stagePayload = { version: form.version, stage: form.target_stage, reason: form.reason, expected_close_date: form.expected_close_date }
+        if (this.allowed.stage_file && form.file_id) stagePayload.file_id = form.file_id
+        if (this.allowed.stage_amount && form.expected_amount !== action.subject.expected_amount) {
+          const amount = form.expected_amount == null ? '' : String(form.expected_amount).trim()
+          if (amount && !/^(?:0*\d{1,16}(?:\.\d{0,2})?|\.\d{1,2})$/.test(amount)) return this.$message.warning('预计金额须为非负数，整数最多 16 位，小数最多 2 位')
+          stagePayload.expected_amount = amount || null
+        }
+      }
       action.saving = true
       try {
         if (action.mode === 'file') await saveCrmOpportunityFile(id,{...form,attachment_id:action.attachments[0].id})
         else if (action.mode === 'confirm') await confirmCrmOpportunityFile(id,action.file.id,{version:form.version,reason:form.reason})
         else if (action.mode === 'deleteFile') await deleteCrmOpportunityFile(id,action.file.id,{version:form.version})
-        else if (action.mode === 'stage') await actCrmOpportunity(id, 'stage', { ...form, stage: form.target_stage })
+        else if (action.mode === 'stage') await actCrmOpportunity(id, 'stage', stagePayload)
         else await actCrmOpportunity(id,action.mode,form)
         if (session !== this.session || actionSession !== this.actionSession) return
         action.visible = false; this.$message.success(action.mode === 'deleteFile' ? '业务附件已删除' : '商机已更新'); await this.changed()
@@ -196,24 +220,28 @@ export default {
 }
 </script>
 
-<style>
-.opportunity-detail-dialog .el-dialog {
+<style scoped>
+.opportunity-detail-dialog ::v-deep .el-dialog {
   height: min(86vh, 800px);
   max-height: 88vh;
   display: flex;
   flex-direction: column;
 }
-.opportunity-detail-dialog .el-dialog__body {
+.opportunity-detail-dialog ::v-deep .el-dialog__body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
-.opportunity-detail-dialog .el-dialog__header,
-.opportunity-detail-dialog .el-dialog__footer {
+.opportunity-detail-dialog ::v-deep .el-dialog__header,
+.opportunity-detail-dialog ::v-deep .el-dialog__footer {
   flex-shrink: 0;
 }
 .opportunity-detail-dialog .opportunity-detail-body {
+  min-width: 0;
   min-height: 100%;
+}
+.opportunity-detail-dialog ::v-deep .el-table__body-wrapper {
+  overflow-x: auto;
 }
 </style>

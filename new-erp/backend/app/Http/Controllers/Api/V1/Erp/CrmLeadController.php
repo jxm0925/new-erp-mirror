@@ -102,10 +102,11 @@ final class CrmLeadController extends Controller
         if (isset($data['customer_tag']) && $data['customer_tag'] !== '') $query->whereJsonContains('customer_tags', $data['customer_tag']);
         if (isset($data['custom_tag']) && $data['custom_tag'] !== '') $query->where('created_by_legacy_id', $actor->legacy_id)->whereJsonContains('custom_tags', $data['custom_tag']);
         if (!empty($data['recycle_reason'])) $query->where('recycle_reason', 'like', '%'.trim($data['recycle_reason']).'%');
-        if (!empty($data['keyword'])) {
+        if (filled($data['keyword'] ?? null)) {
             $keyword = '%'.trim($data['keyword']).'%';
             $query->where(fn ($q) => $q->where('lead_no', 'like', $keyword)->orWhere('customer_name', 'like', $keyword)
-                ->orWhere('mobile', 'like', $keyword)->orWhere('demand_summary', 'like', $keyword)->orWhere('content', 'like', $keyword));
+                ->orWhere('mobile', 'like', $keyword)->orWhere('contact_value2', 'like', $keyword)
+                ->orWhere('demand_summary', 'like', $keyword)->orWhere('content', 'like', $keyword));
         }
         if (!empty($data['due'])) {
             $query->where('status', 'active')->whereIn('owner_legacy_id', $handlingOwners);
@@ -204,11 +205,21 @@ final class CrmLeadController extends Controller
         return response()->json(['message' => '跟进已修改并保留修改记录', 'data' => $followups->present($followup, $actor)]);
     }
 
-    public function uploadAttachment(Request $request, CrmAttachmentApplicationService $files, CrmCustomerAccessService $access)
+    public function uploadAttachment(Request $request, CrmAttachmentApplicationService $files, CrmCustomerAccessService $access, CrmAssignmentAccessService $assignments)
     {
         $actor = $this->user($request);
-        abort_unless($access->can($actor, 'crm.lead.create') || $access->can($actor, 'crm.lead.follow') || $access->can($actor, 'crm.lead.edit') || $access->can($actor, 'crm.lead.assign')
-            || $access->can($actor, 'crm.opportunity.file') || $access->can($actor, 'crm.opportunity.follow'), 403, '没有上传附件的权限。');
+        if ($request->input('scene') === 'lead_transfer') {
+            // 转交岗只在当前可转交的线索内取得上传能力，最终绑定仍由转交事务校验版本、范围及附件归属。
+            $this->leads->permission($actor, 'crm.lead.view');
+            $this->leads->permission($actor, 'crm.lead.transfer');
+            $context = $request->validate(['lead_id' => 'required|integer|min:1']);
+            $lead = $this->leads->visible((int) $context['lead_id'], $actor);
+            abort_unless($lead->status === 'active', 403, '当前线索状态不允许转交。');
+            $assignments->assert($actor, 'transfer', $lead->department_legacy_id, $lead->source_channel);
+        } else {
+            abort_unless($access->can($actor, 'crm.lead.create') || $access->can($actor, 'crm.lead.follow') || $access->can($actor, 'crm.lead.edit') || $access->can($actor, 'crm.lead.assign')
+                || $access->can($actor, 'crm.opportunity.file') || $access->can($actor, 'crm.opportunity.follow'), 403, '没有上传附件的权限。');
+        }
         $data = $request->validate(['file' => 'required|file|max:20480|mimes:jpg,jpeg,png,gif,webp,bmp,pdf,dwg,dxf,step,stp,doc,docx,xls,xlsx,ppt,pptx,txt,csv,zip']);
         return response()->json(['message' => '附件已上传', 'data' => $files->present($files->upload($data['file'], $actor))], 201);
     }

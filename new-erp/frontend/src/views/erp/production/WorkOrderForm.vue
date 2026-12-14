@@ -8,13 +8,14 @@
           <div class="mfg-hero-sub">给库存备货用。订单要生产的，确认订单时会自动生成，不用在这里建</div>
         </div>
         <div class="mfg-actions">
-          <el-button class="ghost" @click="back">取消</el-button>
-          <el-button class="ghost" :loading="saving === 'plan'" :disabled="!!saving" @click="submit(false)">保存为计划</el-button>
-          <el-button v-if="$can('production.work_order.publish')" class="primary" :loading="saving === 'release'" :disabled="!!saving" @click="submit(true)">保存并下达</el-button>
+          <el-button class="ghost" :disabled="!!saving" @click="back">取消</el-button>
+          <el-button :class="canPublish ? 'ghost' : 'primary'" :type="canPublish ? 'default' : 'success'" :loading="saving === 'plan'" :disabled="!!saving" @click="submit(false)">保存为计划</el-button>
+          <el-button v-if="canPublish" type="success" class="primary" :loading="saving === 'release'" :disabled="!!saving || !!blockHint" @click="submit(true)">保存并下达</el-button>
         </div>
       </div>
+      <div v-if="blockHint" class="block-hint" role="status">{{ blockHint }}</div>
     </div>
-    <div class="mfg-body">
+    <div class="mfg-body" v-loading="!!saving">
       <div class="mfg-grid">
         <div>
           <div class="card">
@@ -53,7 +54,6 @@
                   <el-select v-model="form.bom_id" clearable placeholder="没有可用 BOM" @change="schedulePreview">
                     <el-option v-for="b in preview.bom_options" :key="b.id" :label="`${bomLabel(b.bom_name, b.bom_no, b.version)}${b.is_default ? '（默认）' : ''}`" :value="b.id" />
                   </el-select>
-                  <div v-if="preview.bom_selection_error" class="note warn-note" role="alert">{{ preview.bom_selection_error }}</div>
                 </label>
                 <label class="span2"><span>工艺路线</span>
                   <el-select v-model="form.routing_id" clearable placeholder="没有生效的工艺路线" @change="schedulePreview">
@@ -69,7 +69,6 @@
                   <template v-if="shipOps.length"><span class="sub ship-label">发货时再做：</span><span v-for="(op, i) in shipOps" :key="'s' + i" class="chip c-g">{{ op.operation_name }}{{ op.packaging_scheme_name ? `（${op.packaging_scheme_name}）` : '' }}</span></template>
                 </div>
               </div>
-              <div v-for="(b, i) in planWarnings" :key="i" class="note warn-note">{{ b }}。可以先保存为计划，补齐后再下达。</div>
             </template>
           </div>
 
@@ -103,11 +102,6 @@
             <div class="kv" v-if="$can('inventory.amount.view') && preview && preview.estimated_material_cost_per_unit !== null && preview.estimated_material_cost_per_unit !== undefined"><span>预计材料成本</span><b>{{ money(preview.estimated_material_cost_per_unit) }} / 台</b></div>
             <div class="kv"><span>当前库存</span><b>{{ preview ? `${qty(preview.item.stock_qty)} ${preview.item.unit_name || ''}` : '-' }}</b></div>
           </div>
-          <div class="card">
-            <h2>两个按钮的区别</h2>
-            <p class="line"><b>保存为计划</b>：先占个位，车间看不到</p>
-            <p class="line"><b>保存并下达</b>：生成序列号，车间就能开工</p>
-          </div>
         </div>
       </div>
     </div>
@@ -117,6 +111,7 @@
 <script>
 import { searchProductionOptions, previewWorkOrder, createWorkOrder } from '../../../api/erp/production'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
+import { safeUuid } from '@/utils/id'
 import { qty, money, bomLabel, errorText, searchProductionUsers } from './mfg-helpers'
 
 const day = offset => { const d = new Date(); d.setDate(d.getDate() + offset); return d.toISOString().slice(0, 10) }
@@ -125,11 +120,19 @@ export default {
   name: 'WorkOrderForm',
   components: { PagedRecordSelect },
   data: () => ({
+    clientCommandId: safeUuid(),
     form: { item_id: null, planned_qty: 1, stock_reason: 'alert', planned_start_date: day(0), planned_finish_date: day(7), owner_legacy_id: null, warehouse_id: null, bom_id: null, routing_id: null, remark: '', priority: 3 },
-    selectedItemRows: [], owners: [], preview: null, previewLoading: false, saving: '', timer: null, previewSeq: 0
+    selectedItemRows: [], owners: [], preview: null, previewLoading: false, previewCurrent: false, saving: '', timer: null, previewSeq: 0
   }),
   computed: {
-    planWarnings() { return this.preview && !this.preview.bom_selection_error ? this.preview.block_reasons : [] },
+    stockIntent() { return `${Number(this.form.item_id)}:${Number(this.form.planned_qty)}` },
+    canPublish() { return this.$can('production.work_order.publish') },
+    blockHint() {
+      if (!this.previewCurrent || !this.preview) return ''
+      if (this.preview.bom_selection_error) return this.preview.bom_selection_error
+      const reasons = this.preview.block_reasons || []
+      return reasons.length ? `暂不能下达，可先保存为计划。${reasons.join('；')}` : ''
+    },
     prodOps() { return this.preview ? this.preview.operations.filter(o => o.execution_context === 'production') : [] },
     shipOps() { return this.preview ? this.preview.operations.filter(o => o.execution_context !== 'production') : [] },
     shortText() {
@@ -139,17 +142,22 @@ export default {
       return list.length ? list.join('、') + '，请采购跟进。' : ''
     }
   },
+  watch: {
+    // 同一表单的超时、断网或回显失败都要带原键重试，其他参数变更交给服务端核对。
+    stockIntent() { this.clientCommandId = safeUuid() }
+  },
   beforeDestroy() { clearTimeout(this.timer) },
   methods: {
     qty, money, bomLabel,
     back() { this.$router.push('/production/work-orders') },
     requestProductionItems(params = {}) { return searchProductionOptions('items', { per_page: 10, ...params }) },
-    async searchOwners(keyword) { try { this.owners = await searchProductionUsers(keyword) } catch (e) { this.owners = [] } },
+    async searchOwners(keyword) { try { this.owners = await searchProductionUsers(keyword) } catch { this.owners = [] } },
     onItem(itemId, rows = []) {
       this.selectedItemRows = rows
       clearTimeout(this.timer)
       this.previewSeq++
       this.previewLoading = false
+      this.previewCurrent = false
       this.form.bom_id = null
       this.form.routing_id = null
       this.preview = null
@@ -157,7 +165,10 @@ export default {
     },
     schedulePreview() {
       clearTimeout(this.timer)
-      if (this.form.item_id) this.timer = setTimeout(() => this.loadPreview(false), 300)
+      // 变更参数时立即作废旧预览，避免防抖期间的迟到响应或新请求失败后仍按旧原因阻止下达。
+      this.previewSeq++
+      this.previewCurrent = false
+      if (this.form.item_id) this.timer = setTimeout(() => this.loadPreview(!this.preview), 300)
     },
     async loadPreview(pickDefaults) {
       const seq = ++this.previewSeq
@@ -169,6 +180,7 @@ export default {
         const { data } = await previewWorkOrder(params)
         if (seq !== this.previewSeq) return
         this.preview = data.data
+        this.previewCurrent = true
         if (this.preview.bom_selection_error && this.form.bom_id === params.bom_id) this.form.bom_id = null
         if (pickDefaults) {
           this.form.bom_id = this.preview.bom ? (this.preview.bom.bom_id || this.preview.bom.id) : null
@@ -182,17 +194,19 @@ export default {
       }
     },
     async submit(release) {
+      if (this.saving) return
       const f = this.form
       if (!f.item_id) return this.$message.warning('请选择产品')
-      if (this.preview && this.preview.bom_selection_error && !f.bom_id) return this.$message.warning(this.preview.bom_selection_error)
+      if (this.previewCurrent && this.preview?.bom_selection_error && !f.bom_id) return this.$message.warning(this.preview.bom_selection_error)
       if (!f.planned_qty || f.planned_qty <= 0) return this.$message.warning('请填写数量')
       if (!f.planned_start_date || !f.planned_finish_date) return this.$message.warning('请填写计划开工和要求完工')
       if (f.planned_finish_date < f.planned_start_date) return this.$message.warning('要求完工不能早于计划开工')
-      if (release && this.preview && this.preview.block_reasons.length) {
-        try { await this.$confirm(`${this.preview.block_reasons.join('；')}。资料不全的工单会停在计划，确定继续保存？`, '资料不全', { type: 'warning' }) } catch (e) { return }
-      }
-      const owner = this.owners.find(u => u.id === f.owner_legacy_id)
-      const payload = { ...f, owner_name: owner ? owner.name : null, release }
+      if (release && this.blockHint) return this.$message.warning(this.blockHint)
+      // 提交后迟到的预览不能重选默认版本或仓库，否则原样重试也会撞上参数冲突。
+      clearTimeout(this.timer)
+      this.previewSeq++
+      this.previewLoading = false
+      const payload = { ...f, client_command_id: this.clientCommandId, release }
       Object.keys(payload).forEach(k => { if (payload[k] === null || payload[k] === '') delete payload[k] })
       this.saving = release ? 'release' : 'plan'
       try {
@@ -200,7 +214,9 @@ export default {
         this.$message.success(data.message || '备货工单已保存')
         this.$router.replace(`/production/work-orders/${data.data.id}`)
       } catch (e) {
-        this.$message.error(errorText(e, '保存失败'))
+        if (!e.response || e.response.status >= 500) {
+          this.$message.warning('暂未收到建单结果，请保留原参数，点击原保存按钮重试，系统会找回已创建的工单。')
+        } else this.$message.error(errorText(e, '保存失败'))
       } finally {
         this.saving = ''
       }
@@ -211,6 +227,18 @@ export default {
 
 <style scoped src="./mfg-v2.css"></style>
 <style scoped>
+.block-hint {
+  margin-top: 10px;
+  color: #fde68a;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.mfg-hrow > *,
+.mfg-grid > *,
+.f-grid > * {
+  min-width: 0;
+}
 .f-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 16px; }
 .f-grid label > span { display: block; color: #5b6780; font-size: 12px; margin-bottom: 6px; }
 .f-grid .req:before { content: '*'; color: #d92d20; margin-right: 3px; }
@@ -222,15 +250,23 @@ export default {
 .f-grid .el-select, .f-grid .el-date-editor, .f-grid .el-input-number { width: 100%; }
 .ops-line { display: flex; gap: 12px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
 .ship-label { margin-left: 12px; }
-.warn-note { margin-top: 12px; border-color: #ff5a5f; background: #fff6f5; color: #8a1d14; }
+.flow,
+.kit,
+.kit .row > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.flow .chip,
+.kit .row b {
+  white-space: normal;
+}
 .short-line { margin: 10px 0 0; font-size: 12px; }
-.line { margin: 6px 0; color: #5b6780; font-size: 12px; }
-.line b { color: #172033; }
-@media (max-width: 1100px) {
+@media (max-width: 1180px) {
+  .mfg-hrow { flex-wrap: wrap; }
   .f-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (max-width: 767px) {
-  .f-grid { grid-template-columns: 1fr; }
-  .f-grid .span2 { grid-column: auto; }
+@media (max-width: 780px) {
+  .f-grid { grid-template-columns: minmax(0, 1fr); }
+  .f-grid .span2, .f-grid .span4 { grid-column: auto; }
 }
 </style>

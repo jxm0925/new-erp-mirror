@@ -1,5 +1,5 @@
 <template>
-  <main class="item-form-page" v-loading="loading">
+  <section class="item-form-page" v-loading="loading">
     <!-- 顶部标题与轻量返回入口 (精简紧凑) -->
     <header class="page-head">
       <div class="head-left">
@@ -24,20 +24,21 @@
           </div>
         </div>
       </div>
-      <div class="head-actions">
+      <div v-if="canReturnToList" class="head-actions">
         <el-button size="small" icon="el-icon-back" @click="$router.push(entryListPath)">返回列表</el-button>
       </div>
     </header>
 
     <!-- 全局统一页面提示条 (紧凑收纳) -->
-    <div class="erp-page-tip">
+    <div v-if="canUseForm" class="erp-page-tip">
       <i class="el-icon-info" />
-      <span>{{ isOffice ? '维护办公用品的基本信息，以及采购、库存、领用和责任人规则。' : '维护工厂物料的基本信息、生产与下料属性，以及采购、库存和核算规则。' }}</span>
+      <span>两种保存都会立即更新{{ scopeLabel }}主档、启停状态、库存追溯设置和存放库位。暂存的策略草稿不会替换当前生效策略。</span>
     </div>
     <el-alert v-if="pageError" :title="pageError" type="error" :closable="false" show-icon />
+    <el-alert v-else-if="createdWithoutList" title="物料已保存，当前账号无物料列表查看权限。" type="success" :closable="false" show-icon />
 
     <!-- 紧凑分栏切换导航 (彻底消除纵向无限滚动的冗长排版) -->
-    <div class="form-tabs-header">
+    <div v-if="canUseForm" class="form-tabs-header">
       <button
         type="button"
         class="tab-btn"
@@ -75,7 +76,7 @@
       </button>
     </div>
 
-    <el-form ref="form" :model="form" :rules="rules" :disabled="!!pageError || saving" size="small" label-position="top" class="item-form-flow">
+    <el-form v-if="canUseForm" ref="form" :model="form" :rules="rules" :disabled="!!pageError || saving" size="small" label-position="top" class="item-form-flow">
       <!-- ================= 标签页 1：基础信息与业务属性 ================= -->
       <div v-show="currentTab === 'basic'" class="tab-panel-content">
         <!-- 基础主档案 -->
@@ -132,7 +133,7 @@
                 <el-select v-model="form.category_id" :loading="categoriesLoading" filterable clearable class="full-width" placeholder="请选择末级类目">
                   <el-option v-for="row in categories" :key="row.id" :label="row.full_path" :value="row.id" :disabled="!!row.legacy_scope_mismatch" />
                 </el-select>
-                <el-button v-if="!categories.length && !categoriesLoading && canViewCategories" type="text" size="mini" @click="openCategories">新增{{ scopeLabel }}分类</el-button>
+                <el-button v-if="!categories.length && !categoriesLoading && canManageCategories" type="text" size="mini" @click="openCategories">新增{{ scopeLabel }}分类</el-button>
               </el-form-item>
 
               <!-- 库存基本单位 -->
@@ -161,7 +162,7 @@
               </el-form-item>
 
               <!-- 启用状态 -->
-              <el-form-item label="启用状态">
+              <el-form-item label="物料主档启用状态">
                 <div class="status-switch-wrap">
                   <el-switch v-model="enabled" active-color="#008b4b" inactive-color="#dcdfe6" />
                   <span class="switch-status-text" :class="{ 'is-active': enabled }">{{ enabled ? '正常启用' : '已停用' }}</span>
@@ -626,7 +627,7 @@
           </section>
 
           <!-- 2. 旧数据映射 -->
-          <section class="form-card legacy-table-card">
+          <section v-if="legacyColumns.length" class="form-card legacy-table-card">
             <div class="card-header">
               <div class="header-main">
                 <span class="card-icon-badge"><i class="el-icon-connection" /></span>
@@ -640,16 +641,12 @@
               <table class="simple-data-table">
                 <thead>
                   <tr>
-                    <th>旧系统物料编码</th>
-                    <th>旧系统物料名称</th>
-                    <th>旧系统单位</th>
+                    <th v-for="column in legacyColumns" :key="column.key">{{ column.label }}</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
-                    <td class="code-mono">{{ form.legacy_code || '-' }}</td>
-                    <td>{{ form.legacy_name || '-' }}</td>
-                    <td>{{ form.legacy_unit_name || '-' }}</td>
+                    <td v-for="column in legacyColumns" :key="column.key" :class="{ 'code-mono': column.key === 'legacy_code' }">{{ form[column.key] }}</td>
                   </tr>
                 </tbody>
               </table>
@@ -682,7 +679,12 @@
               <tbody>
                 <template v-if="history && history.length">
                   <tr v-for="row in history" :key="row.id">
-                    <td class="code-mono">{{ date(row.created_at) }}</td>
+                    <td class="code-mono">
+                      <template v-if="row.status === 'historical' && !row.effective_at">
+                        {{ date(row.expired_at || row.created_at) }} · 未启用草稿
+                      </template>
+                      <template v-else>{{ date(row.effective_at || row.created_at) }}</template>
+                    </td>
                     <td>{{ routeLabel(row.previous_route || row.previous_route_label) }}</td>
                     <td>{{ routeLabel(row.future_route || row.new_route || row.new_route_label) }}</td>
                     <td>{{ row.change_reason || '-' }}</td>
@@ -711,7 +713,7 @@
     />
 
     <!-- 底部固定吸底操作栏 (全局唯一持久保存入口) -->
-    <footer class="footer-bar">
+    <footer v-if="canUseForm" class="footer-bar">
       <div class="footer-left">
         <div class="footer-target-info">
           <span class="footer-icon"><i class="el-icon-box" /></span>
@@ -727,14 +729,14 @@
         </div>
       </div>
       <div class="footer-actions">
-        <el-button size="small" @click="$router.push(entryListPath)">取消并返回</el-button>
-        <el-button size="small" :loading="saving" :disabled="loading || uploadingImage || categoriesLoading || !!pageError" @click="save(false)">保存为草稿</el-button>
+        <el-button v-if="canReturnToList" size="small" @click="$router.push(entryListPath)">取消并返回</el-button>
+        <el-button size="small" :loading="saving" :disabled="loading || uploadingImage || categoriesLoading || !!pageError" @click="save(false)">保存主档并暂存策略草稿</el-button>
         <el-button type="success" size="small" :loading="saving" :disabled="loading || uploadingImage || categoriesLoading || !!pageError" class="btn-theme-submit" @click="save(true)">
-          {{ isEdit ? '保存并启用' : '保存并启用' }}
+          保存主档并启用策略
         </el-button>
       </div>
     </footer>
-  </main>
+  </section>
 </template>
 
 <script>
@@ -742,8 +744,9 @@ import { ossImageThumbUrl } from '@/utils/legacyMedia'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
 import cachedPageRoute from '../../../utils/cachedPageRoute'
+import { canViewItemList, canEditItemForm } from '../../../utils/masterItemAccess'
 import { materialScopes, routeMaterialScope, materialScopeLabel, materialListPath, materialTypesForScope } from '../../../utils/materialManagementScope.mjs'
-import { getItemCategoryTree, listEntity, getItemIntegratedForm, listItemStorageLocationOptions, saveItemIntegratedForm, uploadItemImage } from '../../../api/erp/master'
+import { getItemCategoryTree, getItemIntegratedForm, listItemStorageLocationOptions, saveItemIntegratedForm, uploadItemImage } from '../../../api/erp/master'
 import { clearCreatePageReservation, reserveForCreatePage } from '../../../utils/documentNumberReservation'
 
 const blankItem = () => ({
@@ -897,7 +900,17 @@ export default {
     }
   },
   computed: {
-    canViewCategories() { return this.$can('item_category.view') },
+    canReturnToList() { return canViewItemList(this.$can) || this.$can('item_category.view') },
+    canUseForm() { return this.isEdit ? canEditItemForm(this.$can) : this.$can('master.item.create') && !this.createdWithoutList },
+    createdWithoutList() { return this.pageHasSaved && !this.isEdit && !this.canReturnToList },
+    legacyColumns() {
+      return [
+        { key: 'legacy_code', label: '旧系统物料编码' },
+        { key: 'legacy_name', label: '旧系统物料名称' },
+        { key: 'legacy_unit_name', label: '旧系统单位' }
+      ].filter(column => String(this.form[column.key] ?? '').trim())
+    },
+    canManageCategories() { return this.$can('item_category.view') && this.$can('item_category.manage') },
     entryScope() { return routeMaterialScope(this.pageRoute) || 'factory' },
     managementScope() { return this.form.management_scope || this.entryScope },
     isOffice() { return this.managementScope === 'office' },
@@ -1112,6 +1125,10 @@ export default {
       this.legacyCategory = null
       this.loading = true
       try {
+        if (!this.canUseForm) {
+          this.pageError = this.isEdit ? '编辑物料需要同时具备物料查看和编辑权限。' : '当前账号无新增物料权限。'
+          return
+        }
         if (this.isEdit) await this.loadEdit(version)
         else await this.reserveCode(version)
         if (version === this.pageLoadVersion && !this.pageError) await this.loadOptions()
@@ -1128,19 +1145,19 @@ export default {
       const scope = this.managementScope
       this.categoriesLoading = true
       try {
-        const tree = this.canViewCategories ? await getItemCategoryTree({ management_scope: scope }) : { data: { data: [] } }
-      if (version !== this.optionsVersion || scope !== this.managementScope) return
-      const flat = []
-      const visit = rows =>
-        (rows || []).forEach(x => {
-          if (x.is_leaf && x.status === 'enabled') flat.push(x)
-          visit(x.children)
-        })
-      visit(tree.data.data || [])
-      if (this.legacyCategory && Number(this.form.category_id) === Number(this.legacyCategory.id) && this.form.category_scope_mismatch) {
-        flat.push({ ...this.legacyCategory, full_path: `${this.legacyCategory.category_name}（历史分类，需调整）`, legacy_scope_mismatch: true })
-      }
-      this.categories = flat
+        const tree = await getItemCategoryTree({ management_scope: scope })
+        if (version !== this.optionsVersion || scope !== this.managementScope) return
+        const flat = []
+        const visit = rows =>
+          (rows || []).forEach(x => {
+            if (x.is_leaf && x.status === 'enabled') flat.push(x)
+            visit(x.children)
+          })
+        visit(tree.data.data || [])
+        if (this.legacyCategory && Number(this.form.category_id) === Number(this.legacyCategory.id) && this.form.category_scope_mismatch) {
+          flat.push({ ...this.legacyCategory, full_path: `${this.legacyCategory.category_name}（历史分类，需调整）`, legacy_scope_mismatch: true })
+        }
+        this.categories = flat
       } catch (e) {
         if (version === this.optionsVersion) this.$message.error(e.userMessage || '物料分类和单位加载失败')
       } finally {
@@ -1148,7 +1165,7 @@ export default {
       }
     },
     openCategories() {
-      if (this.canViewCategories) this.categoryDialogVisible = true
+      if (this.canManageCategories) this.categoryDialogVisible = true
     },
     onCategoriesChanged(change) {
       this.categoriesDirty = true
@@ -1169,7 +1186,7 @@ export default {
       }
     },
     showCategoryItems(row) {
-      if (!this.$can('master.item.view')) return
+      if (!canViewItemList(this.$can)) return
       this.$router.push({ path: this.entryListPath, query: { category_id: row.id, management_scope: row.management_scope } })
     },
     changeScope(scope) {
@@ -1327,7 +1344,7 @@ export default {
       }
     },
     save(activate) {
-      if (this.saving || this.loading || this.uploadingImage || this.categoriesLoading || this.pageError) return
+      if (!this.canUseForm || this.saving || this.loading || this.uploadingImage || this.categoriesLoading || this.pageError) return
       const error =
         !this.form.item_name
           ? '请输入物料名称'
@@ -1403,6 +1420,9 @@ export default {
           const { data } = await saveItemIntegratedForm(this.form.id, payload, this.isEdit && scope ? { management_scope: scope } : undefined)
           if (!this.isEdit) clearCreatePageReservation(this.reservation)
           this.form = { ...this.form, ...data.data }
+          if (activate && Array.isArray(data.data.material_policies)) {
+            this.history = data.data.material_policies.filter(row => ['active', 'historical'].includes(row.status))
+          }
           if (Array.isArray(data.data.storage_locations)) {
             this.storageLocations = data.data.storage_locations
             this.form.storage_location_ids = this.storageLocations.map(row => row.id)
@@ -1410,7 +1430,14 @@ export default {
           this.originalStorageLocationIds = [...this.form.storage_location_ids]
           this.pageHasSaved = true
           this.$message.success(data.message || '保存成功')
-          const savedPath = `${materialListPath(data.data.management_scope || this.managementScope)}/${data.data.id}/edit`
+          const savedScope = data.data.management_scope || this.managementScope
+          const listPath = materialListPath(savedScope)
+          if (!canEditItemForm(this.$can)) {
+            // 独立创建权不授予综合表单预读或列表权限，直达新增页的账号也不能被送入无权路由。
+            if (this.canReturnToList) this.$router.push({ path: listPath, query: { management_scope: savedScope } })
+            return
+          }
+          const savedPath = `${listPath}/${data.data.id}/edit`
           if (this.pageRoute.path !== savedPath || scope) this.$router.push(savedPath)
         } catch (e) {
           if (!this.isEdit && this.reservation && e.response?.status === 422 && e.response?.data?.errors?.['item.item_code']) {
@@ -1607,6 +1634,8 @@ export default {
 /* 顶部紧凑分栏切换导航 */
 .form-tabs-header {
   display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
   gap: 8px;
   background: #ffffff;
   padding: 6px;
@@ -1697,6 +1726,7 @@ export default {
 
 /* 通用卡片容器 */
 .form-card {
+  min-width: 0;
   background: #ffffff;
   border: 1px solid #e5e7eb;
   border-radius: 8px;
@@ -1822,13 +1852,13 @@ export default {
 /* 业务属性与单件追溯并列 */
 .prop-serial-grid {
   display: grid;
-  grid-template-columns: 1.2fr 0.8fr;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
   gap: 14px;
 }
 
 .prop-tri-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -2024,7 +2054,7 @@ export default {
 
 .routes-card-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 12px;
 }
@@ -2064,6 +2094,8 @@ export default {
 }
 
 .route-texts {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -2320,8 +2352,18 @@ export default {
 
 .bottom-tables-row {
   display: grid;
-  grid-template-columns: 1.2fr 0.8fr;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
   gap: 14px;
+}
+
+.preview-table-card:only-child {
+  grid-column: 1 / -1;
+}
+
+.bottom-tables-row .card-body,
+.history-table-card .card-body {
+  min-width: 0;
+  overflow-x: auto;
 }
 
 .simple-data-table {
@@ -2371,6 +2413,9 @@ export default {
 
 /* 底部固定吸底操作栏 (全局唯一提交入口) */
 .footer-bar {
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 10px;
   position: sticky;
   bottom: 0;
   z-index: 100;
@@ -2386,6 +2431,7 @@ export default {
 }
 
 .footer-left {
+  flex: 1 1 260px;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -2418,6 +2464,9 @@ export default {
 }
 
 .footer-code-chip {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2453,7 +2502,14 @@ export default {
 
 .footer-actions {
   display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  margin-left: auto;
   gap: 10px;
+}
+
+.footer-actions .el-button {
+  margin-left: 0;
 }
 
 .btn-theme-submit {
@@ -2471,14 +2527,14 @@ export default {
 /* 响应式断点适配规则 (强制遵循：移动端 320px 到 PC 2560px 全覆盖) */
 @media (max-width: 1400px) {
   .routes-card-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .bottom-tables-row {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1180px) {
   .fields-grid-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2494,6 +2550,9 @@ export default {
 }
 
 @media (max-width: 768px) {
+  .footer-left {
+    flex: 0 1 auto;
+  }
   .tab-bottom-nav {
     flex-wrap: wrap;
     min-width: 0;

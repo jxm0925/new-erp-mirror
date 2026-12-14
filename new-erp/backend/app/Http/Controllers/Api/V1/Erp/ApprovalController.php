@@ -53,26 +53,62 @@ class ApprovalController extends Controller
     public function decideTask(Request $request, int $id, ApprovalTaskApplicationService $service)
     {
         [$user, $codes, $super] = $this->context($request, 'approval.task.decide');
-        $payload = $request->validate(['decision' => ['required', Rule::in(['approve', 'reject'])], 'comment' => ['required', 'string', 'max:2000']]);
-        return response()->json(['message' => $payload['decision'] === 'approve' ? '当前审核节点已通过。' : '审核任务已驳回。', 'data' => $service->decide($id, $payload['decision'], $payload['comment'], $user, $codes, $super)]);
+        $payload = $request->validate([
+            'decision' => ['required', Rule::in(['approve', 'reject'])],
+            'comment' => ['required', 'string', 'max:2000'],
+            ...$this->decisionCommandRules(),
+        ]);
+        $task = $service->decide($id, $payload, $user, $codes, $super);
+        return response()->json(['message' => $payload['decision'] === 'approve' ? '当前节点已记录同意意见。' : '已提交驳回意见。', 'data' => $task]);
     }
 
     public function batchDecide(Request $request, ApprovalTaskApplicationService $service)
     {
         [$user, $codes, $super] = $this->context($request, 'approval.task.batch_decide');
-        $payload = $request->validate(['task_ids' => ['required', 'array', 'min:1', 'max:50'], 'task_ids.*' => ['integer', 'distinct'], 'comment' => ['required', 'string', 'max:2000']]);
-        $result = $service->batchDecide(array_map('intval', $payload['task_ids']), $payload['comment'], $user, $codes, $super);
-        return response()->json(['message' => $result['summary'], 'data' => $result]);
+        $payload = $request->validate([
+            'tasks' => ['required', 'array', 'min:1', 'max:50'],
+            'tasks.*.task_id' => ['required', 'integer', 'min:1', 'distinct'],
+            ...$this->decisionCommandRules('tasks.*.'),
+            'comment' => ['required', 'string', 'max:2000'],
+        ]);
+        $result = $service->batchDecide($payload['tasks'], $payload['comment'], $user, $codes, $super);
+        // 各条独立提交。冲突时保留已成功项及逐项失败原因，客户端不能把整批当作未处理。
+        $conflict = collect($result['results'])->firstWhere('error_code', 'DECISION_CONFLICT');
+        return response()->json(['message' => $conflict['message'] ?? $result['summary'], 'data' => $result], $conflict ? 409 : 200);
+    }
+
+    private function decisionCommandRules(string $prefix = ''): array
+    {
+        return [
+            $prefix.'expected_node_id' => ['required', 'integer', 'min:1'],
+            $prefix.'expected_round_no' => ['required', 'integer', 'min:1'],
+            $prefix.'client_command_id' => ['required', 'string', 'max:100'],
+        ];
+    }
+
+    public function transferCandidates(Request $request, int $id, ApprovalTaskApplicationService $service)
+    {
+        [$user, $codes, $super] = $this->context($request, 'approval.task.view');
+        abort_unless($super || in_array('approval.task.decide', $codes, true), 403, '无权转交审核任务。');
+        $filters = $request->validate([
+            'keyword' => ['nullable', 'string', 'max:100'],
+            'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
+        ]);
+        return response()->json($service->transferCandidates($id, $filters, $user, $codes, $super));
     }
 
     public function transferTask(Request $request, int $id, ApprovalTaskApplicationService $service)
     {
         [$user, $codes, $super] = $this->context($request, 'approval.task.decide');
+        abort_unless($super || in_array('approval.task.view', $codes, true), 403, '无权查看审核任务。');
         $payload = $request->validate([
+            'expected_node_id' => ['required_with:expected_round_no', 'integer', 'min:1'],
+            'expected_round_no' => ['required_with:expected_node_id', 'integer', 'min:1'],
             'target_user_id' => ['required', 'integer', 'min:1'], 'source_assignee_id' => ['nullable', 'integer', 'min:1'],
             'reason' => ['required', 'string', 'max:1000'],
         ]);
-        return response()->json(['message' => '审核任务已转交。', 'data' => $service->transfer($id, (int) $payload['target_user_id'], $payload['reason'], $user, $codes, $super, isset($payload['source_assignee_id']) ? (int) $payload['source_assignee_id'] : null)]);
+        return response()->json(['message' => '审核任务已转交。', 'data' => $service->transfer($id, $payload, $user, $codes, $super)]);
     }
 
     public function retryTaskAction(Request $request, int $id, ApprovalTaskApplicationService $service)
@@ -132,23 +168,27 @@ class ApprovalController extends Controller
         Request $request,
         int $id,
         ApprovalFlowApplicationService $flows,
-        ApprovalTaskApplicationService $tasks,
         ApprovalFormApplicationService $forms,
         ApprovalTriggerEngine $triggers,
     ) {
         [$user, $codes, $super] = $this->context($request, 'approval.task.submit');
         $payload = $request->validate([
-            'business_id' => ['nullable', 'integer', 'min:1'], 'subject' => ['nullable', 'string', 'max:255'],
+            'business_id' => ['nullable', 'integer', 'min:1'], 'subject' => ['nullable', 'string', 'max:240'],
             'risk_level' => ['nullable', Rule::in(['low', 'medium', 'high'])], 'form_data' => ['nullable', 'array'],
+            'client_command_id' => ['nullable', 'string', 'max:100'],
         ]);
         $launch = $flows->launchDefinition($id, $user, $codes, $super, isset($payload['business_id']) ? (int) $payload['business_id'] : null);
         $flow = $launch['flow']; $definition = $launch['definition'];
         if (($definition['source_mode'] ?? 'existing') === 'custom_form') {
             $formId = (int) ($definition['form_template_id'] ?? 0);
             $submission = $forms->submit($formId, [
+                'client_command_id' => $payload['client_command_id'] ?? null,
                 'subject' => $payload['subject'] ?? $flow->flow_name,
                 'form_data' => (array) ($payload['form_data'] ?? []),
             ], $user, $flow->id);
+            if (!$submission->approval_task) {
+                throw ValidationException::withMessages(['approval_flow' => ApprovalFormApplicationService::NO_MATCHING_FLOW]);
+            }
             return response()->json(['message' => '申请已发起并进入审核流程。', 'data' => $submission->approval_task], 201);
         }
         if (empty($payload['business_id'])) {

@@ -14,20 +14,20 @@
             <el-tag
               v-if="result"
               size="small"
-              :type="unitStatusType(result.status)"
+              :type="unitStatusType(displayStatus)"
               effect="plain"
               class="head-status-tag"
             >
-              {{ result.status_label || result.status }}
+              {{ displayStatusLabel }}
             </el-tag>
             <el-tag
-              v-if="result && result.current_operation_name"
+              v-if="currentOperation"
               size="small"
               type="warning"
               effect="plain"
               class="head-op-tag"
             >
-              当前工序：{{ result.current_operation_name }}
+              当前工序：{{ currentOperation }}
             </el-tag>
           </div>
         </div>
@@ -70,7 +70,7 @@
     <!-- 全局统一页面业务提示条 (对齐主数据中心规范) -->
     <div class="erp-page-tip">
       <i class="el-icon-info" />
-      <span>输入或扫描设备序列号（一机一码），全流程穿透查询生产制令主数据、工序过站履历、关键装配件批次及交付流向，实现全生命周期精准溯源。</span>
+      <span>输入或扫描整机、部件序列号，查看工单、工序履历、装配记录和设备当前状态。</span>
     </div>
 
     <!-- 检索与查询卡片 (对齐主数据中心 table-container-card 规范) -->
@@ -120,21 +120,6 @@
           </template>
         </div>
       </div>
-
-      <!-- 快捷检索建议条 -->
-      <div v-if="suggestions.length" class="suggestions-bar">
-        <span class="sugg-label"><i class="el-icon-magic-stick" /> 建议匹配序列号：</span>
-        <div class="sugg-chips">
-          <span
-            v-for="s in suggestions"
-            :key="s"
-            class="sugg-chip code-mono"
-            @click="selectSuggestion(s)"
-          >
-            {{ s }}
-          </span>
-        </div>
-      </div>
     </section>
 
     <!-- 顶部概览指标卡片 (仅在查询到有效序列号时展示，对齐主数据中心 metric-overview-grid 风格) -->
@@ -155,10 +140,10 @@
         <div class="metric-info">
           <span class="metric-label">当前状态 / 所在工序</span>
           <strong class="metric-val">
-            {{ result.status_label || result.status }}
+            {{ displayStatusLabel }}
           </strong>
           <span class="metric-sub">
-            {{ result.current_operation_name ? '当前工序：' + result.current_operation_name : '制程正常流转中' }}
+            {{ stageDescription }}
           </span>
         </div>
       </div>
@@ -189,7 +174,7 @@
     </section>
 
     <!-- 追溯主体双栏工作区 (对齐 SkuDetail.vue 的 content-grid / main-column / side-column) -->
-    <main v-if="result" class="content-grid">
+    <section v-if="result" class="content-grid">
       <!-- 左侧主体列：全生命周期履历与关键部件追溯 -->
       <div class="main-column">
         <!-- 卡片 1：生产与流转全生命周期履历 -->
@@ -199,7 +184,7 @@
               <i class="el-icon-time" />
               <h2>生产与流转全生命周期履历</h2>
             </div>
-            <span class="header-desc-hint">涵盖制令下达、工序报工、返修检验至仓配发货全节点事实</span>
+            <span class="header-desc-hint">按时间展示已记录的工单和工序事件</span>
           </div>
 
           <div class="timeline-box">
@@ -252,7 +237,6 @@
             <div v-if="shipOps.length" class="timeline-node node-future">
               <div class="node-axis">
                 <span class="node-dot dot-future" />
-                <span class="node-line line-dashed" />
               </div>
               <div class="node-card card-future">
                 <div class="future-head">
@@ -266,20 +250,6 @@
                     {{ op }}
                   </span>
                 </div>
-              </div>
-            </div>
-
-            <!-- 售后维保服务档案接入 -->
-            <div class="timeline-node node-service">
-              <div class="node-axis">
-                <span class="node-dot dot-service" />
-              </div>
-              <div class="node-card card-service">
-                <div class="future-head">
-                  <i class="el-icon-service text-info" />
-                  <strong>售后维保与技术服务记录</strong>
-                </div>
-                <div class="service-desc-text">设备出库交付后，相关客户维保服务单、故障维修记录及备件更换事实将在此统一归集。</div>
               </div>
             </div>
           </div>
@@ -402,7 +372,7 @@
                   <i class="el-icon-warning" /> 累计返修 {{ result.rework_count }} 次
                 </span>
                 <span v-else class="rework-tag-zero">
-                  <i class="el-icon-circle-check" /> 0 次（全流程一次合格）
+                  <i class="el-icon-circle-check" /> 0 次
                 </span>
               </span>
             </div>
@@ -478,7 +448,7 @@
           </div>
         </section>
       </aside>
-    </main>
+    </section>
 
     <!-- 空状态卡片：未查询或未找到结果时展示 -->
     <section v-else class="table-container-card empty-card-wrap">
@@ -498,15 +468,16 @@
             <span>推荐匹配的设备序列号（点击直接查询）：</span>
           </div>
           <div class="sugg-chips-grid">
-            <span
+            <button
               v-for="s in suggestions"
               :key="s"
+              type="button"
               class="suggestion-pill code-mono"
               @click="selectSuggestion(s)"
             >
               <i class="el-icon-postcard" />
               {{ s }}
-            </span>
+            </button>
           </div>
         </div>
       </div>
@@ -523,26 +494,55 @@ export default {
   data: () => ({
     keyword: '',
     loading: false,
+    searchSerial: 0,
     result: null,
     message: '',
     suggestions: []
   }),
   computed: {
+    displayStatus() {
+      if (!this.result) return ''
+      return this.result.is_shipped ? 'shipped' : this.result.status
+    },
+    displayStatusLabel() {
+      if (!this.result) return ''
+      if (this.displayStatus === 'shipped') return '已发货'
+      return this.result.status_label || this.displayStatus
+    },
+    traceEnded() {
+      return !this.result || ['shipped', 'closed', 'cancelled', 'scrapped'].includes(this.displayStatus)
+        || ['closed', 'cancelled'].includes(this.result.work_order.status)
+    },
+    productionEnded() {
+      return this.traceEnded || ['stored', 'completed', 'pending_receipt'].includes(this.displayStatus)
+    },
+    currentOperation() {
+      return this.productionEnded ? '' : this.result.current_operation_name
+    },
+    stageDescription() {
+      if (!this.result) return ''
+      if (this.currentOperation) return '当前工序：' + this.currentOperation
+      const wo = this.result.work_order
+      if (!this.traceEnded && this.productionEnded) return this.displayStatus === 'completed' ? '生产已完工，等待入库' : '生产已完工'
+      return '工单状态：' + (wo.status_label || wo.status)
+    },
     pendingOps() {
-      if (!this.result || ['stored', 'completed', 'scrapped', 'cancelled'].includes(this.result.status)) return []
+      if (this.productionEnded) return []
       const ops = this.result.operations.filter(o => o.execution_context === 'production').map(o => o.operation_name)
       const cur = ops.indexOf(this.result.current_operation_name)
       return cur >= 0 ? ops.slice(cur) : ops
     },
     shipOps() {
-      if (!this.result || ['scrapped', 'cancelled'].includes(this.result.status)) return []
+      if (this.traceEnded) return []
       return this.result.operations.filter(o => o.execution_context !== 'production').map(o => o.operation_name)
     }
   },
   watch: {
     '$route.query.sn'(v) {
-      const sn = (v || '').trim()
-      if (sn && sn !== this.keyword) {
+      if (this.$route.path !== '/production/serials') return
+      const sn = String(v || '').trim()
+      if (!sn) this.reset()
+      else if (sn !== this.keyword) {
         this.keyword = sn
         this.search()
       }
@@ -554,25 +554,32 @@ export default {
       this.search()
     }
   },
+  beforeDestroy() { this.searchSerial++ },
   methods: {
     bomLabel,
     async search() {
       const sn = (this.keyword || '').trim()
       if (!sn) return this.$message.warning('请输入或扫描设备序列号')
+      this.keyword = sn
+      const serial = ++this.searchSerial
+      this.suggestions = []
       this.loading = true
       try {
         const { data } = await lookupSerial(sn)
+        if (serial !== this.searchSerial) return
         this.result = data.data
         this.message = data.data ? '' : (data.message || '未检索到匹配的序列号档案，请核对输入是否准确。')
-        this.suggestions = data.suggestions || []
+        this.suggestions = data.data ? [] : Array.from(new Set(data.suggestions || []))
         if (this.$route.query.sn !== sn) {
           this.$router.replace({ query: { sn } }).catch(() => {})
         }
       } catch (e) {
+        if (serial !== this.searchSerial) return
+        this.suggestions = []
         this.result = null
         this.message = errorText(e, '序列号档案查询失败，请稍后重试')
       } finally {
-        this.loading = false
+        if (serial === this.searchSerial) this.loading = false
       }
     },
     refresh() {
@@ -588,6 +595,8 @@ export default {
       }
     },
     reset() {
+      this.searchSerial++
+      this.loading = false
       this.keyword = ''
       this.result = null
       this.message = ''
@@ -616,6 +625,8 @@ export default {
     },
     unitStatusType(status) {
       const map = {
+        shipped: 'success',
+        closed: 'info',
         stored: 'success',
         completed: 'success',
         pending_receipt: 'warning',
@@ -636,7 +647,7 @@ export default {
       if (['rejected', 'rework', 'cancelled', 'scrapped', 'unit_failed', 'unit_scrapped'].includes(action)) return 'danger'
       if (['paused', 'unit_scrap_requested', 'unit_scrap_rejected'].includes(action)) return 'warning'
       if (['completed', 'stored', 'unit_passed', 'unit_stored'].includes(action)) return 'success'
-      if (['released', 'resumed'].includes(action)) return 'primary'
+      if (['released', 'resumed'].includes(action)) return 'success'
       return 'info'
     },
     actionTagText(action) {
@@ -683,7 +694,7 @@ export default {
       try {
         document.execCommand('copy')
         this.$message.success(`${label}已成功复制到剪贴板`)
-      } catch (e) {
+      } catch {
         this.$message.error('复制失败，请手动选择复制')
       }
       document.body.removeChild(input)
@@ -703,11 +714,15 @@ export default {
   background: #f8fafc;
   min-height: calc(100vh - 54px);
   box-sizing: border-box;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* 顶部标头卡片 (100% 对齐主数据中心 / SkuList.vue 风格) */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
   justify-content: space-between;
   align-items: center;
   background: #ffffff;
@@ -720,6 +735,7 @@ export default {
 
 .head-left {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 12px;
 }
@@ -739,6 +755,7 @@ export default {
 
 .head-title-wrap {
   display: flex;
+  min-width: 0;
   flex-direction: column;
 }
 
@@ -759,6 +776,8 @@ export default {
 
 .sku-code-tag {
   display: inline-flex;
+  max-width: 100%;
+  box-sizing: border-box;
   align-items: center;
   gap: 5px;
   padding: 3px 10px;
@@ -782,6 +801,7 @@ export default {
 
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -884,6 +904,8 @@ export default {
 
 .filter-summary-info {
   display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   font-size: 13px;
@@ -900,52 +922,10 @@ export default {
   text-decoration: underline;
 }
 
-.suggestions-bar {
-  padding: 10px 18px;
-  background: #f8fafc;
-  border-top: 1px solid #f1f5f9;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.sugg-label {
-  font-size: 12px;
-  color: #64748b;
-  font-weight: 500;
-}
-
-.sugg-chips {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.sugg-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 8px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 4px;
-  color: #1e293b;
-  font-size: 12px;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.sugg-chip:hover {
-  border-color: #008b4b;
-  color: #008b4b;
-  background: #f0fdf4;
-}
-
 /* 顶部概览指标卡片 (对齐主数据中心风格) */
 .metric-overview-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 16px;
 }
@@ -979,9 +959,9 @@ export default {
 }
 
 .metric-product .metric-icon-box { background: #eaf7ef; color: #008b4b; }
-.metric-status .metric-icon-box { background: #f0fdf4; color: #059669; }
-.metric-workorder .metric-icon-box { background: #eff6ff; color: #2563eb; }
-.metric-source .metric-icon-box { background: #faf5ff; color: #9333ea; }
+.metric-status .metric-icon-box { background: #f0fdf4; color: #008b4b; }
+.metric-workorder .metric-icon-box { background: #f0fdf4; color: #008b4b; }
+.metric-source .metric-icon-box { background: #f0fdf4; color: #008b4b; }
 
 .metric-info {
   display: flex;
@@ -1084,7 +1064,7 @@ export default {
 
 .timeline-node {
   display: grid;
-  grid-template-columns: 24px 1fr;
+  grid-template-columns: 24px minmax(0, 1fr);
   gap: 12px;
   position: relative;
   padding-bottom: 16px;
@@ -1131,11 +1111,6 @@ export default {
   background: #ffffff;
   border-color: #94a3b8;
   border-style: dashed;
-}
-
-.dot-service {
-  background: #f1f5f9;
-  border-color: #cbd5e1;
 }
 
 .node-line {
@@ -1254,17 +1229,6 @@ export default {
   background: #f0fdf4;
   border-color: #bbf7d0;
   color: #00763f;
-}
-
-.card-service {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-}
-
-.service-desc-text {
-  font-size: 12px;
-  color: #64748b;
-  line-height: 1.5;
 }
 
 /* 关键部件表格 */
@@ -1432,6 +1396,7 @@ export default {
 
 .empty-suggestions-panel {
   width: 100%;
+  box-sizing: border-box;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -1457,6 +1422,8 @@ export default {
 
 .suggestion-pill {
   display: inline-flex;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
@@ -1502,11 +1469,7 @@ export default {
 }
 
 .text-primary {
-  color: #2563eb;
-}
-
-.text-info {
-  color: #0284c7;
+  color: #008b4b;
 }
 
 .text-muted {
@@ -1514,12 +1477,12 @@ export default {
 }
 
 /* 响应式断点 */
-@media (max-width: 1100px) {
+@media (max-width: 1180px) {
   .content-grid {
     grid-template-columns: 1fr;
   }
   .metric-overview-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

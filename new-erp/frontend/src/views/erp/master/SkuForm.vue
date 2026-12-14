@@ -13,7 +13,7 @@
             <el-tag v-if="editing && form.sku_code" size="small" type="info" effect="plain" class="head-tag code-mono">
               {{ form.sku_code }}
             </el-tag>
-            <el-tag v-if="editing" size="small" :type="form.status === 'enabled' ? 'success' : form.status === 'draft' ? 'warning' : 'info'" effect="plain">
+            <el-tag v-if="editing" size="small" :type="form.status === 'enabled' ? 'success' : 'info'" effect="plain">
               {{ form.status === 'enabled' ? '正常启用' : form.status === 'draft' ? '草稿待定' : '已停用' }}
             </el-tag>
           </div>
@@ -316,7 +316,7 @@
         </el-table-column>
         <el-table-column label="状态" width="75" align="center">
           <template slot-scope="{ row }">
-            <el-tag type="success" size="mini" effect="plain">{{ row.status === 'enabled' ? '启用' : '停用' }}</el-tag>
+            <el-tag :type="row.status === 'enabled' ? 'success' : 'info'" size="mini" effect="plain">{{ row.status === 'enabled' ? '启用' : '停用' }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="80" align="center">
@@ -381,6 +381,7 @@ export default {
       form: empty(),
       products: [],
       units: [],
+      savedLineType: null,
       defaultRelation: null,
       picker: false,
       items: [],
@@ -454,6 +455,7 @@ export default {
           if (r.data.product && !this.products.some(item => item.id === r.data.product.id)) {
             this.products.push(r.data.product)
           }
+          this.savedLineType = this.form.line_type
           this.defaultRelation = (this.form.item_relations || []).find(x => x.status === 'active' && x.is_primary && x.item && x.item.status === 'enabled') || null
           this.form.default_item_factor = Number((this.defaultRelation && this.defaultRelation.qty) || 1)
         } else {
@@ -534,11 +536,13 @@ export default {
       }
     },
     clearImage () { this.form.image = '' },
-    currentPrimaryItemId () {
-      const current = (this.form.item_relations || []).find(x => x.status === 'active' && x.is_primary && x.item && x.item.status === 'enabled')
-      return current && current.item_id
-    },
     async save (status) {
+      // 以已保存的关系判定，切换单选项或本地重选物料都不代表已解除原绑定。
+      if (this.editing && this.form.line_type !== 'physical' && this.form.line_type !== this.savedLineType &&
+          (this.form.item_relations || []).some(row => row.status === 'active' && row.is_primary)) {
+        const hint = this.savedLineType === 'physical' && this.form.status === 'enabled' ? '请先在 SKU 列表停用，再' : '请先'
+        return this.$message.error(`该 SKU 仍绑定默认物料。${hint}前往「SKU-物料关系」手动解绑默认物料，再回来修改类型。`)
+      }
       if (!this.form.sku_code || !this.form.sku_name || !this.form.product_id || !this.form.spec_model || !this.form.spec_model.trim()) {
         return this.$message.error('请完成 SKU 编码、名称、所属 Product 与规格型号')
       }
@@ -587,18 +591,14 @@ export default {
     }
   },
   watch: {
-    picker (v) { if (v) this.loadItems() },
-    'form.line_type' (v) {
-      if (v !== 'physical') {
-        this.defaultRelation = null
-      }
-    }
+    picker (v) { if (v) this.loadItems() }
   }
 }
 </script>
 
 <style scoped>
 .field-tip {
+  grid-column: 2;
   color: #909399;
   font-size: 12px;
   line-height: 1.6;
@@ -640,9 +640,21 @@ export default {
   box-sizing: border-box;
 }
 
+.sku-editor-page ::v-deep .el-loading-spinner .path {
+  stroke: #008b4b;
+}
+
+.el-tag.el-tag--success.el-tag--plain {
+  color: #008b4b;
+  border-color: #bbf7d0;
+  background-color: #f0fdf4;
+}
+
 /* 页面头部：标准白底卡片 */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
   justify-content: space-between;
   align-items: center;
   padding: 16px 20px;
@@ -655,6 +667,7 @@ export default {
 
 .head-left {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 12px;
 }
@@ -708,6 +721,7 @@ export default {
 
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -792,6 +806,7 @@ export default {
 
 /* 卡片面板 */
 .panel {
+  min-width: 0;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -831,19 +846,20 @@ export default {
 /* 基础规格网格 */
 .basic-grid {
   display: grid;
-  grid-template-columns: 1.2fr 1fr;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
   gap: 24px;
 }
 
 .form-column {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 12px;
 }
 
 .form-row {
   display: grid;
-  grid-template-columns: 100px 1fr;
+  grid-template-columns: 100px minmax(0, 1fr);
   align-items: center;
   gap: 10px;
 }
@@ -862,8 +878,28 @@ export default {
 }
 
 .form-row.vertical {
-  grid-template-columns: 100px 1fr;
   align-items: flex-start;
+}
+
+.form-row .el-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.form-row ::v-deep .el-radio__input.is-checked .el-radio__inner {
+  background-color: #008b4b;
+  border-color: #008b4b;
+}
+
+.form-row ::v-deep .el-radio__input.is-checked + .el-radio__label,
+.image-actions ::v-deep .el-upload:focus {
+  color: #008b4b;
+}
+
+.form-row ::v-deep .el-radio:focus:not(.is-focus):not(:active):not(.is-disabled) .el-radio__inner,
+.form-row ::v-deep .el-radio-button:focus:not(.is-focus):not(:active):not(.is-disabled) {
+  box-shadow: 0 0 0 2px #008b4b;
 }
 
 .form-row.vertical label {
@@ -901,6 +937,14 @@ export default {
 
 .price-input {
   width: 100%;
+}
+
+.price-input ::v-deep :is(.el-input-number__increase, .el-input-number__decrease):not(.is-disabled):hover {
+  color: #008b4b;
+}
+
+.price-input ::v-deep :is(.el-input-number__increase, .el-input-number__decrease):not(.is-disabled):hover ~ .el-input .el-input__inner {
+  border-color: #008b4b;
 }
 
 .unit-suffix {
@@ -1000,7 +1044,7 @@ export default {
 /* 定制设置网格 */
 .custom-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px 20px;
 }
 
@@ -1015,7 +1059,7 @@ export default {
 /* Item 绑定面板 */
 .item-picker-line {
   display: grid;
-  grid-template-columns: 100px 1fr;
+  grid-template-columns: 100px minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   margin-bottom: 12px;
@@ -1224,7 +1268,7 @@ export default {
 /* 响应式断点适配规则 */
 @media (max-width: 1180px) {
   .editor-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .preview-panel {
     position: static;
@@ -1232,6 +1276,9 @@ export default {
 }
 
 @media (max-width: 780px) {
+  .field-tip {
+    grid-column: 1;
+  }
   .basic-grid,
   .custom-grid {
     grid-template-columns: 1fr;

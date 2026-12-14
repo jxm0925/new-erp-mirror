@@ -237,6 +237,7 @@ class FinanceController extends Controller
         $data = $request->validate([
             'account_name' => 'sometimes|required|string|max:160', 'account_type' => 'sometimes|required|in:bank,cash,platform,other',
             'bank_name' => 'nullable|string|max:160', 'bank_account_no' => 'nullable|string|max:120', 'currency' => 'sometimes|required|string|max:10',
+            'currency_code' => 'sometimes|required|string|max:10',
             'sort' => 'nullable|integer|min:0|max:9999', 'remark' => 'nullable|string|max:1000',
         ]);
         return response()->json(['data' => $service->update($id, $data, $user->legacy_id)]);
@@ -451,6 +452,7 @@ class FinanceController extends Controller
         $permission = $document->direction === FinanceConstants::DIRECTION_RECEIPT ? 'finance.receipt.create' : 'finance.payment.create';
         $user = $this->authorizePermission($request, $permission);
         $data = $request->validate([
+            'expected_lock_version' => 'sometimes|integer|min:0',
             'business_date' => 'sometimes|date', 'finance_account_id' => 'sometimes|integer|exists:erp_finance_accounts,id', 'amount' => ['sometimes', 'regex:/^\d+(\.\d{1,4})?$/'], 'payment_method_id' => 'sometimes|integer|exists:erp_payment_methods,id', 'payment_method' => 'sometimes|nullable|string|max:60', 'external_reference_no' => 'nullable|string|max:160', 'platform_fee_amount' => ['nullable', 'regex:/^\d+(\.\d{1,4})?$/'], 'platform_fee_account_id' => 'nullable|integer|exists:erp_finance_accounts,id', 'platform_fee_type' => 'nullable|in:platform,bank,other', 'remark' => 'nullable|string|max:1000',
             ...FinanceAllocationApplicationService::itemRules('draft_allocation_items', 'sometimes|array|max:100'),
             ...FinanceCashPurchaseAllocationApplicationService::rules(),
@@ -476,10 +478,17 @@ class FinanceController extends Controller
         $document = FinanceCashDocument::findOrFail($id);
         $permission = $document->direction === FinanceConstants::DIRECTION_RECEIPT ? 'finance.receipt.confirm' : 'finance.payment.confirm';
         $user = $this->authorizePermission($request, $permission);
-        $data = $request->validate(FinanceAllocationApplicationService::itemRules('items', 'sometimes|array|max:100'));
+        $data = $request->validate([
+            ...FinanceAllocationApplicationService::itemRules('items', 'sometimes|array|max:100'),
+            'expected_lock_version' => 'required|integer|min:0',
+            'expected_amount' => ['sometimes', 'required', 'regex:/^\d+(\.\d{1,4})?$/'],
+        ], ['expected_lock_version.required' => '缺少单据版本，请刷新后核对再确认。']);
         $items = $data['items'] ?? [];
         if ($items !== []) $this->authorizePermission($request, 'finance.allocation.create');
-        return response()->json(['data' => $this->cashPayload($service->confirm($id, $items, $user->legacy_id, $this->operatorName($user)))]);
+        return response()->json(['data' => $this->cashPayload($service->confirm(
+            $id, $items, $user->legacy_id, $this->operatorName($user),
+            (int) $data['expected_lock_version'], $data['expected_amount'] ?? null,
+        ))]);
     }
 
     public function voidCashDocument(Request $request, int $id, FinanceCashDocumentApplicationService $service)
@@ -521,9 +530,11 @@ class FinanceController extends Controller
     {
         $this->authorizePermission($request, 'finance.view');
         $data = $request->validate(['type' => 'required|string|max:60', 'id' => 'required|integer|min:1']);
-        $source = $service->withBalances($resolver->resolve($data['type'], $data['id']));
-        $source['purchase_order_id'] = app(\App\Services\Erp\PurchasePaymentBalanceQueryService::class)
-            ->sourceOrderId($data['type'], (int) $data['id']);
+        $source = $service->withBalances($resolver->preview($data['type'], (int) $data['id']));
+        if (!array_key_exists('purchase_order_id', $source)) {
+            $source['purchase_order_id'] = app(\App\Services\Erp\PurchasePaymentBalanceQueryService::class)
+                ->sourceOrderId($data['type'], (int) $data['id']);
+        }
         return response()->json(['data' => $source]);
     }
 
@@ -629,14 +640,21 @@ class FinanceController extends Controller
 
     public function invoiceRedPreview(Request $request, int $id, FinanceInvoiceQueryService $service)
     {
-        $this->authorizePermission($request, 'finance.invoice.create');
-        return response()->json(['data' => $service->redPreview($id)]);
+        $data = $request->validate(['draft_id' => 'sometimes|required|integer|min:1']);
+        $draftId = isset($data['draft_id']) ? (int) $data['draft_id'] : null;
+        if ($draftId !== null) {
+            $this->authorizeAnyPermission($request, ['finance.invoice.create', 'finance.invoice.confirm']);
+        } else {
+            $this->authorizePermission($request, 'finance.invoice.create');
+        }
+        return response()->json(['data' => $service->redPreview($id, $draftId)]);
     }
 
     public function invoiceMatchingSources(Request $request, int $id, FinanceInvoiceQueryService $service)
     {
         $this->authorizePermission($request, 'finance.invoice.match');
         $invoice = FinanceInvoice::findOrFail($id);
+        abort_if($invoice->red_invoice_of_id !== null, 422, '该单据为红冲发票，请通过红冲流程处理。');
         abort_unless($invoice->invoice_direction === FinanceConstants::INVOICE_PURCHASE && $invoice->party_type === FinanceConstants::PARTY_SUPPLIER, 422, '仅采购进项发票可以匹配采购结算来源。');
         $data = $request->validate([
             'settlement_source_no' => 'nullable|string|max:100', 'purchase_order_no' => 'nullable|string|max:100',
@@ -660,8 +678,17 @@ class FinanceController extends Controller
     public function storeRedInvoice(Request $request, int $id, FinanceInvoiceApplicationService $service)
     {
         $user = $this->authorizePermission($request, 'finance.invoice.create');
-        $data = $request->validate([
-            'reservation_token' => 'required|string|max:100', 'creation_session_id' => 'required|uuid',
+        $this->authorizePermission($request, 'finance.invoice.confirm');
+        return response()->json(['data' => $service->createRedInvoice($id, $this->redInvoiceData($request, false), $user->legacy_id)], 201);
+    }
+
+    private function redInvoiceData(Request $request, bool $draft): array
+    {
+        return $request->validate([
+            'draft_id' => $draft ? 'sometimes|required|integer|min:1' : 'prohibited',
+            'draft_token' => $draft ? 'required_with:draft_id|nullable|string|size:64' : 'prohibited',
+            'reservation_token' => 'required_without:draft_id|nullable|string|max:100',
+            'creation_session_id' => 'required_without:draft_id|nullable|uuid',
             'invoice_no' => 'nullable|string|max:120', 'invoice_code' => 'nullable|string|max:80',
             'invoice_type' => 'required|string|max:40', 'red_date' => 'required|date',
             'red_scope' => 'required|in:full,partial', 'red_reason' => 'required|string|max:255',
@@ -672,25 +699,21 @@ class FinanceController extends Controller
             'tax_detail.*.amount_excl_tax' => ['nullable', 'regex:/^\d+(\.\d{1,4})?$/'], 'tax_detail.*.tax_amount' => ['nullable', 'regex:/^\d+(\.\d{1,4})?$/'],
             'remark' => 'nullable|string|max:200',
         ]);
-        return response()->json(['data' => $service->createRedInvoice($id, $data, $user->legacy_id)], 201);
     }
 
-    public function storeRedInvoiceDraft(Request $request, int $id, FinanceInvoiceApplicationService $service)
+    public function storeRedInvoiceDraft(Request $request, int $id, FinanceInvoiceApplicationService $service, FinanceInvoiceQueryService $query)
     {
         $user = $this->authorizePermission($request, 'finance.invoice.create');
-        $data = $request->validate([
-            'reservation_token' => 'required|string|max:100', 'creation_session_id' => 'required|uuid', 'invoice_no' => 'nullable|string|max:120', 'invoice_code' => 'nullable|string|max:80', 'invoice_type' => 'required|string|max:40', 'red_date' => 'required|date', 'red_scope' => 'required|in:full,partial', 'red_reason' => 'required|string|max:255',
-            'amount_excl_tax' => ['required', 'regex:/^\d+(\.\d{1,4})?$/'], 'tax_amount' => ['required', 'regex:/^\d+(\.\d{1,4})?$/'], 'amount_incl_tax' => ['required', 'regex:/^\d+(\.\d{1,4})?$/'], 'tax_detail' => 'nullable|array|max:50', 'remark' => 'nullable|string|max:200',
-            'tax_detail.*' => 'array', 'tax_detail.*.tax_rate' => 'nullable|numeric|min:0|max:100',
-            'tax_detail.*.amount_excl_tax' => ['nullable', 'regex:/^\d+(\.\d{1,4})?$/'], 'tax_detail.*.tax_amount' => ['nullable', 'regex:/^\d+(\.\d{1,4})?$/'],
-        ]);
-        return response()->json(['data' => $service->createRedInvoiceDraft($id, $data, $user->legacy_id)], 201);
+        $data = $this->redInvoiceData($request, true);
+        $draft = $service->createRedInvoiceDraft($id, $data, $user->legacy_id);
+        return response()->json(['data' => $query->redDraftPayload($draft)], isset($data['draft_id']) ? 200 : 201);
     }
 
     public function confirmRedInvoiceDraft(Request $request, int $id, FinanceInvoiceApplicationService $service)
     {
         $user = $this->authorizePermission($request, 'finance.invoice.confirm');
-        return response()->json(['data' => $service->confirmRedInvoiceDraft($id, $user->legacy_id)]);
+        $data = $request->validate(['draft_token' => 'sometimes|required|string|size:64']);
+        return response()->json(['data' => $service->confirmRedInvoiceDraft($id, $user->legacy_id, $data['draft_token'] ?? null)]);
     }
 
     public function saveInvoiceMatches(Request $request, int $id, FinanceInvoiceApplicationService $service)
@@ -735,14 +758,10 @@ class FinanceController extends Controller
         return response()->json(['data' => $service->upload($data['file'], 'finance_invoice', $id, $data['attachment_type'], $user->legacy_id)], 201);
     }
 
-    public function deleteInvoiceAttachment(Request $request, int $id)
+    public function deleteInvoiceAttachment(Request $request, int $id, FinanceAttachmentApplicationService $service)
     {
-        $this->authorizePermission($request, 'finance.invoice.edit_draft');
-        $attachment = FinanceAttachment::query()->where('document_type', 'finance_invoice')->where('status', 'active')->findOrFail($id);
-        $invoice = FinanceInvoice::findOrFail($attachment->document_id);
-        abort_unless($invoice->status === FinanceConstants::STATUS_DRAFT, 422, '仅草稿发票允许删除附件。');
-        $attachment->update(['status' => 'deleted']);
-        return response()->json(['data' => ['id' => $attachment->id]]);
+        $service->deleteDraftAttachment($id, true, fn (string $permission) => $this->authorizePermission($request, $permission));
+        return response()->json(['data' => ['id' => $id]]);
     }
 
     public function counterpartyBalance(Request $request, string $partyType, int $partyId, CounterpartyBalanceService $service)
@@ -764,27 +783,33 @@ class FinanceController extends Controller
 
     public function previewAttachment(Request $request, int $id)
     {
-        $this->authorizePermission($request, 'finance.view');
         $attachment = FinanceAttachment::query()->where('status', 'active')->findOrFail($id);
+        // 预览地址独立于详情页，须按附件真实归属复用父单读权，并拒绝父单已删除的孤立附件。
+        switch ($attachment->document_type) {
+            case 'finance_invoice':
+                $this->authorizePermission($request, 'finance.invoice.view');
+                FinanceInvoice::query()->findOrFail($attachment->document_id, ['id']);
+                break;
+            case 'account_transfer':
+                $this->authorizePermission($request, 'finance.view');
+                FinanceAccountTransfer::query()->findOrFail($attachment->document_id, ['id']);
+                break;
+            case 'cash_document':
+                $user = app(AuthContextService::class)->currentUser($request);
+                abort_unless($user, 401, '未登录或登录已过期。');
+                app(\App\Services\Erp\FinanceCashDocumentReadAccessService::class)->assertView($user);
+                FinanceCashDocument::query()->findOrFail($attachment->document_id, ['id']);
+                break;
+            default:
+                abort(404, '未找到附件所属单据。');
+        }
         abort_unless(str_starts_with((string) $attachment->mime_type, 'image/') || $attachment->mime_type === 'application/pdf', 422, '该附件不支持在线预览。');
         return Storage::disk($attachment->storage_disk)->response($attachment->storage_path, $attachment->original_name, ['Content-Type' => $attachment->mime_type, 'Content-Disposition' => 'inline']);
     }
 
-    public function deleteAttachment(Request $request, int $id)
+    public function deleteAttachment(Request $request, int $id, FinanceAttachmentApplicationService $service)
     {
-        $attachment = FinanceAttachment::query()->where('status', 'active')->findOrFail($id);
-        if ($attachment->document_type === 'account_transfer') {
-            $document = FinanceAccountTransfer::findOrFail($attachment->document_id);
-            $this->authorizePermission($request, 'finance.payment.create');
-            abort_unless($document->status === 'draft', 422, '仅草稿资金转账/换汇单允许删除附件。');
-            $attachment->update(['status' => 'deleted']);
-            return response()->json(['data' => ['id' => $id]]);
-        }
-        $document = FinanceCashDocument::findOrFail($attachment->document_id);
-        $permission = $document->direction === FinanceConstants::DIRECTION_RECEIPT ? 'finance.receipt.create' : 'finance.payment.create';
-        $this->authorizePermission($request, $permission);
-        abort_unless($document->status === FinanceConstants::STATUS_DRAFT, 422, '只有草稿资金单允许删除附件。');
-        $attachment->update(['status' => 'deleted']);
+        $service->deleteDraftAttachment($id, false, fn (string $permission) => $this->authorizePermission($request, $permission));
         return response()->json(['data' => ['id' => $id]]);
     }
 
@@ -837,7 +862,8 @@ class FinanceController extends Controller
         $payload['received_date'] = $invoice->received_date?->toDateString();
         $payload['red_date'] = $invoice->red_date?->toDateString();
 
-        return [...$payload, 'matched_amount' => $active, 'unmatched_amount' => Money::maxZero(Money::sub((string) $invoice->amount_incl_tax, $active))];
+        $unmatched = $invoice->red_invoice_of_id !== null ? '0.0000' : Money::maxZero(Money::sub((string) $invoice->amount_incl_tax, $active));
+        return [...$payload, 'matched_amount' => $active, 'unmatched_amount' => $unmatched];
     }
 
     private function invoiceData(Request $request, bool $creating): array
@@ -892,7 +918,7 @@ class FinanceController extends Controller
     {
         $auth = app(AuthContextService::class); $user = $auth->currentUser($request);
         abort_unless($user, 401, '请先登录。');
-        abort_unless($auth->isSuperAdmin($user) || array_intersect($permissions, $auth->permissionCodes($user)), 403, '当前用户没有查看付款方式的权限。');
+        abort_unless($auth->isSuperAdmin($user) || array_intersect($permissions, $auth->permissionCodes($user)), 403, '无按钮权限：'.implode(' 或 ', $permissions));
         return $user;
     }
 

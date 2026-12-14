@@ -236,6 +236,20 @@ class SalesOrderEditImpactService
         });
     }
 
+    /** 在审批退回事务内同步重开对应类别，避免下一轮被已处理的候选审核行拒绝。 */
+    public function reopenApproval(int $candidateId, string $type, string $operator): void
+    {
+        $candidate = SalesOrderChangeCandidate::query()->lockForUpdate()->findOrFail($candidateId);
+        $approval = $candidate->approvals()->where('approval_type', $type)->lockForUpdate()->first();
+        if ($candidate->candidate_status !== 'PENDING_APPROVAL' || $approval?->approval_status !== 'APPROVED') {
+            throw ValidationException::withMessages(['approval' => '销售变更候选或审核状态已变化，无法退回重审。']);
+        }
+        $this->log($candidate->order, 'candidate_approval_reopened', 'confirmed', 'confirmed', $operator, [
+            'candidate_no' => $candidate->candidate_no, 'previous_approval' => $approval->toArray(),
+        ], '销售订单变更退回上一节点重审，正式订单未变更。');
+        $approval->update(['approval_status' => 'PENDING', 'approver' => null, 'comment' => null, 'decided_at' => null]);
+    }
+
     public function decide(int $candidateId, string $type, bool $approved, string $operator, ?string $comment, ?object $actor = null): SalesOrderChangeCandidate
     {
         return DB::transaction(function () use ($candidateId, $type, $approved, $operator, $comment, $actor) {
@@ -300,6 +314,12 @@ class SalesOrderEditImpactService
 
     private function analyse(SalesOrder $order, array $candidate, bool $checkSelectionVersions = false): array
     {
+        // 详情页可单独调整定金，不会推进订单版本。提交和候选生效都要核对预览基准，不能覆盖期间的新约定。
+        if (array_key_exists('expected_agreed_deposit_amount', $candidate)
+            && $candidate['expected_agreed_deposit_amount'] !== SalesOrderFundingGateService::normalizeAgreedDeposit(
+                data_get($order->funding_policy_snapshot, 'agreed_deposit_amount'))) {
+            throw ValidationException::withMessages(['agreed_deposit_amount' => '约定定金已变化，请刷新后按最新金额重新编辑。']);
+        }
         $this->assertProtectedLines($order, $candidate);
         $diffs = [];
         $visibility = app(SalesCostVisibilityService::class);
@@ -320,6 +340,13 @@ class SalesOrderEditImpactService
                 sort($beforeIds);
                 sort($afterIds);
                 if ($beforeIds === $afterIds) continue;
+            } elseif ($field === 'funding_policy_id') {
+                // 同名条款也可能有不同收款门槛，不能把切换条款误判为只改定金。
+                if ((int) $stored === (int) $submitted) continue;
+                if ($before === $after) {
+                    $before .= ' #'.$stored;
+                    $after .= ' #'.$submitted;
+                }
             } elseif ($before === $after) continue;
             $impacts = $this->headerImpacts($field, $before, $after, $facts);
             $diffs[] = $this->diff('header', null, $field, $before, $after, $impacts);
@@ -395,7 +422,9 @@ class SalesOrderEditImpactService
         $deliveryReview = $released && ($facts['has_inventory_reservations'] || $facts['has_pending_shipments']);
         $required = [];
         if ($productionReview) $required[] = 'business';
-        if (in_array('FINANCIAL', $types, true)) $required[] = 'finance';
+        // 生产确认前定金原可直接调整。保留财务影响及金额差异，只由其他变更触发原有审核，整单同一时点生效。
+        if (collect($diffs)->contains(fn ($diff) => in_array('FINANCIAL', $diff['impact_types'], true)
+            && ($released || $diff['semantic_key'] !== 'agreed_deposit_amount'))) $required[] = 'finance';
         if (($deliveryReview || ($released && collect($diffs)->pluck('semantic_key')->intersect(['funding_policy_id', 'payment_terms_snapshot', 'agreed_deposit_amount'])->isNotEmpty())) && in_array('FULFILLMENT', $types, true)) $required[] = 'fulfillment';
         $diffs = array_map(function (array $diff) use ($productionReview, $selection, $required): array {
             $requirements = array_values(array_diff(array_intersect($diff['approval_requirements'], $required), ['business']));
@@ -563,6 +592,11 @@ class SalesOrderEditImpactService
             'draft_token' => $payload['draft_token'] ?? null,
             'production_unit_selections' => array_values($payload['production_unit_selections'] ?? []),
         ];
+        if (array_key_exists('agreed_deposit_amount', $payload)) {
+            $base = array_key_exists('expected_agreed_deposit_amount', $payload)
+                ? $payload['expected_agreed_deposit_amount'] : data_get($order->funding_policy_snapshot, 'agreed_deposit_amount');
+            $candidate['expected_agreed_deposit_amount'] = SalesOrderFundingGateService::normalizeAgreedDeposit($base);
+        }
         $candidate = $this->splitProtectedLines($order, $candidate);
         app(SalesOrderConfirmedDrawingService::class)->assertCustomer($order, $candidate['lines'], (int) ($candidate['header']['customer_id'] ?? $order->customer_id), $candidate['deleted_line_ids']);
         $candidate['confirmed_drawing_selections'] = app(SalesOrderConfirmedDrawingService::class)->prepare(
@@ -715,14 +749,9 @@ class SalesOrderEditImpactService
             && !SalesCustomerAddress::query()->where('customer_id', $customerId)->whereKey($header['customer_address_id'])->exists()) {
             throw ValidationException::withMessages(['customer_address_id' => '所选收货地址不属于当前客户，请重新选择客户。']);
         }
-        // 页面“联系电话”绑定 customer_phone；两者是同一个电话，改了哪个就以哪个为准。
-        $customerPhone = array_key_exists('customer_phone', $header) ? trim((string) $header['customer_phone']) : null;
-        $contactPhone = array_key_exists('contact_phone', $header) ? trim((string) $header['contact_phone']) : null;
-        if ($customerPhone !== null && $customerPhone !== trim((string) $order->customer_phone)) $header['contact_phone'] = $customerPhone ?: null;
-        elseif ($contactPhone !== null && $contactPhone !== trim((string) $order->contact_phone)) $header['customer_phone'] = $contactPhone ?: null;
-        elseif ($customerPhone !== null || $contactPhone !== null) {
-            $header['customer_phone'] = $order->customer_phone;
-            $header['contact_phone'] = $order->contact_phone;
+        if (array_key_exists('customer_phone', $header) || array_key_exists('contact_phone', $header)) {
+            $phone = array_key_exists('customer_phone', $header) ? $header['customer_phone'] : $header['contact_phone'];
+            $header['customer_phone'] = $header['contact_phone'] = trim((string) $phone) ?: null;
         }
 
         unset($header['funding_policy_snapshot'], $header['payment_terms_snapshot']);
@@ -833,16 +862,16 @@ class SalesOrderEditImpactService
             if (!array_key_exists($field, $header) && !$changed) continue;
             $current = (array) $order->getAttribute($field);
             $snapshot = (array) ($header[$field] ?? $current);
-            unset($snapshot['agreed_deposit_amount']);
             $policyType = $snapshot['policy_type'] ?? $current['policy_type'] ?? null;
+            // 历史订单的付款条款可能只有名称，跟独立调整入口一样只更新实际的资金规则。
+            if ($field === 'payment_terms_snapshot' && !$policyType) continue;
             $amount = $changed ? $header['agreed_deposit_amount'] : ($current['agreed_deposit_amount'] ?? null);
             if ($changed && $amount !== null && !SalesOrderFundingGateService::supportsAgreedDeposit($policyType)) {
                 throw ValidationException::withMessages(['agreed_deposit_amount' => '当前付款条件不支持约定定金。']);
             }
-            if ($amount !== null && SalesOrderFundingGateService::supportsAgreedDeposit($policyType)) {
-                $snapshot['agreed_deposit_amount'] = SalesOrderFundingGateService::normalizeAgreedDeposit($amount);
-            }
-            $header[$field] = $snapshot;
+            $header[$field] = SalesOrderDepositApplicationService::withAmount($snapshot,
+                SalesOrderFundingGateService::supportsAgreedDeposit($policyType)
+                    ? SalesOrderFundingGateService::normalizeAgreedDeposit($amount) : null);
         }
         return $header;
     }

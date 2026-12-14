@@ -68,7 +68,7 @@
     <!-- 顶部概览指标卡片 (100% 对齐主数据中心 metric-overview-grid 风格) -->
     <section class="metric-overview-grid">
       <div
-        class="metric-card metric-released"
+        class="metric-card metric-filter metric-released"
         :class="{ active: filters.status === 'released' && !filters.stuck_only }"
         title="点击筛选已下达待开工工单"
         @click="pickTab('released')"
@@ -82,7 +82,7 @@
       </div>
 
       <div
-        class="metric-card metric-in-progress"
+        class="metric-card metric-filter metric-in-progress"
         :class="{ active: filters.status === 'in_progress' && !filters.stuck_only }"
         title="点击筛选生产在制工单"
         @click="pickTab('in_progress')"
@@ -96,7 +96,7 @@
       </div>
 
       <div
-        class="metric-card metric-stuck"
+        class="metric-card metric-filter metric-stuck"
         :class="{ active: filters.stuck_only }"
         title="点击筛选异常阻塞与暂停工单"
         @click="toggleStuck"
@@ -422,6 +422,7 @@
 </template>
 
 <script>
+import { routeSearchKeyword } from '../../../utils/routeAccess'
 import { listWorkOrders } from '../../../api/erp/production'
 import CancellationDispositions from '@/components/production/CancellationDispositions.vue'
 import { STATUS_CHIP, STATUS_TABS, qty, shortDate, errorText, searchProductionUsers } from './mfg-helpers'
@@ -443,6 +444,7 @@ export default {
     tabs: STATUS_TABS
   }),
   created() {
+    this.filters.keyword = routeSearchKeyword(this.$route)
     if (this.$route.query.status) this.filters.status = String(this.$route.query.status)
     this.load()
   },
@@ -527,7 +529,7 @@ export default {
     async searchOwners(keyword) {
       try {
         this.owners = await searchProductionUsers(keyword)
-      } catch (e) {
+      } catch {
         this.owners = []
       }
     },
@@ -588,6 +590,9 @@ export default {
 /* 顶部标头卡片 (100% 对齐主数据中心 / SkuList.vue 风格) */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
   justify-content: space-between;
   align-items: center;
   background: #ffffff;
@@ -660,6 +665,8 @@ export default {
 
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 10px;
 }
@@ -726,12 +733,15 @@ export default {
   align-items: center;
   gap: 14px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+}
+
+.metric-filter {
   cursor: pointer;
   transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
 }
 
-.metric-card:hover,
-.metric-card.active {
+.metric-filter:hover,
+.metric-filter.active {
   transform: translateY(-1px);
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05);
   border-color: #008b4b;

@@ -1,5 +1,31 @@
 <template>
-  <main class="invoice-list-page">
+  <section v-if="searchKeyword" class="invoice-list-page">
+    <header class="page-head">
+      <div class="head-left search-heading">
+        <div class="title-row"><h1>发票搜索</h1></div>
+        <p class="subtitle">进项与销项发票 · {{ searchKeyword }}</p>
+      </div>
+      <el-button v-if="canInvoice || canRequest" size="small" @click="$router.push('/finance/invoices')">发票管理</el-button>
+    </header>
+    <section class="board-card invoice-results">
+      <el-table v-loading="loading" :data="rows" :empty-text="searchFailed ? '发票搜索失败，请重试' : '未找到匹配发票'" size="small">
+        <el-table-column prop="code" label="发票号 / 单据号" min-width="180" />
+        <el-table-column prop="title" label="往来单位" min-width="180" />
+        <el-table-column prop="subtitle" label="类型" width="110" />
+        <el-table-column prop="status_label" label="状态" width="100" />
+        <el-table-column v-if="canInvoice" label="操作" width="80">
+          <template slot-scope="{ row }"><el-button type="text" @click="view(row)">详情</el-button></template>
+        </el-table-column>
+      </el-table>
+      <footer class="search-pages">
+        <el-button v-if="searchFailed" size="small" :loading="loading" @click="loadSearch(page)">重试</el-button>
+        <el-button size="small" :disabled="loading || page <= 1" @click="loadSearch(page - 1)">上一页</el-button>
+        <span>第 {{ page }} 页</span>
+        <el-button size="small" :disabled="loading || !hasMore" @click="loadSearch(page + 1)">下一页</el-button>
+      </footer>
+    </section>
+  </section>
+  <section v-else class="invoice-list-page">
     <!-- 顶部标准页头卡片 -->
     <header class="page-head">
       <div class="head-left">
@@ -321,22 +347,32 @@
             <amount-column label="价税合计" prop="amount_incl_tax" strong />
             <amount-column label="已匹配" prop="matched_amount" green />
             <amount-column label="未匹配" prop="unmatched_amount" />
-            <el-table-column label="状态" width="76" align="center">
+            <el-table-column label="状态" width="88" align="center">
               <template slot-scope="{ row }">
-                <el-tag size="mini" :type="statusTone(row.status)">{{ statusText(row.status) }}</el-tag>
+                <el-tag size="mini" :type="statusTone(row.status)">{{ isRedDraft(row) ? '红冲草稿' : statusText(row.status) }}</el-tag>
               </template>
             </el-table-column>
             <el-table-column label="匹配状态" width="84" align="center">
               <template slot-scope="{ row }">
-                <el-tag size="mini" :type="matchTone(row.match_status)">{{ matchText(row.match_status) }}</el-tag>
+                <span v-if="row.red_invoice_of_id">—</span>
+                <el-tag v-else size="mini" :type="matchTone(row.match_status)">{{ matchText(row.match_status) }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" fixed="right" width="175" align="center">
+            <el-table-column label="操作" fixed="right" width="182" align="center">
               <template slot-scope="{ row }">
                 <div class="row-actions">
                   <el-button type="text" size="mini" icon="el-icon-view" class="action-link-green" @click="view(row)">查看</el-button>
-                  <el-button v-if="row.status === 'draft'" type="text" size="mini" icon="el-icon-edit" class="action-link-green" @click="edit(row)">编辑</el-button>
-                  <el-button v-if="row.status === 'draft'" type="text" size="mini" icon="el-icon-connection" class="action-link-green" @click="match(row)">匹配</el-button>
+                  <template v-if="isRedDraft(row)">
+                    <el-button
+                      v-if="$can(['finance.invoice.create', 'finance.invoice.confirm'])"
+                      type="text" size="mini" icon="el-icon-refresh-left" class="action-link-green"
+                      @click="$router.push({ path: `/finance/invoices/${row.red_invoice_of_id}/red`, query: { draft_id: row.id } })"
+                    >继续红冲</el-button>
+                  </template>
+                  <template v-else-if="row.status === 'draft'">
+                    <el-button v-if="$can('finance.invoice.edit_draft')" type="text" size="mini" icon="el-icon-edit" class="action-link-green" @click="edit(row)">编辑</el-button>
+                    <el-button v-if="$can('finance.invoice.match')" type="text" size="mini" icon="el-icon-connection" class="action-link-green" @click="match(row)">匹配</el-button>
+                  </template>
                 </div>
               </template>
             </el-table-column>
@@ -357,11 +393,13 @@
         </section>
       </template>
     </section>
-  </main>
+  </section>
 </template>
 
 <script>
 import { formatMoney as displayMoney, settlementAmount } from '../../../utils/money.js'
+import { routeSearchKeyword } from '../../../utils/routeAccess'
+import { globalSearch } from '../../../api/erp/globalSearch'
 import { listFinanceInvoices, listSalesInvoiceRequests } from '../../../api/erp/finance'
 import FinanceInvoiceRequestList from './FinanceInvoiceRequestList.vue'
 
@@ -380,6 +418,8 @@ export default {
     }
   },
   data: () => ({
+    searchFailed: false,
+    hasMore: false,
     tab: 'purchase',
     pendingRequests: 0,
     loading: false,
@@ -400,6 +440,7 @@ export default {
     }
   }),
   computed: {
+    searchKeyword() { return routeSearchKeyword(this.$route) },
     isSales() {
       return this.tab === 'sales'
     },
@@ -412,14 +453,37 @@ export default {
   },
   watch: {
     '$route.query.tab'() {
-      if (this.$route.path === '/finance/invoices') this.applyRouteTab()
+      if (this.$route.path === '/finance/invoices' && !this.searchKeyword) this.applyRouteTab()
     }
   },
   created() {
+    if (this.searchKeyword) {
+      this.loadSearch(1)
+      return
+    }
     this.applyRouteTab()
     this.loadPendingCount()
   },
   methods: {
+    // 通用财务查看权仅允许搜索公开摘要，不能请求带金额的发票台账、详情或开票申请统计。
+    async loadSearch(page) {
+      if (this.loading) return
+      this.loading = true
+      this.searchFailed = false
+      this.page = page
+      try {
+        const { data } = await globalSearch({ q: this.searchKeyword, scope: 'finance_invoices', page, limit: this.perPage })
+        const group = data.groups.find(entry => entry.key === 'finance_invoices')
+        this.rows = group?.items || []
+        this.hasMore = !!group?.has_more
+      } catch (error) {
+        this.rows = []
+        this.hasMore = false
+        this.searchFailed = true
+      } finally {
+        this.loading = false
+      }
+    },
     params() {
       return {
         ...this.filters,
@@ -502,6 +566,9 @@ export default {
     view(r) {
       this.$router.push({ path: `/finance/invoices/${r.id}`, query: { mode: 'view' } })
     },
+    isRedDraft(row) {
+      return row.status === 'draft' && row.red_invoice_of_id != null
+    },
     edit(r) {
       this.$router.push(`/finance/invoices/${r.id}/edit`)
     },
@@ -554,6 +621,26 @@ export default {
 </script>
 
 <style scoped>
+.search-heading,
+.invoice-results {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.invoice-results {
+  overflow-x: auto;
+}
+.search-pages {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 16px;
+  font-size: 13px;
+}
+.invoice-results .el-button--text {
+  color: #008b4b;
+}
 .invoice-list-page {
   min-height: calc(100vh - 58px);
   padding: 16px 20px 24px;
@@ -908,8 +995,12 @@ export default {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 12px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button + .el-button {
+  margin-left: 0;
 }
 
 .muted {

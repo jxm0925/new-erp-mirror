@@ -9,6 +9,7 @@ use App\Services\Erp\ProductionMediaService;
 use App\Services\Erp\WarehouseCommandService;
 use App\Services\Erp\Manufacturing\MaterialReturnService;
 use App\Services\Erp\Manufacturing\WorkOrderQueryService;
+use App\Services\Erp\Manufacturing\WorkOrderReadAccessService;
 use Illuminate\Http\Request;
 
 /** 生产负责人与仓库分别办理方案审核和实际接收，共用正式命令账本恢复重试结果。 */
@@ -122,8 +123,7 @@ class MfgMaterialReturnController extends Controller
         $super = $auth->isSuperAdmin($user);
         $codes = $auth->permissionCodes($user);
         if (! $super && ! array_intersect((array) $permission, $codes)) $this->deny();
-        $amounts = $super || in_array('sales_order.amount.view', $codes, true) || in_array('production.performance.manage', $codes, true)
-            || in_array('inventory.balance.view', $codes, true);
+        $amounts = WorkOrderReadAccessService::canViewSalesAmounts($super, $codes);
         return [$user, $amounts, $super || in_array(self::CONFIRM, $codes, true),
             app(\App\Services\Erp\InventoryAmountVisibilityService::class)->canView($request)];
     }

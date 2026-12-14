@@ -1,16 +1,16 @@
 <template>
   <div class="crm-page">
-    <header class="crm-head"><span class="crm-head-icon"><i class="el-icon-aim" /></span><h1>商机中心</h1><div class="crm-actions"><span class="crm-muted">{{ (metadata.current_user || {}).name }} / {{ (metadata.current_user || {}).department_name }}</span><crm-list-view-controls ref="views" resource="opportunities" title="商机" :configuration="viewConfiguration" :filters="viewFilters" :column-groups="columnGroups" :filter-options="viewFilterOptions" @apply="applyView" /><el-button v-if="abilities.create" type="success" size="small" icon="el-icon-plus" @click="$refs.form.open()">新建商机</el-button></div></header>
+    <header class="crm-head"><span class="crm-head-icon"><i class="el-icon-aim" /></span><h1>商机中心</h1><div class="crm-actions"><span class="crm-muted">{{ (metadata.current_user || {}).name }} / {{ (metadata.current_user || {}).department_name }}</span><crm-list-view-controls ref="views" resource="opportunities" title="商机" :configuration="viewConfiguration" :filters="viewFilters" :column-groups="columnGroups" :filter-options="viewFilterOptions" @apply="applyView" /><el-button v-if="abilities.create && canViewCustomers" type="success" size="small" icon="el-icon-plus" @click="$refs.form.open()">新建商机</el-button></div></header>
     <el-tabs v-model="query.tab" @tab-click="changeTab"><el-tab-pane v-for="item in tabs" :key="item.value" :name="item.value" :label="item.label + ' ' + (counts[item.value] || 0)" /></el-tabs>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <div class="crm-filters"><el-input v-model.trim="query.keyword" size="small" clearable placeholder="客户 / 商机名称" @keyup.enter.native="search" /><label>业务线<el-select v-model="query.business_line" clearable size="small" placeholder="全部" popper-class="crm-select-popper"><el-option v-for="item in metadata.business_lines || []" :key="item" :label="item" :value="item" /></el-select></label><label>客户池<el-select v-model="query.customer_pool" size="small" clearable popper-class="crm-select-popper" @change="search"><el-option v-for="item in pools" :key="item" :value="item" :label="item" /></el-select></label><label>商机状态<el-select v-model="query.status" size="small" clearable popper-class="crm-select-popper" @change="search"><el-option v-for="(label,key) in metadata.statuses || {}" :key="key" :value="key" :label="label" /></el-select></label><label>预计成交日期<el-date-picker v-model="dateRange" type="daterange" value-format="yyyy-MM-dd" size="small" start-placeholder="开始日期" end-placeholder="结束日期" popper-class="crm-date-popper" /></label><el-button size="small" type="success" @click="search">查询</el-button><el-button size="small" @click="reset">重置</el-button></div>
     <section class="crm-box"><div class="crm-inline"><b>{{ currentTabLabel }} · 阶段筛选</b><label class="crm-inline">所属部门<el-select v-model="query.department_legacy_id" clearable filterable size="small" placeholder="全部部门" popper-class="crm-select-popper" @change="departmentChanged"><el-option v-for="item in departmentOptions" :key="item.id" :value="item.id" :label="item.pathLabel">{{ item.branchPrefix }}{{ item.name }}</el-option></el-select></label><span class="crm-muted">进行中 {{ openCount }} 项<span v-for="item in expectedAmounts" :key="item.currency"> · 预计金额 {{ money(item.amount,item.currency) }}</span></span></div><div class="crm-opportunity-stages"><button v-for="item in stages" :key="item.value" type="button" class="crm-opportunity-stage" :class="{current:query.stage === item.value}" @click="selectStage(item.value)">{{ item.label }} <b>{{ stageCounts[item.value] || 0 }}</b></button></div></section>
     <section class="crm-card">
-      <el-table :key="viewTableKey" v-loading="loading" :span-method="viewGroupSpan" :data="rows" size="small">
-        <el-table-column v-if="viewConfiguration.group_by" prop="__view_group" :label="groupTitle" min-width="130"><template slot-scope="{row}">{{ groupValue(row) }}</template></el-table-column>
-        <el-table-column v-for="column in viewColumns" :key="column.key" :label="column.label" :min-width="column.key === 'name' || column.key === 'expected_amount' ? 155 : 125" :align="column.key === 'expected_amount' ? 'right' : 'left'">
+      <el-table :key="viewTableKey" v-loading="loading" class="opportunity-table" :span-method="viewGroupSpan" :data="rows" size="small">
+        <el-table-column v-if="viewConfiguration.group_by" prop="__view_group" :label="groupTitle" min-width="100"><template slot-scope="{row}">{{ groupValue(row) }}</template></el-table-column>
+        <el-table-column v-for="column in viewColumns" :key="column.key" :label="column.label" :min-width="columnWidths[column.key] || 100" :align="column.key === 'expected_amount' ? 'right' : 'left'">
           <template slot-scope="{row}">
-            <template v-if="column.key === 'customer_name'"><el-button v-if="!$can || $can('sales.customer')" type="text" size="mini" @click="$refs.customer.open(row.customer_id)">{{ row.customer_name }}</el-button><span v-else>{{ row.customer_name }}</span></template>
+            <template v-if="column.key === 'customer_name'"><el-button v-if="canViewCustomers" class="customer-link" type="text" size="mini" @click="$refs.customer.open(row.customer_id)">{{ row.customer_name }}</el-button><span v-else>{{ row.customer_name }}</span></template>
             <crm-progress-controls v-else-if="column.key === 'stage' || column.key === 'customer_pool'" scope="opportunity" :subject="row" :metadata="metadata" :show-stage="column.key === 'stage'" :show-pool="column.key === 'customer_pool'" @changed="load" @refresh="load" />
             <template v-else-if="column.key === 'expected_amount'">{{ money(row.expected_amount,row.currency) }}</template>
             <template v-else-if="column.key === 'expected_close_date'">{{ shortDate(row.expected_close_date) }}</template>
@@ -18,7 +18,14 @@
             <template v-else>{{ row[column.key] || '—' }}</template>
           </template>
         </el-table-column>
-        <el-table-column label="操作" min-width="115"><template slot-scope="{row}"><div class="crm-inline"><el-button type="text" size="mini" @click="$refs.detail.open(row.id)">查看</el-button><el-button v-if="(row.abilities || {}).follow" type="text" size="mini" @click="follow(row)">跟进</el-button></div></template></el-table-column>
+        <el-table-column label="操作" width="112" fixed="right" align="center">
+          <template slot-scope="{row}">
+            <div class="opportunity-actions">
+              <el-button type="text" size="mini" icon="el-icon-view" @click="$refs.detail.open(row.id)">查看</el-button>
+              <el-button v-if="(row.abilities || {}).follow" type="text" size="mini" icon="el-icon-chat-line-round" @click="follow(row)">跟进</el-button>
+            </div>
+          </template>
+        </el-table-column>
       </el-table>
       <footer class="crm-pager"><el-pagination background layout="total, sizes, prev, pager, next, jumper" :total="total" :current-page.sync="query.page" :page-size.sync="query.per_page" :page-sizes="[10,20,50]" @size-change="search" @current-change="load" /></footer>
     </section>
@@ -43,7 +50,15 @@ const blank = (perPage = 10, tab = 'all') => ({tab,keyword:'',business_line:'',c
 export default {
   name:'CrmOpportunityList',
   components: { EntityDetailDialogHost, CrmProgressControls, CrmListViewControls, CrmOpportunityFormDialog, CrmFollowupDialog },
-  data:() => ({columnGroups:opportunityColumnGroups,viewConfiguration:{columns:opportunityColumnGroups.flatMap(group => group.fields),filters:{},sort:{field:'',direction:'desc'},group_by:''},metadata:{},query:blank(),dateRange:[],rows:[],total:0,counts:{},stageCounts:{},expectedAmounts:[],loading:false,error:'',sequence:0}),
+  data:() => ({
+    columnWidths: {
+      customer_name: 128, name: 130, business_line: 78, owner_name: 66, customer_pool: 96,
+      stage: 104, expected_amount: 112, expected_close_date: 96, last_contact_at: 94, next_contact_at: 92
+    },
+    columnGroups: opportunityColumnGroups,
+    viewConfiguration: { columns: opportunityColumnGroups.flatMap(group => group.fields), filters: {}, sort: { field: '', direction: 'desc' }, group_by: '' },
+    metadata: {}, query: blank(), dateRange: [], rows: [], total: 0, counts: {}, stageCounts: {}, expectedAmounts: [], loading: false, error: '', sequence: 0
+  }),
   computed:{
     pools() { return poolNames(this.metadata, 'opportunity', this.query.customer_pool) },
     stages() { return stageOptions(this.metadata, 'opportunity', this.query.department_legacy_id, this.query.stage) },
@@ -54,6 +69,7 @@ export default {
     groupTitle() { const field = ((this.$refs.views && this.$refs.views.metadata.group_fields) || []).find(field => field.key === this.viewConfiguration.group_by); return field ? field.label : '分组' },
     viewFilterOptions() { return { tab: Object.fromEntries(this.tabs.map(item => [item.value,item.label])), stage: Object.fromEntries(this.stages.map(item => [item.value, item.label])), department_legacy_id: Object.fromEntries(this.departmentOptions.map(item => [item.id, item.pathLabel])) } },
     abilities() { return this.metadata.abilities || {} },
+    canViewCustomers() { return this.$can(['sales.customer', 'sales.customer.view']) },
     tabs() { return [{value:'all',label:'全部商机'},{value:'mine',label:'我负责的'},{value:'delegated',label:'我代办的'},{value:'collaborating',label:'我协作的'},{value:'won',label:'已成交'},{value:'lost',label:'已丢单'}] },
     currentTabLabel() { return (this.tabs.find(item => item.value === this.query.tab) || this.tabs[0]).label },
     openCount() { return Object.values(this.stageCounts).reduce((sum,value) => sum + Number(value || 0),0) }
@@ -141,3 +157,42 @@ export default {
   }
 }
 </script>
+
+<style scoped>
+.opportunity-table ::v-deep .el-table__cell > .cell {
+  padding: 0 6px;
+}
+.customer-link,
+.opportunity-table ::v-deep .crm-progress-controls .el-tag {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  text-align: left;
+}
+.opportunity-table ::v-deep .crm-progress-controls,
+.opportunity-table ::v-deep .crm-progress-controls .el-dropdown {
+  max-width: 100%;
+  min-width: 0;
+}
+.opportunity-actions {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+}
+.opportunity-actions .el-button {
+  margin: 0;
+  font-size: 12px;
+}
+@media (max-width: 1180px) {
+  .crm-opportunity-stages {
+    flex-wrap: wrap;
+  }
+  .crm-opportunity-stage {
+    flex-basis: 30%;
+    overflow-wrap: anywhere;
+  }
+}
+</style>

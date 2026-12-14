@@ -11,11 +11,20 @@ export function routeDeclaresPermission(route) {
   return route.matched.some(record => record.meta.permission || (record.meta.allPermissions || []).length)
 }
 
-export function canAccessRoute(route, { profile, permissions }) {
-  if (profile.is_super_admin) return true
-  const required = route.matched.map(record => record.meta.permission).find(Boolean)
-  const all = route.matched.flatMap(record => record.meta.allPermissions || [])
-  if (!all.every(code => permissions.includes(code))) return false
-  if (!required) return true
+export function hasPermission(required, { profile, permissions }) {
+  if (!required || profile.is_super_admin) return true
   return Array.isArray(required) ? required.some(code => permissions.includes(code)) : permissions.includes(required)
+}
+
+export function routeSearchKeyword(route) {
+  const keyword = route.query?.keyword
+  return typeof keyword === 'string' ? keyword.trim() : ''
+}
+
+export function canAccessRoute(route, access) {
+  return route.matched.every(({ meta }) => {
+    // 发票搜索仅承接只读摘要，不能凭搜索资格进入完整台账或详情。
+    const required = meta.searchPermission && routeSearchKeyword(route) ? meta.searchPermission : meta.permission
+    return hasPermission(required, access) && (meta.allPermissions || []).every(code => hasPermission(code, access))
+  })
 }

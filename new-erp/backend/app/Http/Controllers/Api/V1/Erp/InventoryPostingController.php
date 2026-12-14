@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1\Erp;
 
+use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Http\Controllers\Controller;
 use App\Models\Erp\{InventoryTransaction, PurchaseReceipt};
 use App\Services\Erp\AuthContextService;
@@ -12,10 +13,10 @@ use Illuminate\Http\Request;
 
 class InventoryPostingController extends Controller
 {
-    public function pendingReceipts(Request $request, PurchaseReceiptPostingEligibilityService $eligibility)
+    public function pendingReceipts(Request $request, PurchaseReceiptPostingEligibilityService $eligibility, PurchaseReceiptPostingRepairApplicationService $repair)
     {
         $this->authorizePermission($request, 'inventory.post.view');
-        $query = PurchaseReceipt::with(['supplier', 'order', 'items.item.unit', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries'])
+        $query = PurchaseReceipt::with(['supplier', 'order', 'items.item.unit.standardUnit', 'items.purchaseUnit.standardUnit', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries'])
             ->where('stock_post_status', 'pending')
             ->where('receipt_status', 'confirmed')
             ->where('confirm_status', 'confirmed')
@@ -37,9 +38,9 @@ class InventoryPostingController extends Controller
         if ($request->filled('date_to')) $query->whereDate('receipt_date', '<=', $request->input('date_to'));
 
         $page = $query->paginate($this->perPage($request));
-        $page->getCollection()->transform(function (PurchaseReceipt $receipt) use ($eligibility): PurchaseReceipt {
+        $page->getCollection()->transform(function (PurchaseReceipt $receipt) use ($eligibility, $repair): PurchaseReceipt {
             $receipt->setAttribute('posting_eligibility', $eligibility->evaluate($receipt));
-            return $receipt;
+            return $repair->presentAllocations($receipt);
         });
         $payload = $page->toArray();
         $payload['stats'] = [
@@ -55,10 +56,11 @@ class InventoryPostingController extends Controller
         return response()->json($payload);
     }
 
-    public function showReceipt(Request $request, int $id)
+    public function showReceipt(Request $request, int $id, PurchaseReceiptPostingRepairApplicationService $repair)
     {
         $this->authorizePermission($request, 'inventory.post.view');
-        return response()->json(PurchaseReceipt::with(['supplier', 'order', 'items.item.unit', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries'])->findOrFail($id));
+        $receipt = PurchaseReceipt::with(['supplier', 'order', 'items.item.unit.standardUnit', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries'])->findOrFail($id);
+        return response()->json($repair->presentAllocations($receipt));
     }
 
     public function repairReceiptAllocations(
@@ -70,6 +72,8 @@ class InventoryPostingController extends Controller
         $data = $request->validate([
             'items' => 'required|array|min:1',
             'items.*.receipt_item_id' => 'required|integer',
+            // 缺失也交由锁内的原始版本比对拒绝，旧客户端与并发覆盖都收到 409。
+            'items.*.expected_revision' => 'nullable|string|max:64',
             'items.*.allocations' => 'required|array|min:1',
             'items.*.allocations.*.warehouse_id' => 'required|integer|exists:erp_warehouses,id',
             'items.*.allocations.*.location_id' => 'required|integer|exists:erp_locations,id',
@@ -84,9 +88,17 @@ class InventoryPostingController extends Controller
             'items.*.allocations.*.physical_entries.*.dimensions.nominal_thickness_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/'],
         ]);
 
-        $receipt = $service->repair($id, $data['items'], $request->user()?->name ?: $request->user()?->username);
+        try {
+            $receipt = $service->repair($id, $data['items'], $request->user()?->name ?: $request->user()?->username);
+        } catch (WorkOrderDomainException $exception) {
+            // 仓管命令有统一领域异常映射，PC 过账接口需在这里保留相同的冲突状态与行号。
+            return response()->json([
+                'message' => $exception->getMessage(), 'error_code' => $exception->errorCode,
+                'details' => $exception->details,
+            ], $exception->status);
+        }
 
-        return response()->json(['message' => '入库分配已补充，可返回工作台执行过账。', 'data' => $receipt]);
+        return response()->json(['message' => '入库分配已补充，可返回工作台执行过账。', 'data' => $service->presentAllocations($receipt)]);
     }
 
     public function postReceipt(Request $request, int $id, PurchaseInventoryPosting $service)

@@ -3,8 +3,8 @@
     <!-- 顶部统一标头 (.page-head) -->
     <header class="page-head">
       <div class="head-left">
-        <el-button size="small" icon="el-icon-back" class="btn-back" @click="$router.push('/production/tech')">
-          返回定制工艺列表
+        <el-button size="small" icon="el-icon-back" class="btn-back" @click="goBack">
+          {{ fromWorkOrder ? '返回工单详情' : '返回定制工艺列表' }}
         </el-button>
         <span class="head-icon"><i class="el-icon-set-up" /></span>
         <div class="head-title-wrap">
@@ -28,7 +28,7 @@
         </div>
       </div>
       <div class="head-actions">
-        <el-button v-if="wo.id" size="small" icon="el-icon-document" class="btn-ghost" @click="$router.push(`/production/work-orders/${wo.id}`)">
+        <el-button v-if="wo.id && !fromWorkOrder" size="small" icon="el-icon-document" class="btn-ghost" @click="$router.push(`/production/work-orders/${wo.id}`)">
           工单详情
         </el-button>
         <el-button v-if="editable" size="small" type="success" icon="el-icon-check" class="btn-theme-create" :loading="releasing" :disabled="!canRelease" @click="release">
@@ -120,7 +120,7 @@
               </div>
               <div class="title-right">
                 <span v-if="d.base_bom" class="base-bom-desc">基于标准BOM「{{ bomLabel(d.base_bom.bom_name, d.base_bom.bom_no, d.base_bom.version) }}」派生定制，仅对本工单有效</span>
-                <el-button v-if="editable && (d.base_bom || d.standalone_custom_allowed)" size="mini" icon="el-icon-edit" class="btn-theme-plain" :disabled="savingRouting" @click="openBom">
+                <el-button v-if="editable && (d.base_bom || d.standalone_custom_allowed)" size="mini" icon="el-icon-edit" class="btn-theme-plain" :disabled="savingRouting || saving || releasing" @click="openBom">
                   编辑定制BOM
                 </el-button>
               </div>
@@ -159,7 +159,7 @@
                     </tr>
                   </thead>
                   <tbody>
-                    <tr v-for="r in visibleLines" :key="r.key" :class="'row-' + r.change">
+                    <tr v-for="r in visibleLines" :key="r.previewKey" :class="'row-' + r.change">
                       <td>
                         <span :class="['change-tag', 'tag-' + r.change]">{{ CHANGE[r.change] }}</span>
                       </td>
@@ -183,7 +183,7 @@
                         </div>
                       </td>
                       <td class="text-secondary">{{ r.operation_name || '-' }}</td>
-                      <td :class="r.change !== 'removed' && r.available_qty < r.required_qty ? 'text-warning font-medium' : 'text-secondary'">
+                      <td :class="r.change !== 'removed' && r.available_qty < r.stockRequired ? 'text-warning font-medium' : 'text-secondary'">
                         {{ qty(r.available_qty) }}
                       </td>
                     </tr>
@@ -210,7 +210,7 @@
                 <h2 class="section-title">工时与提成（本工单）<small class="text-muted">只影响本工单；下发时冻结，之后改 BOM 不影响。</small></h2>
               </div>
               <div class="title-right">
-                <el-button v-if="stdEditable" size="mini" icon="el-icon-check" class="btn-theme-plain" :loading="saving" :disabled="!stdDirty" @click="saveStandards">保存工时提成</el-button>
+                <el-button v-if="stdEditable" size="mini" icon="el-icon-check" class="btn-theme-plain" :loading="saving" :disabled="!stdDirty || savingRouting || releasing" @click="saveStandards">保存工时提成</el-button>
               </div>
             </div>
             <div class="table-shell">
@@ -277,7 +277,7 @@
               <h2 class="section-title">制造工艺路线 <small class="text-muted">{{ editable ? '可选用车间生效路线；变更后须重新确认定制 BOM' : '本工单制造与发货工序' }}</small></h2>
             </div>
             <div v-if="editable" class="routing-editor">
-              <el-select ref="routingSelect" v-model="selectedRoutingId" filterable placeholder="搜索路线名称、编码或工序" size="small" class="routing-select" popper-class="production-tech-routing-options" :disabled="savingRouting || saving || releasing">
+              <el-select ref="routingSelect" v-model="selectedRoutingId" filterable placeholder="搜索路线名称、编码或工序" size="small" class="routing-select" popper-class="production-tech-routing-options" :popper-append-to-body="false" :disabled="savingRouting || saving || releasing">
                 <el-option v-for="route in d.routing_options" :key="route.id" :value="route.id" :label="routingLabel(route)" :disabled="isSalesOrder && !route.has_shipment_operation">
                   <div class="production-tech-routing-option-head">
                     <span>{{ route.routing_name }} V{{ route.version }}</span>
@@ -336,7 +336,7 @@
                 下发车间投产
               </el-button>
               <div class="tip-text">
-                业务说明：确认下发后，工单将自动转为已下达状态并生成产品序列号，车间即可进入排产派工。下发前工单处于计划待审阶段。
+                确认下发后，车间即可排产派工。已有设备编号的工单会沿用原编号。
               </div>
             </template>
             <div v-else-if="tech.status === 'released'" class="released-info">
@@ -375,7 +375,7 @@
     </div>
 
     <!-- 编辑定制 BOM 居中弹窗 -->
-    <el-dialog title="编辑定制 BOM" :visible.sync="bomDialog" width="980px" custom-class="production-tech-bom-dialog" :close-on-click-modal="false" append-to-body>
+    <el-dialog v-if="d" title="编辑定制 BOM" :visible.sync="bomDialog" width="980px" custom-class="production-tech-bom-dialog" :close-on-click-modal="false" append-to-body>
       <div class="dialog-notice">
         <i class="el-icon-info" />
         <span>说明：修改仅作用于当前工单的定制BOM结构，不影响标准BOM主档案。单台定额用量请输入单件标准消耗。</span>
@@ -481,6 +481,7 @@ export default {
     showHistory: false,
     replaceTarget: null,
     bomDialog: false,
+    editVersion: '',
     itemPicker: { visible: false, mode: 'component', multiple: false, selected: [], keyword: '', category_id: '', item_type: '', rows: [], page: 1, perPage: 10, total: 0, loading: false },
     itemPickerRow: null,
     itemCategories: [],
@@ -489,6 +490,7 @@ export default {
     stdRows: []
   }),
   computed: {
+    fromWorkOrder() { return this.$route.query.from === 'work-order' },
     wo() { return (this.d && this.d.work_order) || {} },
     tech() { return (this.d && this.d.tech) || {} },
     editable() { return !!(this.d && this.d.can_manage && this.tech.status === 'pending' && this.wo.status === 'planned') },
@@ -525,7 +527,14 @@ export default {
     }
   },
   watch: {
-    '$route.params.id'() { this.bomDialog = false; this.load() },
+    '$route.params.id'() {
+      this.bomDialog = false
+      this.editRows = []
+      this.editVersion = ''
+      this.d = null
+      this.remark = ''
+      this.load()
+    },
     bomDialog(visible) { if (!visible) { this.itemPicker.visible = false; this.itemPickerRow = null; this.itemPickerSequence += 1 } }
   },
   beforeDestroy() { this.itemPickerSequence += 1 },
@@ -534,6 +543,11 @@ export default {
     qty,
     shortDate,
     bomLabel,
+    goBack() {
+      if (this.fromWorkOrder) return this.$router.push(`/production/work-orders/${this.$route.params.id}`)
+      const { mode, status, keyword, page } = this.$route.query
+      this.$router.push({ path: '/production/tech', query: { mode: mode === 'drawings' ? 'drawings' : 'workorders', status, keyword, page } })
+    },
     openDrawing(event, drawing) { if (drawing.technical_drawing) { event.preventDefault(); this.$refs.drawingFile.open(drawing) } },
     registerDrawing(drawing) { this.$refs.drawingRegister.open({ source: {type:'work_order',id:this.wo.id,file_id:drawing.id,version:this.wo.business_version}, sourceLabel:'工单 · ' + this.wo.work_order_no, fileName:drawing.original_name || drawing.drawing_name }) },
     async load() {
@@ -548,13 +562,29 @@ export default {
       }
     },
     apply(data) {
-      this.ensureUnitOptions(((data && data.bom_lines) || []).map(r => r.component_item_id))
       if (!data) return this.load()
+      if (Number(data.work_order.id) !== Number(this.$route.params.id)) return
+      // 在折叠、排序前固定位置，旧响应只带物料键时也能区分同料的多条工序行。
+      const bomLines = (data.bom_lines || []).map((row, index) => ({
+        ...row,
+        stockRequired: row.item_required_qty ?? row.required_qty,
+        previewKey: `${row.key || row.component_item_id}:${index}`
+      }))
+      this.ensureUnitOptions(bomLines.map(r => r.component_item_id))
       const canManage = data.can_manage === undefined && this.d ? this.d.can_manage : data.can_manage
-      this.d = { ...data, can_manage: canManage }
+      this.d = { ...data, bom_lines: bomLines, can_manage: canManage }
       this.selectedRoutingId = data.routing ? Number(data.routing.id) : null
       if (!this.remark && data.tech && data.tech.remark && data.tech.status === 'pending') this.remark = data.tech.remark
       this.initStandards()
+    },
+    async handleWriteError(error, fallback) {
+      if (error.response?.status !== 409) return this.$message.error(errorText(error, fallback))
+      this.$message.warning(errorText(error, '技术方案已更新，本次操作未生效，请核对最新方案。'))
+      this.bomDialog = false
+      this.editRows = []
+      this.editVersion = ''
+      this.remark = ''
+      await this.load()
     },
     routingLabel(route) { return `${route.routing_name} V${route.version} · ${route.routing_no} · ${route.path}` },
     focusRouting() {
@@ -569,11 +599,11 @@ export default {
       if (this.stdDirty) return this.$message.warning('工时提成尚未保存，请先保存后再切换路线')
       this.savingRouting = true
       try {
-        const { data } = await selectTechRouting(this.wo.id, { routing_id: this.selectedRoutingId })
+        const { data } = await selectTechRouting(this.wo.id, { routing_id: this.selectedRoutingId, tech_version: this.tech.tech_version })
         this.apply(data.data)
         this.$message.success(data.message || '工艺路线已保存，请重新确认定制 BOM')
       } catch (e) {
-        this.$message.error(errorText(e, '工艺路线保存失败'))
+        await this.handleWriteError(e, '工艺路线保存失败')
       } finally {
         this.savingRouting = false
       }
@@ -654,6 +684,7 @@ export default {
       return source === 'zero' ? 'warn' : 'ok'
     },
     async saveStandards() {
+      if (!this.stdEditable || this.saving || this.savingRouting || this.releasing) return
       // 服务端按提交的集合整体替换本单覆盖值：改动的行、已有本单覆盖的行都要提交，标了“恢复BOM”的行则省略以删除覆盖。
       const dirty = this.stdRows.filter(r => this.rowChanged(r) || (r.customized && !r._reverted))
       for (const r of dirty) {
@@ -681,17 +712,15 @@ export default {
         }
         return rec
       })
-      const lines = this.d.bom_lines.filter(r => r.change !== 'removed').map(r => ({
-        base_line_id: r.base_line_id || null, component_item_id: r.component_item_id, qty: r.qty,
-        loss_rate: r.loss_rate || 0, fixed_qty: r.fixed_qty || 0, target_routing_operation_id: r.target_routing_operation_id || null, remark: r.remark || null
-      }))
       this.saving = true
       try {
-        const { data } = await saveProductionTechBom(this.wo.id, { lines, confirmed: !!this.tech.bom_confirmed, operation_standards: standards })
+        const { data } = await saveProductionTechBom(this.wo.id, {
+          scope: 'standards', tech_version: this.tech.tech_version, operation_standards: standards
+        })
         this.$message.success(data.message || '工时提成已保存')
         this.apply(data.data)
       } catch (e) {
-        this.$message.error(errorText(e, '工时提成保存失败'))
+        await this.handleWriteError(e, '工时提成保存失败')
       } finally {
         this.saving = false
       }
@@ -737,6 +766,8 @@ export default {
       }
     },
     openBom() {
+      // 弹窗中的行只对应打开时的版本，后台刷新不能把旧编辑内容配上新令牌。
+      this.editVersion = this.tech.tech_version
       this.editRows = this.d.bom_lines.filter(r => r.change !== 'removed').map(r => ({
         uid: ++uid,
         base_line_id: r.base_line_id,
@@ -834,6 +865,7 @@ export default {
       this.itemPicker.visible = false
     },
     async saveBom(confirmed) {
+      if (!this.editable || this.saving || this.savingRouting || this.releasing) return
       if (confirmed && (!this.d.routing || this.routingDirty)) return this.$message.warning('请先暂存草稿，并选择保存工艺路线后再确认定制 BOM')
       const bad = this.editRows.findIndex(r => !r.component_item_id || !(Number(r.qty) > 0))
       if (!this.editRows.length) return this.$message.error('定制 BOM 至少须包含一行有效物料')
@@ -849,34 +881,37 @@ export default {
           target_routing_operation_id: r.target_routing_operation_id || null,
           remark: r.remark || null
         }))
-        const { data } = await saveProductionTechBom(this.wo.id, { lines, confirmed })
+        const { data } = await saveProductionTechBom(this.wo.id, { scope: 'materials', tech_version: this.editVersion, lines, confirmed })
         this.$message.success(data.message || (confirmed ? '定制 BOM 已确认' : '草稿已暂存'))
         this.bomDialog = false
         this.apply(data.data)
       } catch (e) {
-        this.$message.error(errorText(e, '定制 BOM 保存失败'))
+        await this.handleWriteError(e, '定制 BOM 保存失败')
       } finally {
         this.saving = false
       }
     },
     async release() {
       if (!this.canRelease) return this.$message.warning('下发前校验尚有未达标项，暂不可下发')
+      const id = this.wo.id
+      const version = this.tech.tech_version
       try {
         await this.$confirm(
-          '确认执行工艺下发？下发后工单将自动转为已下达状态并生成序列号，定制 BOM 清单将被锁定。',
+          '确认下发车间？下发后将锁定定制 BOM，已有设备编号会保留。',
           '下发车间确认',
           { type: 'warning', confirmButtonText: '确认下发', cancelButtonText: '取消' }
         )
-      } catch (e) {
+      } catch {
         return
       }
+      if (this.wo.id !== id || this.releasing) return
       this.releasing = true
       try {
-        const { data } = await releaseProductionTech(this.wo.id, { remark: this.remark || null })
+        const { data } = await releaseProductionTech(id, { remark: this.remark || null, tech_version: version })
         this.$message.success(data.message || '工艺已成功下发车间')
         this.apply(data.data)
       } catch (e) {
-        this.$message.error(errorText(e, '工艺下发失败'))
+        await this.handleWriteError(e, '工艺下发失败')
       } finally {
         this.releasing = false
       }
@@ -887,6 +922,8 @@ export default {
 
 <style scoped>
 .tech-detail-page {
+  min-width: 0;
+  overflow-wrap: anywhere;
   min-height: calc(100vh - 52px);
   padding: 16px 20px 30px;
   background: #f8fafc;
@@ -1583,7 +1620,7 @@ export default {
 
 @media (max-width: 1280px) {
   .layout-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .drawing-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1628,46 +1665,44 @@ export default {
   border-color: #008b4b;
   box-shadow: -1px 0 0 0 #008b4b;
 }
-</style>
 
-<style>
-.production-tech-bom-dialog {
+::v-deep .production-tech-bom-dialog {
   max-width: calc(100vw - 32px);
   min-width: 0;
   box-sizing: border-box;
 }
-.production-tech-routing-options {
-  width: min(720px, calc(100vw - 48px));
+.routing-select ::v-deep .production-tech-routing-options {
+  width: min(720px, 100%);
   min-width: 0 !important;
   max-width: calc(100vw - 48px);
   box-sizing: border-box;
 }
-.production-tech-routing-options .el-select-dropdown__item {
+.routing-select ::v-deep .production-tech-routing-options .el-select-dropdown__item {
   height: auto;
   padding: 10px 14px;
   white-space: normal;
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
-.production-tech-routing-options .el-select-dropdown__item.selected {
+.routing-select ::v-deep .production-tech-routing-options .el-select-dropdown__item.selected {
   color: #008b4b;
   background: #f0fdf4;
 }
-.production-tech-routing-options .production-tech-routing-option-head {
+.production-tech-routing-option-head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 10px;
 }
-.production-tech-routing-options .production-tech-routing-option-head > span:first-child {
+.production-tech-routing-option-head > span:first-child {
   min-width: 0;
 }
-.production-tech-routing-options .production-tech-routing-option-path {
+.production-tech-routing-option-path {
   margin-top: 3px;
   color: #64748b;
   font-size: 12px;
 }
-.production-tech-routing-options .production-tech-routing-option-reason {
+.production-tech-routing-option-reason {
   color: #b45309;
   font-size: 12px;
 }

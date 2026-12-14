@@ -13,7 +13,7 @@
     <div class="decrypt-intro">
       <div class="decrypt-intro-head">
         <span class="decrypt-service-name">{{ serviceName }}</span>
-        <span class="algo-chip"><i class="el-icon-lock" /> SHA-256 · AES-256-GCM</span>
+        <span class="algo-chip"><i class="el-icon-lock" /> AES-256-GCM 加密</span>
       </div>
       <div v-if="maskedPreview" class="decrypt-masked-row">
         <span class="masked-label">{{ targetLabel }}：</span>

@@ -1,12 +1,12 @@
 <template>
-  <main v-loading="loading" class="invoice-detail-page">
+  <section v-loading="loading" class="invoice-detail-page">
     <header class="page-head">
       <div class="head-left">
         <div class="title-row">
           <h1 class="page-title">{{ invoice.invoice_direction === 'sales' ? '销项发票详情' : '进项发票详情' }}</h1>
           <span class="doc-pill">{{ invoice.document_no || '—' }}</span>
           <el-tag size="small" :type="invoice.status === 'confirmed' ? 'success' : 'info'">{{ statusText(invoice.status) }}</el-tag>
-          <el-tag v-if="invoice.invoice_direction !== 'sales'" size="small" :type="matchTagType">{{ matchText }}</el-tag>
+          <el-tag v-if="invoice.invoice_direction !== 'sales' && !invoice.red_invoice_of_id" size="small" :type="matchTagType">{{ matchText }}</el-tag>
         </div>
         <p class="page-desc">
           {{ invoice.party_name_snapshot || '—' }} · {{ invoiceType(invoice.invoice_type) }} · 开票日期 {{ invoice.invoice_date || '—' }}
@@ -16,13 +16,13 @@
         <el-button size="small" icon="el-icon-back" @click="$router.push({ path: '/finance/invoices', query: { tab: invoice.invoice_direction === 'sales' ? 'sales' : 'purchase' } })">返回发票列表</el-button>
         <el-button size="small" icon="el-icon-printer" @click="printPage">打印</el-button>
         <el-button
-          v-if="invoice.status === 'draft' && $can('finance.invoice.update_draft')"
+          v-if="ordinaryDraft && $can('finance.invoice.edit_draft')"
           size="small"
           icon="el-icon-edit"
           @click="$router.push(`/finance/invoices/${invoice.id}/edit`)"
         >编辑草稿</el-button>
         <el-button
-          v-if="invoice.invoice_direction !== 'sales' && invoice.status === 'draft' && $can('finance.invoice.match')"
+          v-if="ordinaryDraft && $can('finance.invoice.match')"
           size="small"
           type="success"
           class="green-button"
@@ -30,11 +30,26 @@
           @click="$router.push(`/finance/invoices/${invoice.id}/match`)"
         >发票匹配</el-button>
         <el-button
-          v-if="invoice.invoice_direction !== 'sales'"
+          v-if="canConfirm"
+          size="small"
+          type="success"
+          class="green-button"
+          icon="el-icon-circle-check"
+          :loading="confirming"
+          @click="confirmInvoice"
+        >确认发票</el-button>
+        <el-button
+          v-if="redDraft && $can(['finance.invoice.create', 'finance.invoice.confirm'])"
           size="small"
           class="red-outline"
           icon="el-icon-refresh-left"
-          :disabled="invoice.status !== 'confirmed' || !!invoice.red_invoice_of_id"
+          @click="$router.push({ path: `/finance/invoices/${invoice.red_invoice_of_id}/red`, query: { draft_id: invoice.id } })"
+        >继续红冲</el-button>
+        <el-button
+          v-if="invoice.invoice_direction === 'purchase' && invoice.currency === 'CNY' && invoice.status === 'confirmed' && !invoice.red_invoice_of_id && $can('finance.invoice.create')"
+          size="small"
+          class="red-outline"
+          icon="el-icon-refresh-left"
           @click="$router.push(`/finance/invoices/${invoice.id}/red`)"
         >红冲发票</el-button>
       </div>
@@ -44,6 +59,9 @@
       <i class="el-icon-info" />
       <span v-if="invoice.invoice_direction === 'sales'">
         销项发票由销售订单开票申请登记生成，发票金额、税额与电子发票附件一并留档备查。
+      </span>
+      <span v-else-if="invoice.red_invoice_of_id">
+        {{ redDraft ? '红冲草稿须通过红冲页面处理，确认后才冲减原蓝票对应的结算金额。' : '红字发票保留原蓝票及匹配历史，按红冲金额冲减来源的开票覆盖金额。' }}
       </span>
       <span v-else-if="invoice.status === 'confirmed'">
         该进项发票已确认匹配，可用于进项税额抵扣勾选与应付结算核销；如需冲减请发起红冲发票。
@@ -133,7 +151,7 @@
           </el-table>
         </article>
 
-        <article class="panel compact-panel match-panel">
+        <article v-if="!invoice.red_invoice_of_id" class="panel compact-panel match-panel">
           <div class="panel-title compact">
             <h2>匹配进度</h2>
             <el-tag size="mini" :type="matchTagType">{{ matchText }}</el-tag>
@@ -167,14 +185,14 @@
       </div>
 
       <el-table :data="matchRows" border stripe fit size="small" class="detail-table" empty-text="暂无匹配记录">
-        <el-table-column type="index" label="#" width="48" align="center" />
-        <el-table-column prop="source_business_type_label" label="匹配来源" min-width="110" show-overflow-tooltip />
-        <el-table-column prop="source_document_no" label="结算来源单号" min-width="140" show-overflow-tooltip>
+        <el-table-column type="index" label="#" width="34" align="center" />
+        <el-table-column prop="source_business_type_label" label="匹配来源" min-width="50" />
+        <el-table-column prop="source_document_no" label="结算来源单号" min-width="74">
           <template slot-scope="{ row }">
             <span class="mono-strong">{{ row.source_document_no || '—' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="收货单号 / 采购订单号" min-width="175" show-overflow-tooltip>
+        <el-table-column label="收货单号 / 采购订单号" min-width="90">
           <template slot-scope="{ row }">
             <div class="dual-doc">
               <span>{{ row.receipt_no || '—' }}</span>
@@ -182,22 +200,22 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="business_date" label="业务日期" min-width="102" />
-        <el-table-column label="来源金额 (CNY)" min-width="124" align="right">
+        <el-table-column prop="business_date" label="业务日期" min-width="52" />
+        <el-table-column label="来源金额 (CNY)" min-width="64" align="right">
           <template slot-scope="{ row }">¥{{ money(row.source_amount_snapshot) }}</template>
         </el-table-column>
-        <el-table-column label="本次匹配金额 (CNY)" min-width="134" align="right">
+        <el-table-column label="本次匹配金额 (CNY)" min-width="72" align="right">
           <template slot-scope="{ row }">
             <b class="green">¥{{ money(row.allocated_amount) }}</b>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="90" align="center">
+        <el-table-column label="状态" width="72" align="center">
           <template slot-scope="{ row }">
             <el-tag size="mini" :type="allocationTone(row.status)">{{ allocationText(row.status) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="created_at" label="匹配时间" min-width="142" show-overflow-tooltip />
-        <el-table-column label="操作" width="92" align="center">
+        <el-table-column prop="created_at" label="匹配时间" min-width="64" />
+        <el-table-column label="操作" width="76" align="center">
           <template slot-scope="{ row }">
             <el-button v-if="canReverse(row)" type="text" class="danger-link" @click="openReverse(row)">撤销匹配</el-button>
             <span v-else class="muted">—</span>
@@ -227,10 +245,10 @@
         </div>
         <div v-if="attachments.length" class="attachment-list">
           <div v-for="file in attachments" :key="file.id" class="attachment-row">
-            <div class="attachment-thumb" @click="preview(file)">
-              <img v-if="file.thumnailUrl" :src="file.thumnailUrl" :alt="file.original_name">
+            <button type="button" class="attachment-thumb" :disabled="!canPreview(file.mime_type)" :aria-label="'预览 ' + file.original_name" @click="preview(file)">
+              <img v-if="file.thumbnailUrl" :src="file.thumbnailUrl" :alt="file.original_name" @error="thumbnailFailed(file)">
               <i v-else class="el-icon-document" />
-            </div>
+            </button>
             <div class="attachment-meta">
               <div class="meta-line">
                 <span>文件名称</span>
@@ -244,7 +262,11 @@
                 <span>上传时间</span>
                 <b>{{ file.uploaded_at || '—' }}</b>
               </div>
-              <el-button type="text" class="action-link" icon="el-icon-view" @click="preview(file)">在线预览</el-button>
+              <span v-if="!canPreview(file.mime_type)" class="preview-hint">该格式不支持在线预览</span>
+              <template v-else>
+                <span v-if="file.thumbnailError" class="preview-hint">{{ file.thumbnailError }}</span>
+                <el-button type="text" class="action-link" icon="el-icon-view" @click="preview(file)">在线预览</el-button>
+              </template>
             </div>
           </div>
         </div>
@@ -295,18 +317,19 @@
         <el-button size="small" type="danger" :loading="reversing" @click="reverse">确认撤销</el-button>
       </span>
     </el-dialog>
-  </main>
+  </section>
 </template>
 
 <script>
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { sumInvoiceAmounts } from '../../../utils/financeInvoiceAmount'
-import { getFinanceInvoiceDetail, previewFinanceAttachment, reverseFinanceInvoiceMatch } from '../../../api/erp/finance'
+import { confirmFinanceInvoice, getFinanceInvoiceDetail, previewFinanceAttachment, reverseFinanceInvoiceMatch } from '../../../api/erp/finance'
 
 export default {
   name: 'FinanceInvoiceDetail',
   data: () => ({
     loading: false,
+    confirming: false,
     invoice: {},
     attachments: [],
     matchRows: [],
@@ -323,6 +346,17 @@ export default {
     reversing: false
   }),
   computed: {
+    redDraft() {
+      return this.invoice.status === 'draft' && this.invoice.red_invoice_of_id != null
+    },
+    ordinaryDraft() {
+      return this.invoice.status === 'draft' && this.invoice.invoice_direction === 'purchase' && !this.redDraft
+    },
+    canConfirm() {
+      // 已足额匹配的草稿可直接交给确认岗，无需授予其匹配写权限。
+      return this.ordinaryDraft && this.$can('finance.invoice.confirm') && Number(this.invoice.amount_incl_tax) > 0 &&
+        Number(this.invoice.amount_incl_tax) === Number(this.invoice.matched_amount)
+    },
     taxRows() {
       return this.invoice.tax_detail || []
     },
@@ -350,9 +384,7 @@ export default {
     this.load()
   },
   beforeDestroy() {
-    this.attachments.forEach(file => {
-      if (file.thumnailUrl) URL.revokeObjectURL(file.thumnailUrl)
-    })
+    this.clearThumbnails()
   },
   methods: {
     sumInvoiceAmounts,
@@ -371,7 +403,8 @@ export default {
         this.matchTotal = Number(d.match_history?.total || 0)
         this.logRows = d.operation_logs?.data || []
         this.logTotal = Number(d.operation_logs?.total || 0)
-        this.attachments = (d.attachments || []).map(x => ({ ...x, thumnailUrl: '' }))
+        this.clearThumbnails()
+        this.attachments = (d.attachments || []).map(x => ({ ...x, thumbnailUrl: '', thumbnailError: '' }))
         this.loadThumbnails()
       } catch (e) {
         this.$message.error(e.userMessage || '发票详情加载失败')
@@ -379,13 +412,39 @@ export default {
         this.loading = false
       }
     },
+    canPreview(mime) {
+      return String(mime || '').startsWith('image/') || mime === 'application/pdf'
+    },
+    previewError(error) {
+      // 预览使用 blob 响应，通用拦截器无法从错误体读取 message。
+      const status = error.response?.status
+      return ({
+        401: '登录已过期，请重新登录',
+        403: '没有预览此发票附件的权限',
+        404: '附件或所属发票已不存在',
+        422: '该格式不支持在线预览'
+      })[status] || '附件预览失败，请稍后重试'
+    },
+    clearThumbnails() {
+      this.attachments.forEach(file => {
+        if (file.thumbnailUrl) URL.revokeObjectURL(file.thumbnailUrl)
+      })
+    },
+    thumbnailFailed(file) {
+      if (file.thumbnailUrl) URL.revokeObjectURL(file.thumbnailUrl)
+      file.thumbnailUrl = ''
+      file.thumbnailError = '缩略图加载失败，请核对图片格式'
+    },
     async loadThumbnails() {
       for (const file of this.attachments.filter(x => String(x.mime_type || '').startsWith('image/'))) {
+        if (this._isDestroyed || !this.attachments.includes(file)) return
         try {
           const r = await previewFinanceAttachment(file.id)
-          this.$set(file, 'thumnailUrl', URL.createObjectURL(r.data))
+          if (this._isDestroyed || !this.attachments.includes(file)) return
+          if (r.data.size && r.data.type.startsWith('image/')) file.thumbnailUrl = URL.createObjectURL(r.data)
+          else this.thumbnailFailed(file)
         } catch (e) {
-          /* preview remains available without a thumbnail */
+          file.thumbnailError = this.previewError(e)
         }
       }
     },
@@ -397,6 +456,7 @@ export default {
       return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(2)} MB`
     },
     statusText(v) {
+      if (this.redDraft) return '红冲草稿'
       return ({ draft: '草稿', confirmed: '已确认', pending_red: '待红冲', red: '已红冲', voided: '已作废' })[v] || v || '—'
     },
     invoiceType(v) {
@@ -419,6 +479,20 @@ export default {
       this.matchPerPage = s
       this.matchPage = 1
       this.load()
+    },
+    async confirmInvoice() {
+      if (!this.canConfirm || this.confirming || this.loading) return
+      this.confirming = true
+      try {
+        await this.$confirm(`确认发票 ${this.invoice.document_no}，价税合计 ${this.money(this.invoice.amount_incl_tax)} CNY？`, '确认发票', { type: 'warning' })
+        await confirmFinanceInvoice(this.invoice.id)
+        this.$message.success('发票已确认')
+        await this.load()
+      } catch (e) {
+        if (e !== 'cancel' && e !== 'close') this.$message.error(e.userMessage || '发票确认失败')
+      } finally {
+        this.confirming = false
+      }
     },
     canReverse(row) {
       return this.invoice.status === 'draft' && row.status === 'active' && this.$can('finance.invoice.reverse_match')
@@ -446,13 +520,35 @@ export default {
       }
     },
     async preview(file) {
+      if (!this.canPreview(file.mime_type)) return this.$message.warning('该格式不支持在线预览')
+      const popup = window.open('', '_blank')
+      if (!popup) return this.$message.warning('预览窗口被浏览器拦截，请允许弹出窗口后重试')
+      popup.opener = null
+      popup.document.title = file.original_name
+      popup.document.body.textContent = '正在加载附件…'
       try {
         const r = await previewFinanceAttachment(file.id)
+        if (popup.closed) return
+        if (!r.data.size || !this.canPreview(r.data.type)) {
+          popup.close()
+          return this.$message.error('附件为空或格式不支持在线预览')
+        }
         const url = URL.createObjectURL(r.data)
-        window.open(url, '_blank', 'noopener')
         setTimeout(() => URL.revokeObjectURL(url), 60000)
+        if (r.data.type === 'application/pdf') {
+          popup.location.replace(url)
+        } else {
+          // 图片只作为图像展示，避免把上传的 SVG 当作同源文档打开。
+          const image = popup.document.createElement('img')
+          image.alt = file.original_name
+          image.style.maxWidth = '100%'
+          image.onerror = () => { popup.document.body.textContent = '浏览器无法显示此图片，请核对文件格式' }
+          popup.document.body.replaceChildren(image)
+          image.src = url
+        }
       } catch (e) {
-        this.$message.error(e.userMessage || '该附件暂不支持在线预览')
+        popup.close()
+        this.$message.error(this.previewError(e))
       }
     },
     printPage() {
@@ -464,6 +560,7 @@ export default {
 
 <style scoped>
 .invoice-detail-page {
+  min-width: 0;
   min-height: calc(100vh - 58px);
   padding: 16px;
   background: #f4f6f8;
@@ -473,6 +570,7 @@ export default {
 
 .page-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -513,11 +611,21 @@ export default {
   color: #728096;
 }
 
+.head-left,
+.head-actions,
+.panel {
+  min-width: 0;
+}
+
 .head-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.head-actions .el-button + .el-button {
+  margin-left: 0;
 }
 
 .green-button {
@@ -745,6 +853,11 @@ export default {
   width: 100%;
 }
 
+.detail-table ::v-deep .cell {
+  padding: 0 4px;
+  overflow-wrap: anywhere;
+}
+
 .dual-doc {
   display: flex;
   flex-direction: column;
@@ -771,6 +884,14 @@ export default {
   display: flex;
   justify-content: flex-end;
   padding-top: 12px;
+}
+
+.pager-bar .el-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+  row-gap: 6px;
 }
 
 .bottom-grid {
@@ -804,6 +925,7 @@ export default {
 .attachment-thumb {
   width: 88px;
   height: 88px;
+  padding: 0;
   flex: 0 0 88px;
   border: 1px solid #dae3ec;
   border-radius: 4px;
@@ -813,6 +935,17 @@ export default {
   overflow: hidden;
   background: #fff;
   cursor: pointer;
+}
+
+.attachment-thumb:disabled {
+  cursor: default;
+}
+
+.preview-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #92400e;
+  overflow-wrap: anywhere;
 }
 
 .attachment-thumb img {
@@ -875,10 +1008,15 @@ export default {
   border-radius: 4px;
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1180px) {
+  .detail-table ::v-deep .cell {
+    font-size: 12px;
+    line-height: 1.5;
+    padding: 0 2px;
+  }
   .top-grid,
   .bottom-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .side-panels {
     flex-direction: row;

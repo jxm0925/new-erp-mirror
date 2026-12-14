@@ -5,17 +5,31 @@
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <div v-if="tab !== 'sales-delegations'" v-loading="initialLoading" class="team-layout">
       <aside v-if="tab === 'staff'" class="crm-box team-departments"><h3 class="crm-section-title">部门组织</h3><el-tree :data="departmentTree" node-key="id" :props="{ label: 'name', children: 'children' }" default-expand-all highlight-current :expand-on-click-node="false" @node-click="chooseDepartment" /><el-button v-if="query.department_id" type="text" size="small" @click="chooseDepartment({id:null})">全部授权部门</el-button></aside>
-      <main class="team-main">
+      <section class="team-main">
         <div class="crm-inline"><span class="crm-muted">{{ tab === 'staff' ? departmentName + ' · 销售 ' + total + ' 人' : 'CRM 分配授权' }}</span><el-button v-if="tab === 'grants' && abilities.grant" class="crm-actions" size="small" type="success" icon="el-icon-plus" @click="openGrant()">新增授权</el-button></div>
-        <section class="crm-filters"><el-input v-model.trim="query.keyword" size="small" clearable :placeholder="tab === 'staff' ? '销售姓名 / 能力标签' : '授权对象姓名'" @keyup.enter.native="search" /><label v-if="tab === 'staff'">承接状态<el-select popper-class="crm-select-popper" v-model="query.accepting" size="small" clearable placeholder="全部" @change="search"><el-option label="可接收" :value="1" /><el-option label="暂停接收" :value="0" /></el-select></label><label v-else>授权状态<el-select popper-class="crm-select-popper" v-model="query.status" size="small" clearable placeholder="全部" @change="search"><el-option label="启用" value="active" /><el-option label="停用" value="disabled" /></el-select></label><el-button size="small" type="success" @click="search">查询</el-button><el-button size="small" @click="reset">重置</el-button></section>
+        <section class="crm-filters">
+          <el-input v-model.trim="query.keyword" size="small" clearable :placeholder="tab === 'staff' ? '销售姓名 / 能力标签' : '授权对象姓名'" @keyup.enter.native="search" />
+          <label v-if="tab === 'staff'">承接状态
+            <el-select popper-class="crm-select-popper" v-model="query.accepting" size="small" clearable placeholder="全部" @change="search">
+              <el-option label="可接收" :value="1" />
+              <el-option label="暂停接收" :value="0" />
+              <el-option label="已停用" value="disabled" />
+            </el-select>
+          </label>
+          <label v-else>授权状态<el-select popper-class="crm-select-popper" v-model="query.status" size="small" clearable placeholder="全部" @change="search"><el-option label="启用" value="active" /><el-option label="停用" value="disabled" /></el-select></label>
+          <el-button size="small" type="success" @click="search">查询</el-button>
+          <el-button size="small" @click="reset">重置</el-button>
+        </section>
         <section class="crm-card">
           <el-table v-if="tab === 'staff'" key="staff" v-loading="loading" :data="rows" size="small">
-            <el-table-column prop="name" label="销售姓名" min-width="100" /><el-table-column prop="department_name" label="所属小组" min-width="130" />
-            <el-table-column label="负责区域" min-width="100"><template slot-scope="{row}">{{ row.region || '—' }}</template></el-table-column><el-table-column label="入职日期" min-width="110"><template slot-scope="{row}">{{ row.joined_at ? date(row.joined_at).slice(0,10) : '—' }}</template></el-table-column>
-            <el-table-column label="能力标签" min-width="230"><template slot-scope="{row}"><el-tag v-for="tag in tags(row)" :key="tag" type="success" size="mini" class="crm-tag">{{ tag }}</el-tag><span v-if="!tags(row).length">—</span></template></el-table-column>
-            <el-table-column label="在跟商机" min-width="90" align="right"><template slot-scope="{row}">{{ count(row.open_opportunities) }}</template></el-table-column><el-table-column label="待接收线索" min-width="100" align="right"><template slot-scope="{row}">{{ count(row.pending_leads) }}</template></el-table-column>
-            <el-table-column label="承接状态" min-width="105"><template slot-scope="{row}"><el-tag size="mini" :type="row.is_effective && row.accepting ? 'success' : 'info'">{{ !row.is_effective ? '已停用' : row.accepting ? '可接收' : '暂停接收' }}</el-tag></template></el-table-column>
-            <el-table-column v-if="abilities.capability" label="操作" min-width="110" fixed="right"><template slot-scope="{row}"><el-button type="text" size="mini" @click="openCapability(row)">编辑能力</el-button></template></el-table-column>
+            <el-table-column prop="name" label="销售姓名" min-width="76" />
+            <el-table-column prop="department_name" label="所属小组" min-width="94" />
+            <el-table-column label="负责区域" min-width="78"><template slot-scope="{row}">{{ row.region || '—' }}</template></el-table-column>
+            <el-table-column label="能力标签" min-width="124"><template slot-scope="{row}"><el-tag v-for="tag in tags(row)" :key="tag" type="success" size="mini" class="crm-tag team-tag">{{ tag }}</el-tag><span v-if="!tags(row).length">—</span></template></el-table-column>
+            <el-table-column label="在跟商机" min-width="74" align="right"><template slot-scope="{row}">{{ count(row.open_opportunities) }}</template></el-table-column>
+            <el-table-column label="待接收线索" min-width="86" align="right"><template slot-scope="{row}">{{ count(row.pending_leads) }}</template></el-table-column>
+            <el-table-column label="承接状态" min-width="84"><template slot-scope="{row}"><el-tag size="mini" :type="row.is_effective && row.accepting ? 'success' : 'info'">{{ !row.is_effective ? '已停用' : row.accepting ? '可接收' : '暂停接收' }}</el-tag></template></el-table-column>
+            <el-table-column v-if="abilities.capability" label="操作" width="84" fixed="right"><template slot-scope="{row}"><el-button type="text" size="mini" @click="openCapability(row)">编辑能力</el-button></template></el-table-column>
           </el-table>
           <el-table v-else key="grants" v-loading="loading" :data="rows" size="small">
             <el-table-column prop="user_name" label="授权对象" min-width="130" /><el-table-column label="目标部门" min-width="160"><template slot-scope="{row}">{{ (row.department_names || []).join('、') || '—' }}</template></el-table-column><el-table-column label="来源渠道" min-width="140"><template slot-scope="{row}">{{ (row.channels || []).join('、') || '全部' }}</template></el-table-column><el-table-column label="权限" min-width="220"><template slot-scope="{row}">{{ (row.actions || []).map(actionLabel).join('、') }}</template></el-table-column>
@@ -24,7 +38,7 @@
           </el-table>
           <footer class="crm-pager"><el-pagination background layout="total, sizes, prev, pager, next, jumper" :total="total" :current-page.sync="query.page" :page-size.sync="query.per_page" :page-sizes="[10,20,50,100]" @size-change="search" @current-change="load" /></footer>
         </section>
-      </main>
+      </section>
     </div>
     <crm-sales-delegations v-else-if="abilities.grant" :departments="metadata.departments || []" />
     <el-dialog class="crm-dialog" title="编辑销售能力" :visible.sync="capability.visible" width="960px" append-to-body :close-on-click-modal="false" :before-close="closeCapability">
@@ -57,7 +71,7 @@
   </div>
 </template>
 <script>
-import { getCrmTeamMetadata, listCrmTeamStaff, getCrmTeamStaff, saveCrmStaffCapability, listCrmGrants, saveCrmGrant, listCrmTeamUsers, crmError, crmDate } from '@/api/erp/crm'
+import { getCrmTeamMetadata, listCrmTeamStaff, getCrmTeamStaff, saveCrmStaffCapability, listCrmGrants, saveCrmGrant, listCrmTeamUsers, crmError } from '@/api/erp/crm'
 import { erpDateTime } from '@/utils/dateTime'
 import CrmSalesDelegations from '@/components/crm/CrmSalesDelegations.vue'
 import '@/styles/crm.css'
@@ -78,7 +92,6 @@ export default {
   async created() { this.initialLoading = true; try { const { data } = await getCrmTeamMetadata(); this.metadata = data.data || data; await this.load() } catch (error) { this.error = crmError(error, '团队资料加载失败') } finally { this.initialLoading = false } },
   beforeDestroy() { this.sequence += 1; this.capSession += 1; this.grantSession += 1; this.userSequence += 1 },
   methods: {
-    date: crmDate,
     shortDate(value) { return erpDateTime(value,10) || '—' },
     count(value) { return value === null || value === undefined ? '—' : value },
     tags(row) { return [...new Set(Object.values(row.tags || {}).flat())] },
@@ -91,7 +104,24 @@ export default {
       if (this.tab === 'sales-delegations') { this.loading = false; this.error = ''; return }
       this.loading = true
       this.error = ''
-      try { const { data } = await (this.tab === 'staff' ? listCrmTeamStaff({ ...this.query }) : listCrmGrants({ ...this.query })); if (sequence !== this.sequence) return; this.rows = data.data || []; this.total = data.total || 0 } catch (error) { if (sequence === this.sequence) this.error = crmError(error, '团队列表加载失败') } finally { if (sequence === this.sequence) this.loading = false }
+      try {
+        // 授权状态和人员承接状态分属两个页签，切换时只传当前页签的条件。
+        const { accepting, status, ...base } = this.query
+        const staffFilter = accepting === 'disabled' ? { status: 'disabled' } : { accepting }
+        const { data } = await (this.tab === 'staff'
+          ? listCrmTeamStaff({ ...base, ...staffFilter })
+          : listCrmGrants({ ...base, status }))
+        if (sequence !== this.sequence) return
+        this.rows = data.data || []
+        this.total = data.total || 0
+      } catch (error) {
+        if (sequence !== this.sequence) return
+        this.rows = []
+        this.total = 0
+        this.error = crmError(error, '团队列表加载失败')
+      } finally {
+        if (sequence === this.sequence) this.loading = false
+      }
     },
     async openCapability(row) {
       const session = ++this.capSession
@@ -150,14 +180,25 @@ export default {
       const status = row.status === 'active' ? 'disabled' : 'active'
       try { await this.$confirm(`确认${status === 'disabled' ? '停用' : '启用'} ${row.user_name} 的 CRM 分配授权？`, '分配授权', { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' }) } catch (error) { return }
       this.switching = row.id
-      try { await saveCrmGrant({ ...this.grantPayload(row), status }); this.$message.success('授权状态已更新'); this.load() } catch (error) { this.$message.error(crmError(error, '授权状态修改失败')) } finally { this.switching = null }
+      const payload = status === 'disabled' ? { id: row.id, expected_version: row.version, status } : { ...this.grantPayload(row), status }
+      try { await saveCrmGrant(payload); this.$message.success('授权状态已更新'); this.load() } catch (error) { this.$message.error(crmError(error, '授权状态修改失败')) } finally { this.switching = null }
     }
   }
 }
 </script>
 <style scoped>
 .team-layout { display: flex; align-items: flex-start; gap: 14px; min-width: 0; }
-.team-departments { flex: 0 0 220px; min-height: 330px; }
+.team-departments {
+  flex: 0 0 220px;
+  min-height: 330px;
+  overflow: auto;
+}
+.team-tag {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .team-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 .capability-tags { display: flex; align-items: center; flex-wrap: wrap; min-height: 32px; }
 .tag-input { width: 130px; }
@@ -165,5 +206,26 @@ export default {
 .grant-user .el-input { flex: 1; min-width: 0; }
 .grant-dates { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .grant-dates .el-date-editor { flex: 1; width: auto; min-width: 150px; }
-@media (max-width: 780px) { .team-layout { flex-direction: column; } .team-departments { flex: auto; width: 100%; min-height: 0; } .team-main { width: 100%; } }
+@media (max-width: 1180px) {
+  .team-layout {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .team-departments {
+    flex: none;
+    width: 100%;
+    min-height: 0;
+    max-height: 240px;
+  }
+  .team-main {
+    flex: none;
+    width: 100%;
+  }
+  .team-main ::v-deep .el-pagination {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 6px;
+  }
+}
 </style>

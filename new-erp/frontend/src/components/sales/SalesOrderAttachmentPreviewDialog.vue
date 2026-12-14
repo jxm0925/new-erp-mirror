@@ -38,6 +38,12 @@
 <script>
 import { downloadSalesOrderAttachment, previewSalesOrderAttachment } from '@/api/erp/sales'
 
+export function attachmentPreviewKind(mime) {
+  const type = String(mime || '').toLowerCase()
+  if (type === 'application/pdf') return 'pdf'
+  return ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp'].includes(type) ? 'image' : ''
+}
+
 export default {
   name: 'SalesOrderAttachmentPreviewDialog',
   props: {
@@ -58,10 +64,10 @@ export default {
       return String((this.file && this.file.mime_type) || '').toLowerCase()
     },
     isPdf() {
-      return this.mimeType === 'application/pdf'
+      return attachmentPreviewKind(this.mimeType) === 'pdf'
     },
     isImage() {
-      return ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp'].includes(this.mimeType)
+      return attachmentPreviewKind(this.mimeType) === 'image'
     },
     canDownload() {
       return Boolean(this.file && this.file.attachment_id && this.file.can_download !== false)
@@ -93,7 +99,7 @@ export default {
         const { data } = await this.previewRequest(file.attachment_id)
         if (sequence !== this.requestSequence || !this.visible || this.file !== file) return
         this.objectUrl = URL.createObjectURL(new Blob([data], { type: this.mimeType || 'application/octet-stream' }))
-      } catch (error) {
+      } catch {
         if (sequence === this.requestSequence) this.error = '附件暂时无法预览，请重新加载或下载后查看。'
       } finally {
         if (sequence === this.requestSequence) this.loading = false
@@ -116,7 +122,7 @@ export default {
         link.click()
         link.remove()
         window.setTimeout(() => URL.revokeObjectURL(url), 30000)
-      } catch (error) {
+      } catch {
         if (sequence === this.requestSequence) this.$message.error('附件下载失败，请稍后重试')
       } finally {
         if (sequence === this.requestSequence) this.downloading = false

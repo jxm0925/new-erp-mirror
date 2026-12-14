@@ -25,9 +25,9 @@
         </div>
       </div>
       <div class="head-actions">
-        <el-button size="small" icon="el-icon-refresh" class="btn-refresh" @click="load">刷新</el-button>
+        <el-button size="small" icon="el-icon-refresh" class="btn-refresh" :loading="refreshing" @click="refresh">刷新</el-button>
         <el-button
-          v-if="$can('document_number_rule.manage')"
+          v-if="canEditRule()"
           size="small"
           type="success"
           icon="el-icon-plus"
@@ -145,7 +145,7 @@
         <div class="filter-actions">
           <el-button size="small" type="success" icon="el-icon-search" class="btn-theme-search" @click="search">查询</el-button>
           <el-button size="small" icon="el-icon-refresh-left" class="btn-theme-reset" @click="reset">重置</el-button>
-          <el-button size="small" icon="el-icon-refresh" circle title="刷新列表" @click="load" />
+          <el-button size="small" icon="el-icon-refresh" circle title="刷新规则和业务类型" :loading="refreshing" @click="refresh" />
         </div>
       </div>
 
@@ -231,10 +231,9 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="操作" width="130" fixed="right" align="center">
+          <el-table-column v-if="canEditRule()" label="操作" width="130" fixed="right" align="center">
             <template slot-scope="{ row }">
               <el-button
-                v-if="$can('document_number_rule.manage')"
                 type="text"
                 size="small"
                 icon="el-icon-edit"
@@ -244,7 +243,6 @@
                 编辑
               </el-button>
               <el-button
-                v-if="$can('document_number_rule.manage')"
                 type="text"
                 size="small"
                 :class="row.enabled ? 'danger-link' : 'success-link'"
@@ -259,7 +257,7 @@
 
       <!-- 表格底部分页栏 -->
       <div class="table-pagination-footer">
-        <span class="total-text">共 <strong>{{ (stats.total || total).toLocaleString() }}</strong> 条规则</span>
+        <span class="total-text">查询结果 <strong>{{ total.toLocaleString() }}</strong> 条规则</span>
         <el-pagination
           background
           layout="total, sizes, prev, pager, next, jumper"
@@ -431,10 +429,10 @@
             <span class="status-config-label">启用状态：</span>
             <el-radio-group v-model="form.enabled" class="status-radio-group">
               <el-radio :label="true">
-                <span class="text-success"><i class="el-icon-circle-check" /> 正常启用</span>
+                <i class="el-icon-circle-check" /> 正常启用
               </el-radio>
               <el-radio :label="false">
-                <span class="text-muted"><i class="el-icon-circle-close" /> 停用规则</span>
+                <i class="el-icon-circle-close" /> 停用规则
               </el-radio>
             </el-radio-group>
           </div>
@@ -530,14 +528,7 @@
 </template>
 
 <script>
-import {
-  createDocumentNumberRule,
-  disableDocumentNumberRule,
-  enableDocumentNumberRule,
-  listDocumentNumberRules,
-  listDocumentNumberRuleTypes,
-  updateDocumentNumberRule
-} from '../../../api/erp/master'
+import { createDocumentNumberRule, disableDocumentNumberRule, enableDocumentNumberRule, listDocumentNumberRules, listDocumentNumberRuleTypes, updateDocumentNumberRule } from '../../../api/erp/master'
 
 const emptyForm = () => ({
   document_type: '',
@@ -554,6 +545,9 @@ export default {
   name: 'DocumentNumberRuleList',
   data: () => ({
     loading: false,
+    refreshing: false,
+    refreshSerial: 0,
+    loadSerial: 0,
     saving: false,
     rows: [],
     types: [],
@@ -644,19 +638,31 @@ export default {
     }
   },
   created () {
-    this.initialize()
+    this.refresh()
   },
   methods: {
-    async initialize () {
+    canEditRule () {
+      return this.$can('document_number_rule.edit')
+    },
+    async refresh () {
+      const serial = ++this.refreshSerial
+      this.refreshing = true
+      try {
+        await Promise.all([this.load(), this.loadTypes(serial)])
+      } finally {
+        if (serial === this.refreshSerial) this.refreshing = false
+      }
+    },
+    async loadTypes (serial) {
       try {
         const { data } = await listDocumentNumberRuleTypes()
-        this.types = data.data || []
+        if (serial === this.refreshSerial) this.types = data.data || []
       } catch (e) {
-        this.noticeError(e)
+        if (serial === this.refreshSerial) this.noticeError(e)
       }
-      await this.load()
     },
     async load () {
+      const serial = ++this.loadSerial
       this.loading = true
       try {
         const { data } = await listDocumentNumberRules({
@@ -664,6 +670,7 @@ export default {
           page: this.page,
           per_page: this.perPage
         })
+        if (serial !== this.loadSerial) return
         this.rows = data.data || []
         this.total = Number(data.total || 0)
         if (data.stats) {
@@ -682,9 +689,9 @@ export default {
           }
         }
       } catch (e) {
-        this.noticeError(e)
+        if (serial === this.loadSerial) this.noticeError(e)
       } finally {
-        this.loading = false
+        if (serial === this.loadSerial) this.loading = false
       }
     },
     search () {
@@ -770,7 +777,7 @@ export default {
         const { data } = await request
         this.$message.success(data.message || '操作成功')
         this.dialogVisible = false
-        await this.load()
+        await this.refresh()
       } catch (e) {
         this.noticeError(e)
       } finally {
@@ -788,7 +795,7 @@ export default {
         const { data } = await disableDocumentNumberRule(this.disableTarget.id)
         this.$message.success(data.message || '规则已停用')
         this.disableVisible = false
-        await this.load()
+        await this.refresh()
       } catch (e) {
         this.noticeError(e)
       } finally {
@@ -800,7 +807,7 @@ export default {
       try {
         const { data } = await enableDocumentNumberRule(row.id)
         this.$message.success(data.message || '规则已启用')
-        await this.load()
+        await this.refresh()
       } catch (e) {
         this.noticeError(e)
       } finally {
@@ -855,9 +862,9 @@ export default {
       return ({
         none: 'info',
         yearly: 'warning',
-        monthly: '',
+        monthly: 'success',
         daily: 'success'
-      })[value] || ''
+      })[value] || 'info'
     },
     noticeError (error) {
       const errors = error.response?.data?.errors
@@ -882,6 +889,9 @@ export default {
 /* 页面头部：100% 对齐 SkuList 白底独立卡片 */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
   justify-content: space-between;
   align-items: center;
   padding: 16px 20px;
@@ -949,6 +959,8 @@ export default {
 
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 10px;
 }
@@ -1043,7 +1055,8 @@ export default {
   flex-shrink: 0;
 }
 
-.metric-all .metric-icon-box {
+.metric-all .metric-icon-box,
+.metric-types .metric-icon-box {
   background: #f0fdf4;
   color: #008b4b;
   border: 1px solid #bbf7d0;
@@ -1059,12 +1072,6 @@ export default {
   background: #fffbeb;
   color: #f59e0b;
   border: 1px solid #fde68a;
-}
-
-.metric-types .metric-icon-box {
-  background: #eff6ff;
-  color: #2563eb;
-  border: 1px solid #bfdbfe;
 }
 
 .metric-info {
@@ -1098,7 +1105,6 @@ export default {
   letter-spacing: 0.3px;
 }
 
-.text-success { color: #008b4b !important; }
 .text-muted { color: #94a3b8 !important; }
 .text-warning { color: #d97706 !important; }
 
@@ -1299,7 +1305,7 @@ export default {
 }
 
 .example-code-pill:hover {
-  background: #eaf7ef;
+  background: #f0fdf4;
   border-color: #008b4b;
   color: #00763f;
 }
@@ -1323,7 +1329,7 @@ export default {
 }
 
 .status-pill.enabled {
-  background: #eaf7ef;
+  background: #f0fdf4;
   color: #00763f;
   border: 1px solid #bbf7d0;
 }
@@ -1401,14 +1407,14 @@ export default {
   width: 38px;
   height: 38px;
   border-radius: 8px;
-  background: #eaf7ef;
+  background: #f0fdf4;
   color: #008b4b;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 20px;
   flex-shrink: 0;
-  border: 1px solid #ccebd7;
+  border: 1px solid #bbf7d0;
 }
 
 .banner-text {
@@ -1544,7 +1550,7 @@ export default {
   background: #f0fdf4;
   padding: 8px 12px;
   border-radius: 6px;
-  border: 1px solid #86efac;
+  border: 1px solid #bbf7d0;
   letter-spacing: 1px;
   text-align: center;
   margin-bottom: 10px;
@@ -1596,6 +1602,26 @@ export default {
   font-size: 13px;
   font-weight: 600;
   color: #334155;
+}
+
+.status-radio-group ::v-deep .el-radio__input:not(.is-disabled) .el-radio__inner:hover,
+.status-radio-group ::v-deep .el-radio__input.is-checked:not(.is-disabled) .el-radio__inner {
+  border-color: #008b4b;
+  background-color: #f0fdf4;
+}
+
+.status-radio-group ::v-deep .el-radio__input.is-checked:not(.is-disabled) .el-radio__inner::after {
+  width: 8px;
+  height: 8px;
+  background-color: #008b4b;
+}
+
+.status-radio-group ::v-deep .el-radio__input.is-checked:not(.is-disabled) + .el-radio__label {
+  color: #008b4b;
+}
+
+.status-radio-group ::v-deep .el-radio:focus:not(.is-focus):not(:active):not(.is-disabled) .el-radio__inner {
+  box-shadow: 0 0 0 2px #bbf7d0;
 }
 
 .status-warning-tip {
@@ -1783,11 +1809,9 @@ export default {
     display: none;
   }
 }
-</style>
 
-<style>
-/* 全局弹窗居中与自适应定制 */
-.number-rule-dialog.el-dialog {
+/* 两个弹窗均挂载到 body，使用保留组件作用域的弹窗根节点。 */
+.el-dialog__wrapper ::v-deep .number-rule-dialog.el-dialog {
   border-radius: 8px;
   overflow: hidden;
   max-width: 680px;
@@ -1795,55 +1819,55 @@ export default {
 }
 
 @media (max-width: 720px) {
-  .number-rule-dialog.el-dialog {
+  .el-dialog__wrapper ::v-deep .number-rule-dialog.el-dialog {
     width: calc(100vw - 24px) !important;
     margin: 5vh auto !important;
   }
 }
 
-.number-rule-dialog .el-dialog__header {
+.el-dialog__wrapper ::v-deep .number-rule-dialog .el-dialog__header {
   padding: 16px 20px 14px;
   border-bottom: 1px solid #f1f5f9;
 }
 
-.number-rule-dialog .el-dialog__title {
+.el-dialog__wrapper ::v-deep .number-rule-dialog .el-dialog__title {
   font-size: 16px;
   font-weight: 700;
   color: #0f172a;
 }
 
-.number-rule-dialog .el-dialog__body {
+.el-dialog__wrapper ::v-deep .number-rule-dialog .el-dialog__body {
   padding: 16px 20px;
   max-height: 72vh;
   overflow-y: auto;
 }
 
-.number-rule-dialog .el-dialog__footer {
+.el-dialog__wrapper ::v-deep .number-rule-dialog .el-dialog__footer {
   padding: 12px 20px;
   border-top: 1px solid #f1f5f9;
 }
 
-.disable-dialog.el-dialog {
+.el-dialog__wrapper ::v-deep .disable-dialog.el-dialog {
   border-radius: 8px;
   overflow: hidden;
 }
 
 @media (max-width: 520px) {
-  .disable-dialog.el-dialog {
+  .el-dialog__wrapper ::v-deep .disable-dialog.el-dialog {
     width: calc(100vw - 24px) !important;
   }
 }
 
-.disable-dialog .el-dialog__header {
+.el-dialog__wrapper ::v-deep .disable-dialog .el-dialog__header {
   padding: 16px 20px 12px;
   border-bottom: 1px solid #f1f5f9;
 }
 
-.disable-dialog .el-dialog__body {
+.el-dialog__wrapper ::v-deep .disable-dialog .el-dialog__body {
   padding: 16px 20px;
 }
 
-.disable-dialog .el-dialog__footer {
+.el-dialog__wrapper ::v-deep .disable-dialog .el-dialog__footer {
   padding: 12px 20px;
   border-top: 1px solid #f1f5f9;
 }

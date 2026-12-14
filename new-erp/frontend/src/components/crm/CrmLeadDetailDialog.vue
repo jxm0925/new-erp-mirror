@@ -63,12 +63,12 @@
                 <div class="card-head">
                   <h3 class="crm-section-title">客户与联系信息</h3>
                   <el-button
-                    v-if="lead.customer && lead.customer.visible !== false"
+                    v-if="canViewCustomer"
                     type="text"
                     size="mini"
                     icon="el-icon-office-building"
                     @click="showCustomer"
-                  >查看关联客户 ({{ lead.customer.customer_code || '详情' }})</el-button>
+                  >查看客户</el-button>
                 </div>
                 <div class="kv-grid">
                   <div class="kv-row full">
@@ -301,7 +301,6 @@
     </div>
 
     <div slot="footer" class="crm-footer">
-      <el-button v-if="lead.customer && lead.customer.visible !== false" size="small" icon="el-icon-office-building" :disabled="loading" @click="showCustomer">查看客户</el-button>
       <el-button v-if="allowed.edit" size="small" icon="el-icon-edit" @click="$refs.form.open(lead.id)">编辑</el-button>
       <el-button v-if="allowed.return" size="small" icon="el-icon-refresh-left" @click="act('return')">退回</el-button>
       <el-button v-if="allowed.assign" size="small" type="success" icon="el-icon-s-promotion" @click="act('assign')">分配线索</el-button>
@@ -365,6 +364,10 @@ export default {
   }),
   computed: {
     allowed() { return this.lead.abilities || {} },
+    canViewCustomer() {
+      return this.lead.customer_id && this.lead.customer && this.lead.customer.visible !== false &&
+        this.$can(['sales.customer', 'sales.customer.view'])
+    },
     statusType() {
       if (['pending_acceptance', 'pending_assignment', 'draft'].includes(this.lead.status)) return 'warning'
       if (this.lead.status === 'pending_review' || this.lead.status === 'invalid') return 'danger'
@@ -470,6 +473,7 @@ export default {
       }, row)
     },
     showCustomer() {
+      if (!this.canViewCustomer) return
       this.openEntity('customer', this.lead.customer_id)
     },
     changed() {

@@ -6,7 +6,7 @@
         <span class="head-icon"><i class="el-icon-connection" /></span>
         <div class="head-title-wrap">
           <div class="title-row">
-            <h1 class="page-title">SKU-物料默认关系</h1>
+            <h1 class="page-title">销售规格与默认物料</h1>
             <el-tag size="small" type="success" effect="plain" class="head-tag">共 {{ total }} 项关系</el-tag>
           </div>
         </div>
@@ -28,7 +28,7 @@
     <!-- 全局统一业务提示条 -->
     <div class="erp-page-tip">
       <i class="el-icon-info" />
-      <span>维护实物 SKU 唯一有效默认物料（物料）映射绑定，打通采购、库存结存、BOM 分解及工单履约主数据链路。</span>
+      <span>每个实物销售规格只能绑定一个有效的默认物料，用于采购、库存管理、物料清单分解和工单履约。</span>
     </div>
 
     <!-- 概览指标卡片网格 -->
@@ -36,12 +36,12 @@
       <div
         class="metric-card metric-physical"
         :class="{ active: filters.line_type === 'physical' && !filters.relation_status }"
-        title="点击筛选全部实物 SKU"
+        title="点击筛选全部实物销售规格"
         @click="filterCard('physical', '')"
       >
         <div class="metric-icon-box"><i class="el-icon-goods" /></div>
         <div class="metric-info">
-          <span class="metric-label">实物 SKU</span>
+          <span class="metric-label">实物销售规格</span>
           <strong class="metric-val code-mono">{{ summary.physical || 0 }}</strong>
         </div>
       </div>
@@ -49,7 +49,7 @@
       <div
         class="metric-card metric-configured"
         :class="{ active: filters.relation_status === 'normal' }"
-        title="点击筛选正常已绑定默认物料的 SKU"
+        title="点击筛选已绑定有效默认物料的销售规格"
         @click="filterCard('physical', 'normal')"
       >
         <div class="metric-icon-box"><i class="el-icon-circle-check" /></div>
@@ -62,7 +62,7 @@
       <div
         class="metric-card metric-missing"
         :class="{ active: filters.relation_status === 'missing' }"
-        title="点击筛选缺少默认物料的实物 SKU"
+        title="点击筛选缺少默认物料的实物销售规格"
         @click="filterCard('physical', 'missing')"
       >
         <div class="metric-icon-box"><i class="el-icon-warning-outline" /></div>
@@ -75,7 +75,7 @@
       <div
         class="metric-card metric-abnormal"
         :class="{ active: filters.relation_status === 'abnormal' }"
-        title="点击筛选关系异常的 SKU"
+        title="点击筛选关系异常的销售规格"
         @click="filterCard('physical', 'abnormal')"
       >
         <div class="metric-icon-box"><i class="el-icon-circle-close" /></div>
@@ -88,12 +88,12 @@
       <div
         class="metric-card metric-not-required"
         :class="{ active: filters.relation_status === 'not_required' }"
-        title="点击筛选无需设置物料 的服务与虚拟 SKU"
+        title="点击筛选无需设置物料的销售规格"
         @click="filterCard('', 'not_required')"
       >
         <div class="metric-icon-box"><i class="el-icon-remove-outline" /></div>
         <div class="metric-info">
-          <span class="metric-label">无需 Item</span>
+          <span class="metric-label">无需物料</span>
           <strong class="metric-val code-mono text-muted">{{ summary.not_required || 0 }}</strong>
         </div>
       </div>
@@ -107,11 +107,11 @@
           <paged-record-select v-model="filters.product_id" size="small" clearable placeholder="请选择商品" class="filter-select-lg" entity="products" title="选择商品" category-type="product" />
         </div>
         <div class="filter-item">
-          <span class="filter-label">SKU检索</span>
+          <span class="filter-label">销售规格检索</span>
           <el-input v-model="filters.sku_keyword" size="small" placeholder="编码 / 名称" clearable prefix-icon="el-icon-search" class="filter-input" @keyup.enter.native="search" />
         </div>
         <div class="filter-item">
-          <span class="filter-label">Item检索</span>
+          <span class="filter-label">物料检索</span>
           <el-input v-model="filters.item_keyword" size="small" placeholder="编码 / 名称" clearable prefix-icon="el-icon-search" class="filter-input" @keyup.enter.native="search" />
         </div>
         <div class="filter-item">
@@ -123,7 +123,7 @@
           </el-select>
         </div>
         <div class="filter-item">
-          <span class="filter-label">SKU状态</span>
+          <span class="filter-label">销售规格状态</span>
           <el-select v-model="filters.sku_status" size="small" clearable placeholder="全部" class="filter-select-xs">
             <el-option label="启用" value="enabled" />
             <el-option label="停用" value="disabled" />
@@ -156,51 +156,46 @@
     <section class="table-card">
       <div class="table-wrap">
         <el-table
-          v-loading="loading"
+          v-loading="loading || setModal.loading"
           :data="rows"
           size="small"
           border
           highlight-current-row
           class="relation-data-table"
         >
-          <el-table-column prop="sku.sku_code" label="SKU编码" min-width="120" show-overflow-tooltip>
+          <el-table-column label="销售规格" min-width="150">
             <template slot-scope="{ row }">
-              <span class="sku-code-chip" @click.stop="$router.push(`/master/skus/${row.sku.id}`)">
+              <div class="sku-name-text">{{ row.sku && row.sku.sku_name }}</div>
+              <span v-if="$can(['master.sku', 'master.sku.view', 'master.sku.edit'])" class="sku-code-chip" @click.stop="$router.push(`/master/skus/${row.sku.id}`)">
                 <i class="el-icon-box" />
                 <span class="code-mono">{{ row.sku && row.sku.sku_code }}</span>
               </span>
+              <span v-else class="code-mono">{{ row.sku && row.sku.sku_code }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="sku.sku_name" label="SKU名称" min-width="140" show-overflow-tooltip>
+          <el-table-column label="所属商品" min-width="130">
             <template slot-scope="{ row }">
-              <span class="sku-name-text">{{ row.sku && row.sku.sku_name }}</span>
+              <div>{{ row.product && row.product.product_name || '—' }}</div>
+              <span v-if="row.product" class="product-text code-mono">{{ row.product.product_code || '—' }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="所属Product" min-width="150" show-overflow-tooltip>
+          <el-table-column label="默认物料" min-width="150">
             <template slot-scope="{ row }">
-              <span class="product-text">{{ productText(row) }}</span>
+              <div v-if="row.default_item" class="item-name-text">{{ row.default_item.item_name || '—' }}</div>
+              <span v-if="row.default_item && row.default_item.item_code && canViewItems" class="item-code-chip" @click.stop="$router.push(defaultItemPath(row.default_item))">
+                <i class="el-icon-coin" />
+                <span class="code-mono">{{ row.default_item.item_code }}</span>
+              </span>
+              <span v-else-if="row.default_item && row.default_item.item_code" class="code-mono">{{ row.default_item.item_code }}</span>
+              <span v-else class="text-placeholder">—</span>
             </template>
           </el-table-column>
-          <el-table-column label="订单行类型" width="95" align="center">
+          <el-table-column label="订单行类型" width="84" align="center">
             <template slot-scope="{ row }">
               <span :class="['type-badge', `type-${row.line_type}`]">{{ lineType(row.line_type) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="默认物料编码" min-width="120" show-overflow-tooltip>
-            <template slot-scope="{ row }">
-              <span v-if="row.default_item && row.default_item.item_code" class="item-code-chip" @click.stop="$router.push(defaultItemPath(row.default_item))">
-                <i class="el-icon-coin" />
-                <span class="code-mono">{{ row.default_item.item_code }}</span>
-              </span>
-              <span v-else class="text-placeholder">—</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="默认物料名称" min-width="140" show-overflow-tooltip>
-            <template slot-scope="{ row }">
-              <span class="item-name-text">{{ row.default_item && row.default_item.item_name || '—' }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="物料状态" width="85" align="center">
+          <el-table-column label="物料状态" width="76" align="center">
             <template slot-scope="{ row }">
               <span v-if="row.default_item" :class="['status-badge', row.default_item.status]">
                 <i :class="row.default_item.status === 'enabled' ? 'el-icon-circle-check' : 'el-icon-circle-close'" />
@@ -209,24 +204,24 @@
               <span v-else class="text-placeholder">—</span>
             </template>
           </el-table-column>
-          <el-table-column label="关系状态" width="95" align="center">
+          <el-table-column label="关系状态" width="84" align="center">
             <template slot-scope="{ row }">
               <span :class="['relation-badge', relationStatusClass(row.audit && row.audit.check_status)]">
                 {{ relationLabel(row.audit && row.audit.check_status) }}
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="生效时间" width="135" align="center">
+          <el-table-column label="生效时间" width="96" align="center">
             <template slot-scope="{ row }">
               <span class="time-text code-mono">{{ date(row.default_relation && row.default_relation.effective_at) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="更新时间" width="135" align="center">
+          <el-table-column label="更新时间" width="96" align="center">
             <template slot-scope="{ row }">
               <span class="time-text code-mono">{{ date(row.default_relation && row.default_relation.updated_at) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="170" fixed="right" align="center">
+          <el-table-column label="操作" :width="canRepair ? 234 : 154" fixed="right" align="center">
             <template slot-scope="{ row }">
               <div class="row-actions">
                 <el-button
@@ -236,7 +231,17 @@
                   class="btn-action-primary"
                   @click.stop="openSetItemModal(row)"
                 >
-                  {{ row.default_item ? '更换默认物料' : '设置默认物料' }}
+                  {{ row.default_relation ? '更换默认物料' : '设置默认物料' }}
+                </el-button>
+                <el-button
+                  v-if="canRepair && row.line_type === 'physical' && ['draft', 'disabled'].includes(row.sku.status) && row.default_relation"
+                  type="text"
+                  size="small"
+                  class="text-danger"
+                  :disabled="!!unbindingId"
+                  @click.stop="unbindForTypeChange(row)"
+                >
+                  解绑默认物料
                 </el-button>
                 <el-button v-if="canViewHistory" type="text" size="small" class="btn-action-view" @click.stop="openHistoryModal(row)">
                   查看历史
@@ -271,17 +276,17 @@
       :close-on-click-modal="false"
       destroy-on-close
     >
-      <div v-loading="setModal.loading" class="modal-body-wrap">
+      <div class="modal-body-wrap">
         <div class="modal-tip-notice">
           <i class="el-icon-info" />
-          <span>实物 SKU 必须设置唯一、启用的默认物料；服务和无需发货 SKU 无需设置。变更将记录审计历史。</span>
+          <span>每个实物销售规格必须设置一个已启用的默认物料。服务和无需发货的销售规格无需设置。系统会记录每次变更。</span>
         </div>
 
-        <!-- SKU 基础信息只读网格 -->
+        <!-- 销售规格基础信息只读网格 -->
         <section v-if="setModal.sku" class="sku-summary-card">
           <div class="summary-header">
             <i class="el-icon-goods" />
-            <span class="summary-title">SKU 基础信息</span>
+            <span class="summary-title">销售规格基础信息</span>
           </div>
           <div class="summary-grid">
             <div class="summary-item">
@@ -289,11 +294,11 @@
               <span class="summary-val">{{ setModalSkuProduct }}</span>
             </div>
             <div class="summary-item">
-              <span class="summary-label">SKU 编码</span>
+              <span class="summary-label">销售规格编码</span>
               <span class="summary-val code-mono">{{ setModal.sku.sku_code }}</span>
             </div>
             <div class="summary-item">
-              <span class="summary-label">SKU 名称</span>
+              <span class="summary-label">销售规格名称</span>
               <span class="summary-val">{{ setModal.sku.sku_name }}</span>
             </div>
             <div class="summary-item">
@@ -343,17 +348,22 @@
           <div class="compare-col current-item-col">
             <div class="col-head">
               <span class="col-title"><i class="el-icon-time" /> 当前默认物料（旧）</span>
-              <span v-if="setModal.current" class="pill-tag pill-current">当前绑定</span>
+              <span v-if="setModal.currentRelation" class="pill-tag pill-current">当前绑定</span>
               <span v-else class="pill-tag pill-none">未配置</span>
             </div>
             <div v-if="setModal.current" class="item-details-box">
               <div class="item-row"><span class="lbl">物料编码</span><b class="val code-mono">{{ setModal.current.item_code }}</b></div>
               <div class="item-row"><span class="lbl">物料名称</span><span class="val">{{ setModal.current.item_name }}</span></div>
               <div class="item-row"><span class="lbl">规格型号</span><span class="val">{{ setModal.current.spec || '—' }}</span></div>
-              <div class="item-row"><span class="lbl">Item类型</span><span class="val">{{ itemType(setModal.current.item_type) }}</span></div>
+              <div class="item-row"><span class="lbl">物料类型</span><span class="val">{{ itemType(setModal.current.item_type) }}</span></div>
               <div class="item-row"><span class="lbl">库存单位</span><span class="val">{{ itemUnitText(setModal.current) }}</span></div>
               <div class="item-row"><span class="lbl">换算因子</span><span class="val code-mono">{{ formatNumber(setModal.currentRelation && setModal.currentRelation.qty || 1) }}</span></div>
-              <div class="item-row"><span class="lbl">启用状态</span><span class="val badge-active">启用</span></div>
+              <div class="item-row"><span class="lbl">关系状态</span><span class="val">{{ setModal.currentRelation.status === 'active' ? '生效中' : '已失效' }}</span></div>
+              <div class="item-row"><span class="lbl">物料自身状态</span><span class="val" :class="{ 'text-danger': setModal.current.status === 'disabled' }">{{ itemStatus(setModal.current) }}</span></div>
+            </div>
+            <div v-else-if="setModal.currentRelation" class="empty-item-box">
+              <i class="el-icon-warning-outline" />
+              <span>默认关系生效中，物料档案不存在</span>
             </div>
             <div v-else class="empty-item-box">
               <i class="el-icon-warning-outline" />
@@ -376,14 +386,15 @@
               <div class="item-row"><span class="lbl">物料编码</span><b class="val code-mono text-success">{{ setModal.chosen.item_code }}</b></div>
               <div class="item-row"><span class="lbl">物料名称</span><span class="val">{{ setModal.chosen.item_name }}</span></div>
               <div class="item-row"><span class="lbl">规格型号</span><span class="val">{{ setModal.chosen.spec || '—' }}</span></div>
-              <div class="item-row"><span class="lbl">Item类型</span><span class="val">{{ itemType(setModal.chosen.item_type) }}</span></div>
+              <div class="item-row"><span class="lbl">物料类型</span><span class="val">{{ itemType(setModal.chosen.item_type) }}</span></div>
               <div class="item-row"><span class="lbl">库存单位</span><span class="val">{{ setModalItemUnitText }}</span></div>
               <div class="item-row"><span class="lbl">换算因子</span><span class="val code-mono text-success">{{ formatNumber(setModal.form.factor) }}</span></div>
-              <div class="item-row"><span class="lbl">启用状态</span><span class="val badge-active">启用</span></div>
+              <div class="item-row"><span class="lbl">关系状态</span><span class="val">待保存</span></div>
+              <div class="item-row"><span class="lbl">物料自身状态</span><span class="val">{{ itemStatus(setModal.chosen) }}</span></div>
             </div>
             <div v-else class="empty-item-box awaiting">
               <i class="el-icon-search" />
-              <span>请在上方搜索并选定新 Item</span>
+              <span>请在上方搜索并选定新物料</span>
               <small class="empty-sub">选定后右侧将对称展示新物料完整属性</small>
             </div>
           </div>
@@ -401,7 +412,7 @@
               <el-input :value="setModalSalesUnitText" disabled size="small" />
             </div>
             <div class="form-field">
-              <label class="field-label">Item库存基本单位（只读）</label>
+              <label class="field-label">物料库存基本单位（只读）</label>
               <el-input :value="setModalItemUnitText" disabled size="small" />
             </div>
             <div class="form-field">
@@ -444,7 +455,7 @@
                 <div class="usecase-item">
                   <div class="usecase-pill">用例 2：小批量订单（10 {{ setModalSalesUnitText }}）</div>
                   <div class="usecase-desc">
-                    客户在销售订单中订购 <b>10</b> {{ setModalSalesUnitText }}，MRP 需求分析与工单履约将自动计算需求量为
+                    客户在销售订单中订购 <b>10</b> {{ setModalSalesUnitText }}，物料需求计划与工单履约将自动计算需求量为
                     <span class="highlight-factor">{{ formatNumber(Number(setModal.form.factor || 0) * 10) }}</span>
                     <b>{{ setModalItemUnitText }}</b>。
                   </div>
@@ -491,6 +502,7 @@
       <div slot="footer" class="modal-footer">
         <el-button size="small" @click="setModal.visible = false">取消</el-button>
         <el-button
+          v-if="canSet(setModal)"
           size="small"
           type="success"
           class="btn-theme-create"
@@ -506,13 +518,13 @@
     <!-- Element UI 的 destroy-on-close 会通过修改 key 重建内容；此处嵌套 Tabs/Table
          在关闭重建时可导致渲染进程卡死。保留组件实例，数据由 openHistoryModal 每次重置并重取。 -->
     <el-dialog
-      title="SKU 默认物料关系历史与审计日志"
+      title="销售规格的默认物料关系历史与审计日志"
       :visible.sync="historyModal.visible"
       width="900px"
       custom-class="relation-modal"
     >
       <div v-loading="historyModal.loading" class="modal-body-wrap">
-        <!-- SKU 顶部概况横幅 -->
+        <!-- 销售规格顶部概况横幅 -->
         <div v-if="historyModal.sku" class="history-sku-header">
           <div class="header-left">
             <span class="header-code code-mono">{{ historyModal.sku.sku_code }}</span>
@@ -532,7 +544,7 @@
         <div v-if="canRepair && historyModal.audit && historyModal.audit.check_status === 'duplicate'" class="duplicate-repair-alert">
           <div class="repair-alert-title">
             <i class="el-icon-warning" />
-            <span>检测到重复默认物料异常：该 SKU 存在多个启用的默认关系，请选择保留项</span>
+            <span>该销售规格存在多个启用的默认物料关系，请选择要保留的关系</span>
           </div>
           <div class="repair-form-row">
             <el-select
@@ -611,7 +623,7 @@
                 </template>
               </el-table-column>
               <el-table-column label="操作人" prop="operator_name" width="100" show-overflow-tooltip />
-              <el-table-column label="变更原因" prop="change_reason" min-width="110" show-overflow-tooltip />
+              <el-table-column label="变更原因" prop="change_reason" :formatter="changeReasonText" min-width="110" show-overflow-tooltip />
             </el-table>
           </el-tab-pane>
 
@@ -623,7 +635,7 @@
                 </template>
               </el-table-column>
               <el-table-column label="操作人" prop="operator_name" width="100" show-overflow-tooltip />
-              <el-table-column label="操作类型" prop="action" width="110" align="center" />
+              <el-table-column label="操作类型" prop="action" :formatter="historyActionText" width="110" align="center" />
               <el-table-column label="旧物料编码" width="125" show-overflow-tooltip>
                 <template slot-scope="{ row }">
                   <span class="code-mono">{{ row.old_item && row.old_item.item_code || '—' }}</span>
@@ -634,7 +646,7 @@
                   <span class="code-mono">{{ row.new_item && row.new_item.item_code || '—' }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="变更原因" prop="change_reason" min-width="120" show-overflow-tooltip />
+              <el-table-column label="变更原因" prop="change_reason" :formatter="changeReasonText" min-width="120" show-overflow-tooltip />
               <el-table-column label="备注说明" prop="remark" min-width="140" show-overflow-tooltip />
             </el-table>
           </el-tab-pane>
@@ -648,16 +660,16 @@
 
     <!-- 弹窗 3：关系完整性检查弹窗 -->
     <el-dialog
-      title="SKU-物料 默认关系完整性检查"
+      title="销售规格与默认物料关系完整性检查"
       :visible.sync="integrityModal.visible"
       width="1040px"
       custom-class="relation-modal"
       destroy-on-close
     >
-      <div v-loading="integrityModal.loading" class="modal-body-wrap">
+      <div v-loading="integrityModal.loading || setModal.loading" class="modal-body-wrap">
         <!-- 统计指标小卡片 -->
         <div class="integrity-metric-grid">
-          <div class="int-card blue">
+          <div class="int-card">
             <span class="int-label">已检查关系</span>
             <strong class="int-val code-mono">{{ integrityModal.summary.checked || 0 }}</strong>
           </div>
@@ -697,13 +709,13 @@
 
         <!-- 检查结果表格 -->
         <el-table :data="integrityModal.rows" border size="small" class="integrity-table">
-          <el-table-column label="SKU编码" prop="sku.sku_code" width="125" show-overflow-tooltip>
+          <el-table-column label="销售规格编码" prop="sku.sku_code" width="125" show-overflow-tooltip>
             <template slot-scope="{ row }">
               <span class="code-mono">{{ row.sku && row.sku.sku_code }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="SKU名称" prop="sku.sku_name" min-width="130" show-overflow-tooltip />
-          <el-table-column label="所属Product" min-width="140" show-overflow-tooltip>
+          <el-table-column label="销售规格名称" prop="sku.sku_name" min-width="130" show-overflow-tooltip />
+          <el-table-column label="所属商品" min-width="140" show-overflow-tooltip>
             <template slot-scope="{ row }">
               <span>{{ row.product ? `${row.product.product_code || '-'}｜${row.product.product_name}` : '—' }}</span>
             </template>
@@ -727,7 +739,7 @@
           </el-table-column>
           <el-table-column label="异常原因" prop="audit.reason" min-width="160" show-overflow-tooltip>
             <template slot-scope="{ row }">
-              <span :class="{ 'text-danger': row.audit && row.audit.reason }">{{ row.audit && row.audit.reason || '—' }}</span>
+              <span :class="{ 'text-danger': row.audit && row.audit.reason }">{{ relationMessage(row.audit && row.audit.reason) || '—' }}</span>
             </template>
           </el-table-column>
           <el-table-column label="修复操作" width="130" align="center" fixed="right">
@@ -781,16 +793,9 @@
 <script>
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
-import { materialListPath } from '../../../utils/materialManagementScope.mjs'
-import {
-  listDefaultSkuItemRelations,
-  getDefaultSkuItemRelation,
-  getSkuItemRelationHistory,
-  setDefaultSkuItem,
-  auditDefaultSkuItemRelations,
-  resolveDuplicateSkuItemRelation,
-  removeWrongSkuItemBinding
-} from '../../../api/erp/master'
+import { materialListPath, materialRecordScope } from '../../../utils/materialManagementScope.mjs'
+import { canSetDefaultItem, canViewItemList, hasDefaultItemWrite } from '../../../utils/masterItemAccess'
+import { listDefaultSkuItemRelations, getDefaultSkuItemRelation, getSkuItemRelationHistory, setDefaultSkuItem, auditDefaultSkuItemRelations, resolveDuplicateSkuItemRelation, removeWrongSkuItemBinding } from '../../../api/erp/master'
 
 export default {
   components: { PagedRecordSelect },
@@ -798,6 +803,7 @@ export default {
   data () {
     return {
       loading: false,
+      unbindingId: null,
       rows: [],
       products: [],
       page: 1,
@@ -823,7 +829,6 @@ export default {
         sku: null,
         current: null,
         currentRelation: null,
-        activeRelationCount: 0,
         chosen: null,
         form: {
           item_id: null,
@@ -896,8 +901,9 @@ export default {
       return this.historyModalCurrentRelation && this.historyModalCurrentRelation.item
     },
     canAudit () {
-      return this.$can('master.sku_item_relation') || this.$can('master.sku_item_relation.view') || this.$can('sku_item_relation.repair') || this.$can('sku_item_relation.audit')
+      return this.$can(['master.sku_item_relation.view', 'sku_item_relation.repair', 'sku_item_relation.audit'])
     },
+    canViewItems () { return canViewItemList(this.$can) },
     canViewHistory () {
       return this.$can('master.sku_item_relation') || this.$can('master.sku_item_relation.view') || this.$can('sku_item_relation.history')
     },
@@ -920,7 +926,8 @@ export default {
   },
   methods: {
     defaultItemPath(item) {
-      return materialListPath(item.management_scope || (item.item_type === 'office_consumable' ? 'office' : 'factory'))
+      const scope = materialRecordScope(item)
+      return { path: materialListPath(scope), query: { detail_id: item.id, management_scope: scope } }
     },
     async load () {
       this.loading = true
@@ -934,7 +941,7 @@ export default {
         this.total = data.total || 0
         this.summary = data.summary || {}
       } catch (e) {
-        this.$message.error(e.userMessage || '默认关系加载失败')
+        this.$message.error(this.relationMessage(e.userMessage) || '默认关系加载失败')
       } finally {
         this.loading = false
       }
@@ -966,8 +973,22 @@ export default {
       }
       this.search()
     },
-    productText (r) {
-      return r.product ? `${r.product.product_code || '-'}｜${r.product.product_name}` : '—'
+    // 只翻译服务端生成的检查、错误提示与固定原因，保留原始编号、名称和人工备注。
+    relationMessage (message) {
+      const terms = { SKU: '销售规格', Product: '商品', Item: '物料' }
+      return String(message || '').replace(/\s*\b(SKU|Product|Item)\b\s*/g, (_, term) => terms[term])
+    },
+    changeReasonText (row) {
+      return row.change_reason === '调整 SKU 类型' ? '调整销售规格类型' : row.change_reason
+    },
+    historyActionText (row) {
+      return ({
+        set_primary: '设置默认物料',
+        change_primary: '更换默认物料',
+        resolve_duplicate: '修复重复关系',
+        remove_primary: '解绑默认物料',
+        remove_wrong_binding: '解除错误绑定'
+      })[row.action] || row.action || '—'
     },
     lineType (v) {
       return ({ physical: '实物', service: '服务', no_delivery: '无需发货', deduction: '扣减项' })[v] || '—'
@@ -989,10 +1010,11 @@ export default {
       return Number(val || 0).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')
     },
     consumeRouteModalIntent () {
+      if (this._isDestroyed || this.$route.path !== '/master/sku-item-relations') return
       const q = this.$route.query || {}
       if (q.integrity === '1' && this.canAudit && !this.integrityModal.visible) {
         this.openIntegrityModal()
-      } else if (Number(q.set_sku_id) > 0 && !this.setModal.visible) {
+      } else if (Number.isSafeInteger(Number(q.set_sku_id)) && Number(q.set_sku_id) > 0 && !this.setModal.visible) {
         this.openSetItemModal({ id: Number(q.set_sku_id) })
       } else if (Number(q.history_sku_id) > 0 && this.canViewHistory && !this.historyModal.visible) {
         this.openHistoryModal({ id: Number(q.history_sku_id) })
@@ -1002,13 +1024,10 @@ export default {
       }
     },
     canSet (r) {
-      const lineType = r.line_type || (r.sku && (r.sku.line_type || r.sku.order_line_type))
-      const hasDefault = !!(r.default_item || (r.audit && r.audit.check_status === 'item_disabled'))
-      if (lineType !== 'physical') return false
-      if (hasDefault) {
-        return this.$can('master.sku_item_relation.set_primary') || this.$can('master.sku_item_relation.create') || this.$can('sku_item_relation.change')
-      }
-      return this.$can('master.sku_item_relation.create') || this.$can('master.sku_item_relation.set_primary') || this.$can('sku_item_relation.set')
+      return canSetDefaultItem(this.$can, r.sku)
+    },
+    itemStatus (item) {
+      return ({ enabled: '启用', disabled: '停用' })[item.status] || '—'
     },
     itemType (value) {
       return ({
@@ -1027,39 +1046,35 @@ export default {
     // 弹窗 1：更换 / 设置默认物料相关方法
     // ==========================================
     async openSetItemModal (row) {
+      if (this.setModal.loading || this.setModal.saving || this.setModal.visible) return
+      if (!hasDefaultItemWrite(this.$can)) return this.$message.warning('当前账号没有默认物料维护权限')
       const skuId = row.sku ? row.sku.id : row.id
-      this.setModal.visible = true
       this.setModal.loading = true
-      this.setModal.sku = null
-      this.setModal.current = null
-      this.setModal.currentRelation = null
-      this.setModal.chosen = null
-      this.setModal.form = {
-        item_id: null,
-        factor: 1,
-        change_reason: '',
-        remark: ''
-      }
-
       try {
         const detail = await getDefaultSkuItemRelation(skuId)
+        if (this._isDestroyed) return
         const d = detail.data.data
-        this.setModal.sku = d.sku
-        if (this.setModal.sku.line_type !== 'physical') {
-          this.$message.warning('服务或无需发货 SKU 不允许设置默认物料')
-          this.setModal.visible = false
-          return
+        // 深链没有行数据，且列表中的旧关系可能已经变更，取回当前主关系判权后再打开表单。
+        if (!this.canSet(d)) {
+          if (d.audit?.check_status === 'duplicate') return this.$message.warning('存在重复默认关系，请先修复')
+          if (d.sku?.line_type !== 'physical') return this.$message.warning('非实物销售规格不允许设置默认物料')
+          return this.$message.warning('当前账号无权设置或更换该销售规格的默认物料')
         }
-        const active = (d.audit.relations || []).filter(x => x.status === 'active' && x.is_primary)
-        this.setModal.activeRelationCount = active.length
-        this.setModal.currentRelation = active[0] || null
-        this.setModal.current = this.setModal.currentRelation ? this.setModal.currentRelation.item : null
-        this.setModal.isChange = !!this.setModal.current
-        this.setModal.form.factor = Number(this.setModal.currentRelation?.qty || 1)
-        this.setModal.form.change_reason = this.setModal.current ? '' : '首次设置'
+        const current = d.audit.relations[0] || null
+        this.setModal.sku = d.sku
+        this.setModal.currentRelation = current
+        this.setModal.current = current?.item || null
+        this.setModal.isChange = !!current
+        this.setModal.chosen = null
+        this.setModal.form = {
+          item_id: null,
+          factor: Number(current?.qty || 1),
+          change_reason: current ? '' : '首次设置',
+          remark: ''
+        }
+        this.setModal.visible = true
       } catch (e) {
-        this.$message.error(e.userMessage || '加载 SKU 关系详情失败')
-        this.setModal.visible = false
+        if (!this._isDestroyed) this.$message.error(this.relationMessage(e.userMessage) || '加载销售规格与默认物料的关系详情失败')
       } finally {
         this.setModal.loading = false
       }
@@ -1068,7 +1083,9 @@ export default {
       this.setModal.chosen = itemId ? rows[0] || null : null
     },
     async saveSetItem () {
-      const { form, current, currentRelation, activeRelationCount, sku } = this.setModal
+      if (!this.setModal.visible || this.setModal.loading || this.setModal.saving) return
+      if (!this.canSet(this.setModal)) return this.$message.warning('当前账号无权设置或更换该销售规格的默认物料')
+      const { form, current, currentRelation, sku } = this.setModal
       if (!form.item_id) return this.$message.warning('请选择新的默认物料')
       if (!(Number(form.factor) > 0)) return this.$message.warning('履约数量换算因子必须大于 0')
       if (
@@ -1082,9 +1099,6 @@ export default {
       if (form.change_reason === '其他' && !String(form.remark || '').trim()) {
         return this.$message.warning('变更原因选择“其他”时必须填写备注说明')
       }
-      if (activeRelationCount > 1) {
-        return this.$message.error('当前存在多个启用默认物料，请先在完整性检查中处理重复关系')
-      }
 
       this.setModal.saving = true
       try {
@@ -1096,7 +1110,7 @@ export default {
           this.loadIntegrityData()
         }
       } catch (e) {
-        this.$message.error(e.userMessage || '保存默认物料失败')
+        this.$message.error(this.relationMessage(e.userMessage) || '保存默认物料失败')
       } finally {
         this.setModal.saving = false
       }
@@ -1126,7 +1140,7 @@ export default {
         this.historyModal.relations = historyRes.data.data.relations || []
         this.historyModal.logs = historyRes.data.data.logs || []
       } catch (e) {
-        this.$message.error(e.userMessage || '历史记录加载失败')
+        this.$message.error(this.relationMessage(e.userMessage) || '历史记录加载失败')
       } finally {
         this.historyModal.loading = false
       }
@@ -1161,7 +1175,7 @@ export default {
           this.loadIntegrityData()
         }
       } catch (e) {
-        this.$message.error(e.userMessage || '处理重复关系失败')
+        this.$message.error(this.relationMessage(e.userMessage) || '处理重复关系失败')
       } finally {
         this.historyModal.repairing = false
       }
@@ -1171,11 +1185,13 @@ export default {
     // 弹窗 3：关系完整性检查相关方法
     // ==========================================
     openIntegrityModal () {
+      if (!this.canAudit) return
       this.integrityModal.visible = true
       this.integrityModal.page = 1
       this.loadIntegrityData()
     },
     async loadIntegrityData () {
+      if (!this.canAudit) return
       this.integrityModal.loading = true
       try {
         const { data } = await auditDefaultSkuItemRelations({
@@ -1187,7 +1203,7 @@ export default {
         this.integrityModal.total = data.total || 0
         this.integrityModal.summary = data.summary || { checked: 0, normal: 0, fix: 0, none: 0 }
       } catch (e) {
-        this.$message.error(e.userMessage || '完整性检查加载失败')
+        this.$message.error(this.relationMessage(e.userMessage) || '完整性检查加载失败')
       } finally {
         this.integrityModal.loading = false
       }
@@ -1223,15 +1239,28 @@ export default {
     handleIntegrityFix (row) {
       this.openSetItemModal(row)
     },
+    async unbindForTypeChange (row) {
+      if (this.unbindingId) return
+      this.unbindingId = row.default_relation.id
+      try {
+        await removeWrongSkuItemBinding(row.sku.id, { change_reason: '调整 SKU 类型', expected_relation_id: this.unbindingId })
+        this.$message.success('默认物料已解绑，销售规格的类型和状态未修改')
+        await this.load()
+      } catch (e) {
+        this.$message.error(this.relationMessage(e.userMessage) || '解绑默认物料失败')
+      } finally {
+        this.unbindingId = null
+      }
+    },
     async repairWrongBinding (row) {
       try {
-        await this.$confirm('确认解除该服务/无需发货 SKU 的错误物料绑定？处理后立即生效并记录操作日志。', '解除错误绑定', {
+        await this.$confirm('确认解除该销售规格的错误物料绑定？处理后立即生效并记录操作日志。', '解除错误绑定', {
           type: 'warning',
           confirmButtonText: '确定解除',
           cancelButtonText: '取消'
         })
         const { value } = await this.$prompt('请输入本次解除绑定的修复说明', '修复说明', {
-          inputPlaceholder: '例如：服务或无需发货 SKU 不应绑定实物 Item',
+          inputPlaceholder: '例如，服务或无需发货的销售规格不应绑定实物物料',
           inputValidator: v => !!String(v || '').trim() || '请填写修复说明',
           confirmButtonText: '提交',
           cancelButtonText: '取消'
@@ -1242,7 +1271,7 @@ export default {
         this.load()
       } catch (e) {
         if (e !== 'cancel' && e !== 'close') {
-          this.$message.error(e.userMessage || '解除错误绑定失败')
+          this.$message.error(this.relationMessage(e.userMessage) || '解除错误绑定失败')
         }
       }
     }
@@ -1252,6 +1281,7 @@ export default {
 
 <style scoped>
 .relation-page {
+  min-width: 0;
   padding: 16px 20px 30px;
   background: #f8fafc;
   min-height: calc(100vh - 52px);
@@ -1262,6 +1292,8 @@ export default {
 /* 页面头部：标准卡片规范 */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
   justify-content: space-between;
   align-items: center;
   padding: 16px 20px;
@@ -1378,7 +1410,7 @@ export default {
 /* 概览统计指标卡片网格 */
 .metric-overview-grid {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 14px;
 }
@@ -1497,6 +1529,7 @@ export default {
 
 .filter-inputs {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
@@ -1572,6 +1605,7 @@ export default {
 
 .table-wrap {
   width: 100%;
+  min-width: 0;
   overflow-x: auto;
 }
 
@@ -1587,6 +1621,24 @@ export default {
   padding: 8px 0;
   font-size: 13px;
   color: #1e293b;
+}
+
+.relation-data-table ::v-deep .el-table__cell > .cell {
+  padding: 0 6px;
+  line-height: 21px;
+}
+
+.sku-code-chip,
+.item-code-chip {
+  box-sizing: border-box;
+  max-width: 100%;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+.sku-code-chip .code-mono,
+.item-code-chip .code-mono {
+  min-width: 0;
 }
 
 .sku-code-chip {
@@ -1643,6 +1695,7 @@ export default {
 .time-text {
   font-size: 12px;
   color: #64748b;
+  word-break: normal;
 }
 
 .text-placeholder {
@@ -1726,9 +1779,15 @@ export default {
 
 .row-actions {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
   gap: 8px;
+}
+
+.row-actions .el-button--text {
+  font-size: 12px;
+  padding: 4px 0;
 }
 
 .btn-action-primary {
@@ -1741,16 +1800,18 @@ export default {
 }
 
 .btn-action-view {
-  color: #64748b !important;
+  color: #008b4b !important;
 }
 
 .btn-action-view:hover {
-  color: #008b4b !important;
+  color: #00763f !important;
 }
 
 /* 底部分页 */
 .pager-row {
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   align-items: center;
   justify-content: space-between;
   padding: 12px 18px;
@@ -1826,7 +1887,7 @@ export default {
   flex-shrink: 0;
 }
 
-/* SKU 概览卡片 */
+/* 销售规格概览卡片 */
 .sku-summary-card {
   background: #f8fafc;
   border: 1px solid #e2e8f0;
@@ -1914,10 +1975,10 @@ export default {
   color: #64748b;
 }
 
-/* Item 对比区域：确保左右高度严格一致 */
+/* 物料对比区域：确保左右高度严格一致 */
 .item-compare-card {
   display: grid;
-  grid-template-columns: 1fr 32px 1fr;
+  grid-template-columns: minmax(0, 1fr) 32px minmax(0, 1fr);
   gap: 12px;
   align-items: stretch;
   background: #ffffff;
@@ -1928,6 +1989,7 @@ export default {
 
 .compare-col {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   height: 100%;
   min-height: 250px;
@@ -2019,6 +2081,7 @@ export default {
 }
 
 .item-row .val {
+  min-width: 0;
   color: #0f172a;
   text-align: right;
   word-break: break-all;
@@ -2353,7 +2416,7 @@ export default {
 /* 响应式断点适配规则 (遵循全局响应式设计强制规则) */
 @media (max-width: 1400px) {
   .metric-overview-grid {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 

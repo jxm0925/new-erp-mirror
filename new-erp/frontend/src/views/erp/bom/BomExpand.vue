@@ -153,36 +153,20 @@
       <!-- 结果明细标签页 -->
       <el-tabs v-model="activeTab" type="card" class="expand-tabs">
         <el-tab-pane label="物料汇总清单" name="summary">
-          <el-table :data="result.lines" border size="small" class="result-table erp-page-table">
-            <el-table-column prop="component_item_code" label="物料编码" min-width="140">
+          <el-table :data="result.lines" border size="small" max-height="480" class="result-table erp-page-table">
+            <el-table-column fixed="left" label="物料名称 / 编码" width="184">
               <template slot-scope="{ row }">
+                <strong class="item-name">{{ row.component_item_name }}</strong>
                 <span class="item-code-chip">{{ row.component_item_code }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="component_item_name" label="物料名称" min-width="160" show-overflow-tooltip>
-              <template slot-scope="{ row }">
-                <strong>{{ row.component_item_name }}</strong>
-              </template>
-            </el-table-column>
-            <el-table-column label="下料要求" min-width="160">
-              <template slot-scope="{ row }">{{ cutRequirement(row, true) }}</template>
-            </el-table-column>
-            <el-table-column prop="unit_name" label="单位" width="75" align="center" />
-            <el-table-column prop="planned_qty" label="计划数量" width="95" align="right" class-name="code-mono" />
             <el-table-column prop="demand_qty" label="汇总需求" width="105" align="right">
               <template slot-scope="{ row }">
-                <span class="code-mono fw-bold">{{ row.demand_qty }}</span>
+                <span class="code-mono fw-bold">{{ row.demand_qty }}</span> {{ row.unit_name }}
                 <div v-if="row.item_line_count > 1" class="material-note">同料共需 {{ row.item_total_demand_qty }}</div>
               </template>
             </el-table-column>
-            <el-table-column prop="quantity_on_hand" label="账面库存" width="95" align="right" class-name="code-mono text-muted" />
-            <el-table-column prop="quantity_available" label="可用库存" width="95" align="right">
-              <template slot-scope="{ row }">
-                <span class="code-mono text-success">{{ row.quantity_available }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="quantity_locked" label="锁定库存" width="95" align="right" class-name="code-mono text-muted" />
-            <el-table-column label="缺口数量" width="105" align="right">
+            <el-table-column label="缺口数量" width="112" align="right">
               <template slot-scope="{ row }">
                 <span v-if="row.shortage_qty > 0" class="shortage-badge">
                   -{{ row.shortage_qty }}
@@ -192,41 +176,52 @@
                 <div v-if="row.item_shortage_qty > 0 && (row.item_line_count > 1 || row.shortage_qty <= 0)" class="material-note">同料总缺 {{ row.item_shortage_qty }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="来源路径" min-width="260" show-overflow-tooltip>
+            <el-table-column label="来源路径" min-width="192" class-name="source-path">
               <template slot-scope="{ row }">{{ (row.paths || []).join('；') || '-' }}</template>
             </el-table-column>
+            <el-table-column prop="quantity_available" label="可用库存" width="95" align="right">
+              <template slot-scope="{ row }">
+                <span class="code-mono text-success">{{ row.quantity_available }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="quantity_on_hand" label="账面库存" width="95" align="right" class-name="code-mono text-muted" />
+            <el-table-column prop="quantity_locked" label="锁定库存" width="95" align="right" class-name="code-mono text-muted" />
+            <el-table-column label="下料要求" min-width="152">
+              <template slot-scope="{ row }">{{ cutRequirement(row, true) }}</template>
+            </el-table-column>
+            <el-table-column prop="planned_qty" label="计划数量" width="95" align="right" class-name="code-mono" />
           </el-table>
         </el-tab-pane>
 
-        <el-tab-pane label="多级展开路径明细" name="paths">
-          <el-table :data="result.tree_lines || []" border size="small" class="result-table erp-page-table">
+        <el-tab-pane lazy label="多级展开路径明细" name="paths">
+          <el-table :data="result.tree_lines || []" border size="small" max-height="480" class="result-table erp-page-table">
+            <el-table-column fixed="left" label="物料名称 / 编码" width="184">
+              <template slot-scope="{ row }">
+                <strong class="item-name">{{ row.component_item_name }}</strong>
+                <span class="item-code-chip">{{ row.component_item_code }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="demand_qty" label="本路径需求" width="110" align="right">
+              <template slot-scope="{ row }">
+                <strong class="code-mono text-success">{{ row.demand_qty }}</strong> {{ row.unit_name }}
+              </template>
+            </el-table-column>
+            <el-table-column prop="path" label="来源路径" min-width="220" class-name="source-path" />
             <el-table-column prop="level" label="层级" width="70" align="center">
               <template slot-scope="{ row }">
                 <span class="level-tag">L{{ row.level }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="path" label="来源路径" min-width="240" show-overflow-tooltip />
-            <el-table-column prop="parent_bom_no" label="父级BOM" width="145" show-overflow-tooltip />
-            <el-table-column prop="child_bom_no" label="子级BOM" width="145" show-overflow-tooltip>
+            <el-table-column prop="parent_bom_no" label="父级BOM" width="145" />
+            <el-table-column prop="child_bom_no" label="子级BOM" width="145">
               <template slot-scope="{ row }">{{ row.child_bom_no || '-' }}</template>
             </el-table-column>
-            <el-table-column prop="component_item_code" label="物料编码" width="140">
-              <template slot-scope="{ row }">
-                <span class="item-code-chip">{{ row.component_item_code }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="component_item_name" label="物料名称" min-width="150" show-overflow-tooltip />
             <el-table-column label="下料要求" min-width="160">
               <template slot-scope="{ row }">{{ cutRequirement(row, false) }}</template>
             </el-table-column>
             <el-table-column prop="unit_qty" label="单位用量" width="90" align="right" class-name="code-mono" />
             <el-table-column prop="loss_rate" label="损耗率(%)" width="95" align="right" class-name="code-mono" />
             <el-table-column prop="fixed_qty" label="固定用量" width="90" align="right" class-name="code-mono" />
-            <el-table-column prop="demand_qty" label="本路径需求" width="110" align="right">
-              <template slot-scope="{ row }">
-                <strong class="code-mono text-success">{{ row.demand_qty }}</strong>
-              </template>
-            </el-table-column>
             <el-table-column label="叶子节点" width="85" align="center">
               <template slot-scope="{ row }">
                 <span class="status-pill" :class="row.is_leaf ? 'enabled' : 'disabled'">
@@ -256,96 +251,34 @@
       </div>
     </section>
 
-    <!-- 选择产出物料居中弹窗 (严格遵循 2026-09-24 居中遮罩规范) -->
-    <el-dialog
-      :visible.sync="picker.visible"
-      title="选择产出物料"
-      width="860px"
-      top="8vh"
-      custom-class="erp-themed-dialog bom-expand-picker-dialog"
-      append-to-body
-      :close-on-click-modal="false"
-    >
-      <div class="dialog-header-banner">
-        <div class="dialog-banner-icon"><i class="el-icon-goods" /></div>
-        <div class="dialog-banner-text">
-          <span class="dialog-banner-title">选择目标产出物料</span>
-          <span class="dialog-banner-desc">系统将自动检索该物料生效的默认 BOM 方案执行展开试算。</span>
-        </div>
-      </div>
-
-      <div class="picker-filter-toolbar">
-        <el-input
-          v-model="picker.keyword"
-          size="small"
-          clearable
-          prefix-icon="el-icon-search"
-          placeholder="搜索物料编码、名称..."
-          class="picker-input"
-          @keyup.enter.native="searchItems"
-        />
-        <el-select v-model="picker.item_type" size="small" clearable placeholder="物料类型" class="picker-select" @change="searchItems">
-          <el-option label="全部类型" value="" />
-          <el-option label="成品" value="finished_product" />
-          <el-option label="半成品" value="semi_finished" />
-        </el-select>
-        <el-button size="small" type="success" icon="el-icon-search" class="btn-theme-submit" @click="searchItems">查询</el-button>
-      </div>
-
-      <el-table :data="picker.rows" border size="small" height="340" class="erp-page-table">
-        <el-table-column prop="item_code" label="物料编码" width="150">
-          <template slot-scope="{ row }">
-            <span class="item-code-chip">{{ row.item_code }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="item_name" label="物料名称" min-width="180" show-overflow-tooltip />
-        <el-table-column label="物料类型" width="120" align="center">
-          <template slot-scope="{ row }">
-            <span class="status-pill disabled">{{ itemTypeText(row.item_type) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="90" align="center">
-          <template slot-scope="{ row }">
-            <el-button size="mini" type="success" plain @click="selectItem(row)">选择</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-
-      <div class="pager-row">
-        <span class="pager-total">共 {{ picker.total }} 条可选物料</span>
-        <el-pagination
-          background
-          layout="prev, pager, next"
-          :current-page.sync="picker.page"
-          :page-size.sync="picker.perPage"
-          :total="picker.total"
-          @current-change="loadItems"
-        />
-      </div>
-    </el-dialog>
+    <bom-item-picker
+      master-data
+      can-edit
+      :picker="picker"
+      :current-single-picked-item-id="form.output_item_id"
+      @select="selectItem"
+    />
   </div>
 </template>
 
 <script>
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
-import { listEntity } from '@/api/erp/master'
+import BomItemPicker, { createBomItemPicker } from '@/components/bom/BomItemPicker.vue'
 import { listBoms, expandBom } from '@/api/erp/bom'
 import { cuttingQuantityBasis, totalLengthMetres } from '@/utils/cutting-quantity.mjs'
 
 export default {
-  components: { PagedRecordSelect },
+  components: { PagedRecordSelect, BomItemPicker },
   name: 'BomExpand',
   data: () => ({
     mode: 'bom',
     expanding: false,
     form: { bom_id: null, sku_id: null, output_item_id: null, planned_qty: 1 },
     outputItem: null,
-    boms: [],
     bomColumns: [{ prop: 'bom_no', label: 'BOM编码' }, { prop: 'bom_name', label: 'BOM名称' }, { prop: 'version', label: '版本' }],
-    skus: [],
     result: null,
     activeTab: 'summary',
-    picker: { visible: false, keyword: '', item_type: '', rows: [], page: 1, perPage: 10, total: 0 }
+    picker: createBomItemPicker('output')
   }),
   computed: {
     materialMetrics() {
@@ -418,38 +351,13 @@ export default {
       }
     },
     openPicker() {
-      this.picker.visible = true
-      this.picker.page = 1
-      this.loadItems()
-    },
-    searchItems() {
-      this.picker.page = 1
-      this.loadItems()
-    },
-    async loadItems() {
-      try {
-        const { data } = await listEntity('items', {
-          management_scope: 'factory',
-          keyword: this.picker.keyword,
-          item_type: this.picker.item_type,
-          status: 'enabled',
-          is_production_item: 1,
-          page: this.picker.page,
-          per_page: this.picker.perPage
-        })
-        this.picker.rows = data.data || []
-        this.picker.total = data.total || 0
-      } catch (error) {
-        this.$message.error('加载产出物料失败')
-      }
+      if (this.mode !== 'item') return
+      Object.assign(this.picker, { visible: true, page: 1, rows: [], total: 0 })
     },
     selectItem(row) {
       this.outputItem = row
       this.form.output_item_id = row.id
       this.picker.visible = false
-    },
-    itemTypeText(v) {
-      return ({ finished_product: '成品', semi_finished: '半成品', raw_material: '原材料', packaging: '包材', service: '服务' })[v] || v
     }
   }
 }
@@ -470,12 +378,16 @@ export default {
   padding: 16px 20px 24px;
   background: #f8fafc;
   min-height: calc(100vh - 54px);
+  min-width: 0;
+  max-width: 100%;
   box-sizing: border-box;
 }
 
 /* 顶部标头卡片 (100% 对齐主数据中心 / SkuList.vue 风格) */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
   justify-content: space-between;
   align-items: center;
   background: #ffffff;
@@ -486,6 +398,7 @@ export default {
 }
 .head-left {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 12px;
 }
@@ -533,6 +446,8 @@ export default {
 }
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 10px;
 }
@@ -576,6 +491,9 @@ export default {
 
 /* 白底卡片容器 */
 .table-container-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   background: #ffffff;
   border-radius: 8px;
   padding: 16px 20px;
@@ -661,15 +579,6 @@ export default {
 .btn-pick {
   flex-shrink: 0;
 }
-.btn-theme-submit {
-  background: #008b4b !important;
-  border-color: #008b4b !important;
-  color: #ffffff !important;
-}
-.btn-theme-submit:hover {
-  background: #00763f !important;
-  border-color: #00763f !important;
-}
 
 /* 5 维概览指标卡片 */
 .metric-overview-grid {
@@ -753,11 +662,36 @@ export default {
 }
 
 /* 结果明细表格 */
+.expand-tabs,
+.result-table {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+.result-table ::v-deep .el-table__body-wrapper {
+  overscroll-behavior-x: contain;
+}
+.result-table ::v-deep .source-path .cell {
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
 .result-table ::v-deep th {
   background: #f8fafc !important;
   color: #334155 !important;
   font-weight: 600;
   font-size: 13px;
+}
+.item-name {
+  display: block;
+  overflow-wrap: anywhere;
+  margin-bottom: 4px;
+}
+.item-code-chip,
+.shortage-badge {
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
 }
 .item-code-chip {
   display: inline-block;
@@ -863,75 +797,13 @@ export default {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: #92400e;
 }
 .text-warning {
   color: #d97706;
-}
-
-/* 居中弹窗样式 (完全对齐 ERP 规范) */
-.dialog-header-banner {
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
-  border-radius: 6px;
-  padding: 12px 16px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 18px;
-}
-.dialog-banner-icon {
-  width: 36px;
-  height: 36px;
-  background: #dcfce7;
-  color: #008b4b;
-  border-radius: 6px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 20px;
-  flex-shrink: 0;
-}
-.dialog-banner-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.dialog-banner-title {
-  font-size: 14px;
-  font-weight: 700;
-  color: #0f172a;
-}
-.dialog-banner-desc {
-  font-size: 12px;
-  color: #008b4b;
-}
-.picker-filter-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  margin-bottom: 12px;
-}
-.picker-input {
-  min-width: 0;
-  flex: 1 1 220px;
-}
-.picker-select {
-  width: 140px;
-}
-.pager-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-top: 14px;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-.pager-total {
-  font-size: 13px;
-  color: #64748b;
 }
 
 /* 响应式断点 */
@@ -962,13 +834,5 @@ export default {
   .metric-overview-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-</style>
-
-<style>
-.bom-expand-picker-dialog {
-  max-width: calc(100vw - 32px);
-  box-sizing: border-box;
-  min-width: 0;
 }
 </style>

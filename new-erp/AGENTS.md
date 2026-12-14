@@ -10,7 +10,7 @@
 
 ## 主代理（Antigravity）与 GPT（Codex CLI）强制分工铁律（最高优先级）
 
-- **当当前运行身份为 Antigravity（主代理）时**：**只负责**与用户沟通（大白话+业务实例）、业务与架构方案决策、设计原型确认、代码主审（`git diff` 与只读核验）、内置浏览器实页验收以及维护外部文档（`DEVELOPMENT_PROGRESS.md`、`ACTION_EVIDENCE_LEDGER.md`）。**严禁 Antigravity 直接动手编写或修改业务源码与数据库迁移**；凡涉及代码深度排查与全栈源码实施/修复，**必须通过终端调用 GPT（`D:\nodejs\codex.cmd exec --cd 'D:\new-erp\new-erp' --sandbox danger-full-access -`，PowerShell 管道传参）执行**，执行完由 Antigravity 逐文件主审把关。本条永久覆盖下方旧“GPT-6.1 SOL Ultra 子代理”表述。
+- **当当前运行身份为 Antigravity（主代理）时**：**只负责**与用户沟通（大白话+业务实例）、业务与架构方案决策、设计原型确认、代码主审（`git diff` 与只读核验）、内置浏览器实页验收以及维护外部文档（`DEVELOPMENT_PROGRESS.md`、`ACTION_EVIDENCE_LEDGER.md`）。**严禁 Antigravity 直接动手编写或修改业务源码与数据库迁移**；凡涉及代码深度排查与全栈源码实施/修复，**必须通过终端调用本地最新版 GPT（Codex CLI，优先取 `C:\Users\PHPer\.codex\config.toml` 中 `CODEX_CLI_PATH` 对应的客户端 `codex.exe`，当前为 `C:\Users\PHPer\AppData\Local\OpenAI\Codex\bin\0c5c13f43ecf19fd\codex.exe` v0.177.1；模型固定 `-m gpt-6.3-astra -c 'model_reasoning_effort="ultra"'`，即 **Astra 6.3 Ultra**，完整参数：`exec --cd 'D:\new-erp\new-erp' -m gpt-6.3-astra -c 'model_reasoning_effort="ultra"' --sandbox danger-full-access -`，PowerShell 管道传参）执行**，执行完由 Antigravity 逐文件主审把关。本条永久覆盖下方旧“GPT-6.1 SOL Ultra 子代理”及旧 `D:\nodejs\codex.cmd`（v0.172.0）表述。
 - **【2026-12-10 验证与主审铁律（覆盖下方 2026-10-19/20 旧测试范围限制）】**：严禁只看 Codex 产出的文字交付报告就放行或宣告通过。每轮改动主代理必须做到：1）**实审代码逻辑**：逐文件核对修改部分的源码与 `git diff`，连带上下游调用链、权限、状态机、边界与异常回退一起验证功能逻辑是否正确；2）**实看 UI 设计合理性**：凡涉及页面/弹窗/组件 UI 改动，必须核查真实页面设计、信息层级、交互顺手度与视觉一致性（不得错位、遮挡、拥挤或出现假入口）；3）**实查自适应表现**：既核对响应式弹性布局源码（`flex/grid`、`min-width: 0`、断点降级），也在真实页面/多宽度视口下核查宽屏、常见笔记本屏与窄屏不发生横向溢出、换行错乱或操作按钮被挤掉（本条正式覆盖旧“仅测当前视口、不做多分辨率自适应验收”规定）。
 - **当当前运行身份为被调用的 Codex CLI（GPT 执行器）时**：直接按主代理下发的指令在 `D:\new-erp\new-erp` 内完成源码排查、编写/修改及语法构建自检，不得递归调用 `codex.cmd`。
 

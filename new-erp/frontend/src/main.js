@@ -8,6 +8,7 @@ import App from './App.vue'
 import './styles.css'
 import ConsoleDashboard from './views/erp/console/ConsoleDashboard.vue'
 import AiChat from './views/erp/ai/AiChat.vue'
+import AiToolsMcp from './views/erp/ai/AiToolsMcp.vue'
 import ProductList from './views/erp/master/ProductList.vue'
 import ProductForm from './views/erp/master/ProductForm.vue'
 import SkuList from './views/erp/master/SkuList.vue'
@@ -93,7 +94,6 @@ import FinanceCashList from './views/erp/finance/FinanceCashList.vue'
 import FinanceCashForm from './views/erp/finance/FinanceCashForm.vue'
 import FinancePayableList from './views/erp/finance/FinancePayableList.vue'
 import { getCashDocument } from './api/erp/finance'
-import FinanceExchangeRateHistory from './views/erp/finance/FinanceExchangeRateHistory.vue'
 import FinanceTransferForm from './views/erp/finance/FinanceTransferForm.vue'
 import FinanceTransferList from './views/erp/finance/FinanceTransferList.vue'
 import FinanceAccountValuation from './views/erp/finance/FinanceAccountValuation.vue'
@@ -102,19 +102,13 @@ import FinanceInvoiceForm from './views/erp/finance/FinanceInvoiceForm.vue'
 import FinanceInvoiceMatch from './views/erp/finance/FinanceInvoiceMatch.vue'
 import FinanceInvoiceDetail from './views/erp/finance/FinanceInvoiceDetail.vue'
 
-import { canAccessRoute, sessionAccess } from './utils/routeAccess'
+import { canAccessRoute, hasPermission, sessionAccess } from './utils/routeAccess'
 Vue.use(ElementUI)
 Vue.use(VueRouter)
 Vue.config.productionTip = false
 Vue.prototype.$money = formatMoney
 Vue.component('erp-money-input', MoneyInput)
-Vue.prototype.$can = code => {
-  if (!code) return true
-  const profile = JSON.parse(localStorage.getItem('erp_me') || '{}')
-  if (profile.is_super_admin) return true
-  const permissions = JSON.parse(localStorage.getItem('erp_permissions') || '[]')
-  return permissions.includes(code)
-}
+Vue.prototype.$can = permission => hasPermission(permission, sessionAccess())
 
 const router = new VueRouter({
   mode: 'hash',
@@ -123,7 +117,8 @@ const router = new VueRouter({
     { path: '/display/assembly', component: () => import('./views/erp/display/AssemblyDisplay.vue'), meta: { title: '总装通知屏', module: '主数据中心', public: true, fullscreen: true } },
     { path: '/', redirect: '/console' },
     { path: '/console', component: ConsoleDashboard, meta: { title: '运营控制台', module: 'ERP', menuTitle: false } },
-    { path: '/ai/chat', component: AiChat, meta: { title: 'AI 对话工作台', module: 'AI 智能体', permission: ['ai', 'ai.chat', 'ai.workspace.use'] } },
+    { path: '/ai/chat', component: AiChat, meta: { title: 'AI 对话工作台', module: 'AI 智能体', permission: 'ai.workspace.use' } },
+    { path: '/ai/tools-mcp', component: AiToolsMcp, meta: { title: '工具管理与 MCP 桥接', module: 'AI 智能体', permission: ['ai.studio.manage', 'ai.mcp.token.manage'] } },
     { path: '/master/products', component: ProductList, meta: { title: '商品管理', module: '主数据中心', parentPath: '/master/products', permission: ['master.product', 'master.product.view'] } },
     { path: '/master/products/new', component: ProductForm, meta: { title: '商品管理 / 新增商品', module: '主数据中心', parentPath: '/master/products', permission: 'master.product.create' } },
     { path: '/master/products/:id/edit', component: ProductForm, meta: { title: '商品管理 / 编辑商品', module: '主数据中心', parentPath: '/master/products', permission: 'master.product.edit' } },
@@ -152,7 +147,7 @@ const router = new VueRouter({
     { path: '/master/warehouses', component: WarehouseList, meta: { title: '仓库与库位', module: '主数据中心', permission: ['master.warehouse_location', 'master.warehouse.view'] } },
     { path: '/master/locations', component: LocationList, meta: { title: '仓库与库位', module: '主数据中心', permission: ['master.warehouse_location', 'master.warehouse.view'] } },
     { path: '/master/imports', component: ImportWorkbench, meta: { title: '数据导入', module: '主数据中心', permission: ['master.import', 'master.import.upload', 'master.import.execute'] } },
-    { path: '/purchase/requests', component: PurchaseRequestList, meta: { title: '采购需求', module: '采购管理', parentPath: '/purchase/requests', permission: 'purchase.request' } },
+    { path: '/purchase/requests', component: PurchaseRequestList, meta: { title: '采购需求', module: '采购管理', parentPath: '/purchase/requests', permission: 'purchase.request.view' } },
     { path: '/purchase/production-shortages', component: ProductionShortageList, meta: { title: '生产缺料', module: '采购管理', permission: 'purchase.production_shortage' } },
     { path: '/purchase/requests/create', component: PurchaseDocumentForm, props: { type: 'request' }, meta: { title: '采购需求 / 新增', module: '采购管理', parentPath: '/purchase/requests' } },
     { path: '/purchase/requests/:id/edit', component: PurchaseDocumentForm, props: { type: 'request' }, meta: { title: '采购需求 / 编辑', module: '采购管理', parentPath: '/purchase/requests' } },
@@ -161,14 +156,14 @@ const router = new VueRouter({
     { path: '/purchase/plans/create', component: PurchaseDocumentForm, props: { type: 'plan' }, meta: { title: '采购计划 / 新增', module: '采购管理', parentPath: '/purchase/plans' } },
     { path: '/purchase/plans/:id/edit', component: PurchaseDocumentForm, props: { type: 'plan' }, meta: { title: '采购计划 / 编辑', module: '采购管理', parentPath: '/purchase/plans' } },
     { path: '/purchase/plans/:id/detail', component: PurchasePlanDetail, meta: { title: '采购计划 / 详情', module: '采购管理', parentPath: '/purchase/plans' } },
-    { path: '/purchase/orders', component: PurchaseOrderList, meta: { title: '采购订单', module: '采购管理', parentPath: '/purchase/orders', permission: 'purchase.order' } },
+    { path: '/purchase/orders', component: PurchaseOrderList, meta: { title: '采购订单', module: '采购管理', parentPath: '/purchase/orders', permission: 'purchase.order.view' } },
     { path: '/purchase/orders/create', component: PurchaseDocumentForm, props: { type: 'order' }, meta: { title: '采购订单 / 新增', module: '采购管理', parentPath: '/purchase/orders' } },
     { path: '/purchase/orders/:id/edit', component: PurchaseDocumentForm, props: { type: 'order' }, meta: { title: '采购订单 / 编辑', module: '采购管理', parentPath: '/purchase/orders' } },
     { path: '/purchase/orders/:id/detail', component: PurchaseSimpleDetail, props: { type: 'orders' }, meta: { title: '采购订单 / 详情', module: '采购管理', parentPath: '/purchase/orders' } },
     { path: '/purchase/receipts', component: PurchaseReceiptList, meta: { title: '采购到货', module: '采购管理', parentPath: '/purchase/receipts', permission: 'purchase.receipt' } },
     { path: '/purchase/receipts/create', component: PurchaseReceiptForm, meta: { title: '采购到货 / 新增', module: '采购管理', parentPath: '/purchase/receipts' } },
     { path: '/purchase/receipts/:id/edit', component: PurchaseReceiptForm, meta: { title: '采购到货 / 编辑', module: '采购管理', parentPath: '/purchase/receipts' } },
-    { path: '/purchase/defects', component: PurchaseDefectList, meta: { title: '不合格品处理', module: '采购管理', permission: ['purchase.quality.view', 'purchase.quality.handle'] } },
+    { path: '/purchase/defects', component: PurchaseDefectList, meta: { title: '不合格品处理', module: '采购管理', permission: 'purchase.quality.view' } },
     { path: '/purchase/exchanges', component: PurchaseExchangeList, meta: { title: '采购换货', module: '采购管理' } },
     { path: '/purchase/exchanges/:id', component: PurchaseExchangeDetail, meta: { title: '采购换货单', module: '采购管理' } },
     { path: '/purchase/returns', component: ReturnList, props: { kind: 'purchase' }, meta: { title: '采购退货', module: '采购管理', parentPath: '/purchase/returns', permission: 'purchase_return.view' } },
@@ -182,9 +177,9 @@ const router = new VueRouter({
     { path: '/inventory/stocktakes', component: InventoryStocktakeList, meta: { title: '库存盘点', module: '库存管理', permission: 'inventory.stocktake' } },
     { path: '/inventory/transfers', component: InventoryTransferList, meta: { title: '库存调拨', module: '库存管理', permission: 'inventory.transfer' } },
     { path: '/inventory/inbound-confirmations', component: InventoryInboundList, meta: { title: '入库确认', module: '库存管理', permission: ['inventory.inbound.confirm', 'production.receipt.execute', 'production.task.execute', 'production.work_order.view', 'production.work_order.edit', 'inventory.transfer.view', 'inventory.physical.manage'] } },
-    { path: '/inventory/alerts', component: InventoryAlertWorkbench, meta: { title: '库存预警', module: '库存管理', parentPath: '/inventory/alerts', permission: 'inventory.alert' } },
-    { path: '/inventory/alerts/config', component: InventoryAlertConfiguration, meta: { title: '库存预警 / 详情', module: '库存管理', parentPath: '/inventory/alerts', permission: 'inventory.alert' } },
-    { path: '/inventory/alerts/:id', component: InventoryAlertDetail, meta: { title: '库存预警 / 详情', module: '库存管理', parentPath: '/inventory/alerts', permission: 'inventory.alert' } },
+    { path: '/inventory/alerts', component: InventoryAlertWorkbench, meta: { title: '库存预警', module: '库存管理', parentPath: '/inventory/alerts', permission: 'inventory.alert.view' } },
+    { path: '/inventory/alerts/config', component: InventoryAlertConfiguration, meta: { title: '库存预警 / 规则配置', module: '库存管理', parentPath: '/inventory/alerts', allPermissions: ['inventory.alert.view', 'inventory.alert.configure'] } },
+    { path: '/inventory/alerts/:id', component: InventoryAlertDetail, meta: { title: '库存预警 / 详情', module: '库存管理', parentPath: '/inventory/alerts', permission: 'inventory.alert.view' } },
     { path: '/inventory/material-returns', component: ProductionMaterialReturnList, meta: { title: '生产退料审核', module: '库存管理', permission: 'inventory.material_return' } },
     { path: '/inventory/material-deliveries', component: ProductionMaterialDeliveryList, meta: { title: '生产配料', module: '库存管理', permission: 'inventory.material_delivery' } },
     { path: '/bom', redirect: '/bom/boms' },
@@ -200,12 +195,12 @@ const router = new VueRouter({
     { path: '/sales/leads', component: CrmLeadList, meta: { title: '业务管理', module: '销售管理', viewKey: 'path', permission: 'crm.lead.view' } },
     { path: '/sales/opportunities', component: CrmOpportunityList, meta: { title: '业务管理', module: '销售管理', permission: 'crm.opportunity.view' } },
     { path: '/sales/crm-team', component: CrmTeam, meta: { title: '业务管理', module: '销售管理', permission: 'crm.team.view' } },
-    { path: '/sales/orders', component: SalesOrderList, meta: { title: '销售订单', module: '销售管理', parentPath: '/sales/orders' } },
-    { path: '/sales/orders/create', component: SalesOrderForm, meta: { title: '销售订单 / 新增订单', module: '销售管理', parentPath: '/sales/orders' } },
-    { path: '/sales/orders/:id/edit', component: SalesOrderForm, meta: { title: '销售订单 / 编辑订单', module: '销售管理', parentPath: '/sales/orders' } },
-    { path: '/sales/orders/:id/detail', component: SalesOrderDetail, meta: { title: '销售订单 / 订单详情', module: '销售管理', parentPath: '/sales/orders', viewKeyIgnoredQuery: ['confirm_production'] } },
-    { path: '/sales/orders/:id/production-confirmation', component: SalesProductionConfirmation, meta: { title: '订单生产确认', module: '销售管理', parentPath: '/sales/orders' } },
-    { path: '/production/operations', component: ProductionOperationList, meta: { title: '工序管理', module: '生产管理', parentPath: '/production/operations', permission: 'production.operation.view' } },
+    { path: '/sales/orders', component: SalesOrderList, meta: { title: '销售订单', module: '销售管理', parentPath: '/sales/orders', permission: 'sales_order.view' } },
+    { path: '/sales/orders/create', component: SalesOrderForm, meta: { title: '销售订单 / 新增订单', module: '销售管理', parentPath: '/sales/orders', permission: 'sales_order.create' } },
+    { path: '/sales/orders/:id/edit', component: SalesOrderForm, meta: { title: '销售订单 / 编辑订单', module: '销售管理', parentPath: '/sales/orders', permission: 'sales_order.view', orderEditPermissions: ['sales_order.edit_draft', 'sales_order.change', 'sales_order.change.submit'] } },
+    { path: '/sales/orders/:id/detail', component: SalesOrderDetail, meta: { title: '销售订单 / 订单详情', module: '销售管理', parentPath: '/sales/orders', permission: 'sales_order.view', viewKeyIgnoredQuery: ['confirm_production'] } },
+    { path: '/sales/orders/:id/production-confirmation', component: SalesProductionConfirmation, meta: { title: '订单生产确认', module: '销售管理', parentPath: '/sales/orders', permission: ['sales_order.view', 'sales_order.production_confirm'] } },
+    { path: '/production/operations', component: ProductionOperationList, meta: { title: '工序管理', module: '生产管理', parentPath: '/production/operations', permission: 'production.operation.view', viewKeyIgnoredQuery: ['view'] } },
     { path: '/production/operations/new', redirect: { path: '/production/operations', query: { create: '1' } }, meta: { permission: 'production.operation.create' } },
     { path: '/production/operations/:id/edit', redirect: to => ({ path: '/production/operations', query: { edit: to.params.id } }), meta: { permission: 'production.operation.edit' } },
     { path: '/production/operations/:id', redirect: to => ({ path: '/production/operations', query: { ...to.query, view: to.params.id } }), meta: { permission: 'production.operation.view' } },
@@ -218,12 +213,12 @@ const router = new VueRouter({
     { path: '/production/work-orders', component: WorkOrderList, meta: { title: '业务管理', module: '生产管理', parentPath: '/production/work-orders', permission: 'production.work_order.view' } },
     { path: '/production/work-orders/new', component: WorkOrderForm, meta: { title: '工单管理 / 新建备货工单', module: '生产管理', parentPath: '/production/work-orders', permission: 'production.work_order.create' } },
     { path: '/production/work-orders/:id(\\d+)', component: WorkOrderDetail, meta: { title: '工单管理 / 工单详情', module: '生产管理', parentPath: '/production/work-orders', permission: 'production.work_order.view' } },
-    { path: '/production/serials', component: ProductionSerialTrace, meta: { title: '业务管理', module: '生产管理', permission: 'production.serial.view' } },
+    { path: '/production/serials', component: ProductionSerialTrace, meta: { title: '业务管理', module: '生产管理', permission: 'production.serial.view', viewKeyIgnoredQuery: ['sn'] } },
     { path: '/production/performance/orders', component: ProductionPerformanceStats, meta: { title: '业务管理', module: '生产管理', permission: 'production.performance_stats' } },
     { path: '/production/board', component: ProductionBoard, meta: { title: '业务管理', module: '生产管理', permission: 'production.board' } },
-    { path: '/production/tech', component: ProductionTechList, meta: { title: '定制工艺管理', module: '生产管理', permission: ['production.tech', 'production.tech.manage'] } },
+    { path: '/production/tech', component: ProductionTechList, meta: { title: '定制工艺管理', module: '生产管理', permission: ['production.tech.manage', 'production.work_order.view'] } },
     { path: '/production/drawing-statistics', component: () => import('./views/erp/production/TechnicalDrawingStatistics.vue'), meta: { title: '业务管理', module: '生产管理', permission: 'production.drawing_stats' } },
-    { path: '/production/tech/:id(\\d+)', component: ProductionTechDetail, meta: { title: '定制工艺管理 / 详情', module: '生产管理', permission: ['production.tech', 'production.tech.manage'] } },
+    { path: '/production/tech/:id(\\d+)', component: ProductionTechDetail, meta: { title: '定制工艺管理 / 详情', module: '生产管理', permission: ['production.tech.manage', 'production.work_order.view'] } },
     { path: '/approvals', redirect: '/approvals/tasks' },
     { path: '/approvals/tasks', component: ApprovalWorkbench, meta: { title: '审核工作台', module: '审核中心', parentPath: '/approvals/tasks', permission: 'approval.task.view' } },
     { path: '/approvals/processed', redirect: { path: '/approvals/tasks', query: { scope: 'processed' } } },
@@ -249,11 +244,11 @@ const router = new VueRouter({
     { path: '/finance/supplier-statistics', redirect: '/finance/statistics' },
     { path: '/finance/sales-order-statistics', redirect: '/finance/statistics' },
     { path: '/finance/invoice-requests', redirect: { path: '/finance/invoices', query: { tab: 'requests' } } },
-    { path: '/finance/invoices', component: FinanceInvoiceList, meta: { title: '发票管理', module: '财务管理', parentPath: '/finance/invoices', permission: ['finance.invoice.view', 'finance.invoice_request.view'] } },
+    { path: '/finance/invoices', component: FinanceInvoiceList, meta: { title: '发票管理', module: '财务管理', parentPath: '/finance/invoices', permission: ['finance.invoice.view', 'finance.invoice_request.view'], searchPermission: ['finance.invoice.view', 'finance.view'] } },
     { path: '/finance/invoices/create', component: FinanceInvoiceForm, meta: { title: '发票管理 / 登记进项发票', module: '财务管理', parentPath: '/finance/invoices', permission: 'finance.invoice.create' } },
-    { path: '/finance/invoices/:id/edit', component: FinanceInvoiceForm, meta: { title: '发票管理 / 登记进项发票', module: '财务管理', parentPath: '/finance/invoices', permission: 'finance.invoice.edit_draft' } },
-    { path: '/finance/invoices/:id/match', component: FinanceInvoiceMatch, meta: { title: '发票管理 / 发票匹配', module: '财务管理', parentPath: '/finance/invoices', permission: 'finance.invoice.match' } },
-    { path: '/finance/invoices/:id/red', component: () => import('./views/erp/finance/FinanceInvoiceRed.vue'), meta: { title: '发票管理 / 发票详情', module: '财务管理', parentPath: '/finance/invoices', permission: 'finance.invoice.create' } },
+    { path: '/finance/invoices/:id/edit', component: FinanceInvoiceForm, meta: { title: '发票管理 / 登记进项发票', module: '财务管理', parentPath: '/finance/invoices', permission: 'finance.invoice.edit_draft', allPermissions: ['finance.invoice.view'] } },
+    { path: '/finance/invoices/:id/match', component: FinanceInvoiceMatch, meta: { title: '发票管理 / 发票匹配', module: '财务管理', parentPath: '/finance/invoices', permission: 'finance.invoice.match', allPermissions: ['finance.invoice.view'] } },
+    { path: '/finance/invoices/:id/red', component: () => import('./views/erp/finance/FinanceInvoiceRed.vue'), meta: { title: '发票管理 / 开具红字发票', module: '财务管理', parentPath: '/finance/invoices', permission: ['finance.invoice.create', 'finance.invoice.confirm'] } },
     { path: '/finance/invoices/:id', component: FinanceInvoiceDetail, meta: { title: '发票管理 / 发票详情', module: '财务管理', parentPath: '/finance/invoices', permission: 'finance.invoice.view' } },
     // 保留历史书签，但所有新操作统一回到收付款页面，避免留下第二套核销入口。
     { path: '/finance/allocations', redirect: to => ({ path: to.query.direction === 'payment' ? '/finance/payments' : '/finance/receipts', query: { ...to.query, allocation_status: 'pending' } }) },
@@ -268,17 +263,18 @@ const router = new VueRouter({
       }
     } },
     { path: '/finance/accounts', component: FinanceAccountList, meta: { title: '资金账户', module: '财务管理', permission: 'finance.view' } },
-    { path: '/finance/funding-policies', component: () => import('./views/erp/finance/FinanceFundingPolicyList.vue'), meta: { title: '业务管理', module: '财务管理', permission: ['finance.funding_policy', 'sales_order.funding_policy.manage'] } },
+    { path: '/finance/funding-policies', component: () => import('./views/erp/finance/FinanceFundingPolicyList.vue'), meta: { title: '业务管理', module: '财务管理', permission: ['sales_order.view', 'sales_order.funding_policy.manage', 'finance.receipt.view', 'finance.payment.view'] } },
     { path: '/finance/exchange-rates', redirect: { path: '/finance/account-valuations', query: { rate_maintenance: '1' } } },
     { path: '/finance/transfers', component: FinanceTransferList, meta: { title: '资金转账 / 换汇', module: '财务管理', parentPath: '/finance/transfers', permission: 'finance.view' } },
     { path: '/finance/transfers/create', component: FinanceTransferForm, meta: { title: '资金转账 / 换汇', module: '财务管理', parentPath: '/finance/transfers', permission: 'finance.payment.create' } },
     { path: '/finance/transfers/:id', component: FinanceTransferForm, meta: { title: '资金转账 / 换汇详情', module: '财务管理', parentPath: '/finance/transfers', permission: 'finance.view' } },
-    { path: '/finance/account-valuations', component: FinanceAccountValuation, meta: { title: '资金账户估值', module: '财务管理', permission: 'finance.account_valuation' } },
+    { path: '/finance/account-valuation', redirect: '/finance/account-valuations' },
+    { path: '/finance/account-valuations', component: FinanceAccountValuation, meta: { title: '资金账户估值', module: '财务管理', permission: 'finance.view' } },
     { path: '/sales/returns', component: ReturnList, props: { kind: 'sales' }, meta: { title: '销售退货', module: '销售管理', parentPath: '/sales/returns', permission: 'sales_return.view' } },
     { path: '/sales/returns/create', component: ReturnForm, props: { kind: 'sales' }, meta: { title: '销售退货 / 新建', module: '销售管理', parentPath: '/sales/returns', permission: 'sales_return.create' } },
     { path: '/sales/returns/:id/detail', component: ReturnDetail, props: { kind: 'sales' }, meta: { title: '销售退货 / 详情', module: '销售管理', parentPath: '/sales/returns', permission: 'sales_return.view' } },
     { path: '/sales/aftersales', component: AftersalesList, meta: { title: '售后单', module: '销售管理', parentPath: '/sales/aftersales', permission: 'aftersales.view' } },
-    { path: '/sales/aftersales/:id/detail', component: AftersalesDetail, meta: { title: '售后单 / 详情', module: '销售管理', parentPath: '/sales/aftersales', permission: 'aftersales.view' } },
+    { path: '/sales/aftersales/:id/detail', component: AftersalesDetail, meta: { title: '售后单 / 详情', module: '销售管理', parentPath: '/sales/aftersales', permission: 'aftersales.view', viewKeyIgnoredQuery: ['action'] } },
     { path: '/system', redirect: '/system/admins' },
     { path: '/system/document-number-rules', component: DocumentNumberRuleList, meta: { title: '编号规则', module: '系统管理', permission: 'document_number_rule.view' } },
     { path: '/system/admins', component: SystemAdminManagement, meta: { title: '管理员管理', module: '系统管理', parentPath: '/system/admins', permission: 'system.admin.view' } },
@@ -299,31 +295,17 @@ router.beforeEach((to, from, next) => {
     ElementUI.Message.error('无权访问该页面')
     return next('/console')
   }
+  // 原录单人可独立核对平台收款，表单仍按该单的 platform_payment_confirm 判权。
+  if (to.meta.orderEditPermissions && to.query.platform_payment !== '1' && !Vue.prototype.$can(to.meta.orderEditPermissions)) {
+    ElementUI.Message.error('缺少销售订单编辑或变更权限')
+    return next('/sales/orders')
+  }
   next()
 })
 
-Vue.prototype.$can = function(permission) {
-  if (!permission) return true
-  const profile = JSON.parse(localStorage.getItem('erp_me') || '{}')
-  if (profile.is_super_admin) return true
-  const permissions = JSON.parse(localStorage.getItem('erp_permissions') || '[]')
-  if (Array.isArray(permission)) {
-    return permission.some(p => permissions.includes(p))
-  }
-  return permissions.includes(permission)
-}
-
 Vue.directive('permission', {
   inserted(el, binding) {
-    const { value } = binding
-    if (!value) return
-    const profile = JSON.parse(localStorage.getItem('erp_me') || '{}')
-    if (profile.is_super_admin) return
-    const permissions = JSON.parse(localStorage.getItem('erp_permissions') || '[]')
-    const hasPermission = Array.isArray(value)
-      ? value.some(p => permissions.includes(p))
-      : permissions.includes(value)
-    if (!hasPermission) {
+    if (!Vue.prototype.$can(binding.value)) {
       if (el.parentNode) {
         el.parentNode.removeChild(el)
       } else {

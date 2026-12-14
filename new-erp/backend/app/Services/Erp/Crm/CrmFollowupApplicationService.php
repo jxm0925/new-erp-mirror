@@ -172,6 +172,10 @@ final class CrmFollowupApplicationService
             $progress = $this->progressPayload($type, $target, $data);
             $stageField = $type === 'opportunity' ? 'stage' : ($type === 'customer' ? 'lifecycle_stage' : 'nine_step_stage');
             $snapshotBefore = $id ? ($followup->combat_snapshot ?? []) : [];
+            // 打款日期只记在跟进快照。编辑缺键保留锁定行原值，显式传 null 才清空，不能回退到今天的预计成交日。
+            $expectedPayDate = array_key_exists('expected_pay_date', $data)
+                ? $data['expected_pay_date']
+                : ($id ? ($snapshotBefore['expected_pay_date'] ?? null) : $opportunity?->expected_close_date?->toDateString());
             $followup->combat_snapshot = [
                 'subject_type' => $type, 'subject_id' => (int) $subjectId,
                 'customer_id' => (int) $customer->id, 'customer_name' => $customer->customer_name,
@@ -182,7 +186,7 @@ final class CrmFollowupApplicationService
                 'stage_before' => $snapshotBefore['stage_before'] ?? $target->{$stageField},
                 'stage_after' => $progress['nine_step_stage'], 'probability' => $progress['win_probability'],
                 'action_type' => $followup->method, 'blocker' => $progress['current_blocker'],
-                'customer_promise' => $progress['customer_promise'], 'expected_pay_date' => $progress['expected_pay_date'],
+                'customer_promise' => $progress['customer_promise'], 'expected_pay_date' => $expectedPayDate,
                 'owner_legacy_id' => $target->owner_legacy_id,
                 'department_legacy_id' => $type === 'customer' ? $target->owner_department_legacy_id : $target->department_legacy_id,
                 'operator_legacy_id' => (int) $actor->legacy_id,
@@ -198,7 +202,6 @@ final class CrmFollowupApplicationService
                 ->orderByDesc('contacted_at')->orderByDesc('id')->value('id');
             if ((int) $latest === (int) $followup->id) {
                 $currentProgress = array_intersect_key($progress, array_flip(array_keys($data)));
-                unset($currentProgress['expected_pay_date']);
                 if (array_intersect(array_keys($data), ['nine_step_stage', 'stage', 'lifecycle_stage'])) $currentProgress['nine_step_stage'] = $progress['nine_step_stage'];
                 if ($currentProgress) app(CrmProgressApplicationService::class)->applyLocked($type, $target, $currentProgress, $actor);
             }
@@ -235,7 +238,6 @@ final class CrmFollowupApplicationService
             'nine_step_stage' => $stage, 'win_probability' => $probability !== null ? (string) $probability : null,
             'current_blocker' => array_key_exists('current_blocker', $data) ? $data['current_blocker'] : $target->current_blocker,
             'customer_promise' => array_key_exists('customer_promise', $data) ? $data['customer_promise'] : $target->customer_promise,
-            'expected_pay_date' => array_key_exists('expected_pay_date', $data) ? $data['expected_pay_date'] : ($type === 'opportunity' ? $target->expected_close_date?->toDateString() : null),
         ];
     }
 

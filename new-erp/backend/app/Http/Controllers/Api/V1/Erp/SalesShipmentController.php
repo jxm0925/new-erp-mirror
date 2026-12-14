@@ -3,10 +3,13 @@
 namespace App\Http\Controllers\Api\V1\Erp;
 
 use App\Http\Controllers\Controller;
+use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderFulfillment;
 use App\Models\Erp\SalesShipment;
+use App\Models\Erp\SalesShipmentLine;
 use App\Services\Erp\SalesShipmentApplicationService;
-use App\Services\Erp\SalesCostVisibilityService;
+use App\Services\Erp\SalesOrderFulfillmentPolicy;
+use App\Services\Erp\SalesOrderVisibilityService;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\PendingShipmentLines;
 use Illuminate\Database\Eloquent\Builder;
@@ -15,6 +18,44 @@ use Illuminate\Support\Facades\DB;
 
 class SalesShipmentController extends Controller
 {
+    public function orderSources(Request $request)
+    {
+        $actor = $this->authorizePermission($request, 'sales_order.shipment.create');
+        $filter = $request->validate([
+            'sales_order_id' => 'nullable|integer|min:1', 'keyword' => 'nullable|string|max:160',
+            'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100',
+        ]);
+        $orders = SalesOrder::query()->where('order_status', 'confirmed')->whereNull('short_closed_at')
+            ->where(fn ($q) => $q->whereNull('order_source')->orWhere('order_source', '!=', 'legacy')
+                ->orWhereNull('legacy_order_id')->orWhere('legacy_order_id', '<=', 0));
+        app(SalesOrderVisibilityService::class)->apply($orders, $actor);
+        if (isset($filter['sales_order_id'])) $orders->whereKey($filter['sales_order_id']);
+        $keyword = trim($filter['keyword'] ?? '');
+        if ($keyword !== '') {
+            $orders->where(fn ($q) => $q->where('sales_order_no', 'like', "%{$keyword}%")
+                ->orWhere('customer_name', 'like', "%{$keyword}%"));
+        }
+
+        // 与 PendingShipmentLines 一致，待备货也能先建单。仅在没有执行行时采信旧的已发缓存。
+        $sent = SalesOrderFulfillmentPolicy::shippedLines()->current()->selectRaw('SUM(sales_qty)')
+            ->whereColumn('sales_order_line_id', 'erp_sales_order_lines.id');
+        $allocated = SalesShipmentLine::query()->current()->selectRaw('1')
+            ->whereColumn('sales_order_line_id', 'erp_sales_order_lines.id')
+            ->whereHas('shipment', fn ($q) => $q->where('shipment_status', '!=', 'cancelled'));
+        $legacy = DB::table('erp_inventory_reservations')->where('source_type', 'sales_order')
+            ->whereColumn('source_order_line_id', 'erp_sales_order_lines.id')
+            ->selectRaw("MAX(CAST(JSON_UNQUOTE(JSON_EXTRACT(reservation_snapshot, '$.sales_order_legacy_shipped_qty')) AS DECIMAL(24,8)))");
+        $orders->whereHas('lines', fn ($q) => $q->whereNotIn('line_status', ['cancelled', 'replaced'])
+            ->where(fn ($type) => $type->whereNull('line_type')->orWhereNotIn('line_type', SalesOrderFulfillmentPolicy::NON_PHYSICAL_LINE_TYPES))
+            ->whereRaw('order_qty - COALESCE(cancelled_qty, 0) > GREATEST(COALESCE(('.$sent->toSql().'), 0) + COALESCE(('.$legacy->toSql().'), 0), '
+                .'CASE WHEN EXISTS ('.$allocated->toSql().') THEN 0 ELSE COALESCE(shipped_qty, 0) END)',
+                [...$sent->getBindings(), ...$legacy->getBindings(), ...$allocated->getBindings()]));
+
+        // 明细、批次和序列号由原 sources 接口分页提供，不序列化整张订单及其财务快照。
+        return response()->json($orders->orderByDesc('id')->toBase()->paginate($filter['per_page'] ?? 10,
+            ['id', 'sales_order_no', 'customer_name', 'order_date', 'default_carrier_name_snapshot']));
+    }
+
     public function sources(Request $request)
     {
         $this->authorizePermission($request, 'sales_order.shipment.create');
@@ -69,7 +110,7 @@ class SalesShipmentController extends Controller
 
     public function index(Request $request)
     {
-        $this->authorizePermission($request, 'sales_order.shipment.view');
+        $actor = $this->authorizePermission($request, 'sales_order.shipment.view');
         $query = SalesShipment::query()->withProgress($request->filled('shipment_status') ? (string) $request->input('shipment_status') : null)
             ->with(['order:id,sales_order_no,customer_name', 'lines.orderLine:id,sales_order_id,line_no,product_name,sku_name,item_name', 'packages', 'dispatches'])
             ->when($request->filled('sales_order_id'), fn ($q) => $q->where('sales_order_id', $request->integer('sales_order_id')))
@@ -84,7 +125,9 @@ class SalesShipmentController extends Controller
             ->orderByDesc('id');
         $this->applySalesOrderVisibility($query, $request, true);
 
-        return $this->costSafeJson(['data' => $query->paginate(min(max($request->integer('per_page', 10), 1), 100))]);
+        $page = $query->paginate(min(max($request->integer('per_page', 10), 1), 100));
+        $this->setCapabilities($page->getCollection(), $actor);
+        return $this->costSafeJson(['data' => $page]);
     }
 
     public function show(Request $request, int $id)
@@ -95,12 +138,40 @@ class SalesShipmentController extends Controller
         ])->whereKey($id);
         $this->applySalesOrderVisibility($query, $request, true);
         $shipment = $query->firstOrFail();
+        $this->setCapabilities(collect([$shipment]), $actor);
         foreach ($shipment->lines as $line) $line->setAttribute('serial_tracking_mode', $line->item?->serialTrackingMode() ?? 'none');
         $shipment->setAttribute('funding_gate', app(SalesShipmentApplicationService::class)->fundingGate($shipment));
         $shipment->setAttribute('pending_lines', app(PendingShipmentLines::class)->forShipment($shipment));
         $shipment->setAttribute('serial_results', app(\App\Services\Erp\ShipmentSerialApplicationService::class)->projection($shipment, $actor));
         $shipment->setAttribute('dispatchable_packages', app(\App\Services\Erp\ShipmentPackingApplicationService::class)->dispatchablePackages($shipment));
         return $this->costSafeJson(['data' => $shipment]);
+    }
+
+    private function setCapabilities(\Illuminate\Support\Collection $shipments, object $actor): void
+    {
+        if ($shipments->isEmpty()) return;
+        // 与 visibleShipment 共用非共享订单范围，一次查出整页可写订单，不能从已加载的共享关系推断。
+        $orders = SalesOrder::query()->whereKey($shipments->pluck('sales_order_id')->unique()->all());
+        app(SalesOrderVisibilityService::class)->apply($orders, $actor);
+        $writable = $orders->pluck('id')->flip();
+        $auth = app(AuthContextService::class);
+        $admin = $auth->isSuperAdmin($actor);
+        $codes = $admin ? [] : $auth->permissionCodes($actor);
+        foreach ($shipments as $shipment) {
+            $can = fn (string $action) => $writable->has($shipment->sales_order_id)
+                && ($admin || in_array('sales_order.shipment.'.$action, $codes, true));
+            $status = $shipment->shipment_status;
+            $shipment->setAttribute('can_append', $can('create'));
+            $shipment->setAttribute('can_post', $can('post'));
+            $shipment->setAttribute('can_add_tracking', $can('dispatch'));
+            // 原命令可能已执行但响应丢失。仅重试时不再用执行后的单据状态挡住幂等结果。
+            $shipment->setAttribute('can_retry_dispatch', $can('dispatch'));
+            $shipment->setAttribute('can_retry_cancel', $can('cancel'));
+            $shipment->setAttribute('can_dispatch', $can('dispatch') && in_array($status, ['prepared', 'partially_shipped', 'outbound_posted'], true));
+            $shipment->setAttribute('can_cancel', $can('cancel') && in_array($status, ['draft', 'pending_outbound', 'prepared'], true));
+            $shipment->setAttribute('can_cancel_remaining', $can('cancel') && $status === 'partially_shipped'
+                && $shipment->lines->contains(fn ($line) => !in_array($line->line_status, ['shipped', 'replaced', 'cancelled'], true)));
+        }
     }
 
     public function pickSerials(Request $request, int $id, int $lineId, \App\Services\Erp\ShipmentPickSerialService $picking)
@@ -288,10 +359,10 @@ class SalesShipmentController extends Controller
 
     private function assertSalesOrderVisible(Request $request, int $orderId): void
     {
-        $query = \App\Models\Erp\SalesOrder::query()->whereKey($orderId);
+        $query = SalesOrder::query()->whereKey($orderId);
         $user = app(AuthContextService::class)->currentUser($request);
         abort_unless($user, 401, '未登录或登录已过期。');
-        app(\App\Services\Erp\SalesOrderVisibilityService::class)->apply($query, $user);
+        app(SalesOrderVisibilityService::class)->apply($query, $user);
         abort_unless($query->exists(), 403, '无权操作该销售订单的发货单。');
     }
 
@@ -306,7 +377,7 @@ class SalesShipmentController extends Controller
         $auth = app(AuthContextService::class);
         $user = $auth->currentUser($request);
         abort_unless($user, 401, '未登录或登录已过期。');
-        $query->whereHas('order', fn (Builder $orders) => app(\App\Services\Erp\SalesOrderVisibilityService::class)->apply($orders, $user, $includeShared));
+        $query->whereHas('order', fn (Builder $orders) => app(SalesOrderVisibilityService::class)->apply($orders, $user, $includeShared));
     }
 
     private function authorizePermission(Request $request, string $permission): object

@@ -57,7 +57,7 @@ class ItemIntegratedFormController extends Controller
                 'draft' => $item->materialPolicies()->where('status', 'draft')->latest('id')->first(),
             ],
             'balance' => $this->balanceSummary($item->id),
-            'history' => $item->materialPolicies()->whereIn('status', ['active', 'historical'])->latest('version_no')->paginate(5),
+            'history' => $item->materialPolicies()->whereIn('status', ['active', 'historical'])->paginate(10),
         ]);
     }
 
@@ -67,7 +67,7 @@ class ItemIntegratedFormController extends Controller
         [$item, $policy, $activate] = $this->validated($request);
         $item = app(ItemManagementScopeService::class)->prepareItem($item, null, app(ItemManagementScopeService::class)->requestScope($request));
         $saved = $service->save(null, $item, $policy, $activate, $auth->currentLegacyId($request));
-        return response()->json(['message' => $activate ? '物料与归属策略已启用' : '物料与归属策略草稿已保存', 'data' => $saved], 201);
+        return response()->json(['message' => $this->savedMessage($saved, $activate), 'data' => $saved], 201);
     }
 
     public function update(Request $request, int $id, ItemIntegratedFormApplicationService $service, AuthContextService $auth)
@@ -78,7 +78,14 @@ class ItemIntegratedFormController extends Controller
         app(ItemManagementScopeService::class)->assertContext($existing, $managementContext);
         [$item, $policy, $activate] = $this->validated($request, $id);
         $saved = $service->save($existing, $item, $policy, $activate, $auth->currentLegacyId($request), $managementContext);
-        return response()->json(['message' => $activate ? '物料与归属策略已启用' : '物料与归属策略草稿已保存', 'data' => $saved]);
+        return response()->json(['message' => $this->savedMessage($saved, $activate), 'data' => $saved]);
+    }
+
+    private function savedMessage(Item $item, bool $activate): string
+    {
+        $status = $item->status === 'enabled' ? '启用' : '停用';
+        $policy = $activate ? '策略已启用' : '策略草稿已暂存';
+        return "物料主档已保存（{$status}），{$policy}。";
     }
 
     private function validated(Request $request, ?int $id = null): array

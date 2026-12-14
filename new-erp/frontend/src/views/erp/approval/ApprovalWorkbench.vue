@@ -3,7 +3,7 @@
     <section class="approval-main">
       <header class="page-heading">
         <div>
-          <h1>审核工作台</h1>
+          <h1>{{ currentMenuTitle() || "审核工作台" }}</h1>
           <p>
             统一发起、处理和追踪全部业务审核，不再为每种业务单独开发流程入口
           </p>
@@ -17,6 +17,7 @@
             size="small"
             type="success"
             icon="el-icon-plus"
+            :disabled="launching"
             @click="openLaunch"
             >发起申请</el-button
           >
@@ -24,7 +25,7 @@
             v-if="$can('approval.task.batch_decide')"
             size="small"
             type="success"
-            :disabled="!selected.length || scope !== 'todo'"
+            :disabled="deciding || loading || !selected.length || scope !== 'todo'"
             @click="batchApprove"
             >批量通过</el-button
           >
@@ -45,7 +46,7 @@
         </button>
       </nav>
 
-      <div class="summary-grid">
+      <div v-if="summaryCards.length" class="summary-grid">
         <article
           v-for="card in summaryCards"
           :key="card.key"
@@ -54,7 +55,7 @@
         >
           <div>
             <small>{{ card.label }}</small
-            ><strong>{{ summary[card.key] || 0 }}</strong>
+            ><strong>{{ summary[card.key] }}</strong>
           </div>
           <i :class="card.icon" />
         </article>
@@ -145,71 +146,57 @@
           <el-table-column
             v-if="scope === 'todo'"
             type="selection"
-            width="42"
+            width="36"
             align="center"
-            :selectable="(row) => row.can_decide"
+            :selectable="(row) => row.can_decide && !row.missing_form_body"
           />
-          <el-table-column label="优先级" width="68" align="center"
-            ><template slot-scope="{ row }"
-              ><el-tag size="mini" :type="riskTag(row.risk_level)">{{
-                priorityText(row.risk_level)
-              }}</el-tag></template
-            ></el-table-column
-          >
-          <el-table-column prop="task_no" label="审核任务号" min-width="148" />
-          <el-table-column label="审核业务" min-width="128"
-            ><template slot-scope="{ row }">{{
-              row.business_object_name || businessTypeText(row.business_type)
-            }}</template></el-table-column
-          >
-          <el-table-column
-            prop="business_no"
-            label="业务单号"
-            min-width="150"
-          />
-          <el-table-column prop="subject" label="审核主题" min-width="180" />
-          <el-table-column label="当前节点" min-width="104"
-            ><template slot-scope="{ row }">{{
-              row.current_node ? row.current_node.node_name : "已结束"
-            }}</template></el-table-column
-          >
-          <el-table-column prop="initiator_name" label="发起人" width="86" />
-          <el-table-column label="提交时间" width="142"
-            ><template slot-scope="{ row }">{{
-              formatTime(row.submitted_at)
-            }}</template></el-table-column
-          >
-          <el-table-column label="等待时长" width="92"
-            ><template slot-scope="{ row }">{{
-              waitingText(row.waiting_minutes)
-            }}</template></el-table-column
-          >
-          <el-table-column label="风险等级" width="86"
-            ><template slot-scope="{ row }"
-              ><el-tag size="mini" :type="riskTag(row.risk_level)">{{
-                riskText(row.risk_level)
-              }}</el-tag></template
-            ></el-table-column
-          >
-          <el-table-column label="状态" width="86"
-            ><template slot-scope="{ row }"
-              ><el-tag size="mini" :type="statusTag(row.task_status)">{{
-                statusText(row.task_status)
-              }}</el-tag></template
-            ></el-table-column
-          >
-          <el-table-column label="操作" width="178" fixed="right"
+          <el-table-column label="审核主题 / 任务号" min-width="126">
+            <template slot-scope="{ row }">
+              {{ row.subject }}
+              <small class="subline">{{ row.task_no }}</small>
+            </template>
+          </el-table-column>
+          <el-table-column label="审核业务 / 单号" min-width="105">
+            <template slot-scope="{ row }">
+              {{ row.business_object_name || businessTypeText(row.business_type) }}
+              <small class="subline">{{ row.business_no || "-" }}</small>
+            </template>
+          </el-table-column>
+          <el-table-column label="风险等级" min-width="66" align="center">
+            <template slot-scope="{ row }">
+              <el-tag size="mini" :type="riskTag(row.risk_level)">{{ riskText(row.risk_level) }}</el-tag>
+              <small class="subline">优先级{{ priorityText(row.risk_level) }}</small>
+            </template>
+          </el-table-column>
+          <el-table-column label="节点 / 状态" min-width="82">
+            <template slot-scope="{ row }">
+              {{ row.current_node ? row.current_node.node_name : "已结束" }}
+              <div><el-tag size="mini" :type="statusTag(row.task_status)">{{ statusText(row.task_status) }}</el-tag></div>
+            </template>
+          </el-table-column>
+          <el-table-column label="发起人 / 提交时间" min-width="108">
+            <template slot-scope="{ row }">
+              {{ row.initiator_name }}
+              <small class="subline">{{ formatTime(row.submitted_at) }}</small>
+            </template>
+          </el-table-column>
+          <el-table-column label="等待时长" min-width="64">
+            <template slot-scope="{ row }">{{ waitingText(row.waiting_minutes) }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="132" fixed="right"
             ><template slot-scope="{ row }"
               ><el-button type="text" size="mini" @click.stop="openTask(row)"
                 >查看详情</el-button
               ><el-button
-                v-if="row.can_decide"
+                v-if="row.can_decide && !row.missing_form_body && $can('approval.task.decide')"
+                :disabled="deciding || loading"
                 type="text"
                 size="mini"
                 @click.stop="quickDecision(row, 'approve')"
                 >通过</el-button
               ><el-button
-                v-if="row.can_decide && row.can_reject"
+                v-if="row.can_decide && !row.missing_form_body && row.can_reject && $can('approval.task.decide')"
+                :disabled="deciding || loading"
                 type="text"
                 size="mini"
                 class="danger-link"
@@ -246,16 +233,16 @@
       </section>
       <section class="aside-card reminders">
         <h3><i class="el-icon-bell" /> 待办提醒</h3>
-        <button @click="applyReminder('high')">
-          <b class="red">高风险任务 {{ summary.high_risk || 0 }} 条</b
+        <button v-if="summary.high_risk != null" @click="applyReminder('high')">
+          <b class="red">高风险任务 {{ summary.high_risk }} 条</b
           ><small>存在高风险的任务请及时处理。</small
           ><i class="el-icon-arrow-right" /></button
-        ><button @click="applyReminder('timeout')">
-          <b class="orange">即将超时 {{ summary.near_timeout || 0 }} 条</b
+        ><button v-if="summary.near_timeout != null" @click="applyReminder('timeout')">
+          <b class="orange">即将超时 {{ summary.near_timeout }} 条</b
           ><small>请尽快处理临近 SLA 的任务。</small
           ><i class="el-icon-arrow-right" /></button
-        ><button @click="applyReminder('today')">
-          <b class="blue">今日新增 {{ summary.today_new || 0 }} 条</b
+        ><button v-if="summary.today_new != null" @click="applyReminder('today')">
+          <b class="blue">今日新增 {{ summary.today_new }} 条</b
           ><small>查看今天提交的审核任务。</small
           ><i class="el-icon-arrow-right" /></button
         ><button @click="$router.push('/approvals/flows')">
@@ -269,7 +256,9 @@
     <el-dialog
       title="发起申请"
       :visible.sync="launchVisible"
-      width="920px"
+      width="min(920px, calc(100vw - 32px))"
+      :show-close="!launching"
+      :close-on-press-escape="!launching"
       custom-class="approval-launch-dialog"
       :close-on-click-modal="false"
     >
@@ -277,7 +266,7 @@
         <i class="el-icon-info" />
         选择一个已发布流程即可发起；这里不依赖采购、日报或其他业务的专用代码。
       </div>
-      <el-form label-width="108px" size="small" class="launch-form">
+      <el-form label-width="108px" size="small" class="launch-form" :disabled="launching">
         <el-form-item label="审核流程" required>
           <el-select
             v-model="launch.flow_id"
@@ -324,7 +313,7 @@
           <el-form-item label="申请主题" required
             ><el-input
               v-model.trim="launch.subject"
-              maxlength="255"
+              maxlength="240"
               show-word-limit
               placeholder="请输入本次申请主题"
           /></el-form-item>
@@ -429,7 +418,7 @@
             selectedLaunchFlow.custom_form.label
           }}
         </h3>
-        <el-form label-width="118px" size="small">
+        <el-form label-width="118px" size="small" :disabled="launching">
           <el-form-item
             v-for="field in launchFormFields"
             :key="field.value"
@@ -494,7 +483,6 @@
               v-else-if="field.type === 'attachment'"
               v-model="launch.form_data[field.value]"
               placeholder="请输入附件地址，多个附件用逗号分隔"
-              @change="normalizeAttachment(field)"
             />
             <el-input v-else v-model="launch.form_data[field.value]" />
             <small v-if="field.help" class="field-help">{{ field.help }}</small>
@@ -503,12 +491,12 @@
       </section>
 
       <span slot="footer"
-        ><el-button size="small" @click="launchVisible = false">取消</el-button
+        ><el-button size="small" :disabled="launching" @click="launchVisible = false">取消</el-button
         ><el-button
           size="small"
           type="success"
           :loading="launching"
-          :disabled="!selectedLaunchFlow"
+          :disabled="launching || !selectedLaunchFlow"
           @click="submitLaunch"
           >提交申请</el-button
         ></span
@@ -519,15 +507,8 @@
 
 <script>
 import { erpDateTime } from '../../../utils/dateTime'
-import {
-  batchDecideApprovalTasks,
-  decideApprovalTask,
-  getApprovalLaunchOptions,
-  getApprovalSummary,
-  launchApprovalFlow,
-  listApprovalLaunchRecords,
-  listApprovalTasks,
-} from "@/api/erp/approval";
+import { systemFormCommand } from "@/utils/systemManagement";
+import { approvalDecisionCommand, batchDecideApprovalTasks, decideApprovalTask, getApprovalLaunchOptions, getApprovalSummary, launchApprovalFlow, listApprovalLaunchRecords, listApprovalTasks } from "@/api/erp/approval";
 
 const blankFilters = () => ({
   business_type: "",
@@ -546,6 +527,7 @@ const blankLaunch = () => ({
 });
 export default {
   name: "ApprovalWorkbench",
+  inject: ["currentMenuTitle"],
   data: () => ({
     loading: false,
     rows: [],
@@ -559,6 +541,8 @@ export default {
     launchOptions: [],
     launchVisible: false,
     launching: false,
+    launchCommand: null,
+    deciding: false,
     launch: blankLaunch(),
     launchRecords: [],
     recordKeyword: "",
@@ -576,11 +560,12 @@ export default {
     },
     workbenchTabs() {
       return [
-        { key: "todo", label: "我的待审", icon: "el-icon-circle-check", count: Number(this.summary.todo || 0) },
-        { key: "processed", label: "我已处理", icon: "el-icon-finished", count: Number(this.summary.processed || 0) },
-        { key: "all", label: "全部审核", icon: "el-icon-tickets", count: this.summary.all === null || this.summary.all === undefined ? null : Number(this.summary.all || 0), visible: this.canViewAll },
-        { key: "initiated", label: "我的申请", icon: "el-icon-document-add", count: Number(this.summary.initiated || 0) },
-      ].filter((tab) => tab.visible !== false);
+        { key: "todo", label: "我的待审", icon: "el-icon-circle-check" },
+        { key: "processed", label: "我已处理", icon: "el-icon-finished" },
+        { key: "all", label: "全部审核", icon: "el-icon-tickets", visible: this.canViewAll },
+        { key: "initiated", label: "我的申请", icon: "el-icon-document-add" },
+      ].filter((tab) => tab.visible !== false)
+        .map((tab) => ({ ...tab, count: this.summary[tab.key] ?? null }));
     },
     summaryCards() {
       return [
@@ -590,7 +575,7 @@ export default {
         { key: "near_timeout", label: "即将超时", icon: "el-icon-time" },
         { key: "processed", label: "我已处理", icon: "el-icon-finished" },
         { key: "rejected", label: "已驳回", icon: "el-icon-circle-close" },
-      ];
+      ].filter((card) => this.summary[card.key] != null);
     },
     selectedLaunchFlow() {
       return (
@@ -731,6 +716,8 @@ export default {
       this.$router.push(`/approvals/tasks/${row.id}`);
     },
     openLaunch() {
+      if (this.launching) return;
+      this.launchCommand = null;
       this.launch = blankLaunch();
       this.launchRecords = [];
       this.recordKeyword = "";
@@ -763,52 +750,56 @@ export default {
     selectLaunchRecord(row) {
       if (row) this.launch.business_id = row.id;
     },
-    normalizeAttachment(field) {
-      const value = this.launch.form_data[field.value];
-      this.$set(
-        this.launch.form_data,
-        field.value,
-        String(value || "")
-          .split(",")
-          .map((v) => v.trim())
-          .filter(Boolean)
-      );
-    },
     async submitLaunch() {
+      if (this.launching) return;
       const flow = this.selectedLaunchFlow;
       if (!flow) return this.$message.warning("请选择审核流程");
       if (!this.launch.subject) return this.$message.warning("请填写申请主题");
       if (flow.source_mode === "existing" && !this.launch.business_id)
         return this.$message.warning("请选择业务记录");
+      // 输入框保留文本，提交时再转换附件数组，确保未失焦提交和失败重试使用同一份正文。
+      const formData = { ...this.launch.form_data };
       for (const field of this.launchFormFields) {
+        if (field.type === "attachment" && typeof formData[field.value] === "string") {
+          formData[field.value] = formData[field.value].split(/[,，]/).map(value => value.trim()).filter(Boolean);
+        }
+        const value = formData[field.value];
         if (
           field.required &&
-          (this.launch.form_data[field.value] === undefined ||
-            this.launch.form_data[field.value] === "" ||
-            this.launch.form_data[field.value] === null)
+          (value == null || value === "" || (Array.isArray(value) && !value.length))
         )
           return this.$message.warning(`请填写${field.label}`);
       }
       this.launching = true;
       try {
-        const { data } = await launchApprovalFlow(flow.id, {
+        const payload = {
           business_id: this.launch.business_id,
           subject: this.launch.subject,
           risk_level: this.launch.risk_level,
-          form_data: this.launch.form_data,
-        });
-        this.launchVisible = false;
-        this.$message.success(data.message || "申请已发起");
-        if (data.data && data.data.id) {
-          await this.$router.push(`/approvals/tasks/${data.data.id}`);
+          form_data: formData,
+        };
+        if (flow.source_mode === "custom_form") {
+          this.launchCommand = systemFormCommand(this.launchCommand, { flow_id: flow.id, ...payload });
+          payload.client_command_id = this.launchCommand.id;
+        }
+        const { data } = await launchApprovalFlow(flow.id, payload);
+        if (!data.data?.id) {
+          if (flow.source_mode === "existing" && data.data?.result === "BYPASS") this.launchVisible = false;
+          this.$message.warning(data.message || "未生成审批任务，请核对审批流程配置");
           return;
         }
-        await this.load();
+        this.launchVisible = false;
+        this.$message.success(data.message || "申请已发起");
+        this.$router.push(`/approvals/tasks/${data.data.id}`);
+      } catch (error) {
+        this.$message.error(error.userMessage || "申请发起失败，请核对后重试");
       } finally {
         this.launching = false;
       }
     },
     async quickDecision(row, decision) {
+      if (this.deciding || this.loading || !row.can_decide || row.missing_form_body) return;
+      this.deciding = true;
       try {
         const result = await this.$prompt(
           decision === "approve" ? "请填写审核意见" : "请填写驳回原因",
@@ -819,40 +810,51 @@ export default {
               String(v || "").trim() ? true : "审核意见不能为空",
           }
         );
-        await decideApprovalTask(row.id, { decision, comment: result.value });
-        this.$message.success(
-          decision === "approve" ? "当前节点已通过" : "审核任务已驳回"
-        );
+        const { data } = await decideApprovalTask(row.id, approvalDecisionCommand(row, decision, result.value));
+        this.$message.success(data.message);
         await this.load();
       } catch (e) {
-        if (e !== "cancel" && e !== "close" && e.userMessage)
-          this.$message.error(e.userMessage);
+        if (e !== "cancel" && e !== "close") this.$message.error(e.userMessage || "提交审核意见失败");
+        if (e.response?.status === 409) await this.load();
+      } finally {
+        this.deciding = false;
       }
     },
     async batchApprove() {
+      if (this.deciding || this.loading || !this.selected.length || this.scope !== "todo") return;
+      const selected = this.selected.slice();
+      this.deciding = true;
       try {
         const result = await this.$prompt(
           "请填写批量审核意见",
-          `批量通过 ${this.selected.length} 条任务`,
+          `批量通过 ${selected.length} 条任务`,
           {
             inputValidator: (v) =>
               String(v || "").trim() ? true : "审核意见不能为空",
           }
         );
         const response = await batchDecideApprovalTasks({
-          task_ids: this.selected.map((row) => row.id),
-          comment: result.value,
+          tasks: selected.map((row) => {
+            const { task_id, expected_node_id, expected_round_no, client_command_id } = approvalDecisionCommand(row, "approve", result.value);
+            return { task_id, expected_node_id, expected_round_no, client_command_id };
+          }),
+          comment: result.value.trim(),
+        }).catch(error => {
+          // 批量冲突仍可能包含已经提交成功的其他任务，必须展示逐项结果。
+          if (error.response?.status === 409 && error.response.data?.data?.results) return error.response;
+          throw error;
         });
-        const data = response.data.data || {};
-        const failed = (data.results || []).filter((row) => !row.success);
+        const data = response.data.data;
+        const failed = data.results.filter((row) => !row.success);
         if (failed.length) {
           const detail = failed.map((row) => `任务 ${row.task_no || row.task_id}：${row.message}`).join("\n");
-          await this.$alert(`${data.summary || "批量审核已完成"}\n\n${detail}`, "批量审核结果", { type: data.success_count ? "warning" : "error" });
-        } else this.$message.success(data.summary || "已批量通过当前节点");
+          await this.$alert(`${data.summary}\n\n${detail}`, "批量审核结果", { type: data.success_count ? "warning" : "error" }).catch(() => {});
+        } else this.$message.success(data.summary);
         await this.load();
       } catch (e) {
-        if (e !== "cancel" && e !== "close" && e.userMessage)
-          this.$message.error(e.userMessage);
+        if (e !== "cancel" && e !== "close") this.$message.error(e.userMessage || "批量审核失败");
+      } finally {
+        this.deciding = false;
       }
     },
     applyReminder(type) {
@@ -930,11 +932,22 @@ export default {
   background: #f7f8fa;
   color: #1c2733;
 }
-.approval-main {
+.approval-page,
+.approval-page * {
+  box-sizing: border-box;
+}
+.approval-main,
+.approval-aside,
+.page-heading > *,
+.filter-card > * {
   min-width: 0;
 }
 .page-heading {
-  height: 58px;
+  height: auto;
+  min-height: 58px;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 8px;
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
@@ -952,11 +965,12 @@ export default {
 .heading-actions {
   display: flex;
   gap: 9px;
+  flex-wrap: wrap;
 }
 .workbench-tabs {
-  height: 46px;
+  min-height: 46px;
   display: flex;
-  align-items: flex-end;
+  align-items: stretch;
   gap: 4px;
   padding: 0 8px;
   margin-bottom: 12px;
@@ -966,7 +980,8 @@ export default {
 }
 .workbench-tabs button {
   position: relative;
-  height: 45px;
+  min-height: 44px;
+  white-space: nowrap;
   padding: 0 18px;
   display: inline-flex;
   align-items: center;
@@ -980,7 +995,7 @@ export default {
 .workbench-tabs button::after {
   position: absolute;
   right: 14px;
-  bottom: -1px;
+  bottom: 0;
   left: 14px;
   height: 2px;
   content: "";
@@ -988,15 +1003,15 @@ export default {
   border-radius: 2px 2px 0 0;
 }
 .workbench-tabs button:hover {
-  color: #07894a;
-  background: #f6fbf8;
+  color: #00763f;
+  background: #f0fdf4;
 }
 .workbench-tabs button.active {
-  color: #07894a;
+  color: #008b4b;
   font-weight: 600;
 }
 .workbench-tabs button.active::after {
-  background: #07964f;
+  background: #008b4b;
 }
 .workbench-tabs em {
   min-width: 20px;
@@ -1011,8 +1026,8 @@ export default {
   border-radius: 10px;
 }
 .workbench-tabs button.active em {
-  color: #07894a;
-  background: #e7f6ed;
+  color: #008b4b;
+  background: #f0fdf4;
 }
 .summary-grid {
   display: grid;
@@ -1043,7 +1058,7 @@ export default {
 }
 .summary-card i {
   font-size: 29px;
-  color: #2b82ee;
+  color: #008b4b;
 }
 .summary-card.high_risk i,
 .summary-card.high_risk small {
@@ -1093,9 +1108,13 @@ export default {
 }
 .filter-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: end;
   gap: 8px;
   padding-bottom: 1px;
+}
+.filter-actions .el-button {
+  margin-left: 0;
 }
 .table-card {
   background: #fff;
@@ -1112,11 +1131,51 @@ export default {
 .table-card ::v-deep .el-table td {
   height: 46px;
 }
+.table-card ::v-deep .el-table .cell {
+  padding-inline: 5px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.subline {
+  display: block;
+  font-size: 12px;
+  color: #64748b;
+}
+.table-card .el-button--text {
+  border: 0;
+  font-size: 12px;
+}
+.table-card .el-button + .el-button {
+  margin-left: 8px;
+}
 .table-card ::v-deep .el-table__row {
   cursor: pointer;
 }
 .table-card ::v-deep .el-table__row:hover > td {
   background: #f1faf5;
+}
+.table-card .el-button--text:not(.danger-link):not(.is-disabled) {
+  color: #008b4b;
+}
+.approval-page .el-button--default:not(.is-disabled):hover,
+.approval-page .el-button--default:not(.is-disabled):focus {
+  color: #008b4b;
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+}
+.approval-page ::v-deep .el-select .el-input.is-focus .el-input__inner,
+.approval-page ::v-deep .el-input__inner:focus,
+.approval-page ::v-deep .el-textarea__inner:focus {
+  border-color: #008b4b;
+}
+.table-card ::v-deep .el-checkbox__input.is-checked .el-checkbox__inner,
+.table-card ::v-deep .el-checkbox__input.is-indeterminate .el-checkbox__inner {
+  background-color: #008b4b;
+  border-color: #008b4b;
+}
+.table-card ::v-deep .el-checkbox__inner:hover,
+.table-card ::v-deep .el-checkbox__input.is-focus .el-checkbox__inner {
+  border-color: #008b4b;
 }
 .danger-link {
   color: #e55353;
@@ -1125,9 +1184,14 @@ export default {
   min-height: 58px;
   padding: 0 14px;
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   font-size: 12px;
+}
+.pagination .el-pagination {
+  max-width: 100%;
+  overflow-x: auto;
 }
 .approval-aside {
   padding-top: 116px;
@@ -1144,7 +1208,7 @@ export default {
   font-size: 16px;
 }
 .aside-card h3 i {
-  color: #2788ef;
+  color: #008b4b;
   margin-right: 7px;
 }
 .rules p {
@@ -1192,7 +1256,7 @@ export default {
   color: #eb8c13;
 }
 .blue {
-  color: #2b82ee;
+  color: #008b4b;
 }
 .purple {
   color: #7651cf;
@@ -1200,9 +1264,9 @@ export default {
 .launch-tip {
   padding: 11px 14px;
   margin: -4px 0 16px;
-  color: #2769b4;
-  background: #eef6ff;
-  border: 1px solid #b9d9ff;
+  color: #00763f;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
   border-radius: 4px;
 }
 .launch-tip i {
@@ -1282,36 +1346,28 @@ export default {
     padding: 14px;
   }
   .summary-grid {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .filter-card {
-    grid-template-columns: repeat(4, minmax(130px, 1fr));
-  }
-  .table-card {
-    overflow-x: auto;
-  }
-  .table-card .el-table {
-    min-width: 1320px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
-@media (max-width: 1100px) {
+@media (max-width: 1180px) {
   .approval-page {
-    grid-template-columns: 1fr;
+    padding-inline: 10px;
+    grid-template-columns: minmax(0, 1fr);
   }
   .approval-aside {
     padding-top: 0;
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
   }
   .filter-card {
-    grid-template-columns: repeat(2, minmax(150px, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (max-width: 960px) {
-  .approval-launch-dialog {
-    width: calc(100vw - 32px) !important;
-  }
   .record-picker header {
     align-items: flex-start;
     gap: 12px;
@@ -1325,10 +1381,20 @@ export default {
   }
   .workbench-tabs {
     overflow-x: auto;
-    align-items: stretch;
+    overflow-y: hidden;
   }
   .workbench-tabs button {
     flex: 0 0 auto;
+  }
+}
+@media (max-width: 780px) {
+  .filter-card,
+  .approval-aside {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .date-filter,
+  .keyword-filter {
+    grid-column: auto;
   }
 }
 </style>

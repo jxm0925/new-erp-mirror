@@ -45,15 +45,52 @@ final class TaskService
         return match ($lane) { 'normal' => ['waiting', 'in_progress'], 'rework' => ['rework'], default => self::SELECTABLE };
     }
 
-    public static function lane(?string $lane): string { return $lane === 'rework' ? 'rework' : 'normal'; }
+    public static function lane(?string $lane, ?int $opId = null): string
+    {
+        // 旧客户端省略产线时，仅按不会随报工改变的返工子单身份补值，避免重放同一报工命令时因设备已过站而换线。
+        if ($lane === null && $opId && MfgWorkOrderOperation::query()->whereKey($opId)
+            ->whereHas('workOrder', fn ($q) => $q->whereNotNull('rework_of_work_order_id'))->exists()) return 'rework';
+        return $lane === 'rework' ? 'rework' : 'normal';
+    }
 
     public static function laneTitle(string $name, string $lane): string { return $lane === 'rework' ? $name.'（返工）' : $name; }
 
-    public function claim(int $opId, object $actor, string $lane = 'normal'): void
+    /** 返工子单含未到站的后续工序都走返工。普通单有上游件时仍可提前派正常线，不能把下游件算回本道。 */
+    public static function dispatchLanes(MfgWorkOrder $wo, bool $normalHere, bool $reworkHere, bool $upstream): array
     {
-        DB::transaction(function () use ($opId, $actor, $lane) {
+        if ($wo->rework_of_work_order_id || ($reworkHere && ! $normalHere && ! $upstream)) return ['rework'];
+        return $reworkHere ? self::LANES : ['normal'];
+    }
+
+    private function resolveOwnerLane(MfgWorkOrder $wo, MfgWorkOrderOperation $op, ?string $lane): string
+    {
+        // 派工弹窗打开后设备仍可流转。持有工单、工序锁后再读当前产线，显式传错时不能把换人操作落到另一条线。
+        $units = MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)
+            ->whereNotIn('id', CancellationProductionService::blockedUnitIds((int) $wo->id))->lockForUpdate();
+        $reworkHere = ! $wo->rework_of_work_order_id && (clone $units)->where('current_operation_id', $op->id)
+            ->where('status', 'rework')->first(['id']) !== null;
+        $normalHere = $reworkHere && (clone $units)->where('current_operation_id', $op->id)
+            ->whereIn('status', self::laneStatuses('normal'))->first(['id']) !== null;
+        $upstream = false;
+        if ($reworkHere && ! $normalHere) {
+            // 与“我的任务”一致，按工序顺序、ID 判定上游。上游返工合格后也可能转回正常线。
+            $before = $this->productionOps($wo)->takeUntil(fn ($node) => $node->id === $op->id)->pluck('id');
+            $upstream = $before->isNotEmpty() && $units->whereIn('current_operation_id', $before)
+                ->whereIn('status', self::SELECTABLE)->first(['id']) !== null;
+        }
+        $lanes = self::dispatchLanes($wo, $normalHere, $reworkHere, $upstream);
+        if ($lane !== null && ! in_array($lane, $lanes, true)) {
+            $this->fail('lane_invalid', $lanes[0] === 'rework' ? '这道工序只有返工任务，请刷新后在返工线上操作。' : '本道已没有返工任务，请刷新后操作。');
+        }
+        return $lane ?? $lanes[0];
+    }
+
+    public function claim(int $opId, object $actor, ?string $lane = null): string
+    {
+        return DB::transaction(function () use ($opId, $actor, $lane) {
             [$wo, $op] = $this->lockTask($opId);
             $this->assertRunnable($wo, $op);
+            $lane = $this->resolveOwnerLane($wo, $op, $lane);
             $me = (int) $this->actorId($actor);
             if ($this->owner($op, $lane)) $this->fail('claimed', '这道工序'.($lane === 'rework' ? '的返工' : '').'已经有人接了。');
             if ($op->status === 'done') $this->fail('operation_done', '这道工序已经完成，不能再次认领。');
@@ -62,15 +99,18 @@ final class TaskService
             if (! $this->canDo($op, $me)) $this->fail('not_worker', '你不在这道工序“能做的人”里，请找主管派工。');
             $this->setParticipant($op, $me, $this->actorName($actor), 'owner', $actor, null, $lane);
             $this->workOrders->log($wo, 'task_claimed', null, null, $this->actorName($actor).' 接了'.self::laneTitle($op->operation_name, $lane), $actor, ['lane' => $lane]);
+            return $lane;
         }, 5);
     }
 
     /** 主管派工或换人：原接单人正在计时则不能换。 */
-    public function assign(int $opId, int $employeeId, object $actor, string $lane = 'normal'): void
+    public function assign(int $opId, int $employeeId, object $actor, ?string $lane = null): string
     {
-        DB::transaction(function () use ($opId, $employeeId, $actor, $lane) {
+        return DB::transaction(function () use ($opId, $employeeId, $actor, $lane) {
             [$wo, $op] = $this->lockTask($opId);
             $this->assertRunnable($wo, $op);
+            if ($op->status === 'done') $this->fail('operation_done', '这道工序已经完成，不能再派工。');
+            $lane = $this->resolveOwnerLane($wo, $op, $lane);
             $user = $this->activeUser($employeeId);
             if (! $user) $this->fail('user_invalid', '所选人员不存在或已停用。');
             $this->assertExecutor($user);
@@ -87,6 +127,7 @@ final class TaskService
             $title = self::laneTitle($op->operation_name, $lane);
             $text = $old ? "{$title} 由 {$old->employee_name} 改派给 {$name}" : "{$title} 派给 {$name}";
             $this->workOrders->log($wo, 'task_assigned', null, null, $text, $actor, ['lane' => $lane]);
+            return $lane;
         }, 5);
     }
 

@@ -76,7 +76,7 @@
             产出去向与工时
           </el-button>
           <el-button
-            v-if="wo.status === 'planned' && $can('production.work_order.publish')"
+            v-if="wo.status === 'planned' && (!wo.tech || wo.tech.status !== 'pending') && $can('production.work_order.publish')"
             size="small"
             type="success"
             icon="el-icon-check"
@@ -135,7 +135,7 @@
       <el-alert v-for="(blocker, index) in wo.completion_blockers || []" :key="'completion-' + index" :title="blocker.text" type="warning" :closable="false" show-icon />
 
       <!-- 双栏响应式主体工作区：左侧文字介绍，右侧进度与执行看板 -->
-      <main class="content-grid">
+      <section class="content-grid">
         <!-- 左侧文字介绍栏：工单基础信息、业务需求、工艺图纸、异常告警、材料成本与流转日志 -->
         <aside class="side-column">
           <!-- 卡片 A：工单基础信息 -->
@@ -356,7 +356,7 @@
               <div v-if="$can(['production.tech', 'production.tech.manage'])" class="spec-kv-row">
                 <span class="kv-label">工艺工作台</span>
                 <span class="kv-val">
-                  <a class="action-link-theme" @click="$router.push(`/production/tech/${wo.id}`)">前往定制工艺中心 →</a>
+                  <a class="action-link-theme" @click="$router.push({ path: `/production/tech/${wo.id}`, query: { from: 'work-order' } })">前往定制工艺中心 →</a>
                 </span>
               </div>
             </div>
@@ -617,7 +617,7 @@
 
             <div class="table-wrap">
               <el-table :data="prodOps" size="small" border class="ops-summary-table">
-                <el-table-column label="工序名称" min-width="140">
+                <el-table-column fixed="left" label="工序" width="126">
                   <template slot-scope="{ row }">
                     <span class="font-medium">{{ row.operation_name }}</span>
                     <el-tag size="mini" :type="opTagType(row)" effect="plain" class="op-status-tag">
@@ -625,13 +625,13 @@
                     </el-tag>
                   </template>
                 </el-table-column>
-                <el-table-column label="在制 / 滞留设备数" width="130" align="center">
+                <el-table-column label="在制 / 滞留" width="108" align="center">
                   <template slot-scope="{ row }">
                     <span class="code-mono font-medium">{{ row.here_qty || 0 }} {{ wo.unit_name || '台' }}</span>
                     <span v-if="row.rework_qty" class="text-danger ml-1">· 返工 {{ row.rework_qty }}</span>
                   </template>
                 </el-table-column>
-                <el-table-column label="完工进度比例" width="140" align="center">
+                <el-table-column label="完工进度" width="116" align="center">
                   <template slot-scope="{ row }">
                     <span class="code-mono font-medium text-success">{{ qty(row.completed_qty) }}</span>
                     <span class="code-mono text-muted"> / {{ qty(wo.planned_qty) }}</span>
@@ -639,18 +639,18 @@
                 </el-table-column>
                 <el-table-column prop="owner_name" label="工序负责人" width="110" align="center">
                   <template slot-scope="{ row }">
-                    <span>{{ row.owner_name || '待指派' }}</span>
-                    <div v-if="row.rework_owner_name" class="text-danger op-rework-owner">返工：{{ row.rework_owner_name }}</div>
+                    <span v-if="dispatchLanes(row).includes('normal')">{{ row.owner_name || '待指派' }}</span>
+                    <div v-if="row.rework_owner_name || dispatchLanes(row).includes('rework')" class="text-danger op-rework-owner">返工：{{ row.rework_owner_name || '待指派' }}</div>
                   </template>
                 </el-table-column>
-                  <el-table-column label="作业人员 / 历史" min-width="220" show-overflow-tooltip>
+                <el-table-column label="作业人员 / 历史" min-width="200">
                   <template slot-scope="{ row }">
                     <span v-if="row.timing_names && row.timing_names.length" class="text-primary font-medium">
                       <i class="el-icon-user" /> {{ row.timing_names.join('、') }}
                     </span>
                     <span v-else class="text-muted">—</span>
-                      <div v-if="row.collaborator_names && row.collaborator_names.length">协同：{{ row.collaborator_names.join('、') }}</div>
-                      <div v-for="(person, index) in (row.participant_history || [])" :key="index" class="text-muted">已退出：{{ person.name }}（{{ person.role === 'owner' ? '原接单人' : '原协同人' }}{{ person.lane === 'rework' ? ' · 返工' : '' }}），{{ person.labor_minutes }} 分钟</div>
+                    <div v-if="row.collaborator_names && row.collaborator_names.length">协同：{{ row.collaborator_names.join('、') }}</div>
+                    <div v-for="(person, index) in (row.participant_history || [])" :key="index" class="text-muted">已退出：{{ person.name }}（{{ person.role === 'owner' ? '原接单人' : '原协同人' }}{{ person.lane === 'rework' ? ' · 返工' : '' }}），{{ person.labor_minutes }} 分钟</div>
                   </template>
                 </el-table-column>
                 <el-table-column label="累计投入工时" width="130" align="center">
@@ -665,10 +665,14 @@
                 <el-table-column label="主管备注" min-width="180">
                   <template slot-scope="{ row }"><div class="operation-note-content">{{ row.supervisor_note && row.supervisor_note.content || '无' }}</div></template>
                 </el-table-column>
-                <el-table-column v-if="canDispatch || canEditSupervisorNotes" label="操作" width="176" align="center">
+                <el-table-column v-if="canDispatch || canEditSupervisorNotes" fixed="right" label="操作" :width="operationActionWidth" align="center">
                   <template slot-scope="{ row }">
                     <div class="operation-note-actions">
-                      <a v-if="canDispatch && row.status !== 'done'" class="lk-text" @click="openDispatch(row)">{{ row.owner_name ? '改派' : '派工' }}</a>
+                      <template v-if="canDispatch && row.status !== 'done'">
+                        <a v-for="lane in dispatchLanes(row)" :key="lane" class="lk-text" @click="openDispatch(row, lane)">
+                          {{ dispatchLabel(row, lane) }}
+                        </a>
+                      </template>
                       <el-button v-if="canEditSupervisorNotes && row.status !== 'done' && row.work_status !== 'done'" type="text" size="mini" icon="el-icon-edit" @click="openSupervisorNote(row)">主管备注</el-button>
                     </div>
                   </template>
@@ -934,7 +938,7 @@
 
           <shortage-purchase-dialog :visible.sync="shortageDialog" :work-order-id="wo.id" :work-order-no="wo.work_order_no" @done="load" />
         </div>
-      </main>
+      </section>
     </template>
 
     <!-- 调整工单对话框 (对齐主数据中心规范) -->
@@ -984,6 +988,9 @@
                 :value="b.id"
               />
             </el-select>
+            <div v-if="returnsToTech" class="field-hint text-warning" role="status">
+              换版后工单将退回计划，原定制用料和工时提成将按新 BOM 重建，须由技术重新签认后下发车间。
+            </div>
           </el-form-item>
           <el-form-item label="工艺路线（未开工前可调整更换）">
             <el-select v-model="adjust.routing_id" placeholder="选择工艺路线版本">
@@ -1171,7 +1178,7 @@ export default {
     swap: { visible: false, unitId: null, unitSerial: '', component: null, targetId: null },
     assign: { visible: false, component: null, unitId: null },
     returnDialog: { visible: false, opId: 0, opName: '' },
-    dispatch: { visible: false, op: null, title: '', employee: null, people: [] },
+    dispatch: { visible: false, op: null, lane: null, title: '', employee: null, people: [] },
     shortageDialog: false,
     steps: STEPS,
     today: new Date().toISOString().slice(0, 10),
@@ -1199,6 +1206,15 @@ export default {
     },
     canDispatch() {
       return !!this.wo && ['released', 'in_progress'].includes(this.wo.status) && this.$can('production.task.assign')
+    },
+    hasMixedDispatch() {
+      return this.canDispatch && this.prodOps.some(row => row.status !== 'done' && this.dispatchLanes(row).length > 1)
+    },
+    operationActionWidth() {
+      // 正常与返工可同时派工，按实际入口留宽，避免单权限时的空白固定列占用进度区域。
+      if (!this.canDispatch) return 100
+      if (!this.canEditSupervisorNotes) return this.hasMixedDispatch ? 138 : 84
+      return this.hasMixedDispatch ? 214 : 154
     },
     swapOptions() {
       const c = this.swap.component
@@ -1269,6 +1285,11 @@ export default {
     canAdjust() {
       return !['completed', 'closed', 'cancelled'].includes(this.wo.status)
     },
+    returnsToTech() {
+      const wo = this.wo
+      return !!(wo && wo.tech && wo.tech.status === 'released' && wo.bom_id && this.adjust.bom_id
+        && Number(this.adjust.bom_id) !== Number(wo.bom_id))
+    },
     canCancel() {
       const orderOpen = this.wo.source_type === 'sales_order' && (!this.wo.sales_order || this.wo.sales_order.order_status === 'confirmed')
       return ['planned', 'released', 'paused'].includes(this.wo.status) && !this.wo.started && !orderOpen
@@ -1330,22 +1351,31 @@ export default {
       if (total % 2 === 1 && idx === total - 1 && k.materials && k.materials.length > 2) return true
       return false
     },
-    openDispatch(row) {
-      this.dispatch = { visible: true, op: row.id, title: `${row.operation_name} · ${row.owner_name ? '现在是 ' + row.owner_name + ' 在做' : '还没人接'}`, employee: null, people: [] }
+    dispatchLanes(row) {
+      return this.wo.rework_of_work_order_id ? ['rework'] : (row.dispatch_lanes || ['normal'])
+    },
+    dispatchLabel(row, lane) {
+      if (lane === 'rework') return row.rework_owner_name ? '返工改派' : '返工派工'
+      return (this.dispatchLanes(row).length > 1 ? '正常' : '') + (row.owner_name ? '改派' : '派工')
+    },
+    openDispatch(row, lane) {
+      const owner = lane === 'rework' ? row.rework_owner_name : row.owner_name
+      const title = `${row.operation_name}（${lane === 'rework' ? '返工' : '正常生产'}） · ${owner ? '现在是 ' + owner + ' 在做' : '还没人接'}`
+      this.dispatch = { visible: true, op: row.id, lane, title, employee: null, people: [] }
     },
     async searchDispatchPeople(keyword) {
       if (!this.dispatch.op) return
       try {
         const { data } = await listTaskPeople(this.dispatch.op, { keyword: keyword || undefined })
         this.dispatch.people = data.data || []
-      } catch (e) {
+      } catch {
         this.dispatch.people = []
       }
     },
     async saveDispatch() {
       this.saving = true
       try {
-        const { data } = await taskAction(this.dispatch.op, { action: 'assign', employee_legacy_id: this.dispatch.employee })
+        const { data } = await taskAction(this.dispatch.op, { action: 'assign', lane: this.dispatch.lane, employee_legacy_id: this.dispatch.employee })
         this.$message.success(data.message || '已派工')
         this.dispatch.visible = false
         this.load()
@@ -1430,7 +1460,7 @@ export default {
       if (this.saving || !this.canReceiveDelivery(d)) return
       try {
         await this.$confirm(`核对 ${d.delivery_no} 的实物：${d.summary}。数量和物料都对就签收。`, '签收仓库送料', { confirmButtonText: '签收', type: 'info' })
-      } catch (e) {
+      } catch {
         return
       }
       await this.deliveryAction(d, 'sign', {})
@@ -1442,7 +1472,7 @@ export default {
         reason = (await this.$prompt(`${d.delivery_no}：${d.summary}。写明哪里不对（如少了几个、拿错型号），库管会补送或收回。`, '拒收', {
           inputValidator: v => !!(v && v.trim()) || '请写明拒收原因'
         })).value.trim()
-      } catch (e) {
+      } catch {
         return
       }
       await this.deliveryAction(d, 'reject', { reason })
@@ -1539,7 +1569,7 @@ export default {
     async cancelReturn(r) {
       try {
         await this.$confirm(`撤回退料申请 ${r.return_no}？`, '撤回退料', { type: 'warning' })
-      } catch (e) {
+      } catch {
         return
       }
       try {
@@ -1579,7 +1609,7 @@ export default {
       try {
         const r = await this.$prompt('报废设备上的料已退料“报废设备拆回”，或确认没有可回收的料。可填写说明：', '结束工单', { inputPlaceholder: '选填', confirmButtonText: '确认', cancelButtonText: '取消' })
         remark = r.value || ''
-      } catch (e) {
+      } catch {
         return
       }
       await this.run(() => settleWorkOrderScrap(this.wo.id, { remark }), '已确认')
@@ -1592,7 +1622,7 @@ export default {
     async searchOwners(keyword) {
       try {
         this.owners = await searchProductionUsers(keyword)
-      } catch (e) {
+      } catch {
         this.owners = []
       }
     },
@@ -1618,7 +1648,7 @@ export default {
           '生产制令下达确认',
           { confirmButtonText: '确认下达', type: 'info' }
         )
-      } catch (e) {
+      } catch {
         return
       }
       await this.run(() => releaseWorkOrder(this.wo.id, { expected_version: this.wo.business_version }), '工单已成功下达')
@@ -1707,8 +1737,10 @@ export default {
         this.$message.info('未检测到需要保存的修改项')
         return
       }
+      const returnsToTech = this.returnsToTech
       if (await this.run(() => updateWorkOrder(wo.id, payload), '工单参数已成功调整')) {
         a.visible = false
+        if (returnsToTech) await this.load()
       }
     }
   }
@@ -1725,12 +1757,27 @@ export default {
   box-sizing: border-box;
   min-width: 0;
 }
+.table-wrap,
+.ops-summary-table,
+.operation-note-actions {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.ops-summary-table ::v-deep .cell {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .operation-note-actions {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 12px;
   white-space: nowrap;
+}
+.operation-note-actions,
+.operation-note-actions .el-button--text {
+  font-size: 12px;
 }
 .operation-note-actions .el-button--text {
   margin: 0;
@@ -3113,7 +3160,7 @@ export default {
 
 @media (max-width: 1280px) {
   .content-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -3133,13 +3180,11 @@ export default {
   .kitting-grid-wrap,
   .kitting-related-docs,
   .adj-form {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
-</style>
 
-<style>
-.work-order-detail-dialog {
+::v-deep .work-order-detail-dialog {
   max-width: calc(100vw - 32px);
   min-width: 0;
   box-sizing: border-box;

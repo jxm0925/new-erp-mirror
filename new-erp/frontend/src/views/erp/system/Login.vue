@@ -33,16 +33,15 @@
               prefix-icon="el-icon-lock"
               placeholder="请输入密码"
               show-password
-              @keyup.enter.native="submit"
             />
           </el-form-item>
 
           <div class="auth-options">
-            <el-checkbox v-model="remember" @change="handleRememberChange">记住我</el-checkbox>
+            <el-checkbox v-model="remember" @change="handleRememberChange">记住用户名</el-checkbox>
             <span class="password-help">忘记密码请联系系统管理员</span>
           </div>
 
-          <el-button class="login-button" type="success" :loading="loading" @click="submit">登 录</el-button>
+          <el-button class="login-button" type="success" native-type="submit" :loading="loading">登 录</el-button>
 
           <div class="security-note">
             <i class="el-icon-lock" />
@@ -58,7 +57,7 @@
           <span>统一身份认证，一次登录即可访问所有ERP应用，安全便捷。</span>
         </div>
         <div>
-          <i class="el-icon-shield" />
+          <i class="el-icon-lock" />
           <strong>RBAC权限</strong>
           <span>基于角色的精细化权限控制，精确到按钮级别，确保操作安全。</span>
         </div>
@@ -133,6 +132,7 @@ export default {
       }
     },
     async submit() {
+      if (this.loading) return
       if (!this.form.username || !this.form.password) return this.$message.error('请输入用户名和密码')
       this.loading = true
       try {
@@ -150,7 +150,8 @@ export default {
           // ignore storage error
         }
 
-        localStorage.setItem('erp_token', data.token)
+        // 其他标签页监听 storage。最后再写令牌，避免在切号中途按旧身份或旧权限订阅。
+        localStorage.removeItem('erp_token')
         localStorage.setItem('erp_user', JSON.stringify(data.user || {}))
         localStorage.setItem('erp_me', JSON.stringify({
           data_scope: data.data_scope,
@@ -159,6 +160,7 @@ export default {
         }))
         localStorage.setItem('erp_permissions', JSON.stringify(data.permissions || []))
         localStorage.setItem('erp_menus', JSON.stringify(data.menus || []))
+        localStorage.setItem('erp_token', data.token)
         this.$router.replace(this.$route.query.redirect || '/console')
       } catch (error) {
         this.$message.error(error.userMessage || '登录失败')
@@ -189,7 +191,7 @@ export default {
   gap: 12px;
 }
 .auth-shell {
-  width: min(1320px, calc(100vw - 48px));
+  width: min(1320px, 100%);
   height: calc(100vh - 82px);
   min-height: 660px;
   max-height: 860px;
@@ -339,13 +341,13 @@ export default {
 .auth-capabilities {
   grid-column: 1 / 3;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   border-top: 1px solid #e6ebf0;
   background: #fff;
 }
 .auth-capabilities > div {
   display: grid;
-  grid-template-columns: 64px 1fr;
+  grid-template-columns: 64px minmax(0, 1fr);
   grid-template-rows: auto auto;
   column-gap: 16px;
   align-content: center;
@@ -380,9 +382,20 @@ footer {
   font-size: 13px;
   color: #6f7b8b;
 }
-@media (max-width: 1100px) {
+@media (min-width: 781px) and (max-width: 1100px) {
   .auth-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: 40% minmax(0, 1fr);
+  }
+  .auth-capabilities > div {
+    padding: 0 18px;
+    column-gap: 10px;
+  }
+}
+@media (max-width: 780px) {
+  .auth-shell {
+    height: auto;
+    max-height: none;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 260px 1fr auto;
   }
   .auth-capabilities {
@@ -392,8 +405,12 @@ footer {
   .auth-capabilities > div {
     padding: 20px 36px;
   }
-  .env-switch {
-    right: 36px;
+  .auth-form-pane {
+    padding: 24px 0;
+  }
+  .auth-options {
+    flex-wrap: wrap;
+    gap: 8px;
   }
 }
 /* 窄屏时环境标识改为表单上方独立一行，不再与标题重叠。 */

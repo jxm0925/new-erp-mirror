@@ -10,8 +10,8 @@ const currentUserId = () => {
 
 const sessionKey = (userId, documentType, page) => `erp:number-session:v2:${encodeURIComponent(process.env.VUE_APP_BASE_API || '')}:${userId}:${documentType}:${page || 'create'}`
 
-// 矩阵用规格区分缓存会话，发送后端的页面路径保持长度受限。
-export const reserveForCreatePage = async (documentType, page, storageContext = page) => {
+// 先取得会话再预占，网络失败时建单与附件仍可沿用同一身份。
+export const createPageSession = (documentType, storageContext) => {
   const userId = currentUserId()
   const token = localStorage.getItem('erp_token')
   if (!token || !Number.isSafeInteger(userId) || userId <= 0) {
@@ -24,9 +24,17 @@ export const reserveForCreatePage = async (documentType, page, storageContext = 
     creationSessionId = safeUuid()
     sessionStorage.setItem(key, creationSessionId)
   }
+  return { creation_session_id: creationSessionId, storage_key: key }
+}
+
+// 矩阵用规格区分缓存会话，发送后端的页面路径保持长度受限。
+export const reserveForCreatePage = async (documentType, page, storageContext = page) => {
+  const userId = currentUserId()
+  const token = localStorage.getItem('erp_token')
+  const session = createPageSession(documentType, storageContext)
   const response = await reserveDocumentNumber({
     document_type: documentType,
-    creation_session_id: creationSessionId,
+    creation_session_id: session.creation_session_id,
     page
   })
   if (localStorage.getItem('erp_token') !== token || currentUserId() !== userId) {
@@ -34,8 +42,7 @@ export const reserveForCreatePage = async (documentType, page, storageContext = 
   }
   return {
     ...response.data.data,
-    creation_session_id: creationSessionId,
-    storage_key: key
+    ...session
   }
 }
 

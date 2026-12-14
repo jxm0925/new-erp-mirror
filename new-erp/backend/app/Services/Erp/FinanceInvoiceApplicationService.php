@@ -8,6 +8,7 @@ use App\Models\Erp\FinanceInvoice;
 use App\Models\Erp\FinanceInvoiceAllocation;
 use App\Models\Erp\FinanceAttachment;
 use App\Models\Erp\FinanceOperationLog;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -49,7 +50,7 @@ class FinanceInvoiceApplicationService
                 'currency' => $data['currency'] ?? 'CNY',
                 'amount_excl_tax' => $excl, 'tax_amount' => $tax, 'amount_incl_tax' => $incl,
                 'tax_detail' => $facts['tax_detail'], 'remark' => $data['remark'] ?? null,
-                'status' => FinanceConstants::STATUS_DRAFT, 'red_invoice_of_id' => $data['red_invoice_of_id'] ?? null,
+                'status' => FinanceConstants::STATUS_DRAFT,
                 'created_by' => $operatorId,
             ]);
             $this->numbers->consume($data['reservation_token'], 'finance_invoice', $number, $operatorId, 'finance_invoice', $invoice->id);
@@ -58,114 +59,130 @@ class FinanceInvoiceApplicationService
         }, 5);
     }
 
-    /**
-     * Create an immutable red-invoice fact.  The original blue invoice and
-     * its positive allocation history are never rewritten: negative active
-     * allocation facts make the current settlement-source coverage net of
-     * the red invoice while preserving the original audit trail.
-     */
-    public function createRedInvoice(int $originalInvoiceId, array $data, ?int $operatorId): FinanceInvoice
+    public function createRedInvoice(int $originalInvoiceId, array $data, int $operatorId): FinanceInvoice
     {
-        return DB::transaction(function () use ($originalInvoiceId, $data, $operatorId): FinanceInvoice {
-            $original = FinanceInvoice::query()->lockForUpdate()->findOrFail($originalInvoiceId);
-            if ($original->invoice_direction !== FinanceConstants::INVOICE_PURCHASE
-                || $original->currency !== 'CNY'
-                || $original->status !== FinanceConstants::STATUS_CONFIRMED
-                || $original->red_invoice_of_id !== null) {
-                throw ValidationException::withMessages(['original_invoice_id' => '仅已确认的 CNY 采购蓝票可以开具红字发票。']);
-            }
+        return $this->saveRedInvoice($originalInvoiceId, $data, $operatorId, true);
+    }
 
+    public function createRedInvoiceDraft(int $originalInvoiceId, array $data, int $operatorId): FinanceInvoice
+    {
+        return $this->saveRedInvoice($originalInvoiceId, $data, $operatorId, false);
+    }
+
+    private function saveRedInvoice(int $originalInvoiceId, array $data, int $operatorId, bool $confirm): FinanceInvoice
+    {
+        return DB::transaction(function () use ($originalInvoiceId, $data, $operatorId, $confirm): FinanceInvoice {
+            // 先锁原票，再锁红票。原票串行化同一额度的新增、续存和确认，续存不能再次取号。
+            $original = $this->lockOriginalInvoice($originalInvoiceId);
+            $draft = null;
+            if (isset($data['draft_id'])) {
+                if ($confirm) {
+                    throw ValidationException::withMessages(['draft_id' => '已有红冲草稿请通过草稿确认入口办理。']);
+                }
+                $draft = $this->lockRedDraft($original, (int) $data['draft_id'], $data['draft_token']);
+            }
             $facts = $this->redInvoiceFacts($original, $data);
-            $this->validateRedAmounts($original, [...$data, ...$facts], true);
-            $excl = $facts['amount_excl_tax'];
-            $tax = $facts['tax_amount'];
-            $incl = $facts['amount_incl_tax'];
-            $scope = (string) $data['red_scope'];
+            $this->validateRedAmounts($original, [...$data, ...$facts], $draft?->id);
+            $attributes = [
+                'invoice_no' => $data['invoice_no'] ?? null, 'invoice_code' => $data['invoice_code'] ?? null,
+                'invoice_type' => $data['invoice_type'], 'invoice_date' => $data['red_date'], 'received_date' => $data['red_date'],
+                ...$facts, 'remark' => $data['remark'] ?? null,
+                'red_reason' => trim((string) $data['red_reason']), 'red_date' => $data['red_date'],
+                'red_scope' => $data['red_scope'], 'red_match_handling' => 'preserve_match_history',
+            ];
+            if ($draft) {
+                $draft->update($attributes);
+                $this->log($draft, 'update_red_draft', FinanceConstants::STATUS_DRAFT, FinanceConstants::STATUS_DRAFT, $operatorId, '修改红字发票草稿');
+                return $draft->fresh();
+            }
 
             $number = $this->numbers->reservedNumber($data['reservation_token'], 'finance_invoice', $operatorId, $data['creation_session_id'] ?? null);
             $red = FinanceInvoice::create([
-                'invoice_direction' => FinanceConstants::INVOICE_PURCHASE,
-                'document_no' => $number,
-                'invoice_no' => $data['invoice_no'] ?? null, 'invoice_code' => $data['invoice_code'] ?? null,
-                'invoice_type' => $data['invoice_type'],
+                ...$attributes, 'invoice_direction' => FinanceConstants::INVOICE_PURCHASE, 'document_no' => $number,
                 'party_type' => $original->party_type, 'party_id' => $original->party_id,
-                'party_name_snapshot' => $original->party_name_snapshot,
-                'invoice_date' => $data['red_date'], 'received_date' => $data['red_date'], 'currency' => 'CNY',
-                'amount_excl_tax' => $excl, 'tax_amount' => $tax, 'amount_incl_tax' => $incl,
-                'tax_detail' => $facts['tax_detail'], 'remark' => $data['remark'] ?? null,
-                'status' => FinanceConstants::STATUS_RED, 'red_invoice_of_id' => $original->id,
-                'red_reason' => trim((string) $data['red_reason']), 'red_date' => $data['red_date'],
-                'red_scope' => $scope, 'red_match_handling' => 'preserve_match_history',
-                'created_by' => $operatorId, 'confirmed_by' => $operatorId, 'confirmed_at' => now(),
+                'party_name_snapshot' => $original->party_name_snapshot, 'currency' => 'CNY',
+                'red_invoice_of_id' => $original->id, 'created_by' => $operatorId,
+                'status' => $confirm ? FinanceConstants::STATUS_RED : FinanceConstants::STATUS_DRAFT,
+                'confirmed_by' => $confirm ? $operatorId : null, 'confirmed_at' => $confirm ? now() : null,
             ]);
             $this->numbers->consume($data['reservation_token'], 'finance_invoice', $number, $operatorId, 'finance_invoice', $red->id);
-
-            $this->applyRedMatchFacts($original, $red, $operatorId);
-
-            $this->log($red, 'create_red_invoice', null, FinanceConstants::STATUS_RED, $operatorId, '开具红字发票，保留蓝票与原匹配历史，以独立负向匹配事实冲减当前覆盖金额。');
-            $this->log($original, 'red_invoice_issued', FinanceConstants::STATUS_CONFIRMED, FinanceConstants::STATUS_CONFIRMED, $operatorId, '已关联红字发票 '.$red->document_no.'；原蓝票事实不可修改。');
+            if ($confirm) {
+                $this->recordRedConfirmation($original, $red, $operatorId, false);
+            } else {
+                $this->log($red, 'create_red_draft', null, FinanceConstants::STATUS_DRAFT, $operatorId, '保存红字发票草稿，尚未产生结算或会计影响。');
+            }
             return $red->fresh();
         }, 5);
     }
 
-    /** Persist an editable red-invoice draft without creating a financial effect. */
-    public function createRedInvoiceDraft(int $originalInvoiceId, array $data, ?int $operatorId): FinanceInvoice
+    public function confirmRedInvoiceDraft(int $redInvoiceId, int $operatorId, ?string $draftToken = null): FinanceInvoice
     {
-        return DB::transaction(function () use ($originalInvoiceId, $data, $operatorId): FinanceInvoice {
-            $original = FinanceInvoice::query()->lockForUpdate()->findOrFail($originalInvoiceId);
-            if ($original->invoice_direction !== FinanceConstants::INVOICE_PURCHASE || $original->currency !== 'CNY'
-                || $original->status !== FinanceConstants::STATUS_CONFIRMED || $original->red_invoice_of_id !== null) {
-                throw ValidationException::withMessages(['original_invoice_id' => '仅已确认的 CNY 采购蓝票可以创建红冲草稿。']);
-            }
-            $facts = $this->redInvoiceFacts($original, $data);
-            $this->validateRedAmounts($original, [...$data, ...$facts], true);
-            $number = $this->numbers->reservedNumber($data['reservation_token'], 'finance_invoice', $operatorId, $data['creation_session_id'] ?? null);
-            $draft = FinanceInvoice::create([
-                'invoice_direction' => FinanceConstants::INVOICE_PURCHASE, 'document_no' => $number,
-                'invoice_no' => $data['invoice_no'] ?? null, 'invoice_code' => $data['invoice_code'] ?? null, 'invoice_type' => $data['invoice_type'],
-                'party_type' => $original->party_type, 'party_id' => $original->party_id, 'party_name_snapshot' => $original->party_name_snapshot,
-                'invoice_date' => $data['red_date'], 'received_date' => $data['red_date'], 'currency' => 'CNY',
-                ...$facts, 'remark' => $data['remark'] ?? null,
-                'status' => FinanceConstants::STATUS_DRAFT, 'red_invoice_of_id' => $original->id,
-                'red_reason' => trim((string) $data['red_reason']), 'red_date' => $data['red_date'], 'red_scope' => $data['red_scope'],
-                'red_match_handling' => 'preserve_match_history', 'created_by' => $operatorId,
-            ]);
-            $this->numbers->consume($data['reservation_token'], 'finance_invoice', $number, $operatorId, 'finance_invoice', $draft->id);
-            $this->log($draft, 'create_red_draft', null, FinanceConstants::STATUS_DRAFT, $operatorId, '保存红字发票草稿；尚未产生结算或会计影响。');
-            return $draft;
-        }, 5);
-    }
-
-    /** Confirm an existing draft in place so its number and history stay stable. */
-    public function confirmRedInvoiceDraft(int $redInvoiceId, ?int $operatorId): FinanceInvoice
-    {
-        return DB::transaction(function () use ($redInvoiceId, $operatorId): FinanceInvoice {
-            $red = FinanceInvoice::query()->lockForUpdate()->findOrFail($redInvoiceId);
-            if ($red->status !== FinanceConstants::STATUS_DRAFT || ! $red->red_invoice_of_id) {
-                throw ValidationException::withMessages(['status' => '仅红字发票草稿可以确认红冲。']);
-            }
-            $original = FinanceInvoice::query()->lockForUpdate()->findOrFail($red->red_invoice_of_id);
-            if ($original->status !== FinanceConstants::STATUS_CONFIRMED) throw ValidationException::withMessages(['original_invoice_id' => '原蓝票状态已变化，不能确认红冲。']);
-            $this->validateRedAmounts($original, [
-                'red_scope' => $red->red_scope, 'red_reason' => $red->red_reason,
-                'amount_excl_tax' => $red->amount_excl_tax, 'tax_amount' => $red->tax_amount, 'amount_incl_tax' => $red->amount_incl_tax,
-            ], false, $red->id);
+        $originalId = FinanceInvoice::query()->whereKey($redInvoiceId)->value('red_invoice_of_id');
+        if (!$originalId) {
+            throw ValidationException::withMessages(['status' => '仅红字发票草稿可以确认红冲。']);
+        }
+        return DB::transaction(function () use ($originalId, $redInvoiceId, $operatorId, $draftToken): FinanceInvoice {
+            $original = $this->lockOriginalInvoice((int) $originalId);
+            $red = $this->lockRedDraft($original, $redInvoiceId, $draftToken);
+            $this->validateRedAmounts($original, $red->toArray(), $red->id);
             $red->update(['status' => FinanceConstants::STATUS_RED, 'confirmed_by' => $operatorId, 'confirmed_at' => now()]);
-            $this->applyRedMatchFacts($original, $red, $operatorId);
-            $this->log($red, 'confirm_red_invoice', FinanceConstants::STATUS_DRAFT, FinanceConstants::STATUS_RED, $operatorId, '确认红字发票并完成结算来源净额重算。');
-            $this->log($original, 'red_invoice_issued', FinanceConstants::STATUS_CONFIRMED, FinanceConstants::STATUS_CONFIRMED, $operatorId, '已关联红字发票 '.$red->document_no.'；原蓝票事实不可修改。');
+            $this->recordRedConfirmation($original, $red, $operatorId, true);
             return $red->fresh();
         }, 5);
+    }
+
+    private function lockOriginalInvoice(int $id): FinanceInvoice
+    {
+        $original = FinanceInvoice::query()->lockForUpdate()->findOrFail($id);
+        if ($original->invoice_direction !== FinanceConstants::INVOICE_PURCHASE || $original->currency !== 'CNY'
+            || $original->status !== FinanceConstants::STATUS_CONFIRMED || $original->red_invoice_of_id !== null) {
+            throw ValidationException::withMessages(['original_invoice_id' => '仅已确认的 CNY 采购蓝票可以开具红字发票。']);
+        }
+        return $original;
+    }
+
+    private function lockRedDraft(FinanceInvoice $original, int $id, ?string $token): FinanceInvoice
+    {
+        $draft = $original->redInvoices()->where('status', FinanceConstants::STATUS_DRAFT)->lockForUpdate()->find($id);
+        if (!$draft || $draft->invoice_direction !== $original->invoice_direction || $draft->currency !== $original->currency
+            || $draft->party_type !== $original->party_type || (int) $draft->party_id !== (int) $original->party_id) {
+            throw ValidationException::withMessages(['draft_id' => '红冲草稿状态或归属与原蓝票不符，请重新核对。']);
+        }
+        if ($token !== null && !hash_equals($draft->redDraftToken(), $token)) {
+            abort(409, '红冲草稿已变更，请刷新后核对再操作。');
+        }
+        // 历史误匹配必须先按原链路撤销，不能把正向占用混入本次负向冲减。
+        if ($draft->allocations()->where('status', FinanceConstants::ALLOCATION_ACTIVE)->lockForUpdate()->first()) {
+            throw ValidationException::withMessages(['allocations' => '红冲草稿存在正向匹配，请先撤销匹配再办理红冲。']);
+        }
+        return $draft;
+    }
+
+    private function recordRedConfirmation(FinanceInvoice $original, FinanceInvoice $red, int $operatorId, bool $fromDraft): void
+    {
+        $this->applyRedMatchFacts($original, $red, $operatorId);
+        $this->log($red, $fromDraft ? 'confirm_red_invoice' : 'create_red_invoice', $fromDraft ? FinanceConstants::STATUS_DRAFT : null,
+            FinanceConstants::STATUS_RED, $operatorId, '确认红字发票，保留原匹配历史并以负向匹配冲减当前覆盖金额。');
+        $this->log($original, 'red_invoice_issued', FinanceConstants::STATUS_CONFIRMED, FinanceConstants::STATUS_CONFIRMED, $operatorId, '已关联红字发票 '.$red->document_no.'，原蓝票事实不可修改。');
     }
 
     public function updateDraft(int $invoiceId, array $data, ?int $operatorId): FinanceInvoice
     {
         return DB::transaction(function () use ($invoiceId, $data, $operatorId): FinanceInvoice {
             $invoice = FinanceInvoice::query()->lockForUpdate()->findOrFail($invoiceId);
+            $this->assertRegularInvoice($invoice);
             if ($invoice->status !== FinanceConstants::STATUS_DRAFT) {
                 throw ValidationException::withMessages(['status' => '仅草稿发票可以修改。']);
             }
             $direction = (string) ($data['invoice_direction'] ?? $invoice->invoice_direction);
+            $partyChanged = (int) ($data['party_id'] ?? $invoice->party_id) !== (int) $invoice->party_id
+                || ($data['party_type'] ?? $invoice->party_type) !== $invoice->party_type;
+            if (($partyChanged || $direction !== $invoice->invoice_direction)
+                && $invoice->allocations()->where('status', FinanceConstants::ALLOCATION_ACTIVE)->lockForUpdate()->first()) {
+                throw ValidationException::withMessages($partyChanged
+                    ? ['party_id' => '该发票草稿已有匹配记录，请先撤销匹配后再更换往来单位。']
+                    : ['invoice_direction' => '该发票草稿已有匹配记录，请先撤销匹配后再更换发票方向。']);
+            }
             if ($direction === FinanceConstants::INVOICE_PURCHASE && (($data['currency'] ?? $invoice->currency) !== 'CNY')) {
                 throw ValidationException::withMessages(['currency' => '采购进项发票 V1 当前仅允许 CNY。']);
             }
@@ -197,6 +214,10 @@ class FinanceInvoiceApplicationService
         try {
             return DB::transaction(function () use ($invoiceId, $rows, $operatorId): array {
                 $invoice = FinanceInvoice::query()->lockForUpdate()->findOrFail($invoiceId);
+                $this->assertRegularInvoice($invoice);
+                if ($rows === []) {
+                    throw ValidationException::withMessages(['items' => '请至少选择一条新的结算来源并填写匹配金额。']);
+                }
                 if ($invoice->status !== FinanceConstants::STATUS_DRAFT) {
                     throw ValidationException::withMessages(['status' => '只有草稿发票可以分摊业务来源。']);
                 }
@@ -205,13 +226,7 @@ class FinanceInvoiceApplicationService
                 $remaining = Money::sub((string) $invoice->amount_incl_tax, $allocated);
                 $created = [];
                 foreach ($rows as $row) {
-                    $source = $this->sources->resolve((string) $row['source_business_type'], (int) $row['source_document_id'], 'invoice');
-                    $expectedType = $invoice->invoice_direction === FinanceConstants::INVOICE_SALES
-                        ? FinanceConstants::SOURCE_SALES_ORDER : FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE;
-                    if ($source['type'] !== $expectedType) throw ValidationException::withMessages(['source_business_type' => '发票方向与业务来源不一致。']);
-                    if ($invoice->party_type !== $source['partyType'] || (int) $invoice->party_id !== $source['partyId'] || $invoice->currency !== $source['currency']) {
-                        throw ValidationException::withMessages(['source_document_id' => '发票与业务来源的交易对手或币种不一致。']);
-                    }
+                    $source = $this->resolveInvoiceSource($invoice, (string) $row['source_business_type'], (int) $row['source_document_id']);
                     $amount = Money::settle((string) $row['allocated_amount']);
                     $sourceRemaining = Money::sub($source['amount'], Money::settle($this->activeTotalForSource($source['type'], $source['id'])));
                     if (Money::compare($amount, '0') <= 0 || Money::compare($amount, $remaining) > 0 || Money::compare($amount, $sourceRemaining) > 0) {
@@ -249,9 +264,6 @@ class FinanceInvoiceApplicationService
      */
     public function saveMatches(int $invoiceId, array $rows, ?int $operatorId): array
     {
-        if ($rows === []) {
-            throw ValidationException::withMessages(['items' => '请至少选择一条新的结算来源并填写匹配金额。']);
-        }
         return $this->allocate($invoiceId, $rows, $operatorId);
     }
 
@@ -259,26 +271,27 @@ class FinanceInvoiceApplicationService
     {
         return DB::transaction(function () use ($invoiceId, $operatorId): FinanceInvoice {
             $invoice = FinanceInvoice::query()->lockForUpdate()->findOrFail($invoiceId);
+            $this->assertRegularInvoice($invoice);
             if ($invoice->status !== FinanceConstants::STATUS_DRAFT) throw ValidationException::withMessages(['status' => '只有草稿发票可以确认。']);
             $this->assertCentDraft($invoice);
-            if (Money::compare($this->activeTotalForInvoice($invoice->id), (string) $invoice->amount_incl_tax) !== 0) {
+            $matches = $invoice->allocations()->where('status', FinanceConstants::ALLOCATION_ACTIVE)
+                ->orderBy('source_business_type')->orderBy('source_document_id')->orderBy('id')->lockForUpdate()->get();
+            $total = $matches->reduce(fn (string $sum, $row) => Money::add($sum, (string) $row->allocated_amount), '0.0000');
+            if ($matches->isEmpty() || Money::compare($total, (string) $invoice->amount_incl_tax) !== 0) {
                 throw ValidationException::withMessages(['allocations' => '发票必须完整分摊到业务来源后才能确认。']);
             }
             if ($invoice->invoice_direction === FinanceConstants::INVOICE_PURCHASE && !FinanceAttachment::query()
                 ->where('document_type', 'finance_invoice')->where('document_id', $invoice->id)
-                ->where('attachment_type', 'invoice_scan')->where('status', 'active')->exists()) {
+                ->where('attachment_type', 'invoice_scan')->where('status', 'active')->lockForUpdate()->first()) {
                 throw ValidationException::withMessages(['attachments' => '采购进项发票确认前必须上传发票扫描件。']);
             }
+            // 旧草稿可能带着其他单位的匹配。按来源顺序重新锁定同一业务事实，不能只核对合计。
+            $sourceIds = [];
+            foreach ($matches->unique(fn ($row) => $row->source_business_type.':'.$row->source_document_id) as $match) {
+                $source = $this->resolveInvoiceSource($invoice, $match->source_business_type, (int) $match->source_document_id, true);
+                if ($source['type'] === FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE) $sourceIds[] = $source['id'];
+            }
             $invoice->update(['status' => FinanceConstants::STATUS_CONFIRMED, 'confirmed_by' => $operatorId, 'confirmed_at' => now()]);
-            $sourceIds = FinanceInvoiceAllocation::query()
-                ->where('invoice_id', $invoice->id)
-                ->where('status', FinanceConstants::ALLOCATION_ACTIVE)
-                ->where('source_business_type', FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE)
-                ->lockForUpdate()
-                ->pluck('source_document_id')
-                ->map(fn ($id) => (int) $id)
-                ->unique()
-                ->all();
             foreach ($sourceIds as $sourceId) {
                 $this->purchaseSettlementSources->refresh($sourceId, $operatorId);
             }
@@ -290,8 +303,9 @@ class FinanceInvoiceApplicationService
     public function reverseAllocation(int $allocationId, string $reason, ?int $operatorId = null): FinanceInvoiceAllocation
     {
         return DB::transaction(function () use ($allocationId, $reason, $operatorId): FinanceInvoiceAllocation {
-            $allocation = FinanceInvoiceAllocation::query()->lockForUpdate()->findOrFail($allocationId);
-            $invoice = FinanceInvoice::query()->lockForUpdate()->findOrFail($allocation->invoice_id);
+            $invoiceId = FinanceInvoiceAllocation::query()->findOrFail($allocationId)->invoice_id;
+            $invoice = FinanceInvoice::query()->lockForUpdate()->findOrFail($invoiceId);
+            $allocation = $invoice->allocations()->lockForUpdate()->findOrFail($allocationId);
             if ($invoice->status !== FinanceConstants::STATUS_DRAFT || $allocation->status !== FinanceConstants::ALLOCATION_ACTIVE) {
                 throw ValidationException::withMessages(['status' => '只有草稿发票的有效分摊可以撤销。']);
             }
@@ -311,6 +325,36 @@ class FinanceInvoiceApplicationService
             $this->log($invoice, 'reverse_match', $invoice->status, $invoice->status, $operatorId, '撤销发票匹配：'.$reason);
             return $reversal;
         }, 5);
+    }
+
+    private function assertRegularInvoice(FinanceInvoice $invoice): void
+    {
+        if ($invoice->red_invoice_of_id !== null) {
+            throw ValidationException::withMessages(['red_invoice_of_id' => $invoice->status === FinanceConstants::STATUS_DRAFT
+                ? '该单据为红冲草稿，请通过红冲流程处理。' : '该单据为红冲发票，请通过红冲流程处理。']);
+        }
+    }
+
+    private function resolveInvoiceSource(FinanceInvoice $invoice, string $type, int $id, bool $confirming = false): array
+    {
+        $expectedType = match ($invoice->invoice_direction) {
+            FinanceConstants::INVOICE_SALES => FinanceConstants::SOURCE_SALES_ORDER,
+            FinanceConstants::INVOICE_PURCHASE => FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE,
+            default => null,
+        };
+        if ($type !== $expectedType) {
+            throw ValidationException::withMessages(['source_business_type' => '发票方向与业务来源不一致。']);
+        }
+        try {
+            $source = $this->sources->resolve($type, $id, $confirming ? 'invoice_confirmation' : 'invoice');
+        } catch (ModelNotFoundException) {
+            throw ValidationException::withMessages(['source_document_id' => '匹配的业务来源已不存在，请撤销匹配后重新选择。']);
+        }
+        if ($source['type'] !== $expectedType || $source['partyType'] !== $invoice->party_type
+            || $source['partyId'] !== (int) $invoice->party_id || $source['currency'] !== $invoice->currency) {
+            throw ValidationException::withMessages(['source_document_id' => '发票与业务来源的往来单位、方向或币种不一致，请重新核对匹配。']);
+        }
+        return $source;
     }
 
     /**
@@ -397,13 +441,13 @@ class FinanceInvoiceApplicationService
         }
     }
 
-    private function validateRedAmounts(FinanceInvoice $original, array $data, bool $includeDrafts = false, ?int $excludeId = null): void
+    private function validateRedAmounts(FinanceInvoice $original, array $data, ?int $excludeId = null): void
     {
         if (!in_array((string) ($data['red_scope'] ?? ''), ['full', 'partial'], true) || trim((string) ($data['red_reason'] ?? '')) === '') {
             throw ValidationException::withMessages(['red_scope' => '请选择红冲方式并填写红冲原因。']);
         }
         $redRows = FinanceInvoice::query()->where('red_invoice_of_id', $original->id)
-            ->when(!$includeDrafts, fn ($q) => $q->where('status', FinanceConstants::STATUS_RED), fn ($q) => $q->whereIn('status', [FinanceConstants::STATUS_RED, FinanceConstants::STATUS_DRAFT]))
+            ->whereIn('status', [FinanceConstants::STATUS_RED, FinanceConstants::STATUS_DRAFT])
             ->when($excludeId, fn ($q) => $q->whereKeyNot($excludeId))->lockForUpdate();
         $reversed = $redRows->selectRaw('SUM(amount_incl_tax) AS gross, SUM(amount_excl_tax) AS net, SUM(tax_amount) AS tax')->first();
         $remaining = Money::sub((string) $original->amount_incl_tax, (string) ($reversed->gross ?? '0'));
@@ -425,7 +469,7 @@ class FinanceInvoiceApplicationService
         foreach (['amount_excl_tax', 'tax_amount', 'amount_incl_tax'] as $field) {
             if (Money::compare((string) $original->$field, Money::normalize((string) $original->$field, 2)) !== 0) $scale = 4;
         }
-        if ($scale === 2 && $original->redInvoices()->where('status', FinanceConstants::STATUS_RED)
+        if ($scale === 2 && $original->redInvoices()->whereIn('status', [FinanceConstants::STATUS_RED, FinanceConstants::STATUS_DRAFT])
             ->whereRaw('(amount_excl_tax <> ROUND(amount_excl_tax, 2) OR tax_amount <> ROUND(tax_amount, 2) OR amount_incl_tax <> ROUND(amount_incl_tax, 2))')->exists()) $scale = 4;
         $facts = [];
         foreach (['amount_excl_tax', 'tax_amount', 'amount_incl_tax'] as $field) $facts[$field] = Money::normalize((string) $data[$field], $scale);
@@ -474,6 +518,9 @@ class FinanceInvoiceApplicationService
             ]);
             $toReverse = Money::sub($toReverse, $part);
             if ($type === FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE) $sourceIds[(int) $id] = true;
+        }
+        if (Money::compare($toReverse, '0') > 0) {
+            throw ValidationException::withMessages(['allocations' => '原蓝票的有效匹配不足以完成本次红冲，请先核对原票及历史红冲记录。']);
         }
         foreach (array_keys($sourceIds) as $sourceId) $this->purchaseSettlementSources->refresh((int) $sourceId, $operatorId);
     }

@@ -122,10 +122,10 @@ class PurchaseWorkflowApplicationService
         return $this->requestTransition($id, ['confirmed', 'partially_planned'], 'closed', 'close', '采购需求已关闭', $operator);
     }
 
-    public function submitOrder(int $id, ?string $operator, ?object $initiator = null): PurchaseOrder
+    public function submitOrder(int $id, ?string $operator, object $initiator, string $expectedVersion): PurchaseOrder
     {
-        return DB::transaction(function () use ($id, $operator, $initiator): PurchaseOrder {
-            $order = PurchaseOrder::query()->with('items')->lockForUpdate()->findOrFail($id);
+        return DB::transaction(function () use ($id, $operator, $initiator, $expectedVersion): PurchaseOrder {
+            $order = app(PurchaseOrderDraftApplicationService::class)->lockForVersion($id, $expectedVersion);
             if ($order->purchase_status !== 'draft') {
                 throw ValidationException::withMessages(['purchase_status' => '只有草稿采购订单可以提交。']);
             }

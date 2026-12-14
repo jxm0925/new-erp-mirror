@@ -69,7 +69,7 @@ export default {
   box-sizing: border-box;
   min-width: 0;
 }
-.customer-list-expansion :deep(.el-tabs__header) {
+.customer-list-expansion ::v-deep .el-tabs__header {
   margin-bottom: 8px;
 }
 .expansion-pager {

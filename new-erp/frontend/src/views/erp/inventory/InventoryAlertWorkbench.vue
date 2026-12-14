@@ -1,5 +1,5 @@
 <template>
-  <section class="alert-workbench" v-loading="loading">
+  <section class="alert-workbench" v-loading="loading || creating">
     <header class="page-head">
       <div class="head-left">
         <span class="head-icon"><i class="el-icon-bell" /></span>
@@ -15,8 +15,8 @@
       </div>
       <div class="head-actions">
         <el-button size="small" icon="el-icon-refresh" class="btn-refresh" :loading="loading" @click="load">刷新</el-button>
-        <el-button size="small" icon="el-icon-setting" @click="openConfiguration()">预警规则配置</el-button>
-        <el-button size="small" type="success" class="btn-theme-create" icon="el-icon-shopping-cart-2" :disabled="!selected.length" @click="createRequest">
+        <el-button v-if="canConfigure" size="small" icon="el-icon-setting" @click="openConfiguration()">预警规则配置</el-button>
+        <el-button v-if="canCreateRequest" size="small" type="success" class="btn-theme-create" icon="el-icon-shopping-cart-2" :disabled="!selected.length || creating" @click="createRequests(selected)">
           批量生成采购需求<span v-if="selected.length">（{{ selected.length }}）</span>
         </el-button>
       </div>
@@ -24,7 +24,7 @@
 
     <div class="erp-page-tip">
       <i class="el-icon-info" />
-      <span>业务说明：库存预警基于真实可用库存（账面库存 − 已锁定/预留 − 不合格/待处理）计算；点击下方指标卡片可快速筛选对应预警，点击任意行或“查看详情 / 规则配置”即可直接弹窗处理。</span>
+      <span>库存预警基于可用库存（账面库存 − 已锁定/预留 − 不合格/待处理）计算。点击指标卡片筛选预警，点击行查看详情。</span>
     </div>
 
     <div class="metric-overview-grid">
@@ -109,7 +109,7 @@
         @selection-change="selected = $event"
         @row-click="viewDetail"
       >
-        <el-table-column type="selection" width="44" align="center" />
+        <el-table-column v-if="canCreateRequest" type="selection" :selectable="requestable" width="44" align="center" />
         <el-table-column label="物料信息" min-width="210">
           <template slot-scope="{ row }">
             <div class="item-cell">
@@ -180,9 +180,10 @@
           <template slot-scope="{ row }">
             <div class="op-links" @click.stop>
               <el-button type="text" size="mini" class="op-link" @click="viewDetail(row)">查看详情</el-button>
-              <el-button type="text" size="mini" class="op-link" @click="openConfiguration(row)">规则配置</el-button>
-              <el-button v-if="!row.purchase_request_id && row.is_active" type="text" size="mini" class="op-link primary" @click="createRequestFor(row)">生成需求</el-button>
-              <el-button v-else-if="row.purchase_request_id" type="text" size="mini" class="op-link" @click="openPurchaseRequest(row)">查看需求</el-button>
+              <el-button v-if="canConfigure" type="text" size="mini" class="op-link" @click="openConfiguration(row)">规则配置</el-button>
+              <el-button v-if="requestable(row)" type="text" size="mini" class="op-link primary" :disabled="creating" @click="createRequests([row])">生成需求</el-button>
+              <el-button v-else-if="row.purchase_request_id && $can('purchase.request.view')" type="text" size="mini" class="op-link" @click="openPurchaseRequest(row)">查看需求</el-button>
+              <span v-else-if="generatedRequestNos[row.purchase_request_id]" class="request-no">{{ generatedRequestNos[row.purchase_request_id] }}</span>
             </div>
           </template>
         </el-table-column>
@@ -246,9 +247,10 @@
               <dt>最新变化</dt><dd>{{ date(detailAlert.last_changed_at) }}</dd>
               <dt>采购需求</dt>
               <dd>
-                <el-button v-if="detailAlert.purchase_request_id" type="text" size="mini" @click="openPurchaseRequest(detailAlert)">
+                <el-button v-if="detailAlert.purchase_request_id && $can('purchase.request.view')" type="text" size="mini" @click="openPurchaseRequest(detailAlert)">
                   {{ (detailRequest && detailRequest.request_no) || '查看采购需求' }}
                 </el-button>
+                <span v-else-if="detailAlert.purchase_request_id">{{ detailRequest.request_no || '已生成采购需求' }}</span>
                 <span v-else class="muted-txt">尚未生成采购需求草稿</span>
               </dd>
             </dl>
@@ -323,14 +325,15 @@
       </div>
       <span slot="footer" class="dialog-footer">
         <el-button size="small" @click="detailVisible = false">关闭</el-button>
-        <el-button v-if="detailItem.id" size="small" icon="el-icon-setting" @click="openConfigurationFromDetail">配置预警规则</el-button>
-        <el-button v-if="!detailAlert.purchase_request_id && detailAlert.is_active" size="small" type="success" class="btn-theme-create" icon="el-icon-shopping-cart-2" @click="createRequestFromDetail">生成采购需求</el-button>
-        <el-button v-else-if="detailAlert.purchase_request_id" size="small" type="success" class="btn-theme-create" @click="openPurchaseRequest(detailAlert)">查看采购需求</el-button>
+        <el-button v-if="canConfigure && detailItem.id" :disabled="detailLoading" size="small" icon="el-icon-setting" @click="openConfigurationFromDetail">配置预警规则</el-button>
+        <el-button v-if="requestable(detailAlert)" :loading="creating" :disabled="detailLoading" size="small" type="success" class="btn-theme-create" icon="el-icon-shopping-cart-2" @click="createRequests([detailAlert])">生成采购需求</el-button>
+        <el-button v-else-if="detailAlert.purchase_request_id && $can('purchase.request.view')" size="small" type="success" class="btn-theme-create" @click="openPurchaseRequest(detailAlert)">查看采购需求</el-button>
       </span>
     </el-dialog>
 
     <!-- 预警规则配置弹窗 -->
     <el-dialog
+      v-if="canConfigure"
       :title="configItem.id ? `库存预警规则配置 · ${configItem.item_code || ''} ${configItem.item_name || ''}` : '库存预警规则配置'"
       :visible.sync="configVisible"
       width="860px"
@@ -338,7 +341,7 @@
       custom-class="master-style-dialog"
       :close-on-click-modal="false"
     >
-      <div v-loading="configLoading" class="config-dialog-body">
+      <div v-loading="configLoading || configSaving" class="config-dialog-body">
         <div class="config-item-bar">
           <div class="picker-col">
             <label>配置目标物料</label>
@@ -353,6 +356,7 @@
             />
           </div>
           <div v-if="configItem.id" class="item-meta-pills">
+            <el-tag v-if="configHasDraft" size="mini" type="warning">未发布草稿</el-tag>
             <span>编码：<b>{{ configItem.item_code }}</b></span>
             <span>名称：<b>{{ configItem.item_name }}</b></span>
             <span>分类：<b>{{ (configItem.category && configItem.category.category_name) || '-' }}</b></span>
@@ -397,7 +401,7 @@
             <div class="sec-head">
               <div>
                 <h4>分仓库覆盖规则（选填）</h4>
-                <small>指定仓库优先使用仓库规则，未配置的仓库沿用公司默认阈值</small>
+                <small>已启用的仓库规则优先，停用或删除后沿用公司规则</small>
               </div>
               <el-button type="text" size="small" class="add-override-btn" icon="el-icon-plus" @click="addOverride">新增仓库规则</el-button>
             </div>
@@ -433,6 +437,11 @@
                   <el-input-number v-model="row.suggested_replenishment_qty" :min="0" size="mini" controls-position="right" />
                 </template>
               </el-table-column>
+              <el-table-column label="启用" width="70" align="center">
+                <template slot-scope="{ row }">
+                  <el-switch v-model="row.enabled" active-color="#008b4b" aria-label="启用仓库覆盖规则" />
+                </template>
+              </el-table-column>
               <el-table-column label="操作" width="68" align="center">
                 <template slot-scope="{ $index }">
                   <el-button type="text" size="mini" class="danger-link" @click="configOverrides.splice($index, 1)">删除</el-button>
@@ -443,16 +452,16 @@
 
           <div class="rule-check-banner" :class="{ invalid: !configValid }">
             <i :class="configValid ? 'el-icon-circle-check' : 'el-icon-warning-outline'" />
-            <span v-if="configValid">阈值校验通过：最低库存 ≤ 安全库存{{ configForm.max_stock !== null && configForm.max_stock !== '' ? ' ≤ 最高库存' : '' }}，保存后立即按真实可用库存评估预警状态。</span>
-            <span v-else>请填写最低库存、安全库存与建议补货数量，并确保：最低库存 ≤ 安全库存 ≤ 最高库存（如填写）。</span>
+            <span v-if="configValid">保存草稿不影响当前预警，发布后按最新规则重新计算。</span>
+            <span v-else>发布前请为启用的规则填写最低库存、安全库存与建议补货数量。最低库存 ≤ 安全库存 ≤ 最高库存（如填写）。</span>
           </div>
         </template>
         <el-empty v-else description="请先在上方选择需要配置库存预警规则的物料" :image-size="72" />
       </div>
       <span slot="footer" class="dialog-footer">
         <el-button size="small" @click="configVisible = false">取消</el-button>
-        <el-button size="small" :disabled="!configItem.id" :loading="configSaving" @click="saveConfig(false)">保存草稿</el-button>
-        <el-button size="small" type="success" class="btn-theme-create" :disabled="!configItem.id" :loading="configSaving" @click="saveConfig(true)">保存并启用</el-button>
+        <el-button size="small" :disabled="!configItem.id || configLoading" :loading="configSaving" @click="saveConfig(false)">保存草稿</el-button>
+        <el-button size="small" type="success" class="btn-theme-create" :disabled="!configItem.id || configLoading" :loading="configSaving" @click="saveConfig(true)">保存并发布</el-button>
       </span>
     </el-dialog>
   </section>
@@ -460,23 +469,19 @@
 
 <script>
 import { erpDateTime } from '../../../utils/dateTime'
-import { listInventoryAlerts, getInventoryAlert, markInventoryAlertRead, createPurchaseRequestFromInventoryAlert, getInventoryAlertPolicy, saveInventoryAlertPolicyBatch, disableInventoryAlertPolicy } from '@/api/erp/inventory'
+import { listInventoryAlerts, getInventoryAlert, markInventoryAlertRead, createPurchaseRequestFromInventoryAlert, getInventoryAlertPolicy, saveInventoryAlertPolicyBatch } from '@/api/erp/inventory'
+import { policyForm, readPolicyEditor, validPolicyForm, policyBatchPayload } from './inventoryAlertPolicyForm'
+import { canGenerateRequest, purchaseRequestPath, generatedRequestMessage } from './inventoryAlertPurchase'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listItemCategories } from '@/api/erp/master'
-
-const emptyConfigForm = () => ({
-  enabled: true,
-  min_stock: null,
-  safety_stock: null,
-  max_stock: null,
-  suggested_replenishment_qty: null
-})
 
 export default {
   name: 'InventoryAlertWorkbench',
   components: { PagedRecordSelect },
   data: () => ({
     loading: false,
+    creating: false,
+    generatedRequestNos: {},
     rows: [],
     selected: [],
     page: 1,
@@ -486,6 +491,7 @@ export default {
     filters: { alert_status: '', keyword: '', category_id: '', warehouse_id: '', is_active: 'true' },
     detailVisible: false,
     detailLoading: false,
+    detailSeq: 0,
     detailAlert: {},
     detailItem: {},
     detailWarehouse: {},
@@ -499,10 +505,14 @@ export default {
     configSaving: false,
     configTargetItemId: null,
     configItem: {},
-    configForm: emptyConfigForm(),
+    configForm: policyForm(),
+    configWarehouseIds: [],
+    configHasDraft: false,
     configOverrides: []
   }),
   computed: {
+    canConfigure() { return this.$can('inventory.alert.view') && this.$can('inventory.alert.configure') },
+    canCreateRequest() { return this.$can('inventory.alert.create_request') },
     stats() {
       return this.serverStats
     },
@@ -524,6 +534,7 @@ export default {
     },
     detailStateBasis() {
       const e = this.detailEvaluation || {}
+      if (e.basis === 'policy_scope_disabled') return '当前没有启用的适用规则，预警已解除'
       const a = this.number(this.detailAlert.available_qty)
       if (e.basis === 'available_lte_zero') return `可用库存 ${a} ${this.detailUnit} ≤ 0`
       if (e.basis === 'available_lte_min') return `可用库存 ${a} ${this.detailUnit} ≤ 最低库存 ${this.number(this.detailAlert.min_stock_snapshot)} ${this.detailUnit}`
@@ -540,18 +551,16 @@ export default {
     },
     detailHandlingText() {
       if (this.detailAlert.purchase_request_id) {
-        return `已生成采购需求 ${(this.detailRequest && this.detailRequest.request_no) || ''}，请按采购流程审核处理`
+        return `已生成采购需求 ${this.detailRequest.request_no || ''}`
       }
+      if (!this.detailAlert.is_active) return '当前预警已解除'
       return `建议补货 ${this.number(this.detailAlert.suggested_replenishment_qty_snapshot)} ${this.detailUnit}，恢复至安全库存水位`
     },
     configUnit() {
       return (this.configItem.unit && (this.configItem.unit.symbol || this.configItem.unit.unit_name)) || 'PCS'
     },
     configValid() {
-      const f = this.configForm
-      const required = [f.min_stock, f.safety_stock, f.suggested_replenishment_qty].every(v => v !== null && v !== '' && Number(v) >= 0)
-      const maxEmpty = f.max_stock === null || f.max_stock === '' || f.max_stock === undefined
-      return required && Number(f.min_stock) <= Number(f.safety_stock) && (maxEmpty || Number(f.safety_stock) <= Number(f.max_stock))
+      return validPolicyForm(this.configForm) && this.configOverrides.every(validPolicyForm)
     }
   },
   created() {
@@ -635,15 +644,23 @@ export default {
     },
     async viewDetail(row) {
       if (!row || !row.id) return
+      this.detailAlert = {}
+      this.detailItem = {}
+      this.detailWarehouse = {}
+      this.detailEvaluation = {}
+      this.histories = []
+      this.historyTotal = 0
       this.detailVisible = true
       this.historyPage = 1
       await this.loadDetail(row.id, 1)
     },
     async loadDetail(alertId, historyPage = 1) {
+      const seq = ++this.detailSeq
       this.detailLoading = true
       this.historyPage = historyPage
       try {
         const r = await getInventoryAlert(alertId, { per_page: this.historyPerPage, history_page: this.historyPage })
+        if (seq !== this.detailSeq) return
         this.detailAlert = r.data.data || {}
         this.detailItem = this.detailAlert.item || {}
         this.detailWarehouse = this.detailAlert.warehouse || {}
@@ -654,124 +671,132 @@ export default {
         this.historyPage = h.current_page || this.historyPage
         if (this.detailAlert.id && !this.detailAlert.is_read) {
           await markInventoryAlertRead(this.detailAlert.id)
+          if (seq !== this.detailSeq) return
           this.detailAlert.is_read = true
           const targetRow = this.rows.find(x => Number(x.id) === Number(this.detailAlert.id))
           if (targetRow) targetRow.is_read = true
           window.dispatchEvent(new Event('erp:inventory-alert-read'))
         }
       } catch (e) {
-        this.$message.error(e.userMessage || '库存预警详情加载失败')
+        if (seq === this.detailSeq) this.$message.error(e.userMessage || '库存预警详情加载失败')
       } finally {
-        this.detailLoading = false
+        if (seq === this.detailSeq) this.detailLoading = false
       }
     },
     loadDetailHistory(page) {
-      if (this.detailAlert.id) this.loadDetail(this.detailAlert.id, page)
+      if (!this.creating && this.detailAlert.id) this.loadDetail(this.detailAlert.id, page)
     },
     openConfigurationFromDetail() {
+      if (!this.canConfigure || this.detailLoading) return
       const itemId = this.detailItem.id || this.detailAlert.item_id
       this.detailVisible = false
       this.openConfiguration({ item_id: itemId, item: this.detailItem })
     },
-    async createRequestFromDetail() {
-      if (!this.detailAlert.id) return
-      await this.createRequestFor(this.detailAlert)
-    },
     async openConfiguration(row) {
+      if (!this.canConfigure) return
       let targetItemId = row && row.item_id ? row.item_id : null
       if (!targetItemId && this.selected.length === 1) {
         targetItemId = this.selected[0].item_id
       }
       this.configVisible = true
       this.configTargetItemId = targetItemId || null
-      this.configItem = (row && row.item) || (this.selected.length === 1 && this.selected[0].item) || {}
-      this.configForm = emptyConfigForm()
-      this.configOverrides = []
-      if (targetItemId) {
-        await this.loadConfigPolicy(targetItemId)
-      }
+      await this.onConfigItemChange(targetItemId)
     },
     async onConfigItemChange(itemId) {
-      if (!itemId) {
-        this.configItem = {}
-        this.configForm = emptyConfigForm()
-        this.configOverrides = []
-        return
-      }
-      await this.loadConfigPolicy(itemId)
-    },
-    async loadConfigPolicy(itemId) {
+      if (!this.canConfigure) return
+      this.configItem = {}
+      this.configForm = policyForm()
+      this.configOverrides = []
+      this.configWarehouseIds = []
+      this.configHasDraft = false
+      this.configLoading = false
+      if (!itemId) return
       this.configLoading = true
       try {
         const r = await getInventoryAlertPolicy(itemId)
+        if (Number(this.configTargetItemId) !== Number(itemId)) return
+        const editor = readPolicyEditor(r.data.editor)
         this.configItem = r.data.item || {}
-        this.configTargetItemId = this.configItem.id || itemId
-        const policies = r.data.policies || []
-        const company = policies.find(x => x.scope_key === 'company')
-        this.configForm = company ? { ...emptyConfigForm(), ...company, enabled: Boolean(company.is_enabled) } : emptyConfigForm()
-        this.configOverrides = policies.filter(x => x.scope_key !== 'company').map(x => ({ ...x, enabled: Boolean(x.is_enabled) }))
+        this.configForm = editor.company
+        this.configOverrides = editor.overrides
+        this.configWarehouseIds = editor.warehouseIds
+        this.configHasDraft = editor.hasDraft
       } catch (e) {
         this.$message.error(e.userMessage || '预警规则加载失败')
       } finally {
-        this.configLoading = false
+        if (Number(this.configTargetItemId) === Number(itemId)) this.configLoading = false
       }
     },
     addOverride() {
-      this.configOverrides.push({ ...emptyConfigForm(), warehouse_id: null })
+      if (this.canConfigure) this.configOverrides.push({ ...policyForm(), warehouse_id: null })
     },
     async saveConfig(activate) {
-      if (!this.configItem.id) return
-      if (!this.configValid) {
-        return this.$message.error('最低库存、安全库存、建议补货数量为必填；最高库存为空或不小于安全库存。')
+      if (!this.canConfigure || !this.configItem.id || this.configLoading || this.configSaving) return
+      if (activate && !this.configValid) {
+        return this.$message.error('请检查所有启用规则的库存阈值和建议补货数量。')
       }
       this.configSaving = true
       try {
-        if (activate && !this.configForm.enabled && !this.configOverrides.length) {
-          await disableInventoryAlertPolicy(this.configItem.id)
-          this.$message.success('库存预警规则已停用')
-        } else {
-          await saveInventoryAlertPolicyBatch(this.configItem.id, {
-            company: { ...this.configForm },
-            overrides: this.configOverrides.map(row => ({ ...row, enabled: true })),
-            activate
-          })
-          this.$message.success(activate ? (this.configForm.enabled ? '库存预警规则已保存并启用' : '公司规则已停用，仓库覆盖规则已保存并启用') : '库存预警规则草稿已保存')
-        }
+        const payload = policyBatchPayload(this.configForm, this.configOverrides, this.configWarehouseIds, activate)
+        const result = await saveInventoryAlertPolicyBatch(this.configItem.id, payload)
+        this.$message.success(result.data.message)
         this.configVisible = false
-        await this.load()
+        if (activate) await this.load()
       } catch (e) {
         this.$message.error(e.userMessage || '保存预警规则失败')
       } finally {
         this.configSaving = false
       }
     },
-    async createRequestFor(row) {
-      try {
-        const result = await createPurchaseRequestFromInventoryAlert(row.id)
-        const request = result.data.data
-        this.$message.success('已生成采购需求草稿')
-        this.detailVisible = false
-        this.$router.push(`/purchase/requests/${request.id}/edit`)
-      } catch (e) {
-        this.$message.error(e.userMessage || '生成采购需求失败')
-      }
+    requestable(row) {
+      return canGenerateRequest(row, this.$can)
     },
-    async createRequest() {
-      if (!this.selected.length) return
+    async createRequests(rows) {
+      if (!this.canCreateRequest || this.creating || this.loading) return
+      const targets = rows.filter(this.requestable)
+      if (!targets.length) return
+      this.creating = true
       try {
-        const result = await Promise.all(this.selected.map(row => createPurchaseRequestFromInventoryAlert(row.id)))
-        const request = result[0].data.data
-        this.$message.success(`已生成 ${result.length} 条采购需求草稿`)
-        this.$router.push(`/purchase/requests/${request.id}/edit`)
-      } catch (e) {
-        this.$message.error(e.userMessage || '生成采购需求失败')
+        // 每条预警独立生成。部分失败时保留成功单号，避免重试已完成的行。
+        const results = await Promise.allSettled(targets.map(row => createPurchaseRequestFromInventoryAlert(row.id)))
+        if (this._isDestroyed) return
+        const requests = []
+        const errors = []
+        results.forEach((result, index) => {
+          if (result.status === 'rejected') {
+            errors.push(result.reason?.userMessage || '生成采购需求失败')
+            return
+          }
+          const request = result.value.data?.data
+          if (!request?.id) {
+            errors.push('未收到采购需求编号，请刷新核对')
+            return
+          }
+          requests.push(request)
+          // 列表只有关联 ID。按返回的需求 ID 记住本页生成的单号，刷新或翻页后仍可核对。
+          if (request.request_no) this.$set(this.generatedRequestNos, request.id, request.request_no)
+          const id = targets[index].id
+          const row = this.rows.find(item => item.id === id)
+          if (row) {
+            this.$set(row, 'purchase_request_id', request.id)
+            this.$refs.table?.toggleRowSelection(row, false)
+          }
+          if (this.detailAlert.id === id) {
+            this.detailAlert = { ...this.detailAlert, purchase_request_id: request.id, purchase_request: request }
+          }
+        })
+        if (requests.length) this.$message.success(generatedRequestMessage(requests))
+        if (errors.length) return this.$message.error(`${errors.length} 条生成失败，${errors[0]}`)
+        this.openPurchaseRequest({ purchase_request_id: requests[0].id, purchase_request: requests[0] })
+      } finally {
+        this.creating = false
       }
     },
     openPurchaseRequest(row) {
-      if (row && row.purchase_request_id) {
-        this.detailVisible = false
-        this.$router.push(`/purchase/requests/${row.purchase_request_id}/edit`)
-      }
+      const path = purchaseRequestPath(row, this.$can)
+      if (!path) return
+      this.detailVisible = false
+      this.$router.push(path)
     },
     number(v) {
       return Number(v || 0).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
@@ -792,6 +817,7 @@ export default {
       return (row.evaluation && row.evaluation.severity) || row.new_severity
     },
     historyReason(row) {
+      if (row.evaluation && row.evaluation.basis === 'policy_scope_disabled') return '适用规则已停用，预警解除。'
       const s = (row.quantity_snapshot || {}).available
       const status = this.historyStatus(row)
       const severity = this.historySeverity(row)
@@ -851,7 +877,7 @@ export default {
 .toolbar-summary b { color: #008b4b; }
 .toolbar-hint { color: #9ca3af; }
 .alert-table { cursor: pointer; width: 100%; }
-.table-card >>> .el-table th { background: #f8fafc; color: #475569; font-weight: 600; }
+.table-card ::v-deep .el-table th { background: #f8fafc; color: #475569; font-weight: 600; }
 .item-cell { display: flex; flex-direction: column; gap: 2px; }
 .item-top { display: flex; align-items: center; gap: 6px; }
 .code-link { padding: 0; font-weight: 700; color: #008b4b; font-family: monospace; }
@@ -873,7 +899,7 @@ export default {
 .water-bar i { display: block; height: 100%; border-radius: 999px; }
 .fill-danger { background: #ef4444; }
 .fill-warning { background: #f59e0b; }
-.fill-info { background: #3b82f6; }
+.fill-info { background: #64748b; }
 .fill-safe { background: #10b981; }
 .replenish-num { color: #111827; font-size: 13px; }
 .shortage-sub { font-size: 11px; color: #dc2626; }
@@ -882,6 +908,22 @@ export default {
 .op-links { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .op-link { padding: 0; color: #008b4b; font-size: 12px; }
 .op-link.primary { font-weight: 600; }
+.op-links .el-button + .el-button {
+  margin-left: 0;
+}
+.request-no {
+  flex: 0 1 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+.summary-box dd .el-button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: #008b4b;
+}
 .pager { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; color: #6b7280; font-size: 12px; }
 
 /* 详情弹窗 */
@@ -889,10 +931,10 @@ export default {
 .detail-summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .summary-box { border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 14px; background: #fbfcfd; }
 .summary-box h4 { margin: 0 0 10px; font-size: 13px; color: #111827; border-bottom: 1px solid #eef2f6; padding-bottom: 6px; }
-.summary-box dl { display: grid; grid-template-columns: 78px 1fr; gap: 6px 8px; margin: 0; font-size: 12px; }
+.summary-box dl { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 6px 8px; margin: 0; font-size: 12px; }
 .summary-box dt { color: #6b7280; }
 .summary-box dd { margin: 0; color: #111827; font-weight: 600; overflow-wrap: anywhere; }
-.facts-split { display: grid; grid-template-columns: 1fr 110px; gap: 8px; align-items: center; }
+.facts-split { display: grid; grid-template-columns: minmax(0, 1fr) 110px; gap: 8px; align-items: center; }
 .avail-highlight { border-left: 1px dashed #cbd5e1; padding-left: 10px; text-align: center; display: flex; flex-direction: column; gap: 4px; }
 .avail-highlight span { font-size: 11px; color: #6b7280; }
 .avail-highlight strong { font-size: 18px; line-height: 1.2; }
@@ -910,7 +952,7 @@ export default {
 .threshold-kpi-row b { font-size: 13px; color: #111827; }
 .threshold-kpi-row b.safe { color: #008b4b; }
 .threshold-kpi-row b.danger { color: #dc2626; }
-.threshold-kpi-row b.primary { color: #0284c7; }
+.threshold-kpi-row b.primary { color: #008b4b; }
 .scale-track { position: relative; padding-top: 8px; }
 .scale-track > i { display: inline-block; height: 6px; }
 .red-zone { width: 25%; background: #ef4444; border-radius: 3px 0 0 3px; }
@@ -924,7 +966,7 @@ export default {
 /* 配置弹窗 */
 .config-dialog-body { display: flex; flex-direction: column; gap: 14px; }
 .config-item-bar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 12px 14px; background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; }
-.picker-col { display: flex; flex-direction: column; gap: 6px; min-width: 280px; }
+.picker-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 0 1 280px; }
 .picker-col label { font-size: 12px; font-weight: 600; color: #374151; }
 .item-meta-pills { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 12px; color: #4b5563; }
 .item-meta-pills b { color: #111827; }
@@ -942,15 +984,65 @@ export default {
 .rule-check-banner { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 6px; background: #f0f9f4; border: 1px solid #cce8d8; color: #1f4d36; font-size: 12px; }
 .rule-check-banner.invalid { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
 
-@media (max-width: 1100px) {
+.alert-workbench,
+.page-head > *,
+.table-card,
+.config-dialog-body > *,
+.config-sec,
+.threshold-form-grid > *,
+.detail-dialog-body > *,
+.summary-box {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.page-head,
+.sec-head,
+.table-toolbar,
+.panel-title-row,
+.scale-labels,
+.pager {
+  flex-wrap: wrap;
+}
+.alert-workbench ::v-deep .master-style-dialog {
+  max-width: calc(100vw - 48px);
+}
+.alert-workbench ::v-deep .el-dialog__title,
+.item-meta-pills,
+.threshold-kpi-row b {
+  overflow-wrap: anywhere;
+}
+.config-sec ::v-deep .el-table .el-input-number {
+  width: 100%;
+}
+.threshold-form-grid ::v-deep .el-input__inner {
+  padding-right: 64px;
+}
+.page-head,
+.pager,
+.pager ::v-deep .el-pagination,
+.dialog-pager {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  row-gap: 8px;
+}
+.head-actions .el-button + .el-button {
+  margin-left: 0;
+}
+.alert-workbench ::v-deep .el-table__body-wrapper {
+  max-width: 100%;
+  overflow-x: auto;
+}
+@media (max-width: 1180px) {
   .metric-overview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .detail-summary-grid { grid-template-columns: 1fr; }
+  .detail-summary-grid { grid-template-columns: minmax(0, 1fr); }
   .threshold-kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .threshold-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 720px) {
   .alert-workbench { padding: 12px; }
   .page-head { flex-direction: column; }
-  .metric-overview-grid { grid-template-columns: 1fr; }
+  .metric-overview-grid, .threshold-form-grid { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

@@ -5,12 +5,15 @@
       <el-button v-if="$can('finance.account.manage')" class="finance-primary" type="success" icon="el-icon-plus" @click="openCreate">新增资金账户</el-button>
     </div>
     <section class="finance-filter account-filter">
-      <label>账户编号<el-input v-model.trim="query.keyword" placeholder="请输入账户编号" clearable @keyup.enter.native="search" /></label>
-      <label>账户名称<el-input v-model.trim="query.account_name" placeholder="请输入账户名称" clearable @keyup.enter.native="search" /></label>
-      <label>账户类型<el-select v-model="query.account_type" clearable placeholder="请选择账户类型"><el-option v-for="o in types" :key="o.value" :label="o.label" :value="o.value" /></el-select></label>
-      <label>币种<paged-record-select v-model="query.currency" clearable placeholder="请选择币种" :request="listCurrencies" :columns="[{ prop: 'currency_code', label: '币种编码' }, { prop: 'currency_name', label: '币种名称' }]" :params="{ status: 'enabled' }" value-key="currency_code" :label="currencyLabel" title="选择币种" /></label>
-      <label>状态<el-select v-model="query.status" clearable placeholder="请选择状态"><el-option label="启用" value="enabled" /><el-option label="停用" value="disabled" /></el-select></label>
-      <div class="filter-actions"><el-button class="finance-primary" type="success" @click="search">查询</el-button><el-button @click="reset">重置</el-button></div>
+      <label>账户编号<el-input size="small" v-model.trim="query.keyword" placeholder="请输入账户编号" clearable @keyup.enter.native="search" /></label>
+      <label>账户名称<el-input size="small" v-model.trim="query.account_name" placeholder="请输入账户名称" clearable @keyup.enter.native="search" /></label>
+      <label>账户类型<el-select size="small" v-model="query.account_type" clearable placeholder="请选择账户类型"><el-option v-for="o in types" :key="o.value" :label="o.label" :value="o.value" /></el-select></label>
+      <label>币种<paged-record-select v-model="query.currency" size="small" clearable placeholder="请选择币种" :request="listCurrencies" :columns="[{ prop: 'currency_code', label: '币种编码' }, { prop: 'currency_name', label: '币种名称' }]" :params="{ status: 'enabled' }" value-key="currency_code" :label="currencyLabel" title="选择币种" /></label>
+      <label>状态<el-select size="small" v-model="query.status" clearable placeholder="请选择状态"><el-option label="启用" value="enabled" /><el-option label="停用" value="disabled" /></el-select></label>
+      <div class="filter-actions">
+        <el-button size="small" class="finance-primary" type="success" icon="el-icon-search" @click="search">查询</el-button>
+        <el-button size="small" icon="el-icon-refresh" @click="reset">重置</el-button>
+      </div>
     </section>
     <section class="finance-table-card">
       <el-table v-loading="loading" :data="rows" border size="small" class="account-table">
@@ -49,5 +52,148 @@ const blank=()=>({id:null,account_no:'',account_name:'',account_type:'bank',bank
 export default { components: { PagedRecordSelect }, data:()=>({loading:false,saving:false,dialog:false,rows:[],currencies:[],page:1,perPage:10,total:0,query:{keyword:'',account_name:'',account_type:'',currency:'',status:''},form:blank(),reservation:null,types:[{label:'基本账户',value:'bank'},{label:'现金账户',value:'cash'},{label:'支付平台',value:'platform'},{label:'其他资金账户',value:'other'}],rules:{account_name:[{required:true,message:'请输入账户名称',trigger:'blur'}],account_type:[{required:true,message:'请选择账户类型',trigger:'change'}],currency:[{required:true,message:'请选择币种',trigger:'change'}]}}),created(){this.bootstrap()},methods:{listCurrencies:listFinanceCurrencies,currencyLabel(row){return `${row.currency_code} · ${row.currency_name}`},bootstrap() { this.load() },typeLabel(v){return this.types.find(x=>x.value===v)?.label||v},formatDateTime(v){return erpDateTime(v,19)||'—'},balanceText(v){return displayMoney(v||0)},async load(){this.loading=true;try{const r=await listFinanceAccounts({...this.query,page:this.page,per_page:this.perPage});this.rows=r.data.data||[];this.total=Number(r.data.total||0)}catch(e){this.$message.error(e.userMessage||'资金账户加载失败')}finally{this.loading=false}},search(){this.page=1;this.load()},reset(){this.query={keyword:'',account_name:'',account_type:'',currency:'',status:''};this.search()},async openCreate(){this.form=blank();this.dialog=true;try{this.reservation=await reserveForCreatePage('finance_account','/finance/accounts#create');this.form.account_no=this.reservation.document_no}catch(e){this.dialog=false;this.$message.error(e.userMessage||'账户编号生成失败')}},openEdit(row){this.reservation=null;this.form={...blank(),...row};this.dialog=true},save(){this.$refs.form.validate(async ok=>{if(!ok)return;this.saving=true;try{if(this.form.id)await updateFinanceAccount(this.form.id,this.form);else{await createFinanceAccount({...this.form,reservation_token:this.reservation.reservation_token,creation_session_id:this.reservation.creation_session_id});clearCreatePageReservation(this.reservation)}this.$message.success('保存成功');this.dialog=false;await this.load()}catch(e){this.$message.error(e.userMessage||'保存失败')}finally{this.saving=false}})},async toggle(row){try{await this.$confirm(`确认${row.status==='enabled'?'停用':'启用'}账户“${row.account_name}”？`,'状态确认',{type:'warning'});await setFinanceAccountStatus(row.id,row.status==='enabled'?'disabled':'enabled');this.$message.success('状态已更新');await this.load()}catch(e){if(e!=='cancel')this.$message.error(e.userMessage||'操作失败')}}}}
 </script>
 <style scoped>
-.finance-account-page{padding:26px 26px 40px;background:#f7f9fb;min-height:calc(100vh - 64px);box-sizing:border-box;color:#202938}.finance-page-title{display:flex;align-items:flex-start;justify-content:space-between;margin:0 0 20px}.finance-page-title h1{margin:0 0 7px;font-size:27px;line-height:1.25;color:#151d2b}.finance-page-title p{margin:0;font-size:14px;color:#728095}.finance-primary{background:#008c4a;border-color:#008c4a}.finance-filter,.finance-table-card{background:#fff;border:1px solid #e0e6ee;border-radius:6px;box-shadow:0 2px 6px rgba(16,24,40,.04)}.finance-filter{display:grid;grid-template-columns:repeat(4,minmax(150px,1fr));gap:18px 50px;padding:23px 25px 20px;margin-bottom:10px}.finance-filter label{display:block;font-size:14px;font-weight:600;color:#343d4a}.finance-filter .el-input,.finance-filter .el-select{width:100%;display:block;margin-top:7px}.filter-actions{display:flex;align-items:flex-end;gap:16px}.filter-actions .el-button{min-width:84px}.finance-table-card{padding:14px 14px 16px}.account-table{width:100%}.finance-table-card >>> .el-table th{height:45px;background:#f6f8fa;color:#2e3746;font-weight:600}.finance-table-card >>> .el-table td{height:45px;color:#303946}.finance-table-card >>> .el-table--border:after,.finance-table-card >>> .el-table--group:after{background:#e8edf3}.el-pagination{margin:18px 4px 0;text-align:right}.danger-text{color:#f04438}.success-text{color:#079455}@media(max-width:1180px){.finance-filter{grid-template-columns:repeat(3,minmax(170px,1fr));gap:16px 24px}}@media(max-width:820px){.finance-account-page{padding:18px 14px}.finance-page-title{gap:14px}.finance-filter{grid-template-columns:repeat(2,minmax(0,1fr));padding:18px}.finance-table-card{overflow-x:auto}.finance-table-card .account-table{min-width:1080px}}@media(max-width:560px){.finance-page-title{flex-direction:column}.finance-filter{grid-template-columns:1fr}.filter-actions{align-items:center}}
+.finance-account-page {
+  padding: 26px 26px 40px;
+  background: #f7f9fb;
+  min-height: calc(100vh - 64px);
+  box-sizing: border-box;
+  color: #202938;
+}
+.finance-page-title {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin: 0 0 20px;
+}
+.finance-page-title h1 {
+  margin: 0 0 7px;
+  font-size: 27px;
+  line-height: 1.25;
+  color: #151d2b;
+}
+.finance-page-title p {
+  margin: 0;
+  font-size: 14px;
+  color: #728095;
+}
+.finance-primary {
+  background: #008b4b;
+  border-color: #008b4b;
+}
+.finance-primary:hover,
+.finance-primary:focus {
+  background: #00763f;
+  border-color: #00763f;
+}
+.finance-filter,
+.finance-table-card {
+  background: #fff;
+  border: 1px solid #e0e6ee;
+  border-radius: 6px;
+  box-shadow: 0 2px 6px rgba(16,24,40,.04);
+}
+.finance-filter {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 14px 16px;
+  padding: 16px 20px;
+  margin-bottom: 10px;
+}
+
+.finance-filter label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  line-height: 18px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #475569;
+}
+
+.finance-filter .el-input,
+.finance-filter .el-select,
+.finance-filter .paged-record-select {
+  width: 100%;
+  min-width: 0;
+  display: block;
+  line-height: 1;
+}
+
+.finance-filter .el-select ::v-deep .el-input,
+.finance-filter .paged-record-select ::v-deep .el-input {
+  display: block;
+}
+
+.filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.filter-actions .el-button {
+  height: 32px;
+  padding: 0 14px;
+  margin-left: 0;
+}
+
+.finance-table-card {
+  padding: 14px 14px 16px;
+}
+.account-table {
+  width: 100%;
+}
+.finance-table-card ::v-deep .el-table th {
+  height: 45px;
+  background: #f6f8fa;
+  color: #2e3746;
+  font-weight: 600;
+}
+.finance-table-card ::v-deep .el-table td {
+  height: 45px;
+  color: #303946;
+}
+.finance-table-card ::v-deep .el-table--border:after,
+.finance-table-card ::v-deep .el-table--group:after {
+  background: #e8edf3;
+}
+.el-pagination {
+  margin: 18px 4px 0;
+  text-align: right;
+  white-space: normal;
+}
+.danger-text {
+  color: #f04438;
+}
+.success-text {
+  color: #008b4b;
+}
+@media (max-width: 1260px) {
+  .finance-filter {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 820px) {
+  .finance-account-page {
+    padding: 18px 14px;
+  }
+  .finance-page-title {
+    gap: 14px;
+  }
+  .finance-filter {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 18px;
+  }
+}
+@media (max-width: 560px) {
+  .finance-page-title {
+    flex-direction: column;
+  }
+  .finance-filter {
+    grid-template-columns: 1fr;
+  }
+  .filter-actions {
+    align-items: center;
+  }
+}
 </style>

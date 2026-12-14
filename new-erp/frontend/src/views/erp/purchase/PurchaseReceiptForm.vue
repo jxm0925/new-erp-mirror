@@ -32,8 +32,8 @@
 
       <div class="heading-actions">
         <el-button size="small" @click="goBack">返回列表</el-button>
-        <el-button size="small" :loading="saving" :disabled="!!scopeIssue || scopeChanging" @click="save(true)">保存草稿</el-button>
-        <el-button size="small" type="success" icon="el-icon-check" :loading="saving" :disabled="!!scopeIssue || scopeChanging" @click="save(false)">保存</el-button>
+        <el-button size="small" :loading="saving" :disabled="saveDisabled" @click="save(true)">保存草稿</el-button>
+        <el-button size="small" type="success" icon="el-icon-check" :loading="saving" :disabled="saveDisabled" @click="save(false)">保存</el-button>
       </div>
     </header>
 
@@ -74,7 +74,7 @@
         </label>
         <label class="field-block required">
           <span>供应商</span>
-          <paged-record-select v-model="form.supplier_id" size="small" :disabled="isReplacement" placeholder="请选择供应商" entity="suppliers" :params="{ purchase_receipt_available: 1 }" :selected-rows.sync="suppliers" title="选择供应商" />
+          <paged-record-select v-model="form.supplier_id" size="small" :disabled="isReplacement || fromOrder" placeholder="请选择供应商" entity="suppliers" :params="{ purchase_receipt_available: 1 }" :selected-rows.sync="suppliers" title="选择供应商" />
         </label>
         <label class="field-block required">
           <span>到货日期</span>
@@ -104,9 +104,17 @@
           <div class="readonly-status-box"><el-tag size="small" :type="postingStatusTag" effect="light">{{ postingStatusText }}</el-tag></div>
         </div>
 
-        <label class="field-block remark-span-4">
-          <span>备注说明</span>
-          <el-input v-model="form.remark" type="textarea" :rows="2" resize="none" maxlength="500" show-word-limit placeholder="请输入到货验收备注、运输单号或质量说明（选填）" />
+        <label class="field-block remark-span-4" :class="{ required: remarkRequired }">
+          <span>{{ remarkRequired ? '手工到货原因备注（草稿可暂不填）' : '备注说明' }}</span>
+          <el-input
+            v-model="form.remark"
+            type="textarea"
+            :rows="2"
+            resize="none"
+            maxlength="500"
+            show-word-limit
+            :placeholder="remarkRequired ? '请填写未关联采购订单的到货原因' : '请输入到货验收备注、运输单号或质量说明（选填）'"
+          />
         </label>
       </div>
     </section>
@@ -122,8 +130,8 @@
         <div class="line-actions">
           <el-tag v-if="isReplacement" size="small" type="warning">换货来源明细已锁定</el-tag>
           <template v-else>
-            <el-button size="small" type="success" icon="el-icon-plus" @click="openBatchItemPicker">选择物料 (多选)</el-button>
-            <el-button size="small" icon="el-icon-circle-plus-outline" @click="addLine">添加空白行</el-button>
+            <el-button size="small" type="success" icon="el-icon-plus" @click="openBatchItemPicker">{{ fromOrder ? '选择订单明细' : '选择物料 (多选)' }}</el-button>
+            <el-button v-if="!fromOrder" size="small" icon="el-icon-circle-plus-outline" @click="addLine">添加空白行</el-button>
             <el-button size="small" type="danger" plain icon="el-icon-delete" :disabled="!activeLine" @click="removeActiveLine">删除当前行{{ activeLine ? `（行号 ${activeIndex + 1}）` : '' }}</el-button>
           </template>
         </div>
@@ -139,7 +147,11 @@
                   <section class="editor-group">
                     <h3>数量与换算</h3>
                     <label class="compact-field required"><span>到货采购数量</span><el-input v-model.number="row.qty" type="number" size="small" min="0.0001" :disabled="isReplacement" @input="syncReceiptActualQty(row)"><template slot="append">{{ purchaseUnitName(row) }}</template></el-input></label>
-                    <label class="compact-field required"><span>采购单位</span><paged-record-select v-model="row.purchase_unit_id" size="small" :disabled="isReplacement" placeholder="请选择采购单位" @change="applyConversion(row)" :key="'purchase-unit-' + row.item_id" :params="{ item_id: row.item_id }" :request="params => purchaseConversions(row, params)" value-key="purchase_unit_id" :selected-rows.sync="row._conversionOptions" :local-rows="localConversionOptions(row)" :label="purchaseOptionLabel" :columns="[{ prop: 'purchase_unit.unit_name', label: '采购单位' }, { prop: 'factor', label: '换算比例' }, { prop: 'base_unit.unit_name', label: '基本单位' }]" title="选择采购单位" /></label>
+                    <label class="compact-field required">
+                      <span>采购单位</span>
+                      <el-input v-if="fromOrder" size="small" :value="purchaseUnitName(row)" disabled />
+                      <paged-record-select v-else v-model="row.purchase_unit_id" size="small" :disabled="isReplacement" placeholder="请选择采购单位" @change="applyConversion(row)" :key="'purchase-unit-' + row.item_id" :params="{ item_id: row.item_id }" :request="params => purchaseConversions(row, params)" value-key="purchase_unit_id" :selected-rows.sync="row._conversionOptions" :local-rows="localConversionOptions(row)" :label="purchaseOptionLabel" :columns="[{ prop: 'purchase_unit.unit_name', label: '采购单位' }, { prop: 'factor', label: '换算比例' }, { prop: 'base_unit.unit_name', label: '基本单位' }]" title="选择采购单位" />
+                    </label>
                     <label class="compact-field required"><span>换算因子</span><el-input :value="conversionFactor(row)" size="small" disabled /></label>
                     <label class="compact-field"><span>标准基本数量</span><el-input :value="standardBaseQty(row)" size="small" disabled /></label>
                     <label class="compact-field"><span>实际基本数量</span><el-input v-model.number="row.actual_base_qty" type="number" size="small" min="0" :disabled="!actualConversionAllowed(row)" /></label>
@@ -244,10 +256,15 @@
       document-type="receipt"
       :document-id="$route.params.id || null"
       :draft-token="attachmentDraftToken"
-      :initial-attachments="form.attachments || []"
+      :editable="attachmentDraft && $can(['purchase.receipt.create', 'purchase.receipt.edit'])"
+      :can-delete="canDeleteAttachment"
+      :disabled="saving || !documentReady"
+      :initial-attachments="form.attachments"
+      @uploading-change="attachmentUploading = $event"
+      @change="$set(form, 'attachments', $event)"
     />
 
-    <purchase-item-picker ref="itemPicker" @select="applyPickedItem" @select-multiple="applyPickedMultipleItems" />
+    <purchase-item-picker ref="itemPicker" @select="applyPickedItem" @select-multiple="applyPickedMultipleItems" @page-error="showCandidateError" />
 
     <el-dialog title="入库库位分配" :visible.sync="allocationDialog.visible" width="820px" :close-on-click-modal="false" append-to-body>
       <div v-if="allocationDialog.line" class="allocation-dialog-body">
@@ -273,8 +290,8 @@
       </div>
       <div class="bottom-actions-right">
         <el-button size="small" @click="goBack">返回列表</el-button>
-        <el-button size="small" :loading="saving" :disabled="!!scopeIssue || scopeChanging" @click="save(true)">保存草稿</el-button>
-        <el-button size="small" type="success" icon="el-icon-check" :loading="saving" :disabled="!!scopeIssue || scopeChanging" @click="save(false)">保存</el-button>
+        <el-button size="small" :loading="saving" :disabled="saveDisabled" @click="save(true)">保存草稿</el-button>
+        <el-button size="small" type="success" icon="el-icon-check" :loading="saving" :disabled="saveDisabled" @click="save(false)">保存</el-button>
       </div>
     </footer>
   </section>
@@ -298,7 +315,7 @@ export default {
   data: () => ({
     form: { management_scope: 'factory', receipt_no: '', supplier_id: null, receipt_date: '', confirm_status: 'draft', stock_post_status: 'pending', remark: '', items: [] },
     items: [], suppliers: [], warehouses: [], locations: [], activeIndex: 0, reservation: null, saving: false, pickerTarget: null, attachmentDraftToken: '',
-    documentRevision: 0, warehouseRevision: 0, scopeChanging: false,
+    documentRevision: 0, warehouseRevision: 0, scopeChanging: false, attachmentUploading: false,
     defaultWarehouseId: null,
     defaultLocationId: null,
     allocationDialog: { visible: false, line: null, rows: [] }
@@ -326,6 +343,20 @@ export default {
     scopedWarehouses() { return this.warehouses.filter(row => purchaseScopeMatches(row, this.form.management_scope)) },
     isEdit() { return Boolean(this.$route.params.id) },
     isReplacement() { return this.form.settlement_mode === 'replacement_no_charge' },
+    fromOrder() { return Boolean(this.form.order_id) && !this.isReplacement },
+    remarkRequired() { return !this.isReplacement && !this.form.order_id },
+    documentReady() { return this.isEdit ? Number(this.form.id) === Number(this.$route.params.id) : Boolean(this.attachmentDraftToken) },
+    attachmentDraft() {
+      if (!this.documentReady) return false
+      if (!this.isEdit) return !this.form.id
+      return this.form.confirm_status === 'draft' && this.form.receipt_status === 'draft'
+        && this.form.confirmed_at == null && this.form.stock_post_status === 'pending'
+    },
+    canDeleteAttachment() {
+      return this.attachmentDraft && this.$can('purchase.receipt.view')
+        && this.$can(['purchase.receipt.edit', 'purchase.receipt.delete'])
+    },
+    saveDisabled() { return !this.documentReady || !!this.scopeIssue || this.scopeChanging || this.attachmentUploading },
     activeLine() { return this.form.items[this.activeIndex] || null },
     activeAllocationItemName() { return this.allocationDialog.line ? `${this.itemById(this.allocationDialog.line.item_id).item_code || ''} ${this.itemById(this.allocationDialog.line.item_id).item_name || ''}`.trim() : '' },
     allocationUsesSerials() { return Boolean(this.allocationDialog.line && this.isSerialManaged(this.allocationDialog.line) && this.serialNumberList(this.allocationDialog.line).length) },
@@ -367,8 +398,24 @@ export default {
       if (index >= 0) this.$nextTick(() => this.$refs.lineEditor?.scrollIntoView({ block: 'nearest' }))
     }
   },
-  async mounted() { await this.initializeDocument() },
+  async mounted() {
+    window.addEventListener('beforeunload', this.preventUploadInterruption)
+    await this.initializeDocument()
+  },
+  beforeDestroy() { window.removeEventListener('beforeunload', this.preventUploadInterruption) },
+  beforeRouteLeave(to, from, next) { this.leaveAfterUpload(next) },
+  beforeRouteUpdate(to, from, next) { this.leaveAfterUpload(next) },
   methods: {
+    preventUploadInterruption(event) {
+      if (!this.attachmentUploading) return
+      event.preventDefault()
+      event.returnValue = ''
+    },
+    leaveAfterUpload(next) {
+      if (!this.attachmentUploading) return next()
+      this.$message.warning('附件正在上传，请上传完成后再离开')
+      next(false)
+    },
     purchaseConversions(line, params) { return listItemPurchaseConversionOptions(line.item_id, params) },
     localConversionOptions(line) { return (line._conversionOptions || []).filter(row => row.identity_conversion || row.snapshot_option) },
     scopeLabel(scope) { return purchaseScopeLabel(scope) },
@@ -428,7 +475,7 @@ export default {
       if (this.isEdit) { await this.loadExisting(); if (revision === this.documentRevision) await this.loadScopedWarehouses(); return }
       this.attachmentDraftToken = this.newDraftToken()
       const today = new Date().toISOString().slice(0, 10)
-      this.form = { management_scope: validPurchaseScope(this.$route.query?.management_scope) ? this.$route.query.management_scope : 'factory', receipt_no: '', supplier_id: null, receipt_date: today, confirm_status: 'draft', stock_post_status: 'pending', remark: '', items: [] }
+      this.form = { management_scope: validPurchaseScope(this.$route.query?.management_scope) ? this.$route.query.management_scope : 'factory', receipt_no: '', supplier_id: null, receipt_date: today, confirm_status: 'draft', stock_post_status: 'pending', remark: '', items: [], attachments: [] }
       this.form.items.push(this.blankLine())
       try {
         const reservation = await reserveForCreatePage('purchase_receipt', this.$route.path)
@@ -448,7 +495,8 @@ export default {
         this.attachmentDraftToken = ''
         ;(data.items || []).forEach(line => this.rememberItem(line.item))
         this.form = { ...data, items: (data.items || []).map(this.normalizeLine) }
-        await Promise.all(this.form.items.map(line => this.loadLineConversions(line, false)))
+        // 订单行以原单换算与采购单位为准，不能被今天的换算配置覆盖。
+        if (!this.fromOrder) await Promise.all(this.form.items.map(line => this.loadLineConversions(line, false)))
       } catch (error) {
         this.$message.error(error.userMessage || '到货单加载失败，请返回列表后重试')
       }
@@ -460,7 +508,11 @@ export default {
       const price = purchaseUnitPrice(qty, line.receipt_cost, line.unit_price)
       return { ...line, qty, qualified_qty: Number(line.qualified_qty || 0), unqualified_qty: Number(line.unqualified_qty || 0), receipt_cost: line.receipt_cost == null ? (price == null ? null : purchaseLineAmount(qty, price)) : roundInvoiceAmount(line.receipt_cost), unit_price: price, _receiptSavedPrice: price, _receiptSavedAmount: line.receipt_cost, tax_rate: Number(line.tax_rate == null ? 13 : line.tax_rate), actual_base_qty: line.actual_base_qty == null ? null : Number(line.actual_base_qty), _conversionOptions: [], _serialEntries: entries, _allocations: allocations, _scanInput: '', _serialError: '' }
     },
-    addLine() { this.form.items.push(this.blankLine()); this.activeIndex = this.form.items.length - 1 },
+    addLine() {
+      if (this.fromOrder || this.isReplacement) return
+      this.form.items.push(this.blankLine())
+      this.activeIndex = this.form.items.length - 1
+    },
     removeActiveLine() { if (this.activeLine) this.removeLine(this.activeIndex) },
     removeLine(index) { if (this.form.items.length === 1) return this.$message.warning('到货单至少保留一行明细'); this.form.items.splice(index, 1); this.activeIndex = index < this.activeIndex ? this.activeIndex - 1 : Math.min(this.activeIndex, this.form.items.length - 1) },
     selectLine(row) { this.activeIndex = row === this.activeLine ? -1 : this.form.items.indexOf(row) },
@@ -471,12 +523,14 @@ export default {
       if (this.isReplacement) return this.$message.info('换货补发到货单的来源物料已锁定')
       this.activeIndex = this.form.items.indexOf(line)
       this.pickerTarget = line
+      if (this.fromOrder) return this.openOrderPicker(false)
       this.$refs.itemPicker.open({ currentId: line && line.item_id, multiple: false, params: { status: 'enabled', is_purchase_item: 1, management_scope: this.form.management_scope } })
     },
     openBatchItemPicker() {
       if (!validPurchaseScope(this.form.management_scope)) return this.$message.warning('请先明确单据管理类型')
       if (this.isReplacement) return this.$message.info('换货补发到货单的来源物料已锁定')
       this.pickerTarget = null
+      if (this.fromOrder) return this.openOrderPicker(true)
       const selected = (this.form.items || []).filter(row => row.item_id).map(row => this.itemById(row.item_id)).filter(row => row && row.id)
       this.$refs.itemPicker.open({
         multiple: true,
@@ -485,8 +539,72 @@ export default {
         params: { status: 'enabled', is_purchase_item: 1, management_scope: this.form.management_scope }
       })
     },
+    openOrderPicker(multiple) {
+      this.$refs.itemPicker.open({
+        title: '选择原采购订单明细',
+        multiple,
+        currentId: this.pickerTarget?.order_item_id,
+        params: { management_scope: this.form.management_scope },
+        requestPage: this.orderCandidatePage
+      })
+    },
+    showCandidateError(error) { this.$message.error(error.userMessage || '原采购订单明细加载失败') },
+    availableOrderQty(source) {
+      // 订单剩余量还包括本草稿，分行到货时扣除其他行在本页已填的数量。
+      const used = this.form.items.reduce((sum, line) => line !== this.pickerTarget && Number(line.order_item_id) === Number(source.id)
+        ? sum + Number(line.qty || 0) : sum, 0)
+      return Math.max(0, Number((Number(source.remaining_qty) - used).toFixed(8)))
+    },
+    async orderCandidatePage(params) {
+      const { data } = await getPurchase('receipts', this.form.id, { ...params, order_item_candidates: 1 })
+      // 选择器以订单行 ID 区分同一物料的多次采购，物料 ID 只从对应来源行取。
+      const rows = data.data.map(source => ({
+        id: source.id,
+        item_code: source.item.item_code,
+        item_name: source.item.item_name,
+        management_scope: source.item.management_scope,
+        spec: [source.spec_model || source.item.spec || source.item.model, `订单行 #${source.id}`, `可填 ${this.number(this.availableOrderQty(source))}`].filter(Boolean).join(' · '),
+        unit_name: source.purchase_unit_name_snapshot,
+        source
+      }))
+      return { data: { ...data, data: rows } }
+    },
+    applyOrderCandidates(rows) {
+      const target = this.pickerTarget
+      if (target && (!this.form.items.includes(target) || rows.length !== 1)) return
+      if (rows.some(({ source }) => !source || Number(source.order_id) !== Number(this.form.order_id)
+        || !purchaseScopeMatches(source.item, this.form.management_scope))) {
+        return this.$message.warning('请选择原采购订单的明细行')
+      }
+      if (target && Number(target.order_item_id) === Number(rows[0].source.id)) return
+      const lines = []
+      for (const { source } of rows) {
+        const qty = this.availableOrderQty(source)
+        if (qty <= 0) continue
+        this.rememberItem(source.item)
+        lines.push({
+          ...this.blankLine(),
+          order_item_id: source.id, item_id: source.item_id,
+          purchase_unit_id: source.purchase_unit_id, purchase_unit_name_snapshot: source.purchase_unit_name_snapshot,
+          base_unit_id: source.base_unit_id, base_unit_name_snapshot: source.base_unit_name_snapshot,
+          conversion_factor_snapshot: source.conversion_factor_snapshot, allow_actual_conversion: source.allow_actual_conversion_snapshot,
+          qty, qualified_qty: qty, actual_base_qty: Number((qty * Number(source.conversion_factor_snapshot)).toFixed(8)),
+          expected_arrival_date: source.expected_arrival_date, tax_rate: source.tax_rate,
+          receipt_qty: source.receipt_qty, receipt_cost: source.receipt_cost,
+          unit_price: purchaseUnitPrice(source.receipt_qty, source.receipt_cost, source.unit_price),
+          freight_allocated_amount: source.freight_allocated_amount, tax_amount_snapshot: source.tax_amount_snapshot
+        })
+      }
+      if (lines.length < rows.length) this.$message.info('已跳过本单中到货数量已填满的订单行')
+      if (!lines.length) return
+      const index = target ? this.form.items.indexOf(target) : this.form.items.length
+      this.form.items.splice(index, target ? 1 : 0, ...lines)
+      this.activeIndex = index
+      this.pickerTarget = null
+    },
     async applyPickedMultipleItems(items) {
       if (!items || !items.length || this.isReplacement) return
+      if (this.fromOrder) return this.applyOrderCandidates(items)
       if (!validPurchaseScope(this.form.management_scope) || items.some(item => !purchaseScopeMatches(item, this.form.management_scope))) {
         return this.$message.warning('请选择与到货单管理类型一致的物料')
       }
@@ -586,32 +704,17 @@ export default {
     },
     async applyPickedItem(item) {
       const line = this.pickerTarget
-      if (!line || !item || !this.form.items.includes(line)) return
+      if (!line || !item || !this.form.items.includes(line) || this.isReplacement) return
+      if (this.fromOrder) return this.applyOrderCandidates([item])
       if (!purchaseScopeMatches(item, this.form.management_scope)) return this.$message.warning('请选择与到货单管理类型一致的物料')
-      const changed = Number(line.item_id || 0) !== Number(item.id)
       this.rememberItem(item)
-      this.$set(line, 'item_id', item.id)
-      if (changed) {
-        this.$delete(line, 'management_scope_snapshot')
-        this.$delete(line, 'is_stock_item_snapshot')
-        this.$delete(line, 'purchase_conversion_snapshot')
-        this.$delete(line, 'conversion_factor_snapshot')
-        this.$delete(line, 'purchase_unit_name_snapshot')
-        this.$delete(line, 'base_unit_name_snapshot')
-        this.$set(line, 'warehouse_id', this.defaultWarehouseId || null)
-        this.$set(line, 'location_id', this.defaultLocationId || null)
-        this.$set(line, 'purchase_unit_id', null)
-        this.$set(line, '_conversionOptions', [])
-        this.$set(line, '_physicalEntries', [])
-        this.$set(line, '_serialEntries', [])
-        this.$set(line, '_allocations', [])
-        this.$set(line, '_scanInput', '')
-        this.$set(line, '_serialError', '')
-        this.$set(line, 'serial_text', '')
-        this.$set(line, 'serial_number_source', 'supplier')
-        await this.onItemChange(line)
-      }
       this.pickerTarget = null
+      if (Number(line.item_id) === Number(item.id)) return
+      // 换料等同删旧行再新增，避免把原行 ID、批次、编号、实物尺寸和金额快照带到新物料。
+      const next = line.item_id ? this.blankLine() : line
+      this.$set(next, 'item_id', item.id)
+      if (next !== line) this.form.items.splice(this.form.items.indexOf(line), 1, next)
+      await this.onItemChange(next)
     },
     rememberItem(item) {
       if (!item || !item.id) return
@@ -846,11 +949,67 @@ export default {
       return purchaseTaxParts(amount, line.tax_rate || 0, this.taxMode, freight, tax)
     },
     lineAmount(line) { return this.receiptAmounts(line).amount },
-    payload() { return { ...this.form, attachment_draft_token: this.attachmentDraftToken, reservation_token: this.reservation?.reservation_token, creation_session_id: this.reservation?.creation_session_id, items: this.form.items.map(line => { const stock = this.isStockManaged(line); return { ...line, unit_price: this.isReplacement && !this.$can('inventory.amount.view') ? undefined : purchaseDecimal(line.unit_price), receipt_qty: purchaseDecimal(line.qty), receipt_cost: this.isReplacement && !this.$can('inventory.amount.view') ? undefined : this.lineAmount(line), warehouse_id: stock ? line.warehouse_id : null, location_id: stock ? line.location_id : null, batch_no: stock ? line.batch_no : null, stock_length_mm: this.isPipeLine(line) && line.stock_length_mm !== '' && line.stock_length_mm !== null && line.stock_length_mm !== undefined ? line.stock_length_mm : null, serial_text: stock ? line.serial_text : null, serial_entries: stock ? this.serialNumberList(line).map(entry => ({ serial_no: entry.serial_no, source: entry.source })) : [], allocations: stock ? (this.allocations(line).length ? this.allocations(line) : (line.warehouse_id && line.location_id ? [{ warehouse_id: line.warehouse_id, location_id: line.location_id, base_qty: this.qualifiedBaseQty(line), serial_nos: this.serialNumberList(line).map(entry => entry.serial_no), physical_entries: line._physicalEntries || [] }] : [])) : [] } }) } },
+    allocationPayload(line) {
+      // 全不合格时保留页面上的仓位供改回，但不能提交零数量行或上次的多库位分配。
+      const qty = Number(this.qualifiedBaseQty(line).toFixed(8))
+      if (!this.isStockManaged(line) || qty <= 0) return []
+      if (this.allocations(line).length) return this.allocations(line)
+      if (!line.warehouse_id || !line.location_id) return []
+      return [{
+        warehouse_id: line.warehouse_id, location_id: line.location_id, base_qty: qty,
+        serial_nos: this.serialNumberList(line).map(entry => entry.serial_no),
+        physical_entries: line._physicalEntries || []
+      }]
+    },
+    payload() {
+      const hideCost = this.isReplacement && !this.$can('inventory.amount.view')
+      return {
+        id: this.form.id,
+        management_scope: this.form.management_scope,
+        receipt_no: this.form.receipt_no,
+        order_id: this.form.order_id,
+        supplier_id: this.form.supplier_id,
+        receipt_date: this.form.receipt_date,
+        remark: this.form.remark,
+        attachment_draft_token: this.isEdit ? undefined : this.attachmentDraftToken,
+        reservation_token: this.reservation?.reservation_token,
+        creation_session_id: this.reservation?.creation_session_id,
+        items: this.form.items.map(line => {
+          const stock = this.isStockManaged(line)
+          return {
+            id: line.id,
+            order_item_id: line.order_item_id,
+            item_id: line.item_id,
+            purchase_unit_id: line.purchase_unit_id,
+            expected_conversion_fingerprint: line.expected_conversion_fingerprint,
+            actual_base_qty: line.actual_base_qty,
+            difference_reason: line.difference_reason,
+            qualified_qty: line.qualified_qty,
+            unqualified_qty: line.unqualified_qty,
+            tax_rate: line.tax_rate,
+            expected_arrival_date: line.expected_arrival_date,
+            remark: line.remark,
+            unit_price: hideCost ? undefined : purchaseDecimal(line.unit_price),
+            receipt_qty: purchaseDecimal(line.qty),
+            receipt_cost: hideCost ? undefined : this.lineAmount(line),
+            warehouse_id: stock ? line.warehouse_id : null,
+            location_id: stock ? line.location_id : null,
+            batch_no: stock ? line.batch_no : null,
+            stock_length_mm: this.isPipeLine(line) && line.stock_length_mm !== '' && line.stock_length_mm != null ? line.stock_length_mm : null,
+            serial_text: stock ? line.serial_text : null,
+            serial_number_source: stock ? line.serial_number_source : null,
+            serial_entries: stock ? this.serialNumberList(line).map(entry => ({ serial_no: entry.serial_no, source: entry.source })) : [],
+            allocations: this.allocationPayload(line)
+          }
+        })
+      }
+    },
     newDraftToken() { return window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : `purchase-${Date.now()}-${Math.random().toString(16).slice(2)}` },
     validate(strict) {
       if (!this.form.supplier_id) return '供应商不能为空'
+      if (strict && this.remarkRequired && !String(this.form.remark || '').trim()) return '无采购订单的手工到货必须填写原因备注。'
       if (!this.form.items.length || this.form.items.some(line => !line.item_id)) return '每一行都必须选择物料'
+      if (this.fromOrder && this.form.items.some(line => !line.order_item_id)) return '请从原采购订单中选择到货明细'
       if (this.form.items.some(line => !line.purchase_unit_id)) return '每一行都必须选择有效采购单位'
       if (this.form.items.some(line => Math.abs(Number(line.qualified_qty || 0) + Number(line.unqualified_qty || 0) - Number(line.qty || 0)) > 0.000001)) return '合格数量与不合格数量之和必须等于到货数量'
       if (this.form.items.some(line => this.hasDifference(line) && !String(line.difference_reason || '').trim())) return '存在基本数量差异时必须填写差异原因'
@@ -860,7 +1019,8 @@ export default {
       return ''
     },
     async save(draft) {
-      if (this.scopeChanging) return
+      if (this.saving || this.scopeChanging || !this.documentReady) return
+      if (this.attachmentUploading) return this.$message.warning('附件正在上传，请稍后保存')
       if (this.scopeIssue) return this.$message.error(this.scopeIssue)
       const message = this.validate(!draft)
       if (message) return this.$message.error(message)
@@ -883,6 +1043,7 @@ export default {
 <style scoped>
 .receipt-form-page {
   box-sizing: border-box;
+  min-width: 0;
   max-width: 100%;
   min-height: calc(100vh - 52px);
   padding: 16px 20px 0;
@@ -897,6 +1058,7 @@ export default {
 
 .heading-actions {
   display: flex;
+  min-width: 0;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
@@ -1057,13 +1219,16 @@ export default {
 
 .line-actions {
   display: flex;
+  min-width: 0;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
 
 .line-table-shell {
+  container-type: inline-size;
   width: 100%;
+  min-width: 0;
   overflow: hidden;
 }
 
@@ -1161,8 +1326,13 @@ export default {
 }
 
 .line-editor {
+  /* 展开单元格跨越整张明细表。编辑区跟随可视表宽，横向查看批次等列时仍能操作全部输入框。 */
+  position: sticky;
+  left: 0;
+  width: 100cqw;
+  max-width: 100%;
   min-width: 0;
-  overflow: hidden;
+  overflow-wrap: anywhere;
   background: #fff;
   scroll-margin: 64px 0;
 }
@@ -1189,7 +1359,7 @@ export default {
 
 .editor-columns {
   display: grid;
-  grid-template-columns: 1fr 1fr 1.18fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.18fr);
   min-height: 350px;
 }
 
@@ -1217,7 +1387,16 @@ export default {
 }
 
 .compact-field > span {
-  white-space: nowrap;
+  line-height: 18px;
+}
+
+.compact-field > *,
+.scan-label > * {
+  min-width: 0;
+}
+
+.compact-field ::v-deep .el-input-group__append {
+  padding: 0 10px;
 }
 
 .remark-compact {
@@ -1231,6 +1410,8 @@ export default {
 .serial-title {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   justify-content: space-between;
 }
 
@@ -1239,18 +1420,25 @@ export default {
 }
 
 .generate-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
   gap: 10px;
-  align-items: end;
+  align-items: center;
 }
 
 .generate-row label {
   display: grid;
-  grid-template-columns: 68px 70px;
+  grid-template-columns: auto minmax(0, 1fr);
+  flex: 1 0 156px;
+  max-width: 320px;
   align-items: center;
   gap: 6px;
   font-size: 12px;
+}
+
+.generate-row .el-button {
+  max-width: 100%;
+  white-space: normal;
 }
 
 .scan-label {
@@ -1347,7 +1535,7 @@ export default {
 
 .document-summary dl {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: 10px 14px;
   margin: 0;
   font-size: 13px;
@@ -1358,6 +1546,7 @@ export default {
 }
 
 .document-summary dd {
+  overflow-wrap: anywhere;
   margin: 0;
   font-weight: 600;
   color: #1e293b;
@@ -1406,15 +1595,14 @@ export default {
 .allocation-entry > div {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
 }
 
 .allocation-entry small {
-  overflow: hidden;
   color: #64748b;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .serial-allocation-tip {
@@ -1435,6 +1623,9 @@ export default {
 .allocation-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  overflow-wrap: anywhere;
   justify-content: space-between;
 }
 
@@ -1500,6 +1691,7 @@ export default {
 .bottom-actions-right {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   margin-left: auto;
 }
@@ -1570,19 +1762,30 @@ export default {
     width: 100%;
     justify-content: flex-start;
   }
+  .editor-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .editor-group {
+    border-bottom: 1px solid #edf0f2;
+  }
+  .editor-group:nth-child(2) {
+    border-right: 0;
+  }
+  .serial-group {
+    grid-column: 1 / -1;
+  }
+  .document-summary {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   .editor-columns {
     grid-template-columns: minmax(0, 1fr);
   }
   .editor-group {
     border-right: 0;
-    border-bottom: 1px solid #edf0f2;
-  }
-  .document-summary {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
   }
 }
 

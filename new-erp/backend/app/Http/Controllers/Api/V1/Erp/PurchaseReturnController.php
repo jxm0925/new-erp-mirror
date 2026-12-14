@@ -12,6 +12,7 @@ use App\Models\Erp\PurchaseReturn;
 use App\Models\Erp\PurchaseReturnItem;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\InventoryAvailabilityService;
+use App\Services\Erp\MaterialPhysicalService;
 use App\Services\Erp\PurchaseReturnApplicationService;
 use App\Services\Erp\PurchaseManagementScopeService;
 use Illuminate\Http\Request;
@@ -72,12 +73,12 @@ class PurchaseReturnController extends Controller
         return response()->json($page);
     }
 
-    public function sources(Request $request, InventoryAvailabilityService $availability)
+    public function sources(Request $request, InventoryAvailabilityService $availability, MaterialPhysicalService $physicals)
     {
         $this->authorizePermission($request, 'purchase_return.view');
         $query = InventoryTransactionItem::query()
             ->with([
-                'item.unit',
+                'purchaseReceiptItem.item.unit.standardUnit',
                 'warehouse',
                 'location',
                 'purchaseReceiptItem.purchaseUnit',
@@ -108,7 +109,7 @@ class PurchaseReturnController extends Controller
         if ($request->filled('warehouse_id')) $query->where('warehouse_id', $request->integer('warehouse_id'));
 
         $paginator = $query->paginate($this->perPage($request));
-        $paginator->setCollection($paginator->getCollection()->map(function (InventoryTransactionItem $row) use ($availability): array {
+        $paginator->setCollection($paginator->getCollection()->map(function (InventoryTransactionItem $row) use ($availability, $physicals): array {
             $reserved = (float) PurchaseReturnItem::query()
                 ->join('erp_purchase_returns', 'erp_purchase_returns.id', '=', 'erp_purchase_return_items.return_id')
                 ->where('erp_purchase_return_items.source_receipt_item_id', $row->source_item_id)
@@ -124,9 +125,13 @@ class PurchaseReturnController extends Controller
                 ->where('location_id', $row->location_id)
                 ->where('batch_no', $row->batch_no)
                 ->first();
-            $currentAvailable = $balance ? $availability->availableForOutbound($balance) : 0.0;
-            $contractAvailable = max(0, (float) $row->change_qty - $reserved);
-            $serialTrackingMode = $receiptItem?->item?->serialTrackingMode() ?? 'none';
+            $item = $receiptItem?->item;
+            $physical = $item?->materialManagementMode() === 'physical';
+            $currentAvailable = !$balance ? 0.0 : ($physical
+                ? $physicals->purchaseReturnAvailableQuantity($receiptItem, $balance)
+                : $availability->availableForOutbound($balance));
+            $contractAvailable = max(0, round((float) $row->change_qty - $reserved, 8));
+            $serialTrackingMode = $item?->serialTrackingMode() ?? 'none';
             $availableSerialCount = InventorySerial::query()
                 ->where('source_receipt_item_id', $row->source_item_id)
                 ->where('item_id', $row->item_id)
@@ -192,6 +197,8 @@ class PurchaseReturnController extends Controller
                 'purchase_unit_name' => $purchaseUnitName,
                 'purchase_conversion_factor' => $purchaseFactor,
                 'return_units' => $returnUnits,
+                'material_management_mode' => $item?->materialManagementMode(),
+                'cutting_mode' => $item?->cuttingMode(),
                 'serial_tracking_mode' => $serialTrackingMode,
                 'available_serial_count' => $availableSerialCount,
                 'posted_base_qty' => (float) $row->change_qty,
@@ -205,6 +212,36 @@ class PurchaseReturnController extends Controller
         }));
 
         return response()->json($paginator);
+    }
+
+    public function sourcePhysicals(Request $request, int $transactionItemId, MaterialPhysicalService $physicals)
+    {
+        $this->authorizePermission($request, 'purchase_return.view');
+        $request->validate(['keyword' => 'nullable|string|max:100']);
+        $scope = app(PurchaseManagementScopeService::class)->requestScope($request);
+        // 只信原入库流水的业务来源与仓位，不接受前端自行组合仓库、库位和批次。
+        $source = InventoryTransactionItem::query()
+            ->with('purchaseReceiptItem.item.unit.standardUnit')
+            ->whereKey($transactionItemId)
+            ->where('source_type', 'purchase_receipt')
+            ->where('change_qty', '>', 0)
+            ->when($scope !== null, fn ($query) => $query->whereHas('purchaseReceiptItem.receipt',
+                fn ($receipt) => $receipt->where('management_scope', $scope)))
+            ->firstOrFail();
+        $receiptItem = $source->purchaseReceiptItem;
+        abort_unless($receiptItem?->item?->materialManagementMode() === 'physical'
+            && (int) $receiptItem->receipt_id === (int) $source->source_id
+            && (int) $receiptItem->item_id === (int) $source->item_id, 422, '请选择按实物管理的原采购入库明细。');
+        $balance = InventoryBalance::query()->where([
+            'item_id' => $source->item_id,
+            'warehouse_id' => $source->warehouse_id,
+            'location_id' => $source->location_id,
+            'batch_no' => $source->batch_no,
+        ])->firstOrFail();
+
+        return response()->json($physicals->purchaseReturnPhysicalPage(
+            $receiptItem, $balance, trim((string) $request->input('keyword')), $this->perPage($request)
+        ));
     }
 
     public function sourceSerials(Request $request, int $transactionItemId)
@@ -296,7 +333,13 @@ class PurchaseReturnController extends Controller
                 ->value('transaction_no')
         );
         $auth = app(AuthContextService::class);
-        if ($auth->isSuperAdmin($user) || in_array('finance.allocation.create', $auth->permissionCodes($user), true)) {
+        $super = $auth->isSuperAdmin($user);
+        $permissions = $super ? [] : $auth->permissionCodes($user);
+        $purchaseReturn->setAttribute('can_close', ($super || in_array('purchase_return.close', $permissions, true))
+            && $purchaseReturn->return_status === 'pending_outbound'
+            && $purchaseReturn->stock_post_status !== 'posted'
+            && !$purchaseReturn->items->contains(fn (PurchaseReturnItem $item) => $item->source_inventory_quality_event_id));
+        if ($super || in_array('finance.allocation.create', $permissions, true)) {
             $purchaseReturn->setAttribute('ap_offset_preview', $service->previewApOffset($purchaseReturn, (int) ($user->legacy_id ?? $user->id)));
         }
 

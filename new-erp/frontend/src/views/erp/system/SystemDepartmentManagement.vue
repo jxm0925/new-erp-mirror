@@ -14,7 +14,7 @@
         </div>
       </div>
       <div class="head-actions">
-        <el-button size="small" icon="el-icon-refresh" class="btn-refresh" :loading="loading" @click="load">刷新</el-button>
+        <el-button size="small" icon="el-icon-refresh" class="btn-refresh" :loading="loading" @click="load()">刷新</el-button>
         <el-button
           v-if="$can('system.department.save')"
           size="small"
@@ -112,7 +112,7 @@
       </aside>
 
       <!-- 右侧部门详情主面板 -->
-      <main v-if="current" class="dept-detail">
+      <section v-if="current" class="dept-detail">
         <div class="detail-header-card">
           <div class="detail-title-row">
             <div class="detail-name-wrap">
@@ -159,13 +159,18 @@
               size="small"
               icon="el-icon-edit"
               class="btn-default"
-              :disabled="saving"
+              :disabled="!canEditPrincipals"
               @click="principalPickerVisible = true"
             >
               编辑负责人
             </el-button>
           </div>
-          <div class="principal-tags-box">
+          <div v-if="memberError" class="member-load-error" role="alert">
+            <span>{{ memberError }}</span>
+            <el-button type="text" icon="el-icon-refresh" :disabled="loading || saving" @click="reloadMembers">重新加载成员和负责人</el-button>
+          </div>
+          <div v-else-if="memberLoading" class="empty-text">正在加载部门负责人…</div>
+          <div v-else class="principal-tags-box">
             <el-tag v-for="user in principalUsers" :key="user.id" size="small" class="principal-tag" effect="plain">
               <i class="el-icon-user-solid" /> {{ displayName(user) }}
             </el-tag>
@@ -203,7 +208,7 @@
             </el-select>
           </div>
 
-          <el-table v-loading="memberLoading" :data="pagedMembers" border size="small" class="dept-member-table erp-page-table">
+          <el-table v-loading="memberLoading" :data="pagedMembers" :empty-text="memberError ? '部门成员加载失败' : '暂无成员'" border size="small" class="dept-member-table erp-page-table">
             <el-table-column label="姓名" min-width="120">
               <template slot-scope="{ row }">
                 <span class="member-name">{{ displayName(row) }}</span>
@@ -234,7 +239,7 @@
             </el-table-column>
           </el-table>
 
-          <div class="pager-row">
+          <div v-if="!memberError" class="pager-row">
             <span class="pager-total">共 {{ memberTotal }} 条成员记录</span>
             <el-pagination
               background
@@ -248,7 +253,7 @@
             />
           </div>
         </section>
-      </main>
+      </section>
 
       <!-- 未选择部门空状态 -->
       <div v-else class="empty-state dept-detail">
@@ -312,6 +317,7 @@
     </el-dialog>
 
     <system-record-picker
+      v-if="membersReady"
       :visible.sync="principalPickerVisible"
       type="users"
       :department-id="current ? Number(current.legacy_id) : 0"
@@ -342,14 +348,14 @@ export default {
     memberKeyword: '',
     memberRole: '',
     memberStatus: '',
-    principalIds: [],
-    editPrincipal: false,
     page: 1,
     pageSize: 10,
     memberTotal: 0,
     filterTimer: null,
     loading: false,
     memberLoading: false,
+    memberError: '',
+    membersLoadedFor: null,
     saving: false,
     loadSerial: 0,
     memberSerial: 0,
@@ -375,7 +381,15 @@ export default {
       return this.members
     },
     principalNames() {
+      if (this.memberLoading) return '加载中…'
+      if (this.memberError) return '加载失败'
       return this.principalUsers.map(this.displayName).join('、')
+    },
+    membersReady() {
+      return !!this.current && !this.memberLoading && !this.memberError && this.membersLoadedFor === this.current.legacy_id
+    },
+    canEditPrincipals() {
+      return this.membersReady && !this.loading && !this.saving && !this.filterTimer
     },
     enabledDeptCount() {
       return this.departments.filter(item => item.status === 'normal').length
@@ -407,7 +421,7 @@ export default {
     }
   },
   methods: {
-    async load() {
+    async load(preferredId = this.current?.legacy_id) {
       const serial = ++this.loadSerial
       this.loading = true
       try {
@@ -415,7 +429,7 @@ export default {
         if (serial !== this.loadSerial) return
         this.departments = data || []
         this.memberCountMap = this.departments.reduce((map, dept) => ({ ...map, [dept.legacy_id]: dept.member_count || 0 }), {})
-        await this.selectDepartment(this.current ? data.find(item => item.legacy_id === this.current.legacy_id) || data[0] : data[0])
+        await this.selectDepartment(data.find(item => item.legacy_id === preferredId) || data[0])
       } catch (error) {
         if (serial !== this.loadSerial) return
         this.departments = []
@@ -427,17 +441,17 @@ export default {
     },
     async selectDepartment(dept) {
       const serial = ++this.memberSerial
+      if (this.filterTimer) clearTimeout(this.filterTimer)
+      this.filterTimer = null
+      this.principalPickerVisible = false
+      this.membersLoadedFor = null
+      this.memberError = ''
+      this.members = []
+      this.principalUsers = []
+      if (!dept || this.current?.legacy_id !== dept.legacy_id) this.memberTotal = 0
       this.current = dept || null
-      if (!dept) {
-        this.members = []
-        this.principalUsers = []
-        this.principalIds = []
-        this.memberTotal = 0
-        this.memberLoading = false
-        return
-      }
-      this.editPrincipal = false
-      this.memberLoading = true
+      this.memberLoading = !!dept
+      if (!dept) return
       try {
         const { data } = await listDepartmentMembers(dept.legacy_id, {
           page: this.page,
@@ -447,20 +461,22 @@ export default {
           status: this.memberStatus
         })
         if (serial !== this.memberSerial) return
-        this.members = (data.data || []).map(row => ({ ...row, is_principal: Boolean(row.is_principal) }))
-        this.principalUsers = (data.principals || []).map(row => ({ ...row, is_principal: Boolean(row.is_principal) }))
-        this.principalIds = this.principalUsers.map(row => row.id)
-        this.memberTotal = data.meta ? data.meta.total : this.members.length
-        if (!this.members.length && this.page > 1) {
+        // 负责人保存会全量替换。缺失完整名单时不能按“未设置”处理，也不能从分页成员反推。
+        if (!Array.isArray(data?.data) || !Array.isArray(data.principals) || data.principals.some(row => !row?.id)) {
+          throw new Error('部门成员或负责人数据不完整')
+        }
+        if (!data.data.length && this.page > 1) {
           this.page -= 1
           return this.selectDepartment(dept)
         }
+        this.members = data.data.map(row => ({ ...row, is_principal: Boolean(row.is_principal) }))
+        this.principalUsers = data.principals.map(row => ({ ...row, is_principal: Boolean(row.is_principal) }))
+        this.memberTotal = data.meta ? data.meta.total : this.members.length
+        this.membersLoadedFor = dept.legacy_id
       } catch (error) {
         if (serial !== this.memberSerial) return
-        this.members = []
-        this.principalUsers = []
         this.memberTotal = 0
-        this.$message.error(error.userMessage || '部门成员加载失败')
+        this.memberError = error.userMessage || '部门成员或负责人加载失败，请重试。'
       } finally {
         if (serial === this.memberSerial) this.memberLoading = false
       }
@@ -479,7 +495,7 @@ export default {
       this.filterTimer = setTimeout(() => this.reloadMembers(), 250)
     },
     async savePrincipals(rows) {
-      if (!this.current || this.saving) return
+      if (!this.principalPickerVisible || !this.canEditPrincipals) return
       this.saving = true
       try {
         await saveDepartmentPrincipals(this.current.legacy_id, rows.map(row => row.id), systemMutation(this.current))
@@ -513,11 +529,10 @@ export default {
         }
         this.formCommandState = systemFormCommand(this.formCommandState, payload, this.formCommand)
         const { data } = await saveDepartment({ ...payload, client_command_id: this.formCommandState.id })
-        this.current = data
         this.page = 1
         this.$message.success('部门已保存')
         this.departmentFormVisible = false
-        await this.load()
+        await this.load(data.legacy_id)
       } catch (error) {
         this.$message.error(error.userMessage || '部门保存失败')
         if (error.response && error.response.status !== 0) {
@@ -544,9 +559,8 @@ export default {
       try {
         await deleteDepartment(row.legacy_id, systemMutation(row))
         this.$message.success('部门已删除')
-        this.current = null
         this.page = 1
-        await this.load()
+        await this.load(null)
       } catch (error) {
         this.$message.error(error.userMessage || '部门删除失败')
       } finally {
@@ -731,7 +745,10 @@ export default {
 .metric-all .metric-icon-box { background: #f1f5f9; color: #475569; }
 .metric-enabled .metric-icon-box { background: #e8f5e9; color: #008b4b; }
 .metric-disabled .metric-icon-box { background: #fef2f2; color: #ef4444; }
-.metric-members .metric-icon-box { background: #e0f2fe; color: #0284c7; }
+.metric-members .metric-icon-box {
+  background: #f0fdf4;
+  color: #008b4b;
+}
 
 .metric-info {
   display: flex;
@@ -1002,6 +1019,21 @@ export default {
 }
 
 /* 部门负责人 */
+.member-load-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  color: #b45309;
+  font-size: 13px;
+}
+.member-load-error span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.member-load-error .el-button:not(.is-disabled) {
+  color: #008b4b;
+}
 .principal-tags-box {
   display: flex;
   flex-wrap: wrap;
@@ -1174,7 +1206,7 @@ export default {
     grid-template-columns: repeat(2, 1fr);
   }
   .dept-workbench {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .dept-tree-panel {
     min-height: 0;

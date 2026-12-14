@@ -15,7 +15,9 @@
               {{ purchasePostText }}
             </el-tag>
             <el-tag v-if="row.aftersales && row.aftersales.case_no" size="mini" type="warning" effect="plain">
-              售后单 <span class="link-text is-clickable" @click="$router.push(`/sales/aftersales/${row.aftersales.case_id}/detail`)">{{ row.aftersales.case_no }}</span>
+              售后单
+              <span v-if="row.aftersales.case_id && $can('aftersales.view')" class="link-text is-clickable" @click="$router.push(`/sales/aftersales/${row.aftersales.case_id}/detail`)">{{ row.aftersales.case_no }}</span>
+              <span v-else>{{ row.aftersales.case_no }}</span>
             </el-tag>
           </div>
           <p class="subtitle">
@@ -46,7 +48,7 @@
         >
           退货抵扣应付
         </el-button>
-        <el-button v-if="kind === 'sales' && ['pending_receipt', 'partial_received'].includes(row.return_status) && $can('sales_return.receive')" size="small" type="success" icon="el-icon-plus" @click="openReceive">登记退货到货</el-button>
+        <el-button v-if="canReceive" size="small" type="success" icon="el-icon-plus" @click="openReceive">登记退货到货</el-button>
       </div>
     </div>
 
@@ -238,10 +240,10 @@
         <el-table-column label="退回客户" width="95" align="right"><template slot-scope="{row:r}">{{ sumReceipt(r, 'rejected_base_qty') }}</template></el-table-column>
         <el-table-column label="仓库 / 库位 / 批次" min-width="190"><template slot-scope="{row:r}">{{ receiptLocation(r) }}</template></el-table-column>
         <el-table-column prop="stock_post_status" label="过账状态" width="100"><template slot-scope="{row:r}"><el-tag size="mini" :type="receiptPostType(r.stock_post_status)">{{ receiptPostText(r.stock_post_status) }}</el-tag></template></el-table-column>
-        <el-table-column label="操作" width="200">
+        <el-table-column label="操作" width="230">
           <template slot-scope="{row:r}">
-            <el-button v-if="r.stock_post_status === 'pending' && Number(sumReceipt(r, 'restock_base_qty')) + Number(sumReceipt(r, 'defective_base_qty')) > 0 && $can('sales_return.post')" type="text" size="mini" @click="postReceipt(r)">入库过账</el-button>
-            <el-button v-if="Number(sumReceipt(r, 'pending_base_qty')) > 0 && ['partial_received', 'received'].includes(row.return_status) && $can('sales_return.receive')" type="text" size="mini" @click="openDispose(r)">处置待处理</el-button>
+            <el-button v-if="canPostReceipt(r)" type="text" size="mini" @click="postReceipt(r)">入库过账</el-button>
+            <el-button v-if="canDisposeReceipt(r)" type="text" size="mini" @click="openDispose(r)">处置待处理</el-button>
             <el-button v-if="receiptHasSerial(r)" type="text" size="mini" @click="openTrace(r)">序列号</el-button>
           </template>
         </el-table-column>
@@ -307,42 +309,59 @@
       </el-table>
     </div>
 
-    <!-- 销售退货弹窗（保持全部功能） -->
-    <el-dialog title="登记退货到货" :visible.sync="receiveVisible" width="640px" top="5vh" custom-class="master-style-dialog return-receive-dialog" append-to-body>
-      <div>
+    <!-- 销售退货收货 -->
+    <el-dialog title="登记退货到货" :visible.sync="receiveVisible" class="return-stock-dialog" width="640px" top="5vh" custom-class="master-style-dialog return-receive-dialog" append-to-body>
+      <div v-if="receiveVisible">
+        <el-checkbox
+          v-if="receiveItems.length > 1"
+          :value="selectedReceiveItems.length === receiveItems.length"
+          :indeterminate="selectedReceiveItems.length > 0 && selectedReceiveItems.length < receiveItems.length"
+          :disabled="saving"
+          @change="selectAllReceiveItems"
+        >全选（本次到货 {{ selectedReceiveItems.length }} / {{ receiveItems.length }} 行）</el-checkbox>
         <div v-for="line in receiveItems" :key="line.sales_return_item_id" class="receipt-line">
-          <h4>{{ line.item_label }}</h4>
-          <el-form label-width="100px" size="small">
+          <el-checkbox v-model="line.selected" :disabled="saving" class="receipt-line-check">
+            {{ line.item_label }} · 待收 {{ number(line.max_qty) }} {{ line.unit_name }}
+          </el-checkbox>
+          <el-form v-if="line.selected" label-width="100px" size="small" :disabled="saving">
             <el-form-item v-if="line.serial_required" label="序列号" required>
               <el-button size="mini" :type="line.serial_picks.length ? 'success' : 'danger'" plain @click="openSerialPick(line)">{{ line.serial_picks.length ? `已选 ${line.serial_picks.length} 件，修改` : '逐件选择序列号' }}</el-button>
               <div class="serial-hint">序列商品按所选序列号及去向自动计算数量</div>
             </el-form-item>
-            <el-form-item label="本次收到"><el-input-number v-model="line.received_base_qty" :min="0.01" :max="line.max_qty" :precision="4" :disabled="line.serial_required" /></el-form-item>
-            <el-form-item label="可重新入库"><el-input-number v-model="line.restock_base_qty" :min="0" :max="line.received_base_qty" :precision="4" :disabled="line.serial_required" /></el-form-item>
-            <el-form-item label="待处理"><el-input-number v-model="line.pending_base_qty" :min="0" :max="line.received_base_qty" :precision="4" :disabled="line.serial_required" /></el-form-item>
-            <el-form-item label="报废"><el-input-number v-model="line.scrap_base_qty" :min="0" :max="line.received_base_qty" :precision="4" :disabled="line.serial_required" /></el-form-item>
-            <el-form-item label="退回客户"><el-input-number v-model="line.rejected_base_qty" :min="0" :max="line.received_base_qty" :precision="4" :disabled="line.serial_required" /></el-form-item>
+            <el-form-item label="本次收到"><el-input-number v-model="line.received_base_qty" :min="line.serial_required ? 0 : 0.00000001" :max="line.max_qty" :precision="8" :step="0.00000001" :disabled="line.serial_required" /></el-form-item>
+            <el-form-item label="可重新入库"><el-input-number v-model="line.restock_base_qty" :min="0" :max="line.received_base_qty" :precision="8" :step="0.00000001" :disabled="line.serial_required" /></el-form-item>
+            <el-form-item label="待处理"><el-input-number v-model="line.pending_base_qty" :min="0" :max="line.received_base_qty" :precision="8" :step="0.00000001" :disabled="line.serial_required" /></el-form-item>
+            <el-form-item label="报废"><el-input-number v-model="line.scrap_base_qty" :min="0" :max="line.received_base_qty" :precision="8" :step="0.00000001" :disabled="line.serial_required" /></el-form-item>
+            <el-form-item label="退回客户"><el-input-number v-model="line.rejected_base_qty" :min="0" :max="line.received_base_qty" :precision="8" :step="0.00000001" :disabled="line.serial_required" /></el-form-item>
             <template v-if="line.restock_base_qty > 0">
-              <el-form-item label="仓库" required><el-select v-model="line.warehouse_id" filterable remote :remote-method="searchWarehouses"><el-option v-for="item in warehouses" :key="item.id" :label="item.warehouse_name" :value="item.id" /></el-select></el-form-item>
-              <el-form-item label="库位" required><el-select v-model="line.location_id" filterable remote :remote-method="searchLocations"><el-option v-for="item in locations" :key="item.id" :label="item.location_name" :value="item.id" /></el-select></el-form-item>
+              <el-form-item label="仓库" required>
+                <paged-record-select :value="line.warehouse_id" entity="warehouses" :params="warehouseParams" title="选择仓库" placeholder="仓库编码 / 名称" confirm-on-select :disabled="saving" @input="changeWarehouse(line, $event)" />
+              </el-form-item>
+              <el-form-item label="库位" required>
+                <paged-record-select v-model="line.location_id" entity="locations" :params="locationParams(line)" title="选择库位" :placeholder="line.warehouse_id ? '库位编码 / 名称' : '请先选择仓库'" confirm-on-select :disabled="saving || !line.warehouse_id" />
+              </el-form-item>
               <el-form-item label="批次" required><el-input v-model.trim="line.batch_no" :disabled="line.serial_required" /></el-form-item>
             </template>
           </el-form>
         </div>
       </div>
-      <div slot="footer"><el-button @click="receiveVisible = false">取消</el-button><el-button type="success" :loading="saving" @click="saveReceipt">保存</el-button></div>
+      <div slot="footer"><el-button @click="receiveVisible = false">取消</el-button><el-button type="success" :loading="saving" :disabled="!selectedReceiveItems.length" @click="saveReceipt">保存</el-button></div>
     </el-dialog>
 
-    <el-dialog title="处置待处理数量" :visible.sync="disposeVisible" width="480px" custom-class="master-style-dialog" append-to-body>
-      <el-form label-width="100px" size="small">
+    <el-dialog title="处置待处理数量" :visible.sync="disposeVisible" class="return-stock-dialog" width="480px" custom-class="master-style-dialog" append-to-body>
+      <el-form v-if="disposeVisible" label-width="100px" size="small" :disabled="saving">
         <el-form-item label="到货明细"><el-select v-model="dispose.receipt_item_id" style="width: 100%" @change="changeDisposeLine"><el-option v-for="i in disposeLines" :key="i.id" :label="`${i.item && i.item.item_code || ''} 待处理 ${number(i.pending_base_qty)}`" :value="i.id" /></el-select></el-form-item>
         <el-form-item v-if="row.aftersales && row.aftersales.planned_disposition" label="售后计划处置"><el-tag size="mini" type="warning" effect="plain">{{ dispositionText(row.aftersales.planned_disposition) }}</el-tag><span class="serial-hint"> 售后单里定的计划，仓库可按实物情况改</span></el-form-item>
         <el-form-item label="处置方式"><el-radio-group v-model="dispose.disposition"><el-radio label="defective">转残次品</el-radio><el-radio label="restock">转入库</el-radio><el-radio label="scrap">报废</el-radio><el-radio label="rejected">退回客户</el-radio></el-radio-group></el-form-item>
         <el-form-item v-if="disposeSerialRequired" label="序列号" required><paged-record-select v-if="disposeVisible" v-model="dispose.serial_ids" :request="listDisposeSerials" :params="disposeSerialParams" :columns="[{ prop: 'serial_no', label: '序列号' }, { prop: 'batch_no', label: '原发货批次' }, { prop: 'shipment_no', label: '原发货单' }]" :label="serialLabel" multiple title="选择待处理序列号" placeholder="搜索并选择待处理序列号" @change="dispose.base_qty = dispose.serial_ids.length" /></el-form-item>
-        <el-form-item label="数量"><el-input-number v-model="dispose.base_qty" :min="disposeSerialRequired ? 0 : 0.0001" :max="disposeMax" :precision="4" :disabled="disposeSerialRequired" /></el-form-item>
+        <el-form-item label="数量"><el-input-number v-model="dispose.base_qty" :min="disposeSerialRequired ? 0 : 0.00000001" :max="disposeMax" :precision="8" :step="0.00000001" :disabled="disposeSerialRequired" /></el-form-item>
         <template v-if="['restock', 'defective'].includes(dispose.disposition)">
-          <el-form-item label="仓库" required><el-select v-model="dispose.warehouse_id" filterable remote :remote-method="searchWarehouses" style="width: 100%"><el-option v-for="item in warehouses" :key="item.id" :label="item.warehouse_name" :value="item.id" /></el-select></el-form-item>
-          <el-form-item label="库位" required><el-select v-model="dispose.location_id" filterable remote :remote-method="searchLocations" style="width: 100%"><el-option v-for="item in locations" :key="item.id" :label="item.location_name" :value="item.id" /></el-select></el-form-item>
+          <el-form-item label="仓库" required>
+            <paged-record-select :value="dispose.warehouse_id" entity="warehouses" :params="warehouseParams" title="选择仓库" placeholder="仓库编码 / 名称" confirm-on-select :disabled="saving" @input="changeWarehouse(dispose, $event)" />
+          </el-form-item>
+          <el-form-item label="库位" required>
+            <paged-record-select v-model="dispose.location_id" entity="locations" :params="locationParams(dispose)" title="选择库位" :placeholder="dispose.warehouse_id ? '库位编码 / 名称' : '请先选择仓库'" confirm-on-select :disabled="saving || !dispose.warehouse_id" />
+          </el-form-item>
           <el-form-item label="批次" required><el-input v-model.trim="dispose.batch_no" :disabled="disposeSerialRequired" /></el-form-item>
         </template>
         <el-form-item label="备注"><el-input v-model.trim="dispose.remark" maxlength="200" /></el-form-item>
@@ -372,7 +391,6 @@ import { erpDateTime } from '../../../utils/dateTime'
 import { purchaseScopeLabel, purchaseScopeIssue } from '@/utils/purchaseManagementScope.mjs'
 import { approvePurchaseReturn, cancelPurchaseReturn, closePurchaseReturn, getPurchaseReturn, offsetPurchaseReturnPayable, postPurchaseReturn, submitPurchaseReturn } from '@/api/erp/purchase'
 import { cancelSalesReturn, closeSalesReturn, disposeSalesReturn, getSalesReturn, listSalesReturnReceiptSerials, listSalesReturnSerialCandidates, postSalesReturnReceipt, receiveSalesReturn } from '@/api/erp/sales'
-import { listEntity } from '@/api/erp/master'
 import { allocationKey } from '@/utils/financeCashAllocation'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 
@@ -386,8 +404,7 @@ export default {
     apOffsetRequest: null,
     receiveVisible: false,
     receiveItems: [],
-    warehouses: [],
-    locations: [],
+    warehouseParams: { statuses: ['enabled', 'active'] },
     disposeVisible: false,
     disposeLines: [],
     dispose: {},
@@ -395,6 +412,9 @@ export default {
     trace: { visible: false, loading: false, receipt: null, rows: [], total: 0, page: 1 }
   }),
   computed: {
+    canReceive() { return this.kind === 'sales' && this.row.can_receive && this.$can('sales_return.receive') },
+    canDispose() { return this.kind === 'sales' && this.row.can_dispose && this.$can('sales_return.receive') },
+    selectedReceiveItems() { return this.receiveItems.filter(item => item.selected) },
     returnTypeText() { return (this.row.terms && this.row.terms.return_type) === 'exchange' ? '换货（不冲减应收）' : '退货退款（冲减应收）' },
     disposeSerialRequired() { return this.isSerialReturnItem(this.disposeLineItemId) },
     disposeLineItemId() { const line = this.disposeLines.find(i => i.id === this.dispose.receipt_item_id); return line && line.sales_return_item_id },
@@ -420,10 +440,24 @@ export default {
       ]
     },
     approvalPending() { return this.kind === 'purchase' && this.row.approval_task && this.row.approval_task.task_status === 'PENDING' },
-    canCancel() { return this.kind === 'purchase' ? !this.approvalPending && ['draft', 'submitted'].includes(this.row.return_status) && this.$can('purchase_return.cancel') : ['draft', 'pending_receipt'].includes(this.row.return_status) && this.$can('sales_return.cancel') && !(this.row.items || []).some(i => Number(i.received_base_qty) > 0) },
-    canClose() { return this.kind === 'purchase' ? this.row.return_status === 'pending_outbound' && this.$can('purchase_return.close') : ['pending_receipt', 'partial_received', 'received'].includes(this.row.return_status) && this.$can('sales_return.close') }
+    canCancel() {
+      return this.kind === 'purchase'
+        ? !this.approvalPending && ['draft', 'submitted'].includes(this.row.return_status) && this.$can('purchase_return.cancel')
+        : this.row.can_cancel && this.$can('sales_return.cancel')
+    },
+    canClose() {
+      if (!this.row.can_close) return false
+      if (this.kind === 'purchase') return this.$can('purchase_return.close')
+      return this.$can('sales_return.close')
+        && !(this.row.items || []).some(item => Number(item.pending_base_qty) > 0)
+        && !(this.row.receipts || []).some(receipt => receipt.stock_post_status === 'pending')
+    }
   },
-  created() { this.load() },
+  async created() {
+    await this.load()
+    // 只在从列表首次进入时打开，部分收货保存后刷新详情不能再次弹出剩余行。
+    if (this.canReceive && this.$route.query.receive === '1') this.openReceive()
+  },
   methods: {
     scopeLabel(scope) { return purchaseScopeLabel(scope) },
     async load() {
@@ -431,7 +465,6 @@ export default {
       try {
         const { data } = await (this.kind === 'purchase' ? getPurchaseReturn(this.$route.params.id) : getSalesReturn(this.$route.params.id))
         this.row = data.data || data
-        if (this.kind === 'sales' && this.$route.query.receive === '1') this.$nextTick(this.openReceive)
       } finally { this.loading = false }
     },
     statusText(v) {
@@ -447,7 +480,7 @@ export default {
     receiptPostType(v) { return v === 'posted' ? 'success' : v === 'not_required' ? 'info' : 'warning' },
     fmt(v) { return v ? erpDateTime(v, 16) : '-' },
     dateOnly(v) { return v ? String(v).slice(0, 10) : '-' },
-    number(v) { return Number(v || 0).toFixed(2) },
+    number(v) { return Number(v || 0).toLocaleString('zh-CN', { useGrouping: false, maximumFractionDigits: 8 }) },
     money(v) { return `¥ ${displayMoney(v || 0)}` },
     totalRequested() { return this.number((this.row.items || []).reduce((s, i) => s + Number(i.requested_base_qty || i.requested_sales_qty || 0), 0)) },
     totalSourceQty() { return this.number((this.row.items || []).reduce((s, i) => s + Number(i.source_posted_base_qty || i.requested_base_qty || 0), 0)) },
@@ -456,8 +489,20 @@ export default {
     remaining(i) { return this.number(Math.max(0, Number(i.requested_base_qty || i.requested_sales_qty || 0) - Number(i.received_base_qty || 0))) },
     sumReceipt(r, key) { return this.number((r.items || []).reduce((s, i) => s + Number(i[key] || 0), 0)) },
     receiptLocation(r) { const i = (r.items || [])[0] || {}; return `${i.warehouse && i.warehouse.warehouse_name || '-'} / ${i.location && i.location.location_name || '-'} / ${i.batch_no || '-'}` },
-    async cancelReturn() { await this.$confirm('取消后不会产生库存流水，确认取消该退货单？', '取消退货单', { type: 'warning' }); await (this.kind === 'purchase' ? cancelPurchaseReturn(this.row.id) : cancelSalesReturn(this.row.id)); this.$message.success('退货单已取消'); this.load() },
-    async closeReturn() { await this.$confirm('确认关闭剩余未执行数量？已发生的业务事实不会被删除。', '关闭未完成数量', { type: 'warning' }); await (this.kind === 'purchase' ? closePurchaseReturn(this.row.id) : closeSalesReturn(this.row.id)); this.$message.success('退货单已关闭'); this.load() },
+    async cancelReturn() {
+      if (!this.canCancel) return
+      await this.$confirm('取消后不会产生库存流水，确认取消该退货单？', '取消退货单', { type: 'warning' })
+      await (this.kind === 'purchase' ? cancelPurchaseReturn(this.row.id) : cancelSalesReturn(this.row.id))
+      this.$message.success('退货单已取消')
+      this.load()
+    },
+    async closeReturn() {
+      if (!this.canClose) return
+      await this.$confirm('确认关闭剩余未执行数量？已发生的业务事实不会被删除。', '关闭未完成数量', { type: 'warning' })
+      await (this.kind === 'purchase' ? closePurchaseReturn(this.row.id) : closeSalesReturn(this.row.id))
+      this.$message.success('退货单已关闭')
+      this.load()
+    },
     async submitPurchase() { if (this.managementScopeIssue) return this.$message.warning(this.managementScopeIssue); await this.$confirm('确认提交该采购退货单？匹配已发布审核流程时进入审核，否则直接通过，进入待执行。', '提交退货'); const { data } = await submitPurchaseReturn(this.row.id); this.$message.success(data.message || '采购退货已提交'); await this.load() },
     async approve() { if (this.managementScopeIssue) return this.$message.warning(this.managementScopeIssue); await this.$confirm('确认审核通过该采购退货单？', '审核确认'); await approvePurchaseReturn(this.row.id); this.$message.success('审核通过'); this.load() },
     async postPurchase() {
@@ -482,44 +527,156 @@ export default {
         else this.$message.error('抵扣结果尚未确认，请使用原请求重试核对。')
       } finally { this.saving = false }
     },
-    async postReceipt(r) { await this.$confirm('确认仅将检验合格的可重新入库数量过账？', '入库过账'); await postSalesReturnReceipt(this.row.id, r.id); this.$message.success('退货入库已过账'); this.load() },
+    // 数量以原始明细判定。显示精度不应导致小额待处理行或残次品过账入口消失。
+    canPostReceipt(r) {
+      return this.row.can_post && this.$can('sales_return.post') && r.receipt_status === 'confirmed' && r.stock_post_status === 'pending'
+        && (r.items || []).some(item => Number(item.stock_quality === 'defective' ? item.defective_base_qty : item.restock_base_qty) > 0)
+    },
+    canDisposeReceipt(r) {
+      return this.canDispose && (r.items || []).some(item => Number(item.pending_base_qty) > 0)
+    },
+    async postReceipt(r) {
+      if (!this.canPostReceipt(r)) return
+      await this.$confirm('确认将本次到货中可重新入库及转残次品的数量过账？', '入库过账')
+      await postSalesReturnReceipt(this.row.id, r.id)
+      this.$message.success('退货入库已过账')
+      this.load()
+    },
     openReceive() {
-      this.receiveItems = (this.row.items || []).map(item => {
-        const remain = Math.max(0, Number(item.requested_base_qty) - Number(item.received_base_qty || 0))
-        return { sales_return_item_id: item.id, item_label: `${item.item && item.item.item_code || ''} / ${item.item && item.item.item_name || ''}`, max_qty: remain, received_base_qty: remain, restock_base_qty: remain, pending_base_qty: 0, scrap_base_qty: 0, rejected_base_qty: 0, warehouse_id: null, location_id: null, batch_no: '', serial_required: !!item.serial_required, serial_picks: [] }
+      if (!this.canReceive || this.saving) return
+      this.receiveItems = (this.row.items || []).map((item, index) => {
+        const remain = Number((Number(item.requested_base_qty) - Number(item.received_base_qty || 0)).toFixed(8))
+        const initial = item.serial_required ? 0 : remain
+        return {
+          selected: true,
+          sales_return_item_id: item.id,
+          item_label: [`第 ${index + 1} 行`, item.item && item.item.item_code, item.item && item.item.item_name].filter(Boolean).join(' / '),
+          unit_name: item.base_unit && item.base_unit.unit_name || '',
+          max_qty: remain,
+          received_base_qty: initial,
+          restock_base_qty: initial,
+          pending_base_qty: 0,
+          scrap_base_qty: 0,
+          rejected_base_qty: 0,
+          warehouse_id: null,
+          location_id: null,
+          batch_no: '',
+          serial_required: !!item.serial_required,
+          serial_picks: []
+        }
       }).filter(i => i.max_qty > 0)
-      this.receiveItems.filter(i => i.serial_required).forEach(i => { i.received_base_qty = 0; i.restock_base_qty = 0 })
       if (!this.receiveItems.length) return this.$message.info('没有剩余待收数量')
       this.receiveVisible = true
-      this.searchWarehouses('')
-      this.searchLocations('')
     },
-    async searchWarehouses(keyword) { const { data } = await listEntity('warehouses', { keyword, status: 'active', page: 1, per_page: 10 }); this.warehouses = data.data || [] },
-    async searchLocations(keyword) { const { data } = await listEntity('locations', { keyword, status: 'active', page: 1, per_page: 10 }); this.locations = data.data || [] },
+    selectAllReceiveItems(selected) {
+      this.receiveItems.forEach(item => { item.selected = selected })
+    },
+    locationParams(line) { return { ...this.warehouseParams, warehouse_id: line.warehouse_id } },
+    changeWarehouse(line, warehouseId) {
+      if (line.warehouse_id === warehouseId) return
+      line.location_id = null
+      line.warehouse_id = warehouseId
+    },
     openDispose(r) {
+      if (!this.canDisposeReceipt(r) || this.saving) return
       this.disposeLines = (r.items || []).filter(i => Number(i.pending_base_qty) > 0)
       const first = this.disposeLines[0] || {}
-      this.dispose = { receipt_item_id: first.id, disposition: this.row.aftersales && this.row.aftersales.planned_disposition || 'restock', base_qty: Number(first.pending_base_qty || 0), warehouse_id: first.warehouse_id || null, location_id: first.location_id || null, batch_no: first.batch_no || '', remark: '', serial_ids: [] }
+      this.dispose = { receipt_item_id: first.id, disposition: this.row.aftersales && this.row.aftersales.planned_disposition || 'restock', base_qty: 0, warehouse_id: null, location_id: null, batch_no: '', remark: '', serial_ids: [] }
       this.changeDisposeLine()
       this.disposeVisible = true
-      this.searchWarehouses('')
-      this.searchLocations('')
     },
     isSerialReturnItem(itemId) { const item = (this.row.items || []).find(i => i.id === itemId); return !!(item && item.serial_required) },
     receiptHasSerial(r) { return (r.items || []).some(i => this.isSerialReturnItem(i.sales_return_item_id)) },
     dispositionText(v) { return ({ restock: '可重新入库', defective: '转残次品', pending: '待处理', scrap: '报废', rejected: '退回客户' })[v] || v || '-' },
-    changeDisposeLine() { const line = this.disposeLines.find(i => i.id === this.dispose.receipt_item_id) || {}; this.dispose.serial_ids = []; this.dispose.base_qty = this.disposeSerialRequired ? 0 : this.disposeMax; this.dispose.warehouse_id = line.warehouse_id || null; this.dispose.location_id = line.location_id || null; this.dispose.batch_no = line.batch_no || '' },
+    changeDisposeLine() {
+      const line = this.disposeLines.find(i => i.id === this.dispose.receipt_item_id) || {}
+      this.dispose.serial_ids = []
+      this.dispose.base_qty = this.disposeSerialRequired ? 0 : this.disposeMax
+      const enabled = this.warehouseParams.statuses
+      this.dispose.warehouse_id = line.warehouse && enabled.includes(line.warehouse.status) ? line.warehouse_id : null
+      this.dispose.location_id = this.dispose.warehouse_id && line.location && enabled.includes(line.location.status)
+        && Number(line.location.warehouse_id) === Number(this.dispose.warehouse_id) ? line.location_id : null
+      this.dispose.batch_no = line.batch_no || ''
+    },
     listDisposeSerials({ return_id, receipt_id, ...params }) { return listSalesReturnReceiptSerials(return_id, receipt_id, params) },
     serialLabel(serial) { return serial.serial_no },
     openSerialPick(line) { this.serialPick = { visible: true, loading: false, line, rows: [], total: 0, page: 1, keyword: '', picks: line.serial_picks.map(p => ({ ...p })) }; this.loadSerialCandidates(1) },
-    async loadSerialCandidates(page) { this.serialPick.page = page || 1; this.serialPick.loading = true; try { const { data } = await listSalesReturnSerialCandidates(this.row.id, { return_item_id: this.serialPick.line.sales_return_item_id, keyword: this.serialPick.keyword || undefined, page: this.serialPick.page, per_page: 10 }); this.serialPick.rows = data.data || []; this.serialPick.total = data.total || 0 } finally { this.serialPick.loading = false } },
+    async loadSerialCandidates(page) {
+      const picker = this.serialPick
+      const requestId = picker.requestId = (picker.requestId || 0) + 1
+      picker.page = page || 1
+      picker.loading = true
+      try {
+        const { data } = await listSalesReturnSerialCandidates(this.row.id, { return_item_id: picker.line.sales_return_item_id, keyword: picker.keyword || undefined, page: picker.page, per_page: 10 })
+        if (picker !== this.serialPick || !picker.visible || requestId !== picker.requestId) return
+        picker.rows = data.data || []
+        picker.total = data.total || 0
+      } finally {
+        if (requestId === picker.requestId) picker.loading = false
+      }
+    },
     pickDisposition(id) { const p = this.serialPick.picks.find(x => x.id === id); return p ? p.disposition : '' },
     setPick(s, disposition) { const picks = this.serialPick.picks.filter(x => x.id !== s.id); if (disposition) { if (picks.length >= Number(this.serialPick.line.max_qty)) return this.$message.warning('已达到剩余待收数量'); if (picks.length && picks[0].batch_no !== s.batch_no) return this.$message.warning('同一次收货只能选择同一原发货批次，不同批次请分次收货'); picks.push({ id: s.id, serial_no: s.serial_no, batch_no: s.batch_no, disposition }) } this.serialPick.picks = picks },
     applySerialPick() { const line = this.serialPick.line; const picks = this.serialPick.picks; const count = k => picks.filter(p => p.disposition === k).length; line.serial_picks = picks; line.received_base_qty = picks.length; line.restock_base_qty = count('restock'); line.pending_base_qty = count('pending'); line.scrap_base_qty = count('scrap'); line.rejected_base_qty = count('rejected'); line.batch_no = picks.length ? picks[0].batch_no : ''; this.serialPick.visible = false },
     openTrace(r) { this.trace = { visible: true, loading: false, receipt: r, rows: [], total: 0, page: 1 }; this.loadTrace(1) },
     async loadTrace(page) { this.trace.page = page || 1; this.trace.loading = true; try { const { data } = await listSalesReturnReceiptSerials(this.row.id, this.trace.receipt.id, { page: this.trace.page, per_page: 10 }); this.trace.rows = data.data || []; this.trace.total = data.total || 0 } finally { this.trace.loading = false } },
-    async saveDispose() { const d = this.dispose; if (this.disposeSerialRequired && !d.serial_ids.length) return this.$message.error('序列商品必须逐件选择要处置的序列号'); if (!d.receipt_item_id || !(Number(d.base_qty) > 0)) return this.$message.error('请选择到货明细并填写数量'); if (['restock', 'defective'].includes(d.disposition) && (!d.warehouse_id || !d.location_id || !d.batch_no)) return this.$message.error('入库/转残次品须选择仓库、库位并填写批次'); this.saving = true; try { await disposeSalesReturn(this.row.id, d); this.$message.success('待处理数量已处置'); this.disposeVisible = false; this.load() } finally { this.saving = false } },
-    async saveReceipt() { if (this.receiveItems.some(i => i.serial_required && !i.serial_picks.length)) return this.$message.error('序列商品必须逐件选择序列号'); const invalid = this.receiveItems.some(i => Math.abs(Number(i.received_base_qty) - Number(i.restock_base_qty) - Number(i.pending_base_qty) - Number(i.scrap_base_qty) - Number(i.rejected_base_qty)) > 0.000001 || (i.restock_base_qty > 0 && (!i.warehouse_id || !i.location_id || !i.batch_no))); if (invalid) return this.$message.error('请检查数量守恒；可重新入库时仓库、库位和批次必填'); this.saving = true; try { await receiveSalesReturn(this.row.id, { items: this.receiveItems.map(({ serial_picks, serial_required, max_qty, item_label, ...rest }) => serial_required ? { ...rest, serial_dispositions: ['restock', 'pending', 'scrap', 'rejected'].reduce((m, k) => ({ ...m, [k]: serial_picks.filter(p => p.disposition === k).map(p => p.id) }), {}) } : rest) }); this.$message.success('退货到货已登记'); this.receiveVisible = false; this.load() } finally { this.saving = false } }
+    async saveDispose() {
+      if (!this.canDispose || this.saving) return
+      const { warehouse_id, location_id, batch_no, ...payload } = this.dispose
+      if (this.disposeSerialRequired && !payload.serial_ids.length) return this.$message.error('序列商品必须逐件选择要处置的序列号')
+      if (!payload.receipt_item_id || !(Number(payload.base_qty) > 0)) return this.$message.error('请选择到货明细并填写数量')
+      if (['restock', 'defective'].includes(payload.disposition)) {
+        if (!warehouse_id || !location_id || !batch_no) return this.$message.error('入库/转残次品须选择仓库、库位并填写批次')
+        Object.assign(payload, { warehouse_id, location_id, batch_no })
+      }
+      this.saving = true
+      try {
+        await disposeSalesReturn(this.row.id, payload)
+        this.$message.success('待处理数量已处置')
+        this.disposeVisible = false
+        await this.load()
+      } finally { this.saving = false }
+    },
+    async saveReceipt() {
+      if (!this.canReceive || this.saving) return
+      if (!this.selectedReceiveItems.length) return this.$message.error('请勾选本次到货的明细')
+      const items = []
+      const dispositions = ['restock', 'pending', 'scrap', 'rejected']
+      for (const line of this.selectedReceiveItems) {
+        const received = Number(line.received_base_qty)
+        if (line.serial_required && (!line.serial_picks.length || line.serial_picks.length !== received)) {
+          return this.$message.error(`${line.item_label} 请逐件选择本次到货序列号`)
+        }
+        const quantities = dispositions.map(key => Number(line[`${key}_base_qty`] ?? 0))
+        if (!(received > 0 && received <= line.max_qty) || quantities.some(qty => !Number.isFinite(qty) || qty < 0)
+          || Math.round(received * 1e8) !== quantities.reduce((sum, qty) => sum + Math.round(qty * 1e8), 0)) {
+          return this.$message.error(`${line.item_label} 各去向数量之和必须等于实收数量，且实收不能超过待收数量`)
+        }
+        const item = { sales_return_item_id: line.sales_return_item_id, received_base_qty: received }
+        dispositions.forEach((key, index) => { item[`${key}_base_qty`] = quantities[index] })
+        if (line.restock_base_qty > 0) {
+          if (!line.warehouse_id || !line.location_id || !line.batch_no) return this.$message.error(`${line.item_label} 可重新入库时仓库、库位和批次必填`)
+          item.warehouse_id = line.warehouse_id
+          item.location_id = line.location_id
+        }
+        // 序列商品在待处理、报废或退回时也必须保留原发货批次，用于逐件核对。
+        if (line.serial_required || line.restock_base_qty > 0) item.batch_no = line.batch_no
+        if (line.serial_required) {
+          item.serial_dispositions = {}
+          dispositions.forEach(key => {
+            item.serial_dispositions[key] = line.serial_picks.filter(pick => pick.disposition === key).map(pick => pick.id)
+          })
+        }
+        items.push(item)
+      }
+      this.saving = true
+      try {
+        await receiveSalesReturn(this.row.id, { items })
+        this.$message.success('退货到货已登记')
+        this.receiveVisible = false
+        await this.load()
+      } finally { this.saving = false }
+    }
   }
 }
 </script>
@@ -527,6 +684,8 @@ export default {
 <style scoped>
 .return-detail-page {
   padding: 16px 20px 24px;
+  min-width: 0;
+  max-width: 100%;
   min-height: calc(100vh - 52px);
   background: #f5f7f9;
   color: #0f172a;
@@ -588,6 +747,7 @@ export default {
 
 .head-actions {
   display: flex;
+  min-width: 0;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
@@ -613,6 +773,7 @@ export default {
   padding: 16px 18px;
   margin-bottom: 14px;
   min-width: 0;
+  box-sizing: border-box;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
 }
 
@@ -622,6 +783,7 @@ export default {
 
 .section-title-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-bottom: 14px;
@@ -749,7 +911,7 @@ export default {
 
 .lower-grid {
   display: grid;
-  grid-template-columns: 0.9fr 1.1fr;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
   gap: 14px;
   margin-bottom: 14px;
 }
@@ -768,7 +930,8 @@ export default {
 .timeline li,
 .trace-list li {
   display: grid;
-  grid-template-columns: 30px 115px 1fr 145px;
+  grid-template-columns: 30px 115px minmax(0, 1fr) 145px;
+  overflow-wrap: anywhere;
   align-items: center;
   min-height: 44px;
   font-size: 13px;
@@ -805,7 +968,7 @@ export default {
 }
 
 .trace-list li {
-  grid-template-columns: 180px 1fr 135px;
+  grid-template-columns: 180px minmax(0, 1fr) 135px;
   border-bottom: 1px solid #f1f5f9;
 }
 
@@ -867,7 +1030,8 @@ export default {
 
 .progress-meta {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  overflow-wrap: anywhere;
   text-align: center;
   color: #64748b;
   font-size: 11px;
@@ -888,12 +1052,55 @@ export default {
   border-bottom: 1px solid #e2e8f0;
 }
 
-.receipt-line h4 {
-  margin: 0 0 14px;
+.receipt-line-check {
+  display: flex;
+  align-items: baseline;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-weight: 600;
 }
 
-.receipt-line .el-select {
-  width: 100%;
+.receipt-line .el-form {
+  margin-top: 14px;
+}
+
+.return-stock-dialog ::v-deep .el-dialog {
+  min-width: 0;
+  max-height: 85vh;
+}
+
+.return-stock-dialog ::v-deep .el-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  padding: 8px 0;
+}
+
+.return-stock-dialog ::v-deep .el-radio {
+  margin: 0;
+}
+
+.return-stock-dialog ::v-deep .el-input-number {
+  width: 240px;
+  max-width: 100%;
+}
+
+.return-stock-dialog ::v-deep .el-checkbox__input.is-checked .el-checkbox__inner,
+.return-stock-dialog ::v-deep .el-checkbox__input.is-indeterminate .el-checkbox__inner,
+.return-stock-dialog ::v-deep .el-radio__input.is-checked .el-radio__inner {
+  background-color: #008b4b;
+  border-color: #008b4b;
+}
+
+.return-stock-dialog ::v-deep .el-checkbox__input.is-checked + .el-checkbox__label,
+.return-stock-dialog ::v-deep .el-radio__input.is-checked + .el-radio__label {
+  color: #008b4b;
+}
+
+.return-stock-dialog ::v-deep .el-checkbox__inner:hover,
+.return-stock-dialog ::v-deep .el-radio__inner:hover,
+.return-stock-dialog ::v-deep .el-input__inner:focus {
+  border-color: #008b4b;
 }
 
 .serial-tag {
@@ -915,6 +1122,7 @@ export default {
 .settlement-grid dd {
   margin: 0;
   font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
 .refund-due {
@@ -936,6 +1144,7 @@ export default {
 
 .serial-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-bottom: 10px;
@@ -952,6 +1161,14 @@ export default {
 }
 
 /* 主题绿控件统一覆盖 */
+.return-detail-page ::v-deep .el-table {
+  max-width: 100%;
+}
+
+.return-detail-page ::v-deep .el-table__body-wrapper {
+  overflow-x: auto;
+}
+
 .return-detail-page ::v-deep .el-table th {
   background: #f8fafc !important;
   color: #475569;
@@ -960,14 +1177,14 @@ export default {
 }
 
 .return-detail-page ::v-deep .el-button--success,
-::v-deep .return-receive-dialog .el-button--success {
+.return-stock-dialog ::v-deep .el-button--success {
   background-color: #008b4b;
   border-color: #008b4b;
 }
 
 .return-detail-page ::v-deep .el-button--success:hover,
 .return-detail-page ::v-deep .el-button--success:focus,
-::v-deep .return-receive-dialog .el-button--success:hover {
+.return-stock-dialog ::v-deep .el-button--success:hover {
   background-color: #00763f;
   border-color: #00763f;
 }
@@ -987,19 +1204,22 @@ export default {
 
 @media (max-width: 1200px) {
   .summary-grid {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .summary-card:last-child {
     grid-column: span 2;
   }
   .lower-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settlement-grid {
+    grid-template-columns: repeat(2, max-content minmax(0, 1fr));
   }
 }
 
 @media (max-width: 850px) {
   .summary-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .summary-card:last-child {
     grid-column: auto;

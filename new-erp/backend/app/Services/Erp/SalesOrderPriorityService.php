@@ -28,6 +28,15 @@ final class SalesOrderPriorityService
         return $urgent ? self::URGENT : ($delay ? self::LATER : self::NORMAL);
     }
 
+    /** 旧客户端只传 quickly / delay。显式关闭是有效操作，不能与历史值取并集。 */
+    public static function normalizeFlags(array $values): array
+    {
+        foreach (['is_urgent' => 'quickly', 'is_delay' => 'delay'] as $field => $alias) {
+            $values[$alias] = $values[$field] = (bool) (array_key_exists($field, $values) ? $values[$field] : ($values[$alias] ?? false));
+        }
+        return $values;
+    }
+
     public static function label(?int $priority): string
     {
         return self::LABELS[(int) $priority] ?? self::LABELS[self::NORMAL];
@@ -43,7 +52,8 @@ final class SalesOrderPriorityService
     public static function applyFlags(SalesOrder $order): void
     {
         if ($order->priority_adjusted_at) return;
-        $order->priority = self::fromFlags((bool) $order->is_urgent, (bool) ($order->is_delay || $order->delay));
+        $flags = self::normalizeFlags($order->getAttributes());
+        $order->priority = self::fromFlags($flags['is_urgent'], $flags['is_delay']);
     }
 
     /** 销售负责人调整优先级：订单和没做完的工单（含补做、半成品工单）一起改。 */

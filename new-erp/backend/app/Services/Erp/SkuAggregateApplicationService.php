@@ -23,7 +23,7 @@ final class SkuAggregateApplicationService
             $productId = $data['product_id'] ?? ($skuId ? Sku::whereKey($skuId)->value('product_id') : null);
             if ($productId) Product::whereKey($productId)->lockForUpdate()->firstOrFail();
             $sku = $skuId ? Sku::query()->lockForUpdate()->findOrFail($skuId) : null;
-            $data = $this->validateData($sku, $data, $operator);
+            $data = $this->validateData($sku, $data, $operator, true);
             $operatorId = $operator->legacy_id ?? null;
             $reservationToken = $data['reservation_token'] ?? null;
             if (!$sku) {
@@ -66,7 +66,7 @@ final class SkuAggregateApplicationService
         return $this->validateData($skuId ? Sku::findOrFail($skuId) : null, $data, $operator);
     }
 
-    private function validateData(?Sku $sku, array $data, object $operator): array
+    private function validateData(?Sku $sku, array $data, object $operator, bool $lock = false): array
     {
         $skuId = $sku?->id;
         foreach (['spec_model' => 'spec_text', 'line_type' => 'order_line_type', 'is_sellable' => 'is_sale_item',
@@ -114,6 +114,15 @@ final class SkuAggregateApplicationService
             'default_item_reason' => 'nullable|string|max:80',
             'default_item_remark' => [Rule::requiredIf(($data['default_item_reason'] ?? null) === '其他'), 'nullable', 'string', 'max:1000'],
         ])->validate();
+        if ($sku && $data['order_line_type'] !== 'physical' && $sku->line_type !== $data['order_line_type']) {
+            // 绑定入口同样先锁 SKU。保存时读取锁内最新关系，不能依赖表单回传的物料或物料本身是否启用。
+            $primary = $sku->itemRelations()->where('status', 'active')->where('is_primary', true);
+            if ($lock) $primary->lockForUpdate();
+            if ($primary->first(['id'])) {
+                $hint = $sku->line_type === 'physical' && $sku->status === 'enabled' ? '请先在 SKU 列表停用，再' : '请先';
+                abort(422, '该 SKU 仍绑定默认物料。'.$hint.'前往「SKU-物料关系」手动解绑默认物料，再回来修改类型。');
+            }
+        }
         if ($sku && blank($data['sku_code'])) $data['sku_code'] = $sku->sku_code;
         $data['electric_mode'] = $data['electric_mode'] ?? 'hidden';
         $data['need_pump_mode'] = $data['need_pump_mode'] ?? 'hidden';

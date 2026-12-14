@@ -5,8 +5,8 @@
       <el-table-column prop="original_name" label="文件名称" min-width="250" />
       <el-table-column prop="file_type_label" label="图纸类型" min-width="110" />
       <el-table-column label="操作" width="150"><template slot-scope="{row}"><div class="drawing-inline-actions">
-        <el-button v-if="canPreview(row)" type="text" size="mini" :disabled="revision.can_download === false" @click="preview(row)">预览</el-button>
-        <el-button type="text" size="mini" :disabled="revision.can_download === false" :loading="downloading === row.id" @click="download(row)">下载</el-button>
+        <el-button v-if="canPreview(row)" type="text" size="mini" :disabled="!canDownload(row)" @click="preview(row)">预览</el-button>
+        <el-button type="text" size="mini" :disabled="!canDownload(row)" :loading="downloading === row.id" @click="download(row)">下载</el-button>
       </div></template></el-table-column>
     </el-table>
     <span slot="footer"><el-button size="small" @click="visible = false">关闭</el-button></span>
@@ -15,7 +15,7 @@
 </template>
 
 <script>
-import SalesOrderAttachmentPreviewDialog from '@/components/sales/SalesOrderAttachmentPreviewDialog.vue'
+import SalesOrderAttachmentPreviewDialog, { attachmentPreviewKind } from '@/components/sales/SalesOrderAttachmentPreviewDialog.vue'
 
 import { downloadTechnicalDrawing, previewTechnicalDrawing, drawingError } from '@/api/erp/technicalDrawings'
 import '@/styles/technical-drawings.css'
@@ -39,15 +39,24 @@ export default {
     close() { this.visible = false; this.previewVisible = false },
     closed() { this.$emit('close-entity'); this.sequence += 1; this.previewVisible = false; this.downloading = null },
     fileParams(fileId) { return { file_id: fileId, ...(this.revision.work_order_id ? { work_order_id: this.revision.work_order_id } : this.revision.usage_id ? { usage_id: this.revision.usage_id } : {}) } },
-    canPreview(file) { return ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(file.mime_type) },
+    canDownload(file) {
+      return this.revision.can_download !== false && file.can_download !== false
+    },
+    canPreview(file) {
+      // 同一版本可含多种格式。按当前文件判断，不能用版本首个文件的预览地址代替。
+      if (!this.canDownload(file) || !attachmentPreviewKind(file.mime_type)) return false
+      if (file.can_preview != null) return file.can_preview === true
+      return file.preview_url === undefined || Boolean(file.preview_url)
+    },
     previewRequest(id) { return previewTechnicalDrawing(id, this.fileParams(this.previewFile.file_id)) },
     downloadRequest(id) { return downloadTechnicalDrawing(id, this.fileParams(this.previewFile.file_id)) },
     preview(file) {
-      this.previewFile = { ...file, file_id: file.id, attachment_id: this.revisionId, file_name: file.original_name, can_download: this.revision.can_download !== false, can_preview: this.canPreview(file) }
+      if (!this.canPreview(file)) return
+      this.previewFile = { ...file, file_id: file.id, attachment_id: this.revisionId, file_name: file.original_name, can_download: this.canDownload(file), can_preview: true }
       this.previewVisible = true
     },
     async download(file) {
-      if (this.downloading !== null || this.revision.can_download === false) return
+      if (this.downloading !== null || !this.canDownload(file)) return
       const sequence = this.sequence
       this.downloading = file.id
       try {

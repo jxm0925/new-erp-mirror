@@ -12,6 +12,8 @@ use Illuminate\Http\Request;
 
 class DocumentNumberController extends Controller
 {
+    private const RULE_EDIT_PERMISSION = 'document_number_rule.edit';
+
     public function rules(Request $request, DocumentNumberRuleService $service)
     {
         $this->authorizePermission($request, 'document_number_rule.view');
@@ -50,7 +52,7 @@ class DocumentNumberController extends Controller
 
     public function storeRule(Request $request, DocumentNumberRuleService $service)
     {
-        $user = $this->authorizePermission($request, 'document_number_rule.edit');
+        $user = $this->authorizePermission($request, self::RULE_EDIT_PERMISSION);
         return response()->json([
             'message' => '编号规则已新增，仅影响后续新生成编号。',
             'data' => $service->create($this->validatedRule($request, false), $user),
@@ -59,7 +61,7 @@ class DocumentNumberController extends Controller
 
     public function updateRule(Request $request, int $id, DocumentNumberRuleService $service)
     {
-        $user = $this->authorizePermission($request, 'document_number_rule.edit');
+        $user = $this->authorizePermission($request, self::RULE_EDIT_PERMISSION);
         return response()->json([
             'message' => '编号规则已保存，仅影响后续新生成编号。',
             'data' => $service->update(DocumentNumberRule::findOrFail($id), $this->validatedRule($request, true), $user),
@@ -68,7 +70,7 @@ class DocumentNumberController extends Controller
 
     public function enableRule(Request $request, int $id, DocumentNumberRuleService $service)
     {
-        $user = $this->authorizePermission($request, 'document_number_rule.edit');
+        $user = $this->authorizePermission($request, self::RULE_EDIT_PERMISSION);
         return response()->json([
             'message' => '编号规则已启用。',
             'data' => $service->setEnabled(DocumentNumberRule::findOrFail($id), true, $user),
@@ -77,7 +79,7 @@ class DocumentNumberController extends Controller
 
     public function disableRule(Request $request, int $id, DocumentNumberRuleService $service)
     {
-        $user = $this->authorizePermission($request, 'document_number_rule.edit');
+        $user = $this->authorizePermission($request, self::RULE_EDIT_PERMISSION);
         return response()->json([
             'message' => '编号规则已停用，历史编号和已有预留不受影响。',
             'data' => $service->setEnabled(DocumentNumberRule::findOrFail($id), false, $user),

@@ -6,6 +6,7 @@ use App\Models\Erp\InventorySerial;
 use App\Models\Erp\InventoryTransaction;
 use App\Models\Erp\PurchaseReceipt;
 use Illuminate\Support\Collection;
+use Illuminate\Validation\ValidationException;
 
 class PurchaseReceiptPostingEligibilityService
 {
@@ -24,6 +25,15 @@ class PurchaseReceiptPostingEligibilityService
         $this->checkDocumentState($receipt, $reasons);
         $this->checkScope($receipt, $reasons);
         $this->checkLines($receipt, $reasons, $notices);
+        // 库位总量可能正确而逐张明细不全。只读复用实际过账的实物校验，
+        // 使 PC 与仓管端都能在扣账前给出可修复原因，不能在列表读取时自动补分配。
+        if ($reasons->isEmpty() && $receipt->items->contains(fn ($line) => $line->item?->materialManagementMode() === 'physical')) {
+            try {
+                app(MaterialPhysicalService::class)->assertReceiptReady($receipt);
+            } catch (ValidationException $exception) {
+                $this->reason($reasons, 'physical_entries_invalid', collect($exception->errors())->flatten()->first());
+            }
+        }
 
         $reasons = $reasons->unique('code')->values();
         $primary = $reasons->first();

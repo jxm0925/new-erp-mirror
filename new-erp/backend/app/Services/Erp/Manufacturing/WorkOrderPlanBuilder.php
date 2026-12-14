@@ -12,6 +12,7 @@ use App\Services\Erp\InventoryAvailabilityService;
 use App\Services\Erp\BomExplosionEngine;
 use App\Services\Erp\ProductionMasterDataService;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 /**
  * 工单“怎么做”：按产品匹配 BOM 和工艺路线，把 BOM 用量按路线分到各工序。
@@ -36,7 +37,7 @@ final class WorkOrderPlanBuilder
         if ($item->isPhantom()) $blocks[] = '这个物料是虚拟件，不单独建工单，用料会在上级工单里直接展开';
         $bom = $bomSnapshot ?? $this->bom($item, $productId, $skuId, $configuration, $bomId, $blocks);
         if ($bom && $bomSnapshot === null) {
-            $bom = $this->freezeBom($bom, (int) $item->id);
+            $bom = $this->freezeBom($bom, (int) $item->id, $bomId && DB::transactionLevel() > 0);
         }
         if (($bom['phantom_expansion_complete'] ?? null) === false) {
             $blocks = array_merge($blocks, $bom['phantom_expansion_block_reasons'] ?? ['虚拟件用料尚未完整展开，请调整工单重新选择 BOM 后保存。']);
@@ -174,7 +175,9 @@ final class WorkOrderPlanBuilder
     private function bom(Item $item, ?int $productId, ?int $skuId, ?array $configuration, ?int $bomId, array &$blocks): ?array
     {
         if ($bomId) {
-            $selection = $this->explosion->select($productId, $skuId, (int) $item->id, $bomId, requireMaterials: true, matchScope: false);
+            // 换版事务锁定所选 BOM、用料与工序绑定，避免重建期间被主档编辑切到另一份依据。
+            $selection = $this->explosion->select($productId, $skuId, (int) $item->id, $bomId,
+                lock: DB::transactionLevel() > 0, requireMaterials: true, matchScope: false);
             if ($selection['status'] !== 'matched') {
                 $blocks['bom_selection'] = $selection['block_reason'];
                 return null;

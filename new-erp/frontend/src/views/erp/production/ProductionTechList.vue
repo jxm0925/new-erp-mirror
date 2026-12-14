@@ -8,7 +8,7 @@
           <div class="title-row">
             <h1 class="page-title">定制工艺管理</h1>
             <el-tag size="small" type="success" effect="plain" class="head-tag">
-              {{ mode === 'drawings' ? `待处理 ${drawingTodoCount} 项` : `共 ${total} 项` }}
+              {{ mode === 'drawings' ? `待处理 ${drawingTodoCount} 项` : `共 ${summary ? total : '—'} 项` }}
             </el-tag>
           </div>
           <div class="sub-row">
@@ -219,8 +219,11 @@ export default {
     drawingTodoCount() { return this.summary ? (this.summary.drawings_todo || 0) : '—' }
   },
   created() {
-    if (this.$route.query.status !== undefined) this.filters.status = String(this.$route.query.status)
-    else if (this.canDraw) this.mode = 'drawings'
+    const { mode, status, keyword, page } = this.$route.query
+    if (this.canDraw && (mode === 'drawings' || (!mode && status === undefined))) this.mode = 'drawings'
+    if (this.tabs.some(tab => tab.value === status)) this.filters.status = status
+    if (typeof keyword === 'string') this.filters.keyword = keyword
+    if (Number.isSafeInteger(Number(page)) && Number(page) > 0) this.page = Number(page)
     this.loadWorkOrders()
   },
   beforeDestroy() { this.sequence += 1 },
@@ -247,11 +250,12 @@ export default {
         if (this.page > lastPage) { this.page = lastPage; await this.loadWorkOrders(); return }
         this.rows = data.data || []
         this.total = data.total || 0
-        this.summary = data.summary || this.summary
+        this.summary = data.summary || null
       } catch (e) {
         if (sequence !== this.sequence) return
         this.rows = []
         this.total = 0
+        this.summary = null
         this.$message.error(errorText(e, '定制工艺工单加载失败'))
       } finally {
         if (sequence === this.sequence) this.loading = false
@@ -276,7 +280,10 @@ export default {
       return status ? (s[status] || 0) : (s.pending || 0) + (s.released || 0)
     },
     open(row) {
-      this.$router.push(`/production/tech/${row.work_order_id}`)
+      this.$router.push({
+        path: `/production/tech/${row.work_order_id}`,
+        query: { from: 'tech-list', mode: this.mode, status: this.filters.status, keyword: this.filters.keyword, page: String(this.page) }
+      })
     },
     productName(row) {
       return [row.product_name, row.sku_code].filter(Boolean).join(' ')
@@ -287,6 +294,8 @@ export default {
 
 <style scoped>
 .tech-list-page {
+  min-width: 0;
+  overflow-wrap: anywhere;
   min-height: calc(100vh - 52px);
   padding: 16px 20px 30px;
   background: #f8fafc;
