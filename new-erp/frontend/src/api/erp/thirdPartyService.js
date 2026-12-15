@@ -25,3 +25,19 @@ export const decryptCrmAiSecret = data => api.post(`${BASE}/crm-ai/decrypt-secre
 export const setDefaultCrmAi = (serviceCode, data = {}) => api.post(`${BASE}/crm-ai/${serviceCode}/default`, data)
 
 export const deleteCrmAi = serviceCode => api.delete(`${BASE}/crm-ai/${serviceCode}`)
+
+const DINGTALK = `${BASE}/dingtalk`
+// 检测允许单次超时 30 秒。涉及通讯录的写操作还会重新分页拉取成员，不能沿用默认 20 秒超时。
+const DIRECTORY_TIMEOUT = 120000
+
+export const getDingTalkConfig = () => api.get(DINGTALK)
+export const saveDingTalkConfig = payload => api.put(DINGTALK, payload)
+export const rotateDingTalkSecret = payload => api.post(`${DINGTALK}/rotate-secret`, payload, { timeout: 45000 })
+export const checkDingTalkConnection = payload => api.post(`${DINGTALK}/check-connection`, payload, { timeout: 45000 })
+export const decryptDingTalkSecret = payload => api.post(`${DINGTALK}/decrypt-secret`, payload)
+export const listDingTalkDirectory = params => api.get(`${DINGTALK}/directory`, { params, timeout: DIRECTORY_TIMEOUT })
+export const listDingTalkBindings = params => api.get(`${DINGTALK}/bindings`, { params })
+export const autoMatchDingTalkBindings = payload => api.post(`${DINGTALK}/bindings/auto-match`, payload, { timeout: DIRECTORY_TIMEOUT })
+export const syncDingTalkMobiles = payload => api.post(`${DINGTALK}/bindings/sync-mobiles`, payload, { timeout: DIRECTORY_TIMEOUT })
+export const bindDingTalkUser = (userLegacyId, payload) => api.put(`${DINGTALK}/bindings/${userLegacyId}`, payload, { timeout: DIRECTORY_TIMEOUT })
+export const unbindDingTalkUser = userLegacyId => api.delete(`${DINGTALK}/bindings/${userLegacyId}`)

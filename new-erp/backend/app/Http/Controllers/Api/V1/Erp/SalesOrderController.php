@@ -889,6 +889,9 @@ class SalesOrderController extends Controller
             'lines.*.bom_replacements.*' => 'required|array:position_key,replacement_item_id',
             'lines.*.bom_replacements.*.position_key' => 'required|string|max:512',
             'lines.*.bom_replacements.*.replacement_item_id' => 'required|integer|min:1',
+            'lines.*.bom_removals' => 'sometimes|array|max:100',
+            // 双通配符的 distinct 会跨销售行比较，共用同一 BOM 的不同订单行可各自移除同一位置。
+            'lines.*' => Rule::forEach(fn () => ['bom_removals.*' => 'required|string|distinct:strict|max:512']),
             'lines.*.operation_notes' => 'sometimes|array|max:100',
             'lines.*.operation_notes.*' => 'required|array:operation_key,content',
             'lines.*.operation_notes.*.operation_key' => 'required|string|max:80',

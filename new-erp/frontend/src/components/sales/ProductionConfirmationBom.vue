@@ -4,6 +4,7 @@
       <h3 class="bom-title">{{ historical ? '已确认生产BOM' : '本单生产BOM' }}</h3>
       <span v-if="bom" class="bom-version">标准BOM V{{ bom.version }}<small v-if="bom.bom_no"> · {{ bom.bom_no }}</small></span>
       <span v-if="batch" class="bom-batch">批次 {{ batch.fulfillment_id }} · {{ batch.confirmed_at || '—' }}</span>
+      <span v-if="historical && !expanded && removed" class="removed-chip">已移除 {{ removed }} 项</span>
       <span v-if="batch && batch.demand_status === 'superseded'" class="bom-batch">已被后续安排替代</span>
       <strong>{{ historical ? '已确认生产' : '本次生产' }} {{ number(quantity) }} {{ unit }}</strong>
       <el-button
@@ -20,7 +21,7 @@
     <div v-if="historical && !bom" class="bom-note">未记录本批BOM</div>
     <div v-if="conflict" class="bom-conflict" role="status">
       <span>{{ conflict }}</span>
-      <el-button v-if="editable" type="text" size="mini" @click="$emit('reset')">清除原替换并重新核对</el-button>
+      <el-button v-if="editable" type="text" size="mini" @click="$emit('reset')">清除原调整并重新核对</el-button>
     </div>
     <template v-if="expanded && bom">
       <div v-if="bom.block_reason" class="bom-note">{{ bom.block_reason }}</div>
@@ -33,22 +34,29 @@
               <th scope="col" class="material-qty">{{ baseUnit ? `每${baseUnit}用量` : '单位用量' }}</th>
               <th scope="col" class="material-qty">本次用量</th>
               <th scope="col">用料工序</th>
-              <th scope="col">本单替换</th>
+              <th scope="col">本单调整</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(item, index) in items" :key="item.position_key">
+            <tr v-for="(item, index) in items" :key="item.position_key" :class="{ 'is-removed': item.removed }">
               <td>{{ String(index + 1).padStart(2, '0') }}</td>
               <td>
                 <b>{{ item.standard.item_name }}</b><span v-if="item.standard.spec"> / {{ item.standard.spec }}</span>
                 <small v-if="item.standard.item_code" class="bom-code">{{ item.standard.item_code }}</small>
               </td>
-              <td class="material-qty">{{ number(item.qty) }} {{ item.standard.unit_name }}</td>
-              <td class="material-qty" :title="quantityTitle(item)">{{ number(item.total) }} {{ item.standard.unit_name }}</td>
-              <td>{{ item.operation_name || '—' }}</td>
+              <td class="material-qty" :data-label="baseUnit ? `每${baseUnit}用量` : '单位用量'">{{ number(item.qty) }} {{ item.standard.unit_name }}</td>
+              <td class="material-qty" data-label="本次用量" :title="quantityTitle(item)">
+                {{ item.removed ? '0' : number(item.total) }} {{ item.standard.unit_name }}
+                <small v-if="item.removed && item.total > 0" class="bom-code">原需 {{ number(item.total) }} {{ item.standard.unit_name }}</small>
+              </td>
+              <td data-label="用料工序">{{ item.operation_name || '—' }}</td>
               <td>
                 <div class="bom-choice">
-                  <template v-if="item.replacement">
+                  <template v-if="item.removed">
+                    <span class="removed-chip">{{ pending ? '待核实移除' : '已移除' }}</span>
+                    <el-button v-if="canEdit" type="text" size="mini" @click="$emit('undo-removal', item.position_key)">撤销移除</el-button>
+                  </template>
+                  <template v-else-if="item.replacement">
                     <span class="original-chip">原：{{ materialLabel(item.standard) }}</span>
                     <button
                       v-if="canChoose(item)"
@@ -58,15 +66,25 @@
                       @click="$emit('choose', item.position_key)"
                     >本单：{{ materialLabel(item.replacement) }} <i class="el-icon-arrow-down" /></button>
                     <span v-else class="replacement-chip">本单：{{ materialLabel(item.replacement) }}</span>
-                    <el-button v-if="canChoose(item)" type="success" plain size="mini" @click="$emit('choose', item.position_key)">重新选择</el-button>
-                    <el-button v-if="editable && !conflict" class="undo-replacement" type="text" size="mini" @click="$emit('undo', item.position_key)">撤销替换</el-button>
                     <span class="replacement-chip">{{ pending ? '待核实' : '已替换' }}</span>
                   </template>
                   <template v-else>
-                    <span>沿用标准（{{ materialLabel(item.standard) }}）</span>
-                    <el-button v-if="canChoose(item)" type="success" plain size="mini" @click="$emit('choose', item.position_key)">选择替换</el-button>
-                    <small v-else-if="editable && item.replacement_block_reason" class="bom-note">{{ item.replacement_block_reason }}</small>
+                    <span>沿用标准</span>
+                    <small v-if="canEdit && item.replacement_block_reason" class="bom-note">{{ item.removal_block_reason || `不可替换：${item.replacement_block_reason}` }}</small>
                   </template>
+                  <div v-if="canEdit && !item.removed" class="bom-actions">
+                    <el-button v-if="canChoose(item)" type="success" plain size="mini" @click="$emit('choose', item.position_key)">{{ item.replacement ? '重新选择' : '选择替换' }}</el-button>
+                    <el-button v-if="item.replacement" class="undo-replacement" type="text" size="mini" @click="$emit('undo', item.position_key)">撤销替换</el-button>
+                    <button
+                      v-if="item.can_remove && quantity > 0"
+                      type="button"
+                      class="remove-material"
+                      :disabled="!!removeLimit"
+                      :title="removeLimit || (item.replacement ? '取消替换并移除此位置' : '仅从本单 BOM 移除')"
+                      @click="$emit('remove', item.position_key)"
+                    >本单移除</button>
+                    <small v-if="item.can_remove && quantity > 0 && removeLimit" class="bom-note">{{ removeLimit }}</small>
+                  </div>
                 </div>
               </td>
             </tr>
@@ -75,19 +93,21 @@
       </div>
       <div v-else-if="!bom.block_reason" class="bom-note">暂无BOM物料</div>
       <div v-if="items.length" class="bom-footer">
-        <strong v-if="quantity > 0">已替换 {{ replaced }} 项 · {{ historical ? '该批' : '本次' }} {{ number(quantity) }} {{ unit }}按同一份BOM生产</strong>
-        <strong v-else>已替换 {{ replaced }} 项 · 本次生产量为 0，替换不生效</strong>
-        <template v-if="replaced">
+        <strong>已替换 {{ replaced }} 项 · 已移除 {{ removed }} 项</strong>
+        <span v-if="quantity > 0">{{ historical ? '该批' : '本次' }} {{ number(quantity) }} {{ unit }}按同一份BOM生产</span>
+        <span v-else>本次生产量为 0，调整不生效</span>
+        <template v-if="replaced || removed">
           <el-input
-            v-if="editable"
+            v-if="canEdit"
             size="mini"
             aria-label="BOM调整原因"
-            placeholder="填写本单BOM调整原因"
+            required
+            placeholder="必填，请填写调整原因"
             :value="reason"
             maxlength="500"
             @input="$emit('update-reason', $event)"
           >
-            <template slot="prepend">调整原因</template>
+            <template slot="prepend"><span class="required-mark">*</span> 调整原因</template>
           </el-input>
           <span v-else-if="reason" class="bom-reason">调整原因：{{ reason }}</span>
         </template>
@@ -116,19 +136,39 @@ export default {
     return { expanded: !!this.draft || this.pending }
   },
   computed: {
+    canEdit () {
+      return this.editable && !this.historical && !this.pending && !this.conflict
+    },
     items () {
-      return (this.bom?.items || []).map(item => {
+      const rows = [...(this.bom?.items || [])]
+      if (this.historical && this.bom?.removed_items?.length) {
+        // 按确认时的展开顺序展示，避免相同物料在多个位置时历史行号错位。
+        rows.push(...this.bom.removed_items.map(item => ({ ...item, removed: true })))
+        rows.sort((a, b) => a.position_index - b.position_index)
+      }
+      const removals = new Set(this.draft?.removals)
+      return rows.map(item => {
         const effective = { id: item.component_item_id, item_name: item.component_item_name, item_code: item.component_item_code, spec: item.spec, unit_name: item.unit_name }
+        const removed = this.historical ? !!item.removed : removals.has(item.position_key)
         return {
           ...item,
+          removed,
           standard: item.original_component || effective,
-          replacement: item.original_component ? effective : this.draft?.replacements[item.position_key],
+          replacement: removed ? null : (item.original_component ? effective : this.draft?.replacements?.[item.position_key]),
           total: this.totalQuantity(item)
         }
       })
     },
     replaced () {
       return this.items.filter(item => item.replacement).length
+    },
+    removed () {
+      if (this.historical) return this.bom?.removed_items?.length || 0
+      return this.items.filter(item => item.removed).length
+    },
+    removeLimit () {
+      if (this.items.length - this.removed <= 1) return '至少保留 1 项物料'
+      return this.removed >= 100 ? '最多移除 100 项物料' : ''
     },
     reason () {
       return this.historical ? this.bom?.adjustment_reason : this.draft?.reason
@@ -139,7 +179,7 @@ export default {
       return [item.item_name, item.spec].filter(Boolean).join(' / ')
     },
     canChoose (item) {
-      return this.editable && !this.conflict && this.quantity > 0 && item.can_replace
+      return this.canEdit && this.quantity > 0 && item.can_replace
     },
     number (value) {
       return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 8 })
@@ -167,6 +207,18 @@ export default {
   border-radius: 6px;
   background: linear-gradient(180deg, #f4fbf7 0%, #fbfdfc 58%);
   font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.batch-bom * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.batch-bom .el-button--text {
+  color: #00763f;
+}
+.batch-bom .el-button--text:hover {
+  color: #006334;
+  text-decoration: underline;
 }
 .bom-head {
   display: flex;
@@ -202,11 +254,11 @@ button.replacement-chip:hover {
   margin-left: auto;
 }
 .bom-table-wrap {
+  container-type: inline-size;
   overflow-x: auto;
 }
 .bom-table {
   width: 100%;
-  min-width: 550px;
   border-collapse: separate;
   border-spacing: 0;
   text-align: left;
@@ -225,6 +277,7 @@ button.replacement-chip:hover {
 }
 .bom-table th:last-child {
   border-radius: 0 5px 5px 0;
+  width: 42%;
 }
 .bom-table td:first-child,
 .material-qty {
@@ -235,11 +288,56 @@ button.replacement-chip:hover {
   text-align: right;
 }
 .bom-choice,
+.bom-actions,
 .bom-footer {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 8px;
+}
+.bom-actions:empty {
+  display: none;
+}
+.bom-actions > * {
+  flex: none;
+}
+.bom-table .is-removed {
+  background: #f8fafc;
+  color: #64748b;
+}
+.is-removed b {
+  text-decoration: line-through;
+  text-decoration-color: #94a3b8;
+}
+.removed-chip {
+  padding: 3px 9px;
+  border-radius: 12px;
+  background: #ffedd5;
+  color: #9a3412;
+  font-weight: 600;
+}
+.required-mark {
+  color: #b42318;
+}
+.remove-material {
+  border: 1px solid #f2c5bf;
+  border-radius: 3px;
+  padding: 5px 8px;
+  color: #ab3529;
+  background: #fff;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+.remove-material:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #e9a099;
+}
+.remove-material:disabled {
+  border-color: #e2e8f0;
+  background: #f8fafc;
+  color: #64748b;
+  cursor: not-allowed;
 }
 .bom-choice .el-button + .el-button {
   margin-left: 0;
@@ -282,13 +380,51 @@ div.bom-note,
   padding: 6px 10px;
 }
 .bom-conflict {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   background: #fffbeb;
   color: #92400e;
 }
-.bom-conflict .el-button {
-  margin-left: 8px;
-}
 .bom-reason {
   overflow-wrap: anywhere;
+}
+@container (max-width: 680px) {
+  .bom-table,
+  .bom-table tbody {
+    display: block;
+  }
+  .bom-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .bom-table tbody tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
+    padding: 7px 4px;
+    border-bottom: 1px solid #e2e8f0;
+  }
+  .bom-table td {
+    padding: 3px 4px;
+    border: 0;
+  }
+  .bom-table td:nth-child(n+3) {
+    grid-column: 1 / -1;
+  }
+  .bom-table td[data-label] {
+    text-align: right;
+    white-space: normal;
+  }
+  .bom-table td[data-label]::before {
+    content: attr(data-label);
+    float: left;
+    margin-right: 6px;
+    color: #64748b;
+  }
 }
 </style>

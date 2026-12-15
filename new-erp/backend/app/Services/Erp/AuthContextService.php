@@ -128,6 +128,21 @@ class AuthContextService
             ->all();
     }
 
+    public function roleCodes(object $user): array
+    {
+        $roles = DB::table('erp_rbac_user_roles as ur')
+            ->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
+            ->where('ur.user_legacy_id', $user->legacy_id)
+            ->where('r.enabled', true)
+            ->pluck('r.code')->all();
+
+        // 旧管理员组和部门负责人标记也表达实际身份，不要求另行补挂 RBAC 角色。
+        if ($this->isSuperAdmin($user)) $roles[] = 'admin';
+        if ($this->isDepartmentPrincipal($user)) $roles[] = 'department_principal';
+
+        return array_values(array_unique($roles));
+    }
+
     public function permissionCodes(object $user): array
     {
         if ($this->isSuperAdmin($user)) {

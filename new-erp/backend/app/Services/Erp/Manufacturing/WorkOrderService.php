@@ -24,6 +24,7 @@ use App\Models\Erp\ProductionRouting;
 use App\Services\Erp\BomMatcher;
 use App\Services\Erp\DocumentNumberService;
 use App\Services\Erp\SalesOrderPriorityService;
+use App\Services\Erp\SalesProductionBomService;
 use App\Services\Erp\SerialNumberService;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
@@ -361,7 +362,7 @@ final class WorkOrderService
         try {
             $this->applyPlan($child->fresh(), $item, $source->bom_id, $source->routing_id, true);
         } catch (WorkOrderDomainException $e) {
-            if (data_get($source->bom_snapshot, 'sales_confirmation.has_replacements')) throw $e;
+            if (SalesProductionBomService::hasConfirmedAdjustments($source->bom_snapshot)) throw $e;
             $this->applyPlan($child->fresh(), $item, null, null, true);
         }
         $child = $child->fresh();
@@ -574,12 +575,14 @@ final class WorkOrderService
             $this->fail('custom_routing_unavailable', '原定制工艺路线已失效或缺少车间工序，请人工核实，不能自动改用其他路线。');
         $snapshot = $wo->bom_snapshot;
         $salesBom = $wo->sales_fulfillment_id ? data_get(SalesOrderFulfillment::query()->whereKey($wo->sales_fulfillment_id)->lockForUpdate()->first()?->match_snapshot, 'production_bom') : null;
-        $salesReplacements = data_get($salesBom, 'sales_confirmation.has_replacements');
-        $protected = data_get($snapshot, 'custom') || data_get($snapshot, 'sales_confirmation.has_replacements') || $salesReplacements;
+        // 仅移除时生效明细没有替换标记。对照销售批次和工单两份快照，防止重试重新带入被移除的物料。
+        $salesAdjusted = SalesProductionBomService::hasConfirmedAdjustments($salesBom);
+        $workOrderAdjusted = SalesProductionBomService::hasConfirmedAdjustments($snapshot);
+        $protected = data_get($snapshot, 'custom') || $workOrderAdjusted || $salesAdjusted;
         if ($protected && ((! $bomId && ! $standalone) || ! $this->validBomSnapshot($wo, $snapshot)))
-            $this->fail('custom_bom_unavailable', '原定制或销售替换 BOM 已失效，请人工修订确认，不能自动套用标准 BOM。');
-        if ($salesReplacements && ! data_get($snapshot, 'custom') && ! data_get($snapshot, 'sales_confirmation.has_replacements'))
-            $this->fail('sales_bom_locked', '工单缺少销售确认的替换快照，请人工核实本单用料。');
+            $this->fail('custom_bom_unavailable', '原定制或销售调整的 BOM 已失效，请人工修订确认，不能自动套用标准 BOM。');
+        if ($salesAdjusted && ! data_get($snapshot, 'custom') && ! $workOrderAdjusted)
+            $this->fail('sales_bom_locked', '工单缺少销售确认的 BOM 调整快照，请人工核实本单用料。');
         $expansionIncomplete = $this->bomExpansionIncomplete($wo);
         if (($bomId || $standalone) && $snapshot !== null) {
             if (! $this->validBomSnapshot($wo, $snapshot)) $this->fail('bom_snapshot_missing', '工单的 BOM 快照不完整，请人工核实原用料依据。');
@@ -690,8 +693,8 @@ final class WorkOrderService
             if (isset($changes['bom_id']) || $refreshBom) {
                 $salesBom = $wo->sales_fulfillment_id ? data_get(SalesOrderFulfillment::query()->whereKey($wo->sales_fulfillment_id)
                     ->lockForUpdate()->first()?->match_snapshot, 'production_bom') : null;
-                if (data_get($wo->bom_snapshot, 'sales_confirmation.has_replacements') || data_get($salesBom, 'sales_confirmation.has_replacements'))
-                    $this->fail('sales_bom_locked', '本工单已有销售确认的替换物料，请通过订单变更重新确认本单用料。');
+                if (SalesProductionBomService::hasConfirmedAdjustments($wo->bom_snapshot) || SalesProductionBomService::hasConfirmedAdjustments($salesBom))
+                    $this->fail('sales_bom_locked', '销售已确认本工单的 BOM 调整，请通过订单变更重新确认本单用料。');
 
                 // 与技术保存/下发保持工单 → 技术记录的锁序。重建前先撤销签认，使 applyPlan 同时生成待技术处理的下达阻断。
                 $tech = MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->lockForUpdate()->first();
@@ -843,9 +846,10 @@ final class WorkOrderService
         if ($qty < -0.00000001 || $wo->status !== 'planned' || $wo->units()->exists() || CancellationProductionService::hasMaterialFacts((int) $wo->id)
             || OrderChangeLaborService::hasActualWork([(int) $wo->id])) $this->fail('planned_quantity_changed', '待下达计划已有实际投入或编号，请重新预览并选择具体编号。');
         $old = (float) $wo->planned_qty;
+        $salesAdjusted = SalesProductionBomService::hasConfirmedAdjustments($wo->bom_snapshot);
         foreach ($wo->materials()->lockForUpdate()->get() as $material) {
             $required = $old > 0 ? round((float) $material->required_qty * max(0, $qty) / $old, 4) : 0;
-            if (data_get($wo->bom_snapshot, 'sales_confirmation.has_replacements')) {
+            if ($salesAdjusted) {
                 $required = $qty > 0 ? round(WorkOrderPlanBuilder::requiredQuantity([
                     'qty' => $material->unit_qty, 'loss_rate' => $material->loss_rate, 'fixed_qty' => $material->fixed_qty,
                 ], $qty) * (float) $material->qty_ratio, 4) : 0;
@@ -1004,7 +1008,7 @@ final class WorkOrderService
         } catch (WorkOrderDomainException $e) {
             $child->refresh();
             if ($tech || data_get($wo->bom_snapshot, 'custom') || $item->isPurchaseFulfilledItem()
-                || data_get($wo->bom_snapshot, 'sales_confirmation.has_replacements')) $child->update(['block_reason' => $e->getMessage()]);
+                || SalesProductionBomService::hasConfirmedAdjustments($wo->bom_snapshot)) $child->update(['block_reason' => $e->getMessage()]);
             else $this->applyPlan($child, $item, null, null);
         }
         $num = rtrim(rtrim(number_format($qty, 4, '.', ''), '0'), '.');

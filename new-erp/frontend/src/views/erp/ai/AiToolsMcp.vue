@@ -50,12 +50,13 @@
               {{ catalogError }} <button class="link-btn" @click="refreshCatalog">重新加载数据源</button>
             </div>
 
-            <div class="filters">
+            <div class="filters" :class="{ 'tool-filters': tab === 'tools' }">
               <div class="filter-left">
                 <input v-model="list.query.keyword" type="search" class="input search-input" autocomplete="off"
                   :placeholder="section.search" :aria-label="section.search" :maxlength="tab === 'connectors' ? 100 : 160"
                   @input="scheduleSearch" @keyup.enter="load(tab, 1)">
-                <div v-for="(options, filter) in section.filters" :key="filter" class="segmented" :aria-label="options['']">
+                <div v-for="(options, filter) in section.filters" :key="filter" class="segmented" :class="{ 'source-filter': filter === 'source_type' }"
+                  role="group" :aria-label="options['']">
                   <button v-for="(label, key) in options" :key="key" :aria-pressed="list.query[filter] === key"
                     :class="{ active: list.query[filter] === key }" @click="filterBy(filter, key)">{{ label }}</button>
                 </div>
@@ -99,11 +100,17 @@
                       <td>
                         <span class="badge green">{{ row.security_level }}</span>
                         <span v-if="row.source_type === 'erp_view'" class="sub-text">{{ entityName(row) }} · {{ row.config.fields.length }} 个字段</span>
-                        <details v-if="row.required_permissions.length > 1" class="sub-text">
-                          <summary>{{ row.required_permissions[0] }} 等 {{ row.required_permissions.length }} 项</summary>
-                          任一权限 · {{ row.required_permissions.join(' / ') }}
+                        <details v-if="row.allowed_roles.length > 2" class="sub-text">
+                          <summary>{{ roleName(row.allowed_roles[0]) }}等 {{ row.allowed_roles.length }} 个角色</summary>
+                          {{ row.allowed_roles.map(roleName).join('、') }}
                         </details>
-                        <span v-else class="sub-text">{{ row.required_permissions[0] || '登录员工' }}</span>
+                        <span v-else-if="row.allowed_roles.length" class="sub-text">角色 · {{ row.allowed_roles.map(roleName).join('、') }}</span>
+                        <details v-if="row.required_permissions.length > 2" class="sub-text">
+                          <summary>ERP 权限 · {{ row.required_permissions.length }} 项</summary>
+                          {{ row.required_permissions.join('、') }}
+                        </details>
+                        <span v-else-if="row.required_permissions.length" class="sub-text">ERP 权限 · {{ row.required_permissions.join('、') }}</span>
+                        <span v-else-if="!row.allowed_roles.length" class="sub-text">{{ row.source_type === 'dify_kb' ? '未配置开放范围' : '登录员工' }}</span>
                       </td>
                       <td v-for="(label, field) in toggles" :key="field" :data-label="label">
                         <label class="switch" :title="switchHint(row, field)" :class="{ saving: savingTools[row.code] === field }"
@@ -118,9 +125,11 @@
                       <td>
                         <div class="action-row">
                           <button v-if="row.source_type === 'mcp_remote'" class="link-btn" @click="showConnector(row)">管理勾选</button>
-                          <button v-else class="link-btn" :disabled="!!savingTools[row.code] || list.loading || toolEditorDisabled" @click="open('tool', row)">编辑</button>
+                          <button class="link-btn" :disabled="!!savingTools[row.code] || list.loading || toolEditorDisabled" @click="open('tool', row)">
+                            {{ row.source_type === 'mcp_remote' ? '开放范围' : '编辑' }}
+                          </button>
                           <button class="link-btn" :disabled="!!savingTools[row.code] || list.loading" @click="open('trial', row)">试跑</button>
-                          <button v-if="['erp_view', 'http_readonly'].includes(row.source_type)" class="link-btn danger"
+                          <button v-if="['erp_view', 'dify_kb', 'http_readonly'].includes(row.source_type)" class="link-btn danger"
                             :disabled="!!savingTools[row.code] || list.loading" @click="open('confirm', row)">删除</button>
                         </div>
                       </td>
@@ -218,7 +227,8 @@
       </section>
     </template>
 
-    <ai-tool-editor v-if="dialog === 'tool'" :row="current" :meta="meta" @saved="toolSaved" @stale="refreshCatalog" @toast="notify" @close="close" />
+    <ai-tool-editor v-if="dialog === 'tool'" :row="current" :meta="meta" @saved="toolSaved" @stale="refreshCatalog"
+      @forbidden="loseAccess('tools')" @toast="notify" @close="close" />
     <ai-data-source-dialog v-if="canManageSources && dialog === 'source'" :row="current"
       @saved="sourceSaved" @stale="refreshSources()" @forbidden="loseAccess('dataSources')" @close="close" />
     <ai-tool-trial v-if="dialog === 'trial'" :row="current" @close="close" />
@@ -260,7 +270,7 @@ import AiMcpPager from './AiMcpPager.vue'
 import { copyText, errorText } from './aiMcpUtils'
 
 const sources = {
-  builtin: 'ERP 内置', erp_view: '数据视图', http_readonly: '外部 HTTP', mcp_remote: '外部 MCP'
+  builtin: 'ERP 内置', erp_view: '业务视图', dify_kb: 'Dify 知识库', http_readonly: '外部 HTTP', mcp_remote: '远端 MCP'
 }
 const sections = {
   tools: {
@@ -313,7 +323,7 @@ export default {
     sections, sources, tab: 'tools', meta: {}, booting: false, accessError: '',
     lists: { tools: listState('tools'), tokens: listState('tokens'), connectors: listState('connectors'), dataSources: listState('dataSources') },
     builtins: [], savingSources: {}, catalogBusy: false, catalogError: '', catalogSeq: 0, enabledConnectors: null,
-    sourceColors: { builtin: 'slate', erp_view: 'green', http_readonly: 'amber', mcp_remote: 'slate' },
+    sourceColors: { builtin: 'slate', erp_view: 'green', dify_kb: 'dify', http_readonly: 'amber', mcp_remote: 'slate' },
     tokenColors: { active: 'green', revoked: 'red', expired: 'amber' },
     toggles: { allow_external_mcp: '允许对外 MCP', enabled: '启用' },
     connectorCount: null, rowErrors: Object.create(null), savingTools: Object.create(null), syncing: {}, syncErrors: {},
@@ -326,6 +336,7 @@ export default {
     canManage() { return !!(this.meta.permissions?.tools_manage || this.canIssue) },
     canIssue() { return !!this.meta.permissions?.token_manage },
     canManageSources() { return this.meta.permissions?.data_sources_manage === true },
+    roleNames() { return new Map((this.meta.roles || []).map(role => [role.code, role.name])) },
     toolEditorDisabled() {
       return this.catalogBusy || !!this.catalogError || Object.keys(this.savingSources).length > 0
     },
@@ -456,6 +467,9 @@ export default {
     },
     entityName(row) {
       return this.meta.entities?.[row.config.entity]?.name || row.config.entity
+    },
+    roleName(code) {
+      return this.roleNames.get(code) || code
     },
     channels(row) {
       return row.channels.map(c => c === 'mcp' ? 'MCP' : 'OpenAPI').join(' + ')
@@ -1230,8 +1244,14 @@ tbody:not(.placeholder-rows) tr:hover td:first-child::after {
   white-space: nowrap;
 }
 
+.table-tools .badge.dify {
+  background: var(--green);
+  color: #fff;
+  border: 1px solid var(--green-hover);
+}
+
 .table-tools th:nth-child(2) {
-  width: 104px;
+  width: 110px;
 }
 
 .table-tools th:nth-child(4) {
@@ -1248,7 +1268,7 @@ tbody:not(.placeholder-rows) tr:hover td:first-child::after {
 }
 
 .table-tools th:last-child {
-  width: 136px;
+  width: 180px;
 }
 
 .table-dataSources th:first-child {
@@ -1412,6 +1432,10 @@ tbody:not(.placeholder-rows) tr:hover td:first-child::after {
   }
   .filter-left {
     flex-basis: 420px;
+  }
+  .tool-filters .source-filter {
+    order: 1;
+    max-width: 100%;
   }
   table,
   tbody {

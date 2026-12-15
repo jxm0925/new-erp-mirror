@@ -23,6 +23,21 @@ export function confirmationIsAdjusted(row) {
   return confirmationQuantityKeys.some(key => Math.abs(Number(row[key] || 0) - suggestion[key]) > 0.00000001)
 }
 
+export function bomAdjustmentProblem(row) {
+  const draft = row.bom_draft
+  const replacements = Object.keys(draft?.replacements || {})
+  const removals = new Set(draft?.removals || [])
+  if (!replacements.length && !removals.size) return ''
+  if (row.plan_locked) return '本行已确认，不能调整本单 BOM'
+  if (!(Number(row.production_qty) > 0)) return '本次生产量须大于 0，请撤销本单 BOM 调整或修改生产数量'
+  if (!draft.revision || draft.revision !== row.bom_detail?.revision) return '标准 BOM 已变化，请重新核对本单调整'
+  if (replacements.some(key => removals.has(key))) return '同一 BOM 位置不能同时替换和移除'
+  if (removals.size && removals.size >= (row.bom_detail.items?.length || 0)) return '本单 BOM 至少保留 1 项物料，不能全部移除'
+  if (removals.size > 100) return '每行本单 BOM 最多移除 100 项物料'
+  if (!draft.reason?.trim()) return '请填写本单 BOM 的调整原因'
+  return ''
+}
+
 export function buildSalesProductionConfirmation(order, rows, reason, commandId) {
   const version = Number(order?.business_version)
   if (!Number.isSafeInteger(version) || version < 1) throw new Error('缺少有效订单版本，请刷新后重试')
@@ -37,14 +52,15 @@ export function buildSalesProductionConfirmation(order, rows, reason, commandId)
     // 服务行（如发红包）默认已完成，可在确认页取消勾选
     if (row.line_type === 'service') line.service_completed = row.service_completed !== false
     const draft = row.bom_draft
+    const problem = bomAdjustmentProblem(row)
+    if (problem) throw new Error(problem)
     const replacements = Object.entries(draft?.replacements || {})
-    if (replacements.length) {
-      if (values.production_qty <= 0 || row.plan_locked) throw new Error('本次生产数量必须大于 0 才能提交BOM替换')
-      if (!draft.revision || draft.revision !== row.bom_detail?.revision) throw new Error('标准BOM已变化，请核对后重新选择替换物料')
-      if (!draft.reason?.trim()) throw new Error('请填写本单BOM调整原因')
+    const removals = [...new Set(draft?.removals || [])]
+    if (replacements.length || removals.length) {
       line.bom_revision = draft.revision
       line.bom_adjustment_reason = draft.reason.trim()
-      line.bom_replacements = replacements.map(([position_key, item]) => ({ position_key, replacement_item_id: item.id }))
+      if (replacements.length) line.bom_replacements = replacements.map(([position_key, item]) => ({ position_key, replacement_item_id: item.id }))
+      if (removals.length) line.bom_removals = removals
     }
     return line
   })

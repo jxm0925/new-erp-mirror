@@ -871,6 +871,20 @@ Route::prefix('v1/erp/system/third-party-services')->group(function () {
     Route::post('aliyun-oss/rotate-secret', [\App\Http\Controllers\Api\V1\Erp\ThirdPartyServiceController::class, 'rotateAliyunOssSecret']);
     Route::post('aliyun-oss/check-connection', [\App\Http\Controllers\Api\V1\Erp\ThirdPartyServiceController::class, 'checkAliyunOssConnection']);
     Route::post('aliyun-oss/decrypt-secret', [\App\Http\Controllers\Api\V1\Erp\ThirdPartyServiceController::class, 'decryptAliyunOssSecret'])->middleware('throttle:15,1');
+
+    Route::prefix('dingtalk')->controller(\App\Http\Controllers\Api\V1\Erp\DingTalkController::class)->group(function () {
+        Route::get('', 'show');
+        Route::put('', 'save');
+        Route::post('rotate-secret', 'rotateSecret');
+        Route::post('check-connection', 'checkConnection');
+        Route::post('decrypt-secret', 'decryptSecret');
+        Route::get('directory', 'listDirectory');
+        Route::get('bindings', 'bindings');
+        Route::post('bindings/auto-match', 'autoMatch');
+        Route::post('bindings/sync-mobiles', 'syncMobiles');
+        Route::put('bindings/{userLegacyId}', 'bindManual')->whereNumber('userLegacyId');
+        Route::delete('bindings/{userLegacyId}', 'unbind')->whereNumber('userLegacyId');
+    });
 });
 
 Route::prefix('v1/erp/business-staff')->group(function () {
@@ -1016,6 +1030,7 @@ Route::prefix('v1/erp/ai')->group(function () {
     Route::controller(AiToolsMcpController::class)->group(function () {
         Route::get('tools', 'tools');
         Route::get('tools/meta', 'meta');
+        Route::get('tools/permissions', 'toolPermissions');
         Route::post('tools', 'createTool');
         Route::patch('tools/builtin/{code}', 'updateBuiltin');
         Route::post('tools/{code}/test', 'testTool');
@@ -1051,6 +1066,7 @@ Route::prefix('v1/erp/ai')->group(function () {
     Route::patch('sessions/{id}', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'renameSession'])->whereNumber('id');
     Route::delete('sessions/{id}', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'deleteSession'])->whereNumber('id');
     Route::post('sessions/{id}/messages/stream', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'stream'])->whereNumber('id');
+    Route::post('chat/sessions/{id}/table-page', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'tablePage'])->whereNumber('id');
     Route::post('attachments/extract', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'extract']);
     Route::get('agents', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'agents']);
     Route::post('agents/publish-from-draft', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'publish']);

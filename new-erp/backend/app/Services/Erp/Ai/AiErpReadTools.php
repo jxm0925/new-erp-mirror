@@ -4,17 +4,20 @@ declare(strict_types=1);
 
 namespace App\Services\Erp\Ai;
 
-use App\Models\Erp\{CrmDailyReport, MfgLaborSession, MfgWorkOrder, MfgWorkOrderOperation, SalesOrder, SalesOrderLine, Sku};
+use App\Models\Erp\{CrmDailyReport, MfgLaborSession, MfgWorkOrder, MfgWorkOrderOperation, SalesOrder, Sku};
 use App\Services\Erp\{AuthContextService, BomExplosionEngine, MasterDataAccessService, SalesOrderVisibilityService};
 use App\Services\Erp\Crm\{CrmAssignmentAccessService, CrmDailyFacts, CrmDailyReportService, CrmDashboardScopeService};
+use App\Services\Erp\DingTalk\DingTalkAttendanceService;
 use App\Services\Erp\Manufacturing\{OrderProgressQueryService, TaskService, WorkOrderReadAccessService};
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Request;
 
-/** 六项业务读取均显式投影字段；禁止调用会刷新状态、补档案或回写快照的列表服务。 */
+/** 业务读取均显式投影字段；禁止调用会刷新状态、补档案或回写快照的列表服务。 */
 final class AiErpReadTools
 {
+    private const BOM_PREVIEW_LIMIT = 200;
+
     public function __construct(private readonly AuthContextService $auth, private readonly CrmDashboardScopeService $scope) {}
 
     private function can(object $actor, array $codes): bool
@@ -31,38 +34,191 @@ final class AiErpReadTools
         });
     }
 
+    private function pagination(array $args): array
+    {
+        return [
+            max(1, min(1000, (int) ($args['page'] ?? 1))),
+            max(1, min(AiToolRegistry::ERP_MAX_LIMIT, (int) ($args['limit'] ?? AiToolRegistry::ERP_DEFAULT_LIMIT))),
+        ];
+    }
+
+    private function pageInfo(int $page, int $limit, int|array $total): array
+    {
+        // 多类交错的工具按类独立翻页，最后一类读完才结束，不能用总和判断下一页。
+        $hasMore = (is_array($total) ? max($total) : $total) > $page * $limit;
+        $counts = is_array($total) ? ['total' => array_sum($total), 'totals' => $total] : ['total' => $total];
+        return $counts + ['page' => $page, 'limit' => $limit, 'has_more' => $hasMore, 'truncated' => $hasMore];
+    }
+
+    public function dingtalkAttendance(array $args, object $actor): array
+    {
+        return app(DingTalkAttendanceService::class)->queryForActor($args, $actor);
+    }
+
+    // 采购备注可能手填报价。检索与展示共用这一层过滤，避免通过关键词命中数反推已隐藏的备注。
+    private const PURCHASE_MONEY_TEXT = '单价|总价|报价|采购价|进价|价格|含税|未税|税额|税率|税费|运费|折扣|折让|金额|货款|费用|成本|利润|毛利'
+        .'|price|amount|freight|discount|tax|cost|profit|margin|[¥￥$€£]|[0-9０-９]\s*(万?元|块钱|人民币|美元|欧元|美金|RMB|CNY|USD|EUR)|(RMB|CNY|USD|EUR)\s*[0-9０-９]';
+
+    private function purchaseRow(object $row): array
+    {
+        return array_map(static fn ($value) => is_string($value) && preg_match('/'.self::PURCHASE_MONEY_TEXT.'/iu', $value) !== 0
+            ? '[已隐藏]' : $value, (array) $row);
+    }
+
+    /** 只列出非金额履约字段，不能加载带有报价的模型或转换快照。表名和列名均从固定映射派生。 */
+    private function purchaseProjection(string $type): array
+    {
+        return match ($type) {
+            'orders' => ['order', 'd.purchase_order_no', 'd.purchase_status',
+                ['d.source_no', 's.supplier_name', 'd.expected_arrival_date', 'd.audit_status', 'd.receipt_status', 'd.total_qty'],
+                ['l.spec_model', 'l.purchase_unit_name_snapshot', 'l.purchase_qty', 'l.received_qty', 'l.remaining_qty', 'l.expected_arrival_date', 'l.line_status']],
+            'requests' => ['request', 'd.request_no', 'd.request_status',
+                ['d.source_type', 'd.source_no', 'd.required_date', 'd.priority', 'd.requester'],
+                ['l.spec_model', 'l.request_qty', 'l.converted_qty', 'l.remaining_qty', 'l.expected_date', 'l.priority', 'l.line_status']],
+            'plans' => ['plan', 'd.plan_no', 'd.plan_status',
+                ['d.audit_status', 'd.order_status', 'd.total_qty'],
+                ['l.spec_model', 'l.plan_qty', 'l.allocated_qty', 'l.remaining_qty', 'l.ordered_qty', 'l.expected_arrival_date', 'l.status', 'l.line_status']],
+            'receipts' => ['receipt', 'd.receipt_no', 'd.receipt_status',
+                ['o.purchase_order_no', 's.supplier_name', 'd.confirm_status', 'd.stock_post_status', 'd.fulfillment_status',
+                    'd.total_receipt_qty', 'd.total_qualified_qty', 'd.total_unqualified_qty'],
+                [DB::raw("COALESCE(NULLIF(i.spec, ''), i.model) as spec_model"), 'l.purchase_unit_name_snapshot', 'l.receipt_qty',
+                    'l.qualified_qty', 'l.unqualified_qty', 'l.expected_arrival_date', 'l.inventory_posting_status']],
+            default => abort(422, '采购单据类型无效。'),
+        };
+    }
+
+    public function purchaseDocuments(array $args, object $actor): array
+    {
+        // 采购按 Registry 实时授权，不额外限定员工所属部门。管理类型只用于筛选单据。
+        [$page, $limit] = $this->pagination($args);
+        $type = $args['doc_type'] ?? 'orders';
+        [$kind, $number, $status, $fields, $lineFields] = $this->purchaseProjection($type);
+        $date = "d.{$kind}_date";
+        $foreign = "l.{$kind}_id";
+        $query = DB::table("erp_purchase_{$kind}s as d");
+        $lines = DB::table("erp_purchase_{$kind}_items as l");
+        $item = $type === 'requests' ? 'l' : 'i';
+        if ($type === 'requests') $query->whereNull('d.deleted_at');
+        else $lines->leftJoin('erp_items as i', 'i.id', '=', 'l.item_id');
+        if (in_array($type, ['orders', 'receipts'], true)) $query->leftJoin('erp_suppliers as s', 's.id', '=', 'd.supplier_id');
+        if ($type === 'receipts') $query->leftJoin('erp_purchase_orders as o', 'o.id', '=', 'd.order_id');
+
+        if (isset($args['management_scope'])) $query->where('d.management_scope', $args['management_scope']);
+        if (filled($args['status'] ?? null)) {
+            $query->where(function ($q) use ($type, $status, $args): void {
+                $q->where($status, $args['status']);
+                if ($type === 'orders') $q->orWhere('d.receipt_status', $args['status']);
+            });
+        }
+        $note = '每单至多展示 100 行物料明细，不同单位不合计数量。';
+        if (isset($args['date_from']) || isset($args['date_to'])) {
+            $from = isset($args['date_from']) ? Carbon::parse($args['date_from']) : Carbon::parse($args['date_to'])->subDays(365);
+            $to = isset($args['date_to']) ? Carbon::parse($args['date_to']) : $from->copy()->addDays(365);
+            abort_if($from->gt($to) || $from->diffInDays($to) > 365, 422, '采购查询起止日期须顺序正确，跨度最多 365 天。');
+            $query->whereBetween($date, [$from->toDateString(), $to->toDateString()]);
+            $note .= '查询日期为 '.$from->toDateString().' 至 '.$to->toDateString().'。';
+        }
+        $keyword = trim($args['keyword'] ?? '');
+        if ($keyword !== '') {
+            // 用 EXISTS 匹配明细，避免一单多物料或多供应商导致单据重复、总数错误或只显示命中的一行。
+            $like = '%'.addcslashes($keyword, '\\%_').'%';
+            $matches = (clone $lines)->selectRaw('1')->whereColumn($foreign, 'd.id');
+            $lineSearch = ["$item.item_name", "$item.item_code"];
+            if ($type === 'plans') {
+                $matches->leftJoin('erp_purchase_requests as r', fn ($join) => $join->on('r.id', '=', 'l.request_id')->whereNull('r.deleted_at'))
+                    ->leftJoin('erp_purchase_plan_supplier_splits as split', 'split.plan_item_id', '=', 'l.id')
+                    ->leftJoin('erp_suppliers as supplier', 'supplier.id', '=', DB::raw('COALESCE(split.supplier_id, l.supplier_id)'));
+                array_push($lineSearch, 'r.request_no', 'r.source_no', 'supplier.supplier_name');
+            }
+            $this->keyword($matches, $lineSearch, $keyword);
+            $query->where(function ($q) use ($number, $fields, $like, $matches): void {
+                $q->where($number, 'like', $like);
+                foreach (array_intersect($fields, ['d.source_no', 's.supplier_name', 'o.purchase_order_no']) as $field) {
+                    $q->orWhere($field, 'like', $like);
+                }
+                $q->orWhere(fn ($r) => $r->where('d.remark', 'like', $like)->whereRaw('d.remark NOT REGEXP ?', [self::PURCHASE_MONEY_TEXT]))
+                    ->orWhereExists($matches);
+            });
+        }
+
+        $total = (clone $query)->count();
+        $rows = $query->orderByDesc($date)->orderByDesc('d.id')->forPage($page, $limit)
+            ->get(['d.id', $number, 'd.management_scope', $date, $status, ...$fields, 'd.remark']);
+        $items = [];
+        // 分批按单据分区取前 100 行，既不能按整页共用上限，也不逐单访问数据库。
+        foreach ($rows->chunk(50) as $batch) {
+            $details = (clone $lines)->whereIn($foreign, $batch->pluck('id'))->orderBy('l.id')->groupLimit(100, $foreign)
+                ->get(["$foreign as document_id", "$item.item_code", "$item.item_name", ...$lineFields]);
+            $byDocument = [];
+            foreach ($details as $detail) {
+                $id = $detail->document_id;
+                unset($detail->document_id);
+                $byDocument[$id][] = $this->purchaseRow($detail);
+            }
+            foreach ($batch as $row) $items[] = $this->purchaseRow($row) + ['lines' => $byDocument[$row->id] ?? []];
+        }
+        return $this->pageInfo($page, $limit, $total) + ['doc_type' => $type, 'items' => $items, 'note' => $note];
+    }
+
     public function salesOrders(array $args, object $actor): array
     {
+        [$page, $limit] = $this->pagination($args);
         $query = SalesOrder::query();
         app(SalesOrderVisibilityService::class)->apply($query, $actor, true);
         $this->keyword($query, ['sales_order_no', 'customer_name'], trim($args['keyword'] ?? ''));
         $fields = ['id', 'sales_order_no', 'customer_name', 'order_date', 'required_delivery_date', 'order_status', 'shipment_status', 'fulfillment_status'];
         if ($this->can($actor, ['sales_order.amount.view'])) $fields = array_merge($fields, ['total_amount', 'final_receivable_amount', 'currency']);
         $total = (clone $query)->count();
-        $rows = $query->orderByDesc('id')->limit($args['limit'] ?? 10)->get($fields);
+        $rows = $query->select($fields)->withCount(['lines as line_count'])->orderByDesc('id')->forPage($page, $limit)->get();
         $items = [];
-        foreach ($rows as $order) {
-            $lines = SalesOrderLine::query()->where('sales_order_id', $order->id)->where('line_status', '!=', 'removed');
-            $items[] = $order->toArray() + ['line_count' => (clone $lines)->count(),
-                'lines' => $lines->orderBy('sort_order')->orderBy('id')->limit(10)->get([
-                    'product_name', 'sku_name', 'item_name', 'order_qty', 'shipped_qty', 'cancelled_qty', 'unit_name_snapshot', 'line_status',
-                ])->toArray()];
+        // 外层最多 500 单，分批预加载避免逐单查询或同时驻留五万行模型。关联本身已排除移除行。
+        foreach ($rows->chunk(50) as $batch) {
+            $batch->load(['lines' => fn ($lines) => $lines->orderBy('sort_order')->orderBy('id')->limit(100)->select([
+                'sales_order_id', 'product_name', 'sku_name', 'item_name', 'order_qty', 'shipped_qty', 'cancelled_qty', 'unit_name_snapshot', 'line_status',
+            ])]);
+            foreach ($batch as $order) {
+                $items[] = $order->attributesToArray() + ['lines' => $order->lines->makeHidden('sales_order_id')->toArray()];
+                $order->unsetRelation('lines');
+            }
         }
-        return ['items' => $items, 'total' => $total, 'truncated' => $total > count($items), 'note' => '每单至多展示十行；不同单位不合计数量。'];
+        return $this->pageInfo($page, $limit, $total) + ['items' => $items, 'note' => '每单至多展示 100 行；不同单位不合计数量。'];
     }
 
-    public function customersAndFollowups(array $args, object $actor): array
+    /** 模型按每类取一页，卡片按交错后的总行数翻页。整轮跳过，余下不足一轮的行在合并后跳过。 */
+    private function categoryOffset(array $totals, int $page, int $limit, bool $tablePage): array
+    {
+        $skip = ($page - 1) * $limit;
+        if (!$tablePage) return [$skip, 0];
+        sort($totals);
+        $offset = 0;
+        $active = count($totals);
+        foreach ($totals as $count) {
+            $block = ($count - $offset) * $active;
+            if ($skip < $block) return [$offset + intdiv($skip, $active), $skip % $active];
+            $skip -= $block;
+            $offset = $count;
+            $active--;
+        }
+        return [$offset, 0];
+    }
+
+    private function categoryPage(array $items, array $totals, int $page, int $limit, bool $tablePage, int $skip): array
+    {
+        if (!$tablePage) return $this->pageInfo($page, $limit, $totals) + ['items' => $items];
+        return $this->pageInfo($page, $limit, array_sum($totals))
+            + ['totals' => $totals, 'items' => array_slice($items, $skip, $limit)];
+    }
+
+    public function customersAndFollowups(array $args, object $actor, bool $tablePage = false): array
     {
         $keyword = trim($args['keyword'] ?? '');
-        $limit = $args['limit'] ?? 10;
+        [$page, $limit] = $this->pagination($args);
         $customers = $this->scope->customers($actor);
         $opportunities = $this->scope->opportunities($actor);
         if ($customers) $this->keyword($customers, ['customer_name', 'customer_code'], $keyword);
         if ($opportunities) $this->keyword($opportunities, ['name', 'opportunity_no', 'customer_name'], $keyword);
-        $customerRows = $customers ? (clone $customers)->orderByDesc('id')->limit($limit)->get(['id', 'customer_name', 'customer_code', 'owner_name', 'status']) : collect();
         $fields = ['id', 'opportunity_no', 'customer_id', 'customer_name', 'name', 'stage', 'stage_entered_at', 'status', 'owner_name', 'current_blocker', 'last_contact_at', 'next_contact_at'];
         if ($this->can($actor, ['sales_order.amount.view'])) $fields = array_merge($fields, ['expected_amount', 'currency']);
-        $opportunityRows = $opportunities ? (clone $opportunities)->orderByDesc('updated_at')->limit($limit)->get($fields) : collect();
         $followups = $this->scope->followups($actor);
         if ($followups && $keyword !== '') {
             $followups->where(function ($q) use ($customers, $opportunities, $keyword): void {
@@ -71,7 +227,16 @@ final class AiErpReadTools
                 if ($opportunities) $q->orWhere(fn ($p) => $p->where('subject_type', 'opportunity')->whereIn('subject_id', (clone $opportunities)->select('id')));
             });
         }
-        $followupRows = $followups ? $followups->orderByDesc('contacted_at')->limit($limit)->get(['id', 'subject_type', 'subject_id', 'customer_id', 'contacted_at', 'content', 'result', 'next_plan', 'operator_name']) : collect();
+        $totals = [
+            'customers' => $customers ? (clone $customers)->count() : 0,
+            'opportunities' => $opportunities ? (clone $opportunities)->count() : 0,
+            'followups' => $followups ? (clone $followups)->count() : 0,
+        ];
+        [$offset, $skip] = $this->categoryOffset($totals, $page, $limit, $tablePage);
+        $customerRows = $customers ? $customers->orderByDesc('id')->offset($offset)->limit($limit)->get(['id', 'customer_name', 'customer_code', 'owner_name', 'status']) : collect();
+        $opportunityRows = $opportunities ? $opportunities->orderByDesc('updated_at')->orderByDesc('id')->offset($offset)->limit($limit)->get($fields) : collect();
+        $followupRows = $followups ? $followups->orderByDesc('contacted_at')->orderByDesc('id')->offset($offset)->limit($limit)
+            ->get(['id', 'subject_type', 'subject_id', 'customer_id', 'contacted_at', 'content', 'result', 'next_plan', 'operator_name']) : collect();
         $items = [];
         // 交错放入三类摘要，截断上下文时仍保留最近跟进，避免客户列表挤掉全部话术依据。
         for ($index = 0; $index < $limit; $index++) {
@@ -79,14 +244,16 @@ final class AiErpReadTools
                 if (isset($rows[$index])) $items[] = ['type' => $type] + $rows[$index]->toArray();
             }
         }
-        return ['items' => $items, 'note' => '每类最多 '.$limit.' 条；跟进与关联主体均按当前权限过滤。'];
+        return $this->categoryPage($items, $totals, $page, $limit, $tablePage, $skip)
+            + ['note' => ($tablePage ? '' : '每类每页最多 '.$limit.' 条。').'跟进与关联主体均按当前权限过滤。'];
     }
 
     public function dailyReports(array $args, object $actor): array
     {
+        [$page, $limit] = $this->pagination($args);
         $to = Carbon::parse($args['date_to'] ?? today()->toDateString())->startOfDay();
         $from = Carbon::parse($args['date_from'] ?? $to->copy()->subDays(6)->toDateString())->startOfDay();
-        abort_if($from->gt($to) || $to->isFuture() || $from->diffInDays($to) > 90, 422, '日报查询截止日期不能晚于今天，跨度最多九十天。');
+        abort_if($from->gt($to) || $to->isFuture() || $from->diffInDays($to) > 365, 422, '日报查询截止日期不能晚于今天，跨度最多 365 天。');
         $facts = app(CrmDailyFacts::class);
         $query = CrmDailyReport::query()->where('kind', 'sales')->whereBetween('report_date', [$from->toDateString(), $to->toDateString()]);
         if (!$this->auth->isSuperAdmin($actor)) {
@@ -100,24 +267,28 @@ final class AiErpReadTools
             // AI 日报按本期约定进一步收窄：普通销售只看本人，主管只看本人及所属团队，超管才看全司。
             $query->where(fn ($q) => $q->where('scope_id', $actor->legacy_id)->orWhereIn('department_id', $departments));
         }
-        $rows = $query->orderByDesc('report_date')->orderByDesc('id')->limit($args['limit'] ?? 10)->get(['id', 'scope_id', 'report_date', 'author_name']);
+        // 历史日报的部门与销售当前归属可能不同。先按现有规则校验作者，避免泄露不可见日报数或留下空页。
+        $visible = (clone $query)->distinct()->pluck('scope_id')->filter(fn ($id) => $facts->canInspectSales($actor, (int) $id));
+        $query->whereIn('scope_id', $visible);
+        $total = (clone $query)->count();
+        $rows = $query->orderByDesc('report_date')->orderByDesc('id')->forPage($page, $limit)->get(['id', 'scope_id', 'report_date', 'author_name']);
         $items = [];
         foreach ($rows as $row) {
-            if (!$facts->canInspectSales($actor, (int) $row->scope_id)) continue;
             // 原日报读取会重新校验历史项目的当前可见性，不能直接把 body 快照发给模型。
             $daily = app(CrmDailyReportService::class)->sales($actor, (string) $row->report_date, (int) $row->scope_id);
             $body = $daily['body'];
             $items[] = ['id' => $row->id, 'date' => $row->report_date, 'author' => $row->author_name, 'confirmed' => $daily['confirmed'],
-                'targets' => $body['base'], 'review' => $body['review_detail'], 'department_help' => array_slice($body['department_help'], 0, 6),
-                'customers' => array_map(fn ($r) => array_intersect_key($r, array_flip(['customer_name', 'nine_step', 'stage', 'today_action', 'today_result', 'max_blocker', 'reason', 'tmr_must_action', 'help_request'])), array_slice($body['pool_others'], 0, 6)),
-                'help' => collect($daily['coordination'])->take(6)->map(fn ($r) => array_intersect_key((array) $r, array_flip(['help_status', 'help_request', 'manager_note', 'help_due'])))->all()];
+                'targets' => $body['base'], 'review' => $body['review_detail'], 'department_help' => $body['department_help'],
+                'customers' => array_map(fn ($r) => array_intersect_key($r, array_flip(['customer_name', 'nine_step', 'stage', 'today_action', 'today_result', 'max_blocker', 'reason', 'tmr_must_action', 'help_request'])), $body['pool_others']),
+                'help' => collect($daily['coordination'])->map(fn ($r) => array_intersect_key((array) $r, array_flip(['help_status', 'help_request', 'manager_note', 'help_due'])))->all()];
         }
-        return ['items' => $items, 'date_from' => $from->toDateString(), 'date_to' => $to->toDateString(), 'note' => '已保存的个人作战表，按本人、团队或全司权限汇总；每份只取前六项客户与求助。'];
+        return $this->pageInfo($page, $limit, $total) + ['items' => $items, 'date_from' => $from->toDateString(),
+            'date_to' => $to->toDateString(), 'note' => '已保存的个人作战表，按本人、团队或全司权限汇总。'];
     }
 
     public function orderProgress(array $args, object $actor): array
     {
-        $progress = app(OrderProgressQueryService::class);
+        [$page, $limit] = $this->pagination($args);
         $scope = $args['scope'] ?? 'sales';
         if (empty($args['order_id'])) {
             // 公共车间进度原本向登录员工开放；默认只看未完工订单，避免最新已完工订单淹没在制风险。
@@ -137,58 +308,71 @@ final class AiErpReadTools
             }
             $total = (clone $query)->count();
             $items = [];
-            foreach ($query->orderByDesc('id')->limit($args['limit'] ?? 10)->pluck('id') as $orderId) {
-                $detail = $this->orderProgress(['order_id' => (int) $orderId, 'scope' => $scope], $actor);
+            foreach ($query->orderByDesc('id')->forPage($page, $limit)->pluck('id') as $orderId) {
+                $detail = $this->orderProgress(['order_id' => (int) $orderId, 'scope' => $scope, 'limit' => 20], $actor);
                 $items[] = ['id' => $orderId, 'scope' => $scope, 'order_no' => $detail['order_no'],
-                    'work_orders' => array_slice($detail['items'], 0, 3), 'tree_truncated' => $detail['truncated'] || count($detail['items']) > 3];
+                    'work_orders' => $detail['items'], 'tree_truncated' => $detail['has_more']];
             }
-            return ['items' => $items, 'total' => $total, 'truncated' => $total > count($items),
-                'note' => '未完工公共生产订单；每单先展示三张主子工单，传入 order_id 可继续读取，子工单通过 parent_id 关联。'];
+            return $this->pageInfo($page, $limit, $total) + ['items' => $items,
+                'note' => '未完工公共生产订单；每单先展示 20 张主子工单，传入 order_id 可继续读取，子工单通过 parent_id 关联。'];
         }
+        $progress = app(OrderProgressQueryService::class);
         $detail = $progress->show((int) $args['order_id'], null, $scope, $actor);
-        $current = [];
-        $ids = [];
-        $collect = function (array $nodes) use (&$collect, &$ids): void {
-            foreach ($nodes as $node) { $ids[] = (int) $node['id']; $collect($node['children'] ?? []); }
-        };
-        foreach ($detail['lines'] ?? [] as $line) $collect($line['work_orders'] ?? []);
-        if ($ids) $current = $progress->currentOperations(collect($ids));
-        $dueDates = MfgWorkOrder::query()->whereIn('id', $ids)->pluck('planned_finish_date', 'id');
-        $reminders = [];
-        // 工具仅查询有限工序的缺件提醒，不调用 TaskQueryService 的超时停表等写入逻辑。
-        foreach (MfgWorkOrderOperation::query()->whereIn('work_order_id', $ids)->where('execution_context', 'production')
-            ->where('status', '!=', 'done')->orderBy('sequence')->limit(30)->get(['id', 'work_order_id', 'operation_name']) as $op) {
-            $missing = app(TaskService::class)->childOrderReminders((int) $op->id);
-            if ($missing) $reminders[] = ['work_order_id' => $op->work_order_id, 'operation' => $op->operation_name, 'reminders' => $missing];
-        }
+        // 单订单按工单树的先序顺序分页，用实际每页上限算偏移，跨页的子工单仍携带原 parent_id。
+        $limit = min(200, $limit);
+        $offset = ($page - 1) * $limit;
+        $total = 0;
         $items = [];
-        $flatten = function (array $nodes, ?int $parent = null) use (&$flatten, &$items, $current, $reminders, $dueDates): void {
+        $flatten = function (array $nodes, ?int $parent = null) use (&$flatten, &$items, &$total, $offset, $limit): void {
             foreach ($nodes as $node) {
-                if (count($items) >= 15) return;
-                $items[] = ['id' => $node['id'], 'parent_id' => $parent, 'work_order_no' => $node['work_order_no'], 'name' => $node['name'],
-                    'status' => $node['status_label'], 'planned' => $node['planned_text'], 'planned_finish_date' => $dueDates[$node['id']] ?? null,
-                    'progress' => $node['operation_progress'],
-                    'unit_count' => count($node['units'] ?? []), 'units' => array_slice($node['units'] ?? [], 0, 5), 'current' => $current[$node['id']] ?? [],
-                    'child_reminders' => array_slice(array_values(array_filter($reminders, fn ($r) => (int) $r['work_order_id'] === (int) $node['id'])), 0, 3)];
+                if ($total >= $offset && count($items) < $limit) {
+                    $items[] = ['id' => $node['id'], 'parent_id' => $parent, 'work_order_no' => $node['work_order_no'], 'name' => $node['name'],
+                        'status' => $node['status_label'], 'planned' => $node['planned_text'], 'progress' => $node['operation_progress'],
+                        'unit_count' => count($node['units'] ?? []), 'units' => array_slice($node['units'] ?? [], 0, 100)];
+                }
+                $total++;
                 $flatten($node['children'] ?? [], (int) $node['id']);
             }
         };
         foreach ($detail['lines'] ?? [] as $line) $flatten($line['work_orders'] ?? []);
-        return ['items' => $items, 'order_no' => $detail['order_no'], 'truncated' => count($ids) > count($items), 'note' => '每张工单至多五条设备明细、合计至多三十道未完成工序缺件提醒。'];
+        $ids = array_column($items, 'id');
+        $current = $ids ? $progress->currentOperations(collect($ids)) : [];
+        $dueDates = MfgWorkOrder::query()->whereIn('id', $ids)->pluck('planned_finish_date', 'id');
+        $reminders = [];
+        // 工具仅查询有限工序的缺件提醒，不调用 TaskQueryService 的超时停表等写入逻辑。
+        foreach (MfgWorkOrderOperation::query()->whereIn('work_order_id', $ids)->where('execution_context', 'production')
+            ->where('status', '!=', 'done')->orderBy('sequence')->orderBy('id')->limit(200)->get(['id', 'work_order_id', 'operation_name']) as $op) {
+            $missing = app(TaskService::class)->childOrderReminders((int) $op->id);
+            if ($missing) $reminders[$op->work_order_id][] = ['work_order_id' => $op->work_order_id, 'operation' => $op->operation_name, 'reminders' => $missing];
+        }
+        foreach ($items as $index => $item) {
+            $id = $item['id'];
+            $items[$index] += ['planned_finish_date' => $dueDates[$id] ?? null,
+                'current' => $current[$id] ?? [], 'child_reminders' => $reminders[$id] ?? []];
+        }
+        return $this->pageInfo($page, $limit, $total) + ['items' => $items, 'order_no' => $detail['order_no'],
+            'note' => '每页至多 200 张工单，每张工单至多 100 条设备明细，每页至多查询 200 道未完成工序的缺件提醒。'];
     }
 
-    public function reworkAndLabor(array $args, object $actor): array
+    public function reworkAndLabor(array $args, object $actor, bool $tablePage = false, bool $customAccess = false): array
     {
-        app(WorkOrderReadAccessService::class)->assertView($actor, true);
-        $from = today()->subDays(($args['days'] ?? 7) - 1);
-        $limit = $args['limit'] ?? 10;
+        // 管理员显式配置的开放范围由注册表复核，取代同一组工单入口权限，不改变报工投影。
+        if (!$customAccess) app(WorkOrderReadAccessService::class)->assertView($actor, true);
+        [$page, $limit] = $this->pagination($args);
+        $days = max(1, min(365, (int) ($args['days'] ?? 7)));
+        $from = today()->subDays($days - 1);
         $hotspots = DB::table('erp_mfg_unit_reports as r')->join('erp_mfg_work_order_operations as o', 'o.id', '=', 'r.work_order_operation_id')
             ->where('r.result', 'failed')->where('r.created_at', '>=', $from)->where('r.created_at', '<=', now())
-            ->groupBy('o.operation_name', 'r.reason', 'r.reason_tags')->orderByDesc('failed_count')->limit($limit)
-            ->selectRaw('o.operation_name, r.reason, r.reason_tags, COUNT(*) as failed_count')->get();
-        $rework = $hotspots->map(fn ($r) => ['type' => 'rework', 'reason_tags' => json_decode($r->reason_tags ?? '[]', true)] + (array) $r)->all();
+            ->groupBy('o.operation_name', 'r.reason', 'r.reason_tags')
+            ->selectRaw('o.operation_name, r.reason, r.reason_tags, COUNT(*) as failed_count');
+        $orders = MfgWorkOrder::query()->whereIn('status', ['released', 'in_progress']);
+        // 热点统计的是分组数，同一失败次数的不同组用组内首条报工 ID 稳定排序。
+        $totals = ['rework' => $hotspots->getCountForPagination(), 'labor' => (clone $orders)->count()];
+        [$offset, $skip] = $this->categoryOffset($totals, $page, $limit, $tablePage);
+        $rework = $hotspots->orderByDesc('failed_count')->orderByRaw('MIN(r.id)')->offset($offset)->limit($limit)->get()
+            ->map(fn ($r) => ['type' => 'rework', 'reason_tags' => json_decode($r->reason_tags ?? '[]', true)] + (array) $r)->all();
         $labor = [];
-        $orders = MfgWorkOrder::query()->whereIn('status', ['released', 'in_progress'])->orderByDesc('id')->limit($limit)
+        $orders = $orders->orderByDesc('id')->offset($offset)->limit($limit)
             ->get(['id', 'work_order_no', 'planned_qty', 'product_name', 'item_name']);
         foreach ($orders as $order) {
             $ops = MfgWorkOrderOperation::query()->where('work_order_id', $order->id)->where('execution_context', 'production')
@@ -216,22 +400,33 @@ final class AiErpReadTools
             if (isset($rework[$index])) $items[] = $rework[$index];
             if (isset($labor[$index])) $items[] = $labor[$index];
         }
-        return ['items' => $items, 'from' => $from->toDateString(), 'note' => '返工按期间统计；工时为所列在制工单累计人分钟，进行中计时按原自动停表上限估算，缺标准不当作零。'];
+        return $this->categoryPage($items, $totals, $page, $limit, $tablePage, $skip) + ['from' => $from->toDateString(),
+            'note' => '返工按期间统计；工时为所列在制工单累计人分钟，进行中计时按原自动停表上限估算，缺标准不当作零。'];
     }
 
-    public function productsSkusBoms(array $args, object $actor): array
+    public function productsSkusBoms(array $args, object $actor, bool $customAccess = false): array
     {
-        // 复用原主数据选择器权限；使用已认证的服务端身份，不带 token，避免读取工具更新认证令牌。
-        $request = Request::create('/');
-        $request->setUserResolver(fn () => (object) ['source_user_id' => (int) $actor->legacy_id]);
-        app(MasterDataAccessService::class)->authorizeRead($request, 'products');
-        app(MasterDataAccessService::class)->authorizeRead($request, 'skus');
+        [$page, $limit] = $this->pagination($args);
+        // 自定义授权只替代 SKU 入口权限，BOM 明细仍按当前员工实际权限单独判断。
+        $bomAllowed = $this->can($actor, ['bom.manage', 'bom.manage.view', 'bom.expand']);
+        if (isset($args['bom_id'])) abort_unless($bomAllowed, 403, '没有 BOM 阅读权限。');
+        if (!$customAccess) {
+            $request = Request::create('/');
+            $request->setUserResolver(fn () => (object) ['source_user_id' => (int) $actor->legacy_id]);
+            $access = app(MasterDataAccessService::class);
+            $access->authorizeRead($request, 'products');
+            $access->authorizeRead($request, 'skus');
+            if (isset($args['bom_id'])) $access->authorizeRead($request, 'items');
+        }
+        $keyword = trim($args['keyword'] ?? '');
+        if (isset($args['bom_id'])) return $this->bomMaterials((int) $args['bom_id'], $keyword, $page, $limit);
+
         $query = Sku::query()->join('erp_products as p', 'p.id', '=', 'erp_skus.product_id')->where('erp_skus.status', 'enabled')->where('p.status', 'enabled');
-        $this->keyword($query, ['erp_skus.sku_name', 'erp_skus.sku_code', 'erp_skus.spec_text', 'p.product_name', 'p.model'], trim($args['keyword'] ?? ''));
-        $rows = $query->orderBy('erp_skus.id')->limit($args['limit'] ?? 10)->get([
+        $this->keyword($query, ['erp_skus.sku_name', 'erp_skus.sku_code', 'erp_skus.spec_text', 'p.product_name', 'p.model'], $keyword);
+        $total = (clone $query)->count();
+        $rows = $query->orderBy('erp_skus.id')->forPage($page, $limit)->get([
             'erp_skus.id', 'erp_skus.product_id', 'erp_skus.sku_code', 'erp_skus.sku_name', 'erp_skus.spec_text', 'erp_skus.sale_price', 'p.product_name', 'p.model',
         ]);
-        $bomAllowed = $this->can($actor, ['bom.manage', 'bom.manage.view', 'bom.expand']);
         $items = [];
         foreach ($rows as $sku) {
             $item = $sku->getAttributes();
@@ -240,12 +435,46 @@ final class AiErpReadTools
                 // 多 SKU 共用产出时仍由原选版服务校验适用范围与唯一默认，不能随意取最新一份 BOM。
                 $selection = $outputId ? app(BomExplosionEngine::class)->select((int) $sku->product_id, (int) $sku->id, (int) $outputId) : null;
                 $bom = ($selection['status'] ?? '') === 'matched' && $selection['bom']->is_default ? $selection['bom'] : null;
-                if ($bom) $item['bom'] = $bom->only(['id', 'bom_no', 'version']) + ['materials' => DB::table('erp_bom_items as bi')->join('erp_items as i', 'i.id', '=', 'bi.component_item_id')
-                    ->where('bi.bom_id', $bom->id)->whereNull('bi.deleted_at')->orderBy('bi.line_no')->limit(15)
-                    ->get(['bi.component_item_name', 'i.spec', 'i.model', 'bi.qty'])->map(fn ($r) => (array) $r)->all()];
+                if ($bom) {
+                    // 选版已加载全部未删行，先统计再取预览，不能用预览长度代替组成项数。
+                    $materialCount = $bom->items->count();
+                    $item['bom'] = $bom->only(['id', 'bom_no', 'version']) + [
+                        'material_count' => $materialCount,
+                        'materials_truncated' => $materialCount > self::BOM_PREVIEW_LIMIT,
+                        'materials' => $bom->items->sortBy([['line_no', 'asc'], ['id', 'asc']])
+                            ->take(self::BOM_PREVIEW_LIMIT)->values()->map(fn ($line) => [
+                                'component_item_name' => $line->component_item_name, 'spec' => $line->componentItem?->spec,
+                                'model' => $line->componentItem?->model, 'qty' => $line->qty,
+                            ])->all(),
+                    ];
+                }
             }
             $items[] = $item;
         }
-        return ['items' => $items, 'bom_visible' => $bomAllowed, 'note' => '售价仅为对外销售参考价；每份默认 BOM 至多十五项材料，未配置的型号参数不得推测。'];
+        return $this->pageInfo($page, $limit, $total) + ['items' => $items, 'bom_visible' => $bomAllowed,
+            'note' => '售价仅为对外销售参考价，未配置的型号参数不得推测。每份默认 BOM 预览最多 200 项，超过 200 项或需完整明细时，将 bom.id 作为 bom_id 传入，分页读取全部物料。'];
+    }
+
+    private function bomMaterials(int $bomId, string $keyword, int $page, int $limit): array
+    {
+        // 每次翻页都重新校验原版本的有效期和默认状态，换版后不能悄悄改读另一份 BOM。
+        $bom = app(BomExplosionEngine::class)->eligibleQuery()->whereKey($bomId)->where('is_default', true)
+            ->first(['id', 'bom_no', 'version']);
+        abort_unless($bom, 422, '未找到已审核且有效的默认 BOM。');
+
+        $query = DB::table('erp_bom_items as bi')
+            ->leftJoin('erp_items as i', 'i.id', '=', 'bi.component_item_id')
+            ->leftJoin('erp_units as u', 'u.id', '=', 'bi.unit_id')
+            ->where('bi.bom_id', $bomId)->whereNull('bi.deleted_at');
+        $this->keyword($query, ['bi.component_item_code', 'bi.component_item_name', 'i.item_code', 'i.item_name', 'i.spec', 'i.model'], $keyword);
+        $total = (clone $query)->count();
+        $items = $query->orderBy('bi.line_no')->orderBy('bi.id')->forPage($page, $limit)->get([
+            'bi.line_no', 'bi.component_item_code as item_code', 'bi.component_item_name', 'i.model', 'i.spec', 'bi.qty', 'u.unit_name',
+        ])->map(fn ($row) => (array) $row)->all();
+
+        return $this->pageInfo($page, $limit, $total) + [
+            'mode' => 'bom_materials', 'bom' => $bom->only(['id', 'bom_no', 'version']), 'items' => $items,
+            'note' => '仅列出该默认 BOM 的直接组成物料。若有 pagination_hint，减小 limit 从第一页重读。否则在 has_more 为 true 时递增 page 继续读取。',
+        ];
     }
 }

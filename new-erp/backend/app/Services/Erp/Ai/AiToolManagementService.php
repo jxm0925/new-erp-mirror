@@ -5,18 +5,30 @@ declare(strict_types=1);
 namespace App\Services\Erp\Ai;
 
 use App\Models\Erp\AiTool;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\{DB, Schema, Validator};
 
 final class AiToolManagementService
 {
-    private const CUSTOM = ['erp_view', 'http_readonly'];
-    private const SOURCES = ['erp_view', 'http_readonly', 'mcp_remote'];
+    private const CUSTOM = ['erp_view', 'http_readonly', 'dify_kb'];
+    private const SOURCES = [...self::CUSTOM, 'mcp_remote'];
+    private const EXCLUDED_PERMISSIONS = [
+        'ai.cost.analyze', 'ai.mcp.token.manage', 'inventory.amount.view',
+        'system.third_party_service', 'system.third_party_service.view', 'system.third_party_service.manage',
+    ];
+    private const ACCESS_RULES = [
+        'allowed_roles' => 'sometimes|array|list|max:50',
+        'allowed_roles.*' => 'required|string|distinct:strict|max:120',
+        'required_permissions' => 'sometimes|array|list|max:50',
+        'required_permissions.*' => 'required|string|distinct:strict|max:120',
+    ];
 
     public function __construct(
         private readonly AiToolAccess $access,
         private readonly AiToolRegistry $registry,
         private readonly AiDynamicToolRunner $runner,
+        private readonly AiDifyKnowledgeService $dify,
         private readonly AiOutboundHttp $http,
         private readonly AiToolAudit $audit,
     ) {}
@@ -26,7 +38,7 @@ final class AiToolManagementService
         $this->access->assertManageTools($actor);
         $filters = Validator::make($filters, [
             'page' => 'sometimes|integer|min:1|max:10000000', 'per_page' => 'sometimes|integer|between:1,100',
-            'keyword' => 'nullable|string|max:160', 'source_type' => 'nullable|in:builtin,erp_view,http_readonly,mcp_remote',
+            'keyword' => 'nullable|string|max:160', 'source_type' => 'nullable|in:builtin,'.implode(',', self::SOURCES),
             'security_level' => 'nullable|in:L1,L2', 'enabled' => 'nullable|boolean', 'allow_external_mcp' => 'nullable|boolean',
         ])->validate();
         $page = (int) ($filters['page'] ?? 1);
@@ -50,7 +62,7 @@ final class AiToolManagementService
         $total = count($matching);
         $items = array_map($this->builtinDetail(...), array_slice(array_values($matching), $offset, $size));
         if (Schema::hasTable('erp_ai_tools')) {
-            // 前六条是内置目录与覆盖行的并集。按筛选后的内置数量校正数据库偏移，不把所有自定义配置加载到内存。
+            // 前段是内置目录与覆盖行的并集。按筛选后的内置数量校正数据库偏移，不把所有自定义配置加载到内存。
             $query = AiTool::query()->whereIn('source_type', self::SOURCES)->whereIn('security_level', ['L1', 'L2'])
                 ->whereNotIn('code', array_keys($builtins));
             // 管理列表含完整投影和筛选配置，普通工具管理员不能从此处反查自定义白名单。
@@ -77,19 +89,65 @@ final class AiToolManagementService
         return ['items' => $items, 'page' => $page, 'per_page' => $size, 'total' => $total, 'kpi' => $kpi];
     }
 
+    public function listAssignablePermissions(array $filters, object $actor): array
+    {
+        $this->access->assertManageTools($actor);
+        $data = Validator::make($filters, [
+            'page' => 'sometimes|integer|between:1,10000000', 'per_page' => 'sometimes|integer|between:1,100',
+            'keyword' => 'nullable|string|max:160',
+        ])->validate();
+        $page = (int) ($data['page'] ?? 1);
+        $size = (int) ($data['per_page'] ?? 10);
+        $keyword = trim($data['keyword'] ?? '');
+        $query = $this->assignablePermissions();
+        if ($keyword !== '') {
+            $like = '%'.addcslashes($keyword, '\\%_').'%';
+            $query->where(fn ($q) => $q->where('code', 'like', $like)->orWhere('name', 'like', $like));
+        }
+        $total = $query->count();
+        $items = $query->orderBy('code')->forPage($page, $size)->get(['code', 'name'])->map(fn ($row) => [
+            'code' => $row->code, 'name' => $row->name, 'module' => explode('.', $row->code, 2)[0],
+        ])->all();
+
+        return ['items' => $items, 'total' => $total, 'page' => $page, 'per_page' => $size];
+    }
+
+    private function assignablePermissions(): Builder
+    {
+        return DB::table('erp_rbac_permissions')->where('enabled', true)->whereNotIn('code', self::EXCLUDED_PERMISSIONS);
+    }
+
+    private function enabledRoles(): Builder
+    {
+        return DB::table('erp_rbac_roles')->where('enabled', true);
+    }
+
+    private function assertAssignable(array $roles, array $permissions): void
+    {
+        if ($roles) {
+            $real = $this->enabledRoles()->whereIn('code', $roles)->pluck('code')->all();
+            abort_if(array_diff($roles, $real), 422, '所选角色不存在或已停用。');
+        }
+        if ($permissions) {
+            $real = $this->assignablePermissions()->whereIn('code', $permissions)->pluck('code')->all();
+            abort_if(array_diff($permissions, $real), 422, '所选权限不存在、已停用或禁止用于 AI 工具。');
+        }
+    }
+
     public function meta(object $actor): array
     {
         $this->access->assertManageTools($actor);
         $manageSources = $this->access->canManageDataSources($actor);
         return [
             'entities' => $manageSources ? $this->runner->entityCatalog() : AiDynamicToolRunner::builtinEntities(),
+            'roles' => $this->enabledRoles()->orderBy('id')->get(['code', 'name'])->all(),
             'operators' => ['=', '!=', 'in'],
-            'security_levels' => ['L1', 'L2'], 'max_limit' => 15,
+            'security_levels' => ['L1', 'L2'], 'max_limit' => AiToolRegistry::ERP_MAX_LIMIT,
             'permissions' => ['tools_manage' => true, 'token_manage' => $this->access->canManageTokens($actor),
                 'data_sources_manage' => $manageSources],
             'http_templates' => [
                 ['name' => '通用 GET 检索', 'config' => ['url' => '', 'method' => 'GET', 'auth_type' => 'none',
-                    'body_template' => ['keyword' => '{{keyword}}', 'limit' => '{{limit}}'], 'result_path' => 'data.list']],
+                    'body_template' => ['keyword' => '{{keyword}}', 'limit' => '{{limit}}', 'page' => '{{page}}'], 'result_path' => 'data.list']],
                 ['name' => '腾讯乐享 AI 检索', 'config' => ['url' => AiDynamicToolRunner::LEXIANG_URL, 'method' => 'POST', 'auth_type' => 'bearer',
                     'body_template' => ['query' => '{{keyword}}', 'top_n' => '{{limit}}'], 'result_path' => 'data.list']],
             ],
@@ -104,8 +162,9 @@ final class AiToolManagementService
         $data = Validator::make($input, [
             'name' => 'sometimes|required|string|max:100', 'description' => 'nullable|string|max:600',
             'enabled' => 'sometimes|boolean', 'allow_external_mcp' => 'sometimes|boolean',
-            'max_limit' => 'sometimes|integer|between:1,15', 'reset_default' => 'sometimes|boolean',
-            'business_version' => 'sometimes|integer|min:0', 'required_permissions' => 'prohibited', 'security_level' => 'prohibited',
+            'max_limit' => 'sometimes|integer|between:1,'.AiToolRegistry::ERP_MAX_LIMIT, 'reset_default' => 'sometimes|boolean',
+            'business_version' => 'sometimes|integer|min:0', 'security_level' => 'prohibited',
+            ...self::ACCESS_RULES,
         ])->validate();
         $this->requireTable();
         DB::transaction(function () use ($actor, $code, $default, $data) {
@@ -115,12 +174,20 @@ final class AiToolManagementService
             if (!$tool && $reset) return;
             $base = $reset || !$tool ? $default : $this->registry->builtinOverrides()[$code];
             $values = $reset ? $default : array_replace($base, $data);
+            abort_if($code === 'erp.dingtalk.attendance' && $values['allow_external_mcp'], 422, '考勤工具禁止对外开放。');
+            $config = ['max_limit' => (int) $values['max_limit']];
+            // 仅改名称、开关时不能丢掉原范围，也不能把系统默认冻结成自定义授权。
+            if (!$reset && (isset($data['allowed_roles']) || isset($data['required_permissions']) || $base['access_custom'])) {
+                $this->assertAssignable($data['allowed_roles'] ?? [], $data['required_permissions'] ?? []);
+                $config['access_custom'] = true;
+            }
+            $config['allowed_roles'] = $values['allowed_roles'];
             $tool ??= new AiTool(['code' => $code, 'source_type' => 'builtin']);
             $tool->fill([
                 'name' => $values['name'], 'description' => $values['description'] ?? '',
                 'enabled' => (bool) $values['enabled'], 'allow_external_mcp' => (bool) $values['allow_external_mcp'],
-                'config_json' => ['max_limit' => (int) $values['max_limit']], 'security_level' => $default['security_level'],
-                'required_permissions_json' => $default['required_permissions'],
+                'config_json' => $config, 'security_level' => $default['security_level'],
+                'required_permissions_json' => $values['required_permissions'],
             ]);
             // 重试相同内容不递增版本。恢复默认也保留覆盖行及版本，避免旧页面继续覆盖新配置。
             if ($tool->exists && !$tool->isDirty()) return;
@@ -156,9 +223,11 @@ final class AiToolManagementService
         $this->access->assertManageTools($actor);
         $version = Validator::make($input, ['business_version' => 'required|integer|min:1'])->validate();
         return DB::transaction(function () use ($id, $input, $actor, $version) {
-            $tool = $this->lockCustom($id, (int) $version['business_version'], $actor);
-            // 源已停用或列被收回后仍必须允许单独停用旧视图。重新启用或任何配置修改均需完整校验。
-            if ($tool->source_type === 'erp_view' && !array_diff(array_keys($input), ['enabled', 'business_version'])
+            $tool = $this->lockCustom($id, (int) $version['business_version'], $actor, includeRemote: true);
+            // 数据源、列或绑定权限失效时仍允许单独停用。重新启用或修改配置均需完整校验。
+            if ($tool->source_type === 'mcp_remote') {
+                $this->fillRemoteAccess($tool, $input);
+            } elseif (!array_diff(array_keys($input), ['enabled', 'business_version'])
                 && in_array($input['enabled'] ?? null, [false, 0, '0'], true)) {
                 $tool->enabled = false;
             } else {
@@ -196,14 +265,32 @@ final class AiToolManagementService
         return ['ok' => $trace['ok'], 'latency_ms' => $trace['ms'], 'status' => $status, 'result' => $data];
     }
 
+    /** 远程工具仅在此维护本地授权，启停、描述和参数仍由连接器的只读目录管理。 */
+    private function fillRemoteAccess(AiTool $tool, array $input): void
+    {
+        abort_if(array_diff(array_keys($input), ['business_version', 'allowed_roles', 'required_permissions']),
+            422, '远程 MCP 工具仅可修改开放范围。');
+        $data = Validator::make($input, self::ACCESS_RULES)->validate();
+        abort_unless($data, 422, '请提交工具开放范围。');
+        $this->assertAssignable($data['allowed_roles'] ?? [], $data['required_permissions'] ?? []);
+        if (isset($data['allowed_roles'])) {
+            $tool->config_json = array_replace($tool->config_json ?? [], ['allowed_roles' => $data['allowed_roles']]);
+        }
+        if (isset($data['required_permissions'])) $tool->required_permissions_json = $data['required_permissions'];
+    }
+
     private function fillCustom(AiTool $tool, array $input, object $actor): void
     {
+        // 兼容编辑器回传完整 config。嵌套角色也须走同一校验，显式提交的顶层空数组表示清空。
+        if (is_array($input['config'] ?? null) && array_key_exists('allowed_roles', $input['config'])) {
+            $input += ['allowed_roles' => $input['config']['allowed_roles']];
+        }
         $data = Validator::make($input, [
             'code' => [$tool->exists ? 'sometimes' : 'required', 'string', 'max:80', 'regex:/\A[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)*\z/'],
-            'source_type' => ($tool->exists ? 'sometimes' : 'required').'|in:erp_view,http_readonly',
+            'source_type' => ($tool->exists ? 'sometimes' : 'required').'|in:'.implode(',', self::CUSTOM),
             'name' => ($tool->exists ? 'sometimes|' : '').'required|string|max:100', 'description' => 'nullable|string|max:600',
             'security_level' => 'sometimes|string|in:L1,L2',
-            'required_permissions' => 'sometimes|array|list|max:50', 'required_permissions.*' => ['required', 'string', 'distinct:strict', 'max:100', 'regex:/\A[a-zA-Z0-9_.-]+\z/'],
+            ...self::ACCESS_RULES,
             'enabled' => 'sometimes|boolean', 'allow_external_mcp' => 'sometimes|boolean', 'sort_order' => 'sometimes|integer|between:0,4294967295',
             'config' => ($tool->exists ? 'sometimes' : 'required').'|array', 'secrets' => 'nullable|array:token',
             'secrets.token' => 'nullable|string|max:4096',
@@ -216,19 +303,30 @@ final class AiToolManagementService
         $source = $data['source_type'] ?? $tool->source_type;
         $code = $data['code'] ?? $tool->code;
         abort_if(preg_match('/^ext[._]/', $code), 422, 'ext 前缀保留给 MCP 连接器。');
-        $config = array_replace($tool->config_json ?? [], $data['config'] ?? []);
-        $permissions = $data['required_permissions'] ?? $tool->required_permissions_json ?? [];
-        abort_if(in_array('ai.cost.analyze', $permissions, true), 422, '不支持成本分析权限。');
+        $previous = $tool->config_json ?? [];
+        $config = array_replace($previous, $data['config'] ?? []);
+        $submitted = isset($data['allowed_roles']) || isset($data['required_permissions']);
+        $permissions = $tool->required_permissions_json ?? [];
         if ($source === 'erp_view') {
             abort_if(filled($data['secrets']['token'] ?? null), 422, 'ERP 视图不需要认证密钥。');
             $this->assertViewManagement($config, $actor);
             [$config, $entity] = $this->runner->validateView($config, forSave: true);
-            if (!$permissions || (!isset($data['required_permissions']) && ($tool->config_json['entity'] ?? null) !== $config['entity'])) {
-                $permissions = $entity['required_permissions'];
+            // 换源不得把旧授权自动交给新实体。首次自定义时也不能把系统填充的权限带进角色并集。
+            if (($previous['entity'] ?? null) !== $config['entity']
+                || AiDynamicToolRunner::usesEntityAccess($previous, $permissions, $entity)) {
+                unset($config['allowed_roles']);
+                $permissions = $submitted ? [] : $entity['required_permissions'];
             }
-        } else {
-            $config = $this->runner->validateHttp($config);
-            $this->setAuth($tool, $config, $data['secrets']['token'] ?? null);
+        }
+        if ($submitted) {
+            $config['allowed_roles'] = $data['allowed_roles'] ?? $config['allowed_roles'] ?? [];
+            $permissions = $data['required_permissions'] ?? $permissions;
+        }
+        $this->assertAssignable($config['allowed_roles'] ?? [], $permissions);
+        if ($source !== 'erp_view') {
+            abort_if($source === 'dify_kb' && !$permissions && empty($config['allowed_roles']), 422, '知识库工具请至少选择一个角色或一项 ERP 权限。');
+            $config = $source === 'dify_kb' ? $this->dify->validateConfig($config) : $this->runner->validateHttp($config);
+            $this->setAuth($tool, $source, $config, $data['secrets']['token'] ?? null);
         }
         $tool->fill([
             'code' => $code, 'source_type' => $source, 'name' => $data['name'] ?? $tool->name,
@@ -242,22 +340,28 @@ final class AiToolManagementService
         ]);
     }
 
-    private function setAuth(AiTool $tool, array $config, ?string $token): void
+    private function setAuth(AiTool $tool, string $source, array $config, ?string $token): void
     {
-        if ($config['auth_type'] === 'none') {
+        $dify = $source === 'dify_kb';
+        $authType = $dify ? 'bearer' : $config['auth_type'];
+        if ($authType === 'none') {
             abort_if(filled($token), 422, '请先选择认证方式。');
             $tool->encrypted_secrets = null;
             $tool->secret_masks_json = null;
             return;
         }
+        // 编辑器回传掩码时不能把它当作新提供的 Dataset API Key。
+        if ($dify && $token === '********') $token = null;
         if (filled($token)) {
-            $tool->encrypted_secrets = $this->http->encryptSecret($token, $config['auth_type']);
+            $tool->encrypted_secrets = $this->http->encryptSecret($token, $authType);
             $tool->secret_masks_json = ['token' => '********'];
             return;
         }
         abort_unless($tool->encrypted_secrets, 422, '请提供认证密钥。');
-        // 地址或认证头变化时不能把此前保存的密钥交给另一服务。
-        foreach (['url', 'auth_type', 'auth_header_name', 'allow_private_network'] as $key) {
+        // 同一 Dify 实例切换数据集也要重新授权，不能沿用其他知识库的密钥。
+        $scope = $dify ? ['base_url', 'dataset_id', 'allow_private_network']
+            : ['url', 'auth_type', 'auth_header_name', 'allow_private_network'];
+        foreach ($scope as $key) {
             abort_if(($tool->config_json[$key] ?? null) !== $config[$key], 422, '认证范围已变更，请重新提供密钥。');
         }
     }
@@ -275,10 +379,10 @@ final class AiToolManagementService
         }
     }
 
-    private function lockCustom(int $id, int $version, object $actor): AiTool
+    private function lockCustom(int $id, int $version, object $actor, bool $includeRemote = false): AiTool
     {
         $this->requireTable();
-        $tool = AiTool::query()->whereIn('source_type', self::CUSTOM)->lockForUpdate()->findOrFail($id);
+        $tool = AiTool::query()->whereIn('source_type', $includeRemote ? self::SOURCES : self::CUSTOM)->lockForUpdate()->findOrFail($id);
         if ($tool->source_type === 'erp_view') $this->assertViewManagement($tool->config_json ?? [], $actor);
         $this->checkVersion($tool, $version);
         return $tool;

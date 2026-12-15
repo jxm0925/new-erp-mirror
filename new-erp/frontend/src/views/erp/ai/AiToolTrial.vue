@@ -18,11 +18,14 @@
     </template>
     <div v-else-if="Object.keys(properties).length" class="form-grid">
       <div v-for="(spec, key) in properties" :key="key" class="form-item">
-        <label :for="'trial-' + key">{{ labels[key] || spec.title || key }}{{ required.includes(key) ? ' *' : '' }}</label>
-        <div v-if="spec.enum" class="segmented">
-          <button v-if="!required.includes(key) && key !== 'scope'" :disabled="busy" :class="{ active: args[key] === '' }" @click="args[key] = ''">使用默认值</button>
+        <label :id="'trial-label-' + key" :for="spec.enum ? null : 'trial-' + key">{{ labels[key] || spec.title || key }}{{ required.includes(key) ? ' *' : '' }}</label>
+        <div v-if="spec.enum" class="segmented" role="group" :aria-labelledby="'trial-label-' + key">
+          <button v-if="!required.includes(key) && key !== 'scope' && spec.default == null" :disabled="busy"
+            :aria-pressed="args[key] === ''" :class="{ active: args[key] === '' }" @click="args[key] = ''">
+            {{ key === 'management_scope' ? '全部范围' : '使用默认值' }}
+          </button>
           <button v-for="item in spec.enum" :key="item" :class="{ active: args[key] === item }"
-            :disabled="busy" @click="args[key] = item">{{ scopes[item] || item }}</button>
+            :aria-pressed="args[key] === item" :disabled="busy" @click="args[key] = item">{{ optionLabels[item] || item }}</button>
         </div>
         <input v-else-if="numeric(spec)" :id="'trial-' + key" v-model.number="args[key]" type="number" class="input"
           :min="spec.minimum" :max="spec.maximum" :disabled="busy"
@@ -77,10 +80,15 @@ export default {
       args, properties, raw: '{}', busy: false, outcome: null, error: '', copyState: '',
       required: this.row.parameters?.required || [],
       labels: {
-        keyword: '关键词', limit: '返回条数', days: '最近天数', scope: '订单来源',
-        date_from: '开始日期', date_to: '结束日期', order_id: '订单 ID'
+        keyword: '关键词', limit: '每页条数', page: '页码', days: '最近天数', scope: '订单来源',
+        date_from: '开始日期', date_to: '结束日期', order_id: '订单 ID', bom_id: '默认 BOM ID',
+        doc_type: '单据类型', management_scope: '管理范围', status: '状态编码'
       },
-      scopes: { sales: '销售订单', stock: '备货订单' }
+      optionLabels: {
+        sales: '销售订单', stock: '备货订单',
+        orders: '采购订单', requests: '采购需求', plans: '采购计划', receipts: '采购到货单',
+        factory: '工厂物料', office: '办公用品'
+      }
     }
   },
   computed: {
@@ -156,8 +164,8 @@ export default {
           this.error = '结束日期不能早于开始日期。'
           return
         }
-        if (params.date_from && params.date_to && Date.parse(params.date_to) - Date.parse(params.date_from) > 90 * 86400000) {
-          this.error = '日期跨度最多 90 天。'
+        if (params.date_from && params.date_to && Date.parse(params.date_to) - Date.parse(params.date_from) > 365 * 86400000) {
+          this.error = '日期跨度最多 365 天。'
           return
         }
       }

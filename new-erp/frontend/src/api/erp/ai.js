@@ -36,7 +36,9 @@ function managementList(path, params = {}) {
 
 // 远端检索与 MCP 握手可配置到 60 秒，给服务端脱敏、审计和网络往返留出余量。
 const remoteTimeout = 75000
+export const fetchAiSessionTablePage = (sessionId, payload) => api.post(`${base}/chat/sessions/${sessionId}/table-page`, payload, { timeout: remoteTimeout })
 export const listAiTools = params => managementList('tools', params)
+export const listAiToolPermissions = params => managementList('tools/permissions', params)
 export const getAiToolsMeta = () => api.get(`${base}/tools/meta`)
 export const createAiTool = payload => api.post(`${base}/tools`, payload)
 export const updateBuiltinAiTool = (code, payload) => api.patch(`${base}/tools/builtin/${encodeURIComponent(code)}`, payload)

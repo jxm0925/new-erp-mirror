@@ -1,19 +1,17 @@
 <template>
   <el-dialog
-    class="mcp-dialog" append-to-body top="0" :visible="true" :width="builtin ? '780px' : '880px'"
+    class="mcp-dialog" :class="{ 'tool-editor-fixed': !builtin && !remote }"
+    append-to-body top="0" :visible="true" :width="builtin || remote ? '780px' : '880px'"
     :title="title" :close-on-click-modal="false" :show-close="!saving" :close-on-press-escape="!saving" @close="close"
   >
     <fieldset class="editor-fields" :disabled="saving">
-      <div v-if="!builtin" class="form-item">
+      <div v-if="!builtin && !remote" class="form-item">
         <label>工具类型</label>
         <div class="type-cards">
-          <button type="button" class="type-card" :class="{ selected: isView }" :disabled="!!row" :aria-pressed="isView" @click="switchType('erp_view')">
-            <strong>ERP 业务数据视图</strong>
-            <span>从白名单选择字段</span>
-          </button>
-          <button type="button" class="type-card" :class="{ selected: isHttp }" :disabled="!!row" :aria-pressed="isHttp" @click="switchType('http_readonly')">
-            <strong>外部 HTTP 只读接口</strong>
-            <span>检索乐享或其他知识库</span>
+          <button v-for="item in toolTypes" :key="item.type" type="button" class="type-card"
+            :class="{ selected: source === item.type }" :disabled="!!row" :aria-pressed="source === item.type" @click="switchType(item.type)">
+            <strong>{{ item.name }}</strong>
+            <span>{{ item.detail }}</span>
           </button>
         </div>
       </div>
@@ -23,18 +21,24 @@
         </button>
       </div>
 
-      <div class="form-grid">
+      <div v-if="remote" class="inline">
+        <strong>工具编码</strong>
+        <code class="code-pill">{{ code }}</code>
+      </div>
+      <div v-else class="form-grid">
         <div class="form-item">
           <label for="tool-code">工具编码</label>
-          <input id="tool-code" v-model.trim="code" class="input" maxlength="80" :disabled="!!row" placeholder="如 custom.sales.overdue_orders">
+          <input id="tool-code" v-model.trim="code" class="input" maxlength="80" :disabled="!!row"
+            :placeholder="isDify ? '如 custom.kb.products' : '如 custom.sales.overdue_orders'">
         </div>
         <div class="form-item">
           <label for="tool-name">工具名称</label>
-          <input id="tool-name" v-model.trim="form.name" class="input" maxlength="100" placeholder="如逾期未发货销售订单">
+          <input id="tool-name" v-model.trim="form.name" class="input" maxlength="100"
+            :placeholder="isDify ? '如产品知识库' : '如逾期未发货销售订单'">
         </div>
-        <div class="form-item full">
+        <div class="form-item" :class="{ full: !isDify }">
           <label for="tool-description">工具用途</label>
-          <textarea id="tool-description" v-model="form.description" maxlength="600" placeholder="AI 何时调用、查询什么"></textarea>
+          <textarea id="tool-description" v-model="form.description" :class="{ compact: isDify }" maxlength="600" placeholder="AI 何时调用、查询什么"></textarea>
         </div>
         <div v-if="isView" class="form-item full">
           <label>白名单数据源</label>
@@ -44,14 +48,11 @@
           </div>
           <span v-if="!entity.fields.length" class="error-text" role="alert">原数据源不可用，请重新选择。</span>
         </div>
-        <div class="form-item">
-          <label for="tool-limit">{{ builtin ? '' : '密级与' }}返回条数上限（1–15）</label>
-          <div class="inline">
-            <div v-if="!builtin" class="segmented">
-              <button v-for="level in ['L1', 'L2']" :key="level" type="button" :class="{ active: securityLevel === level }"
-                      :aria-pressed="securityLevel === level" @click="securityLevel = level">{{ level === 'L1' ? 'L1 一般' : 'L2 内部运营' }}</button>
-            </div>
-            <input id="tool-limit" v-model.number="maxLimit" class="input limit-input" type="number" min="1" max="15">
+        <div v-if="!builtin" class="form-item" :class="{ full: !isDify }">
+          <label>数据密级</label>
+          <div class="segmented" role="group" aria-label="数据密级">
+            <button v-for="level in ['L1', 'L2']" :key="level" type="button" :class="{ active: securityLevel === level }"
+                    :aria-pressed="securityLevel === level" @click="securityLevel = level">{{ level === 'L1' ? 'L1 一般' : 'L2 内部运营' }}</button>
           </div>
         </div>
       </div>
@@ -109,6 +110,75 @@
         </transition-group>
       </template>
 
+      <template v-if="isDify">
+        <section class="dify-section mcp-reveal">
+          <div class="inline section-head">
+            <strong><i class="el-icon-connection" aria-hidden="true"></i> Dify 连接</strong>
+            <label class="inline network-option">
+              <input v-model="dify.allow_private_network" type="checkbox">允许内网地址
+            </label>
+          </div>
+          <div class="form-grid">
+            <div class="form-item">
+              <label for="dify-url">Dify API 地址</label>
+              <input id="dify-url" v-model.trim="dify.base_url" type="url" class="input" autocomplete="off" maxlength="500"
+                :placeholder="dify.allow_private_network ? 'http://192.168.1.50/v1' : 'https://api.dify.ai/v1'">
+            </div>
+            <div class="form-item">
+              <label for="dify-dataset">知识库 Dataset ID</label>
+              <input id="dify-dataset" v-model.trim="dify.dataset_id" class="input" maxlength="80" spellcheck="false"
+                placeholder="8–80 位字母、数字、下划线或短横线">
+            </div>
+            <div class="form-item">
+              <label for="dify-key">Dify 知识库 API Key</label>
+              <input id="dify-key" v-model="secret" class="input" type="password" maxlength="4096" autocomplete="new-password"
+                :placeholder="secretMask && !difyScopeChanged ? '已加密保存，留空保持不变' : '填写 API Key，无需 Bearer 前缀'">
+              <small v-if="difyScopeChanged && !secret" class="scope-warning" role="status">认证范围已变更，请重新输入 API Key。</small>
+            </div>
+            <div class="form-item">
+              <label>检索方式</label>
+              <div class="segmented dify-methods" role="group" aria-label="检索方式">
+                <button v-for="(label, method) in searchMethods" :key="method" type="button"
+                  :class="{ active: dify.search_method === method }" :aria-pressed="dify.search_method === method"
+                  @click="dify.search_method = method">{{ label }}</button>
+              </div>
+            </div>
+            <div class="form-item">
+              <label for="dify-score">相关度阈值（选填）</label>
+              <input id="dify-score" v-model.number="dify.score_threshold" ref="score" class="input" type="number"
+                min="0" max="1" step="any" placeholder="0–1，留空不设门槛">
+            </div>
+            <div class="form-item">
+              <label for="dify-timeout">超时秒数（5–60）</label>
+              <input id="dify-timeout" v-model.number="dify.timeout_sec" class="input" type="number" min="5" max="60">
+            </div>
+          </div>
+        </section>
+        <section class="dify-section mcp-reveal">
+          <div class="inline section-head">
+            <strong><i class="el-icon-picture-outline" aria-hidden="true"></i> 阿里云 OSS 媒体动态签名</strong>
+            <label class="switch">
+              <input v-model="dify.oss_sign_enabled" type="checkbox" aria-label="启用 OSS 媒体动态签名">
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div v-if="dify.oss_sign_enabled" class="form-grid mcp-reveal">
+            <div class="form-item">
+              <label for="dify-prefix">允许目录前缀</label>
+              <input id="dify-prefix" v-model.trim="dify.oss_allowed_prefix" class="input" placeholder="kb/" spellcheck="false">
+            </div>
+            <div class="form-item">
+              <label>签名有效期</label>
+              <div class="segmented" role="group" aria-label="签名有效期">
+                <button v-for="ttl in ttlOptions" :key="ttl" type="button"
+                  :class="{ active: dify.oss_sign_ttl_sec === ttl }" :aria-pressed="dify.oss_sign_ttl_sec === ttl"
+                  @click="dify.oss_sign_ttl_sec = ttl">{{ ttl % 60 ? ttl + ' 秒' : ttl / 60 + ' 分钟' }}</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </template>
+
       <div v-if="isHttp" class="form-grid mcp-reveal">
         <div class="form-item full">
           <label for="tool-url">接口地址</label>
@@ -132,7 +202,25 @@
           <small v-if="bodyError" class="error-text" role="alert">{{ bodyError }}</small>
         </div>
       </div>
-      <div class="form-grid">
+      <section class="access-section" aria-label="开放范围">
+        <div class="inline section-head">
+          <strong><i class="el-icon-user" aria-hidden="true"></i> 开放范围</strong>
+          <span class="badge green" aria-live="polite">已选 {{ selectedRoles.length }} 个角色</span>
+        </div>
+        <small>满足任一已选角色或 ERP 权限即可使用（超管始终可用）</small>
+        <div class="inline role-options" role="group" aria-label="ERP 角色快捷多选">
+          <button v-for="role in roleOptions" :key="role.code" type="button" class="role-chip"
+            :aria-pressed="selectedRoles.includes(role.code) ? 'true' : 'false'" :title="role.code"
+            :disabled="selectedRoles.length >= 50 && !selectedRoles.includes(role.code)" @click="toggleRole(role.code)">
+            <i v-if="selectedRoles.includes(role.code)" class="el-icon-check" aria-hidden="true"></i>
+            {{ role.name }}
+          </button>
+        </div>
+        <small v-if="needsAccess" ref="accessError" class="error-text" role="status">知识库工具请至少选择一个角色或一项 ERP 权限。</small>
+        <ai-tool-permission-picker :key="source" v-model="permissions[source]"
+          :required="isDify && !selectedRoles.length" @forbidden="$emit('forbidden')" />
+      </section>
+      <div v-if="!remote" class="form-grid">
         <div class="form-item">
           <label>允许对外 MCP</label>
           <div class="inline">
@@ -150,7 +238,7 @@
     <div slot="footer" class="dialog-foot">
       <div v-if="error" class="error-text submit-error" role="alert">{{ error }}</div>
       <button v-if="builtin" type="button" class="btn" :disabled="saving || stale" @click="submit(false, true)">恢复系统默认</button>
-      <button v-else type="button" class="btn" :disabled="saving || stale || !form.enabled" @click="submit(true)">保存并试跑</button>
+      <button v-else-if="!remote" type="button" class="btn" :disabled="saving || stale || !form.enabled" @click="submit(true)">保存并试跑</button>
       <button type="button" class="btn" :disabled="saving" @click="close">取消</button>
       <button type="button" class="btn btn-primary" :disabled="saving || stale" @click="submit()">
         {{ saving ? '保存中…' : row ? '保存修改' : form.enabled ? '保存并启用' : '保存工具' }}
@@ -162,7 +250,17 @@
 <script>
 import { createAiTool, updateBuiltinAiTool, updateCustomAiTool } from '../../../api/erp/ai'
 import AiOutboundFields from './AiOutboundFields.vue'
+import AiToolPermissionPicker from './AiToolPermissionPicker.vue'
 import { errorText, outboundError } from './aiMcpUtils'
+
+const toolTypes = [
+  { type: 'erp_view', name: 'ERP 业务数据视图', detail: '从白名单选择字段' },
+  { type: 'dify_kb', name: 'Dify 知识库', detail: '权限隔离 + OSS 媒体动态签名' },
+  { type: 'http_readonly', name: '外部 HTTP 只读接口', detail: '检索乐享或其他接口' }
+]
+const searchMethods = {
+  hybrid_search: '混合检索', semantic_search: '语义检索', full_text_search: '全文检索', keyword_search: '关键词'
+}
 
 const labels = {
   sales_order_no: '销售订单号', customer_name: '客户名称', order_date: '下单日期', required_delivery_date: '要求交期',
@@ -180,6 +278,44 @@ function makeHttpConfig(config = {}) {
     auth_type: config.auth_type || 'none', auth_header_name: config.auth_header_name || '',
     timeout_sec: config.timeout_sec || 15, allow_private_network: !!config.allow_private_network
   }
+}
+
+function makeDifyConfig(config = {}) {
+  return {
+    base_url: config.base_url || '', dataset_id: config.dataset_id || '',
+    allow_private_network: config.allow_private_network ?? true,
+    search_method: config.search_method || 'hybrid_search', score_threshold: config.score_threshold ?? '',
+    timeout_sec: config.timeout_sec ?? 20,
+    oss_sign_enabled: config.oss_sign_enabled ?? true, oss_allowed_prefix: config.oss_allowed_prefix ?? 'kb/',
+    oss_sign_ttl_sec: config.oss_sign_ttl_sec ?? 1800
+  }
+}
+
+function validateDifyUrl(base, dataset, allowPrivate) {
+  let url
+  try {
+    url = new URL(base)
+  } catch {
+    throw new Error('请填写完整的 Dify API 地址。')
+  }
+  const host = /^https?:\/\/(\[[a-fA-F0-9:.]+\]|[a-zA-Z0-9.-]+)(?::\d+)?(?:\/|$)/.exec(base)?.[1]
+  if (!host || /[\s\\{}?#]/.test(base) || url.port === '0') {
+    throw new Error('请填写固定的 HTTP 或 HTTPS 地址，不能包含凭证、查询参数或锚点。')
+  }
+  if (!host.startsWith('[') && (url.hostname !== host.toLowerCase() ||
+    host.split('.').some(part => !part || part.length > 63 || part.startsWith('-') || part.endsWith('-')))) {
+    throw new Error('请填写有效的 Dify 服务主机名或 IP 地址。')
+  }
+  if (!allowPrivate && url.protocol !== 'https:') throw new Error('未允许内网地址时，请使用 HTTPS。')
+  // 常见内网 IP 在表单中即时提示，完整的地址范围与域名解析仍由服务端校验。
+  const privateV4 = /^[\d.]+$/.test(host) && /^(?:10\.|127\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host)
+  const privateV6 = url.hostname === '[::1]' || /^\[f[cd][0-9a-f]{2}:/.test(url.hostname)
+  if (!allowPrivate && (privateV4 || privateV6)) {
+    throw new Error('Dify 地址位于内网，请勾选「允许内网地址」或更换地址。')
+  }
+  // 后端会再次校验拼接后的检索地址，须为数据集路径预留长度。
+  const endpoint = base + (base.endsWith('/v1') ? '' : '/v1') + '/datasets/' + dataset + '/retrieve'
+  if (Array.from(endpoint).length > 500) throw new Error('Dify API 地址过长，完整检索地址不能超过 500 个字符。')
 }
 
 function makeFilter(filter, key) {
@@ -202,9 +338,18 @@ function changedFields(values, current) {
   return Object.fromEntries(Object.entries(values).filter(([key, value]) => JSON.stringify(current[key]) !== JSON.stringify(value)))
 }
 
+function accessDrafts(source, codes) {
+  if (source) return { [source]: [...(codes || [])] }
+  return Object.fromEntries(toolTypes.map(item => [item.type, []]))
+}
+
+function sameCodes(selected, saved = []) {
+  return selected.length === saved.length && selected.every(code => saved.includes(code))
+}
+
 export default {
   name: 'AiToolEditor',
-  components: { AiOutboundFields },
+  components: { AiOutboundFields, AiToolPermissionPicker },
   props: {
     row: { type: Object, default: null },
     meta: { type: Object, required: true }
@@ -217,7 +362,10 @@ export default {
     return {
       code: row.code || '', source: row.source_type || 'erp_view',
       form: { name: row.name || '', description: row.description || '', enabled: row.enabled !== false, allow_external_mcp: !!row.allow_external_mcp },
-      securityLevel: row.security_level || 'L2', maxLimit: row.max_limit || 10,
+      toolTypes, searchMethods, securityLevel: row.security_level || 'L2',
+      dify: makeDifyConfig(row.source_type === 'dify_kb' ? config : undefined),
+      roles: accessDrafts(row.source_type, row.allowed_roles),
+      permissions: accessDrafts(row.source_type, row.required_permissions),
       view: {
         entity: config.entity || Object.keys(this.meta.entities)[0], fields: [...(config.fields || [])],
         search_fields: [...(config.search_fields || [])], filters
@@ -229,10 +377,36 @@ export default {
   },
   computed: {
     builtin() { return this.source === 'builtin' },
+    remote() { return this.source === 'mcp_remote' },
     isView() { return this.source === 'erp_view' },
+    isDify() { return this.source === 'dify_kb' },
     isHttp() { return this.source === 'http_readonly' },
+    selectedRoles() { return this.roles[this.source] },
+    needsAccess() { return this.isDify && !this.selectedRoles.length && !this.permissions[this.source].length },
+    roleOptions() {
+      const options = this.meta.roles || []
+      // 已停用的角色不会出现在元数据中，仍让管理员看见并取消，避免静默变成全员开放。
+      const available = new Set(options.map(role => role.code))
+      const missing = this.selectedRoles.filter(code => !available.has(code))
+      return options.concat(missing.map(code => ({ code, name: code + '（已失效）' })))
+    },
+    difyBase() { return this.dify.base_url.replace(/\/+$/, '') },
+    difyScopeChanged() {
+      if (!this.isDify || !this.secretMask) return false
+      const saved = this.row.config
+      return this.difyBase !== saved.base_url || this.dify.dataset_id !== saved.dataset_id ||
+        this.dify.allow_private_network !== saved.allow_private_network
+    },
+    ttlOptions() {
+      // 接口允许 60–3600 秒，保留从其他入口配置的有效期，避免编辑时无意改变签名范围。
+      const options = [900, 1800, 3600]
+      const saved = this.row?.config?.oss_sign_ttl_sec
+      if (saved && !options.includes(saved)) options.push(saved)
+      return options
+    },
     title() {
       if (this.builtin) return '编辑内置工具 · ' + this.row.name
+      if (this.remote) return '开放范围 · ' + this.row.name
       return this.row ? '编辑业务工具 · ' + this.row.name : '新增业务工具'
     },
     entity() {
@@ -273,12 +447,27 @@ export default {
       this.source = source
       this.secret = ''
       this.error = ''
+      this.$nextTick(() => {
+        const body = this.$el?.querySelector?.('.el-dialog__body')
+        if (body) body.scrollTop = 0
+      })
     },
     selectEntity(entity) {
       if (entity === this.view.entity) return
       this.view = { entity, fields: [], search_fields: [], filters: [] }
+      // 切换已保存视图的数据源时，后端会恢复新实体的默认权限，不能沿用旧实体的授权。
+      if (this.row) {
+        const original = entity === this.row.config.entity
+        this.roles.erp_view = original ? [...this.row.allowed_roles] : []
+        this.permissions.erp_view = [...(original ? this.row.required_permissions : this.entity.required_permissions)]
+      }
       this.activeFilter = null
       this.error = ''
+    },
+    toggleRole(code) {
+      this.roles[this.source] = this.selectedRoles.includes(code)
+        ? this.selectedRoles.filter(item => item !== code)
+        : [...this.selectedRoles, code]
     },
     addFilter() {
       this.activeFilter = this.nextKey++
@@ -297,8 +486,39 @@ export default {
       this.error = ''
       this.$emit('toast', '已套用' + item.name + '模板')
     },
+    difyPayload() {
+      const config = { ...this.dify, base_url: this.difyBase }
+      validateDifyUrl(config.base_url, config.dataset_id, config.allow_private_network)
+      if (!/^[a-zA-Z0-9_-]{8,80}$/.test(config.dataset_id)) {
+        throw new Error('Dataset ID 须为 8 至 80 位字母、数字、下划线或短横线。')
+      }
+      if (!this.secret && (!this.secretMask || this.difyScopeChanged)) {
+        throw new Error(this.difyScopeChanged ? '认证范围已变更，请重新输入 API Key。' : '请填写 Dify 知识库 API Key。')
+      }
+      if (!Number.isInteger(config.timeout_sec) || config.timeout_sec < 5 || config.timeout_sec > 60) {
+        throw new Error('超时秒数须为 5 至 60 的整数。')
+      }
+      const issue = outboundError({ auth_type: 'bearer', timeout_sec: config.timeout_sec }, this.secret, this.secretMask)
+      if (issue) throw new Error(issue)
+      const score = config.score_threshold
+      if (this.$refs.score.validity.badInput || (score !== '' && (!Number.isFinite(score) || score < 0 || score > 1))) {
+        throw new Error('相关度阈值须在 0 至 1 之间，或留空。')
+      }
+      config.score_threshold = score === '' ? null : score
+      if (config.oss_sign_enabled) {
+        if (!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\/?$/.test(config.oss_allowed_prefix)) {
+          throw new Error('请填写 OSS 相对目录，如 kb/manuals/，每级仅限字母、数字、下划线和短横线。')
+        }
+        config.oss_allowed_prefix = config.oss_allowed_prefix.replace(/\/?$/, '/')
+      } else {
+        // 关闭签名后不提交隐藏的草稿值。编辑保留原配置，新建由服务端补默认值。
+        delete config.oss_allowed_prefix
+        delete config.oss_sign_ttl_sec
+      }
+      return config
+    },
     httpPayload() {
-      const config = { ...this.httpConfig, max_limit: this.maxLimit }
+      const config = { ...this.httpConfig }
       config.result_path = config.result_path || null
       config.auth_header_name = config.auth_type === 'header' ? config.auth_header_name.trim() : null
       let url
@@ -320,22 +540,44 @@ export default {
       }
       return { ...config, body_template: JSON.parse(this.bodyText) }
     },
+    accessPayload() {
+      const roles = this.selectedRoles
+      const permissions = this.permissions[this.source]
+      if (roles.length > 50) throw new Error('最多选择 50 个角色。')
+      if (permissions.length > 50) throw new Error('最多选择 50 项 ERP 权限。')
+      const access = { allowed_roles: roles, required_permissions: permissions }
+      if (!this.row || this.remote) return access
+      const changedEntity = this.isView && this.view.entity !== this.row.config.entity
+      const rolesChanged = !sameCodes(roles, changedEntity ? [] : this.row.allowed_roles)
+      const permissionsChanged = !sameCodes(permissions, changedEntity ? this.entity.required_permissions : this.row.required_permissions)
+      if (!rolesChanged && !permissionsChanged) return {}
+      // 旧视图首次自定义时后端会先清空实体权限，须一并提交界面上仍勾选的权限。
+      if (!this.builtin) return access
+      const patch = {}
+      if (rolesChanged) patch.allowed_roles = roles
+      if (permissionsChanged) patch.required_permissions = permissions
+      return patch
+    },
     payload() {
+      const access = this.accessPayload()
+      if (this.remote) return access
       if (!this.row && (!/^[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)*$/.test(this.code) || /^ext[._]/.test(this.code))) {
         throw new Error('编码以小写字母开头，可含数字、点、下划线和短横线，禁用 ext. 和 ext_ 前缀。')
       }
       if (!this.form.name) throw new Error('请填写工具中文名称。')
-      if (!Number.isInteger(this.maxLimit) || this.maxLimit < 1 || this.maxLimit > 15) throw new Error('最大返回条数须为 1 至 15 的整数。')
       const values = { ...this.form, description: this.form.description.trim() }
-      if (this.builtin) return changedFields({ ...values, max_limit: this.maxLimit }, this.row)
+      if (this.builtin) return { ...changedFields(values, this.row), ...access }
       values.security_level = this.securityLevel
       if (this.isView && !this.view.fields.length) throw new Error('请至少勾选一个允许返回的安全字段。')
-      const config = this.isView
-        ? { ...this.view, filters: this.view.filters.map(filterPayload), max_limit: this.maxLimit }
-        : this.httpPayload()
-      if (this.isHttp && config.auth_type !== 'none' && this.secret) values.secrets = { token: this.secret }
-      if (!this.row) return { ...values, code: this.code, source_type: this.source, config }
-      const patch = changedFields(values, this.row)
+      let config
+      if (this.isView) {
+        config = { ...this.view, filters: this.view.filters.map(filterPayload) }
+      } else {
+        config = this.isDify ? this.difyPayload() : this.httpPayload()
+        if (this.secret && (this.isDify || config.auth_type !== 'none')) values.secrets = { token: this.secret }
+      }
+      if (!this.row) return { ...values, ...access, code: this.code, source_type: this.source, config }
+      const patch = { ...changedFields(values, this.row), ...access }
       const configPatch = changedFields(config, this.row.config)
       if (Object.keys(configPatch).length) patch.config = configPatch
       return patch
@@ -343,6 +585,10 @@ export default {
     async submit(runNow = false, reset = false) {
       if (this.saving || this.stale) return
       this.error = ''
+      if (this.needsAccess) {
+        this.$refs.accessError.scrollIntoView({ block: 'nearest' })
+        return
+      }
       let payload
       try {
         payload = reset ? { reset_default: true } : this.payload()
@@ -381,6 +627,15 @@ export default {
 
 <style scoped src="./aiMcpDialog.css"></style>
 <style scoped>
+.tool-editor-fixed ::v-deep .el-dialog:not(.is-fullscreen) {
+  height: min(760px, 85vh, calc(100vh - 48px));
+}
+.mcp-dialog ::v-deep .el-dialog:not(.is-fullscreen) > .el-dialog__body {
+  scrollbar-gutter: stable;
+}
+.mcp-dialog ::v-deep .el-dialog__title {
+  overflow-wrap: anywhere;
+}
 .editor-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -390,8 +645,100 @@ export default {
   border: 0;
   min-width: 0;
 }
+.type-cards {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .type-card.selected:disabled {
   opacity: 1;
+}
+.form-item textarea.compact {
+  min-height: 38px;
+  height: 38px;
+}
+.access-section,
+.dify-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid #dbe9e0;
+  border-radius: 10px;
+  background: #fcfefc;
+}
+.section-head {
+  justify-content: space-between;
+}
+.section-head strong i {
+  color: var(--green);
+}
+.access-section > small:not(.error-text) {
+  color: var(--text-sub);
+  font-size: 12px;
+}
+.role-chip {
+  position: relative;
+  max-width: 100%;
+  padding: 5px 19px;
+  border: 1px solid #d5e4da;
+  border-radius: 999px;
+  background: #fff;
+  color: #334155;
+  font: inherit;
+  font-size: 12px;
+  transition: var(--mcp-control);
+}
+.role-chip:enabled:hover {
+  border-color: var(--green);
+  background: var(--green-soft);
+  color: var(--green-hover);
+}
+.role-chip[aria-pressed="true"] {
+  border-color: var(--green);
+  background: var(--green);
+  color: #fff;
+}
+.role-chip[aria-pressed="true"]:enabled:hover {
+  border-color: var(--green-hover);
+  background: var(--green-hover);
+  color: #fff;
+}
+.role-chip i {
+  position: absolute;
+  top: 50%;
+  left: 5px;
+  transform: translateY(-50%);
+  font-weight: 700;
+}
+.access-section .permission-picker {
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid #e2ece6;
+  border-radius: 0;
+  background: transparent;
+}
+/* 选择器的旧提示只考虑权限；现在统一在开放范围标题下说明角色与权限的关系。 */
+.access-section ::v-deep .permission-picker > small {
+  display: none;
+}
+.network-option {
+  gap: 5px;
+  color: #334155;
+  font-size: 12px;
+  cursor: pointer;
+}
+.network-option input {
+  margin: 0;
+}
+.form-item .scope-warning {
+  color: var(--amber-text);
+}
+.form-item > .dify-methods {
+  align-self: stretch;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.dify-methods button {
+  padding-inline: 4px;
 }
 .entity-options {
   display: flex;
@@ -413,9 +760,6 @@ export default {
 .field-card .retired-field,
 .filter-field .retired-field {
   color: var(--danger);
-}
-.limit-input {
-  width: 82px;
 }
 .field-card {
   justify-content: space-between;
@@ -458,8 +802,23 @@ export default {
   font-family: Consolas, monospace;
 }
 .submit-error {
+  flex: 1 1 200px;
   margin-right: auto;
   text-align: left;
   overflow-wrap: anywhere;
+}
+@media (max-width: 780px) {
+  .type-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 460px) {
+  .form-item > .dify-methods {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .access-section,
+  .dify-section {
+    padding: 10px;
+  }
 }
 </style>

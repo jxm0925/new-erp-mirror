@@ -1,5 +1,5 @@
 <template>
-  <div class="third-party-page" v-loading="loading">
+  <div class="third-party-page" v-loading="loading && activeService !== 'dingtalk'">
     <!-- 顶部标准白底页头 -->
     <header class="page-head">
       <div class="head-left">
@@ -25,7 +25,7 @@
           size="small"
           icon="el-icon-refresh"
           class="btn-refresh"
-          :loading="loading"
+          :loading="loading || refreshing"
           @click="refreshAll"
         >
           刷新
@@ -49,22 +49,24 @@
             <span>{{ group.label }}</span>
           </div>
 
-          <div
+          <button
             v-for="svc in group.items"
             :key="svc.code"
+            type="button"
+            :aria-pressed="String(activeService === svc.code)"
             class="nav-service-item"
             :class="{ active: activeService === svc.code }"
             @click="activeService = svc.code"
           >
-            <div class="nav-item-main">
+            <span class="nav-item-main">
               <span class="status-dot" :class="svc.dotClass" />
-              <div class="nav-item-text">
+              <span class="nav-item-text">
                 <span class="nav-item-name">{{ svc.name }}</span>
                 <span v-if="svc.subText" class="nav-item-sub" :title="svc.subText">{{ svc.subText }}</span>
-              </div>
-            </div>
+              </span>
+            </span>
             <span class="nav-item-badge" :class="svc.badgeClass">{{ svc.statusText }}</span>
-          </div>
+          </button>
         </div>
       </aside>
 
@@ -75,6 +77,12 @@
           v-show="activeService === 'crm_ai'"
           :can-manage="canManage"
           @state="aiStatus = $event"
+        />
+        <ding-talk-settings
+          ref="dingtalk"
+          v-show="activeService === 'dingtalk'"
+          :can-manage="canManage"
+          @state="dingtalkStatus = $event"
         />
 
         <section v-if="activeService === 'aliyun_oss'" class="workspace-card">
@@ -665,13 +673,14 @@
 
 <script>
 import CrmAiProviderSettings from '@/components/system/CrmAiProviderSettings.vue'
+import DingTalkSettings from './DingTalkSettings.vue'
 import SecretDecryptDialog from '@/components/system/SecretDecryptDialog.vue'
 import { copyPlainText } from '@/utils/clipboard'
 import { getAliyunOssConfig, saveAliyunOssConfig, rotateAliyunOssSecret, checkAliyunOssConnection, decryptAliyunOssSecret } from '../../../api/erp/thirdPartyService'
 
 export default {
   name: 'SystemThirdPartyServices',
-  components: { CrmAiProviderSettings, SecretDecryptDialog },
+  components: { CrmAiProviderSettings, DingTalkSettings, SecretDecryptDialog },
   data() {
     const validateDomain = (rule, value, callback) => {
       if (this.form.is_cname && !String(value || '').trim()) {
@@ -715,10 +724,12 @@ export default {
       callback()
     }
     const queryService = this.$route && this.$route.query && this.$route.query.service
-    const initialService = ['crm_ai', 'aliyun_oss'].includes(queryService) ? queryService : 'crm_ai'
+    const initialService = ['crm_ai', 'aliyun_oss', 'dingtalk'].includes(queryService) ? queryService : 'crm_ai'
     return {
       activeService: initialService,
       aiStatus: {},
+      dingtalkStatus: {},
+      refreshing: false,
       advancedPanels: [],
       useInternalEndpoint: false,
       loading: false,
@@ -818,7 +829,7 @@ export default {
       const aiEnabled = (this.aiStatus.enabled_count != null)
         ? (Number(this.aiStatus.enabled_count) > 0 ? 1 : 0)
         : Number(!!this.aiStatus.enabled)
-      return Number(!!(this.meta.configured && this.form.enabled)) + aiEnabled
+      return Number(!!(this.meta.configured && this.form.enabled)) + aiEnabled + Number(!!this.dingtalkStatus.enabled)
     },
     serviceGroups() {
       const ossEnabled = this.meta.configured && this.form.enabled
@@ -827,6 +838,8 @@ export default {
       const aiEnabledCount = Number(this.aiStatus.enabled_count || 0)
       const aiEnabled = aiEnabledCount > 0 || !!this.aiStatus.enabled
       const aiStatusText = !aiConfigured ? '未配置' : (aiEnabled ? '已启用' : '未启用')
+      const ding = this.dingtalkStatus
+      const dingState = ding.enabled ? 'active' : (ding.configured ? 'paused' : 'idle')
       const aiSubText = this.aiStatus.active_vendor_name && this.aiStatus.active_model
         ? `${this.aiStatus.active_vendor_name} · ${this.aiStatus.active_model}`
         : (this.aiStatus.active_model || '')
@@ -859,6 +872,21 @@ export default {
               badgeClass: ossEnabled ? 'badge-active' : (this.meta.configured ? 'badge-paused' : 'badge-idle')
             }
           ]
+        },
+        {
+          key: 'oa',
+          label: '协同与考勤',
+          icon: 'el-icon-date',
+          items: [
+            {
+              code: 'dingtalk',
+              name: '钉钉企业应用',
+              subText: ding.binding_summary ? `已绑定 ${ding.binding_summary.bound_count} 人` : '',
+              statusText: ding.error ? '加载失败' : (ding.enabled ? '已启用' : '未启用'),
+              dotClass: `dot-${dingState}`,
+              badgeClass: `badge-${dingState}`
+            }
+          ]
         }
       ]
     },
@@ -883,6 +911,11 @@ export default {
   },
   created() {
     this.loadOss()
+  },
+  watch: {
+    activeService(next) {
+      if (next !== 'dingtalk') this.$refs.dingtalk.hideSecrets()
+    }
   },
   methods: {
     extractError(error, fallback) {
@@ -953,11 +986,14 @@ export default {
       }
     },
     async refreshAll() {
-      const tasks = [this.loadOss()]
-      if (this.$refs.ai && typeof this.$refs.ai.load === 'function') {
-        tasks.push(this.$refs.ai.load())
+      if (this.refreshing) return
+      if (this.$refs.dingtalk.busy) return this.$message.info('钉钉配置处理中，请稍后刷新')
+      this.refreshing = true
+      try {
+        await Promise.all([this.loadOss(), this.$refs.ai.load(), this.$refs.dingtalk.load()])
+      } finally {
+        this.refreshing = false
       }
-      await Promise.all(tasks)
     },
     onRegionChange(regionCode) {
       const matched = this.regions.find(item => item.region === regionCode)
@@ -1312,6 +1348,9 @@ export default {
 
 .nav-service-item {
   display: flex;
+  width: 100%;
+  text-align: left;
+  background: transparent;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -1319,11 +1358,20 @@ export default {
   border-radius: 6px;
   cursor: pointer;
   border: 1px solid transparent;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  transition: background-color .15s, border-color .15s, transform .18s cubic-bezier(.22, 1, .36, 1);
 }
 
 .nav-service-item:hover {
   background: #f8fafc;
+  transform: translateY(-1px);
+}
+
+.nav-service-item:focus-visible {
+  outline: 2px solid #008b4b;
+}
+
+.nav-service-item:active {
+  transform: scale(.98);
 }
 
 .nav-service-item.active {
@@ -1792,51 +1840,51 @@ export default {
   border: 0;
 }
 
-.advanced-config ::v-deep .el-collapse-item__header {
+.advanced-config >>> .el-collapse-item__header {
   min-height: 44px;
   height: auto;
   line-height: 1.4;
   border-bottom: 0;
 }
 
-.advanced-config ::v-deep .el-collapse-item__wrap {
+.advanced-config >>> .el-collapse-item__wrap {
   border-bottom: 0;
 }
 
-.advanced-config ::v-deep .el-collapse-item__content {
+.advanced-config >>> .el-collapse-item__content {
   padding-bottom: 0;
 }
 
-.third-party-page ::v-deep .el-input__inner:focus,
-.third-party-page ::v-deep .el-textarea__inner:focus,
-.third-party-page ::v-deep .el-select .el-input.is-focus .el-input__inner {
+.third-party-page >>> .el-input__inner:focus,
+.third-party-page >>> .el-textarea__inner:focus,
+.third-party-page >>> .el-select .el-input.is-focus .el-input__inner {
   border-color: #008b4b;
 }
 
-.third-party-page ::v-deep .readonly-secret-input .el-input__inner {
+.third-party-page >>> .readonly-secret-input .el-input__inner {
   background-color: #f1f5f9;
   color: #334155;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-.third-party-page ::v-deep .is-readonly-view .el-input.is-disabled .el-input__inner {
+.third-party-page >>> .is-readonly-view .el-input.is-disabled .el-input__inner {
   background-color: #f8fafc;
   border-color: #e2e8f0;
   color: #334155;
   cursor: default;
 }
 
-.third-party-page ::v-deep .theme-radio-group .el-radio__input.is-checked .el-radio__inner {
+.third-party-page >>> .theme-radio-group .el-radio__input.is-checked .el-radio__inner {
   border-color: #008b4b;
   background: #008b4b;
 }
 
-.third-party-page ::v-deep .theme-radio-group .el-radio__input.is-checked + .el-radio__label {
+.third-party-page >>> .theme-radio-group .el-radio__input.is-checked + .el-radio__label {
   color: #008b4b;
   font-weight: 600;
 }
 
-.third-party-page ::v-deep .el-form-item__label {
+.third-party-page >>> .el-form-item__label {
   font-weight: 600;
   color: #334155;
   padding-bottom: 4px;
@@ -1846,6 +1894,28 @@ export default {
 @media (max-width: 1180px) {
   .service-layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 920px) and (max-width: 1180px) {
+  .service-nav-card {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: 8px;
+  }
+  .nav-card-title {
+    grid-column: 1 / -1;
+  }
+  .nav-group {
+    min-width: 0;
+    margin-bottom: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-service-item {
+    transition: none;
+    transform: none !important;
   }
 }
 

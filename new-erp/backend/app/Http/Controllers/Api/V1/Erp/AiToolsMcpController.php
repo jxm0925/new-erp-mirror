@@ -60,6 +60,11 @@ final class AiToolsMcpController extends Controller
         return $this->respond($request, fn ($actor) => $this->tools->meta($actor));
     }
 
+    public function toolPermissions(Request $request): JsonResponse
+    {
+        return $this->respond($request, fn ($actor) => $this->tools->listAssignablePermissions($request->query(), $actor));
+    }
+
     public function createTool(Request $request): JsonResponse
     {
         return $this->respond($request, fn ($actor) => $this->tools->createCustom($request->all(), $actor), 201);

@@ -109,7 +109,7 @@
                     <span v-for="(file, index) in row.message.attachments_json" :key="index" class="attachment-pill">📎 {{ file.name }}</span>
                   </div>
                   <div v-if="editingKey === row.message._key" class="message-editor">
-                    <textarea ref="messageEditor" v-model="editContent" class="ai-input" rows="4" maxlength="12000" :disabled="generating" aria-label="编辑用户消息" @keydown.esc.stop.prevent="cancelEdit"></textarea>
+                    <textarea ref="messageEditor" v-model="editContent" class="ai-input" rows="4" maxlength="50000" :disabled="generating" aria-label="编辑用户消息" @keydown.esc.stop.prevent="cancelEdit"></textarea>
                     <p v-if="row.message.attachments_json.length" class="muted">原文档仅参与原轮次，请在下方输入盒重新上传后发送。</p>
                     <div class="edit-actions"><button class="ai-button" :disabled="generating" @click="cancelEdit">取消</button><button class="ai-button primary" :disabled="!canStartTurn || !editContent.trim() && !attachments.length" @click="submitEdit(row.message)">保存并重新发送</button></div>
                   </div>
@@ -126,6 +126,12 @@
                   </details>
                   <div v-if="isConnecting(row.message)" class="connecting" role="status"><span class="breathing-dots" aria-hidden="true"><i></i><i></i><i></i></span>正在连接 {{ selectedModelName || '模型' }}…</div>
                   <div v-copy-feedback="copiedBlock && copiedBlock.key === row.message._key ? copiedBlock : null" class="markdown-body" @click="copyMarkdown($event, row.message._key)" v-html="messageHtml(row.message)"></div>
+                  <ai-paged-table-card
+                    v-if="row.message.structured_card_json && row.message.structured_card_json.type === 'paged_tables' && row.message.structured_card_json.tables && row.message.structured_card_json.tables.length"
+                    :session-id="activeSessionId"
+                    :message-id="row.message.id"
+                    :card="row.message.structured_card_json"
+                  />
                   <span v-if="row.message.streaming && !isConnecting(row.message)" class="stream-cursor" aria-label="正在生成"></span>
                   <div v-if="row.message.structured_card_json && row.message.structured_card_json.type === 'agent_draft'" class="agent-draft-card">
                     <template v-if="drafts[row.message._key]">
@@ -204,7 +210,7 @@
                 <button class="chip-remove" :disabled="generating" :aria-label="'移除 ' + file.metadata.name" @click="removeAttachment(file)">×</button>
               </span>
             </transition-group>
-            <textarea ref="composer" v-model="input" class="chat-textarea" rows="2" maxlength="12000" :readonly="generating" aria-label="对话输入框" placeholder="直接打字提问、粘贴客户回复，或上传文档… 输入 @ 可切换智能体" @input="onInput" @keydown="onComposerKeydown" @click="updateMention"></textarea>
+            <textarea ref="composer" v-model="input" class="chat-textarea" rows="2" maxlength="50000" :readonly="generating" aria-label="对话输入框" placeholder="直接打字提问、粘贴客户回复，或上传文档… 输入 @ 可切换智能体" @input="onInput" @keydown="onComposerKeydown" @click="updateMention"></textarea>
             <div class="input-toolbar">
               <div class="input-tools">
                 <input ref="fileInput" class="file-input" type="file" :accept="documentExtensions.join(',')" @change="uploadAttachment">
@@ -351,6 +357,7 @@
 <script>
 import { getAiBootstrap, listAiSessions, createAiSession, getAiSession, renameAiSession, deleteAiSession, extractAiAttachment, listAiAgents, publishAiAgentDraft, updateAiAgent, deleteAiAgent, listAiAuditLogs, streamAiMessage } from '../../../api/erp/ai'
 import { renderAiMarkdown, stripAgentDraft } from '../../../utils/aiMarkdown'
+import AiPagedTableCard from './AiPagedTableCard.vue'
 
 const promptSuggestions = {
   general: ['列出本周待交付的销售订单，标明交期与当前进度', '帮我查看近期商机的跟进记录和待确认事项', '查看双滤高配智能款的现有 SKU 与默认 BOM', '梳理当前生产工单中需要协调的缺件问题'],
@@ -382,6 +389,7 @@ function syncCopyFeedback(el, { value, oldValue }) {
 
 export default {
   name: 'AiChat',
+  components: { AiPagedTableCard },
   directives: {
     copyFeedback: { inserted: syncCopyFeedback, componentUpdated: syncCopyFeedback }
   },
@@ -408,6 +416,7 @@ export default {
     }
   },
   computed: {
+    activeSessionId() { return this.currentSession?.id || null },
     streamLoading() { return this.loadingSession || (this.bootLoading && !this.bootReady) },
     builderAgent() {
       return { code: 'agent_builder', name: '对话创建智能体', security_level: 'L2', description: '告诉我想创建的智能体做什么、需要哪些信息，我会在对话中生成配置确认卡。' }
@@ -743,7 +752,7 @@ export default {
       finally { this.renameBusy = false }
     },
     normalizeMessage(message) {
-      const row = { reasoning_content: '', content: '', error_message: '', model_name: '', branch_index: 1, status: 'completed', streaming: false, ...message,
+      const row = { reasoning_content: '', content: '', error_message: '', model_name: '', structured_card_json: null, branch_index: 1, status: 'completed', streaming: false, ...message,
         _key: message._key || String(message.id), attachments_json: message.attachments_json || [], tool_trace_json: message.tool_trace_json || [] }
       this.prepareDraft(row)
       return row
@@ -1101,7 +1110,7 @@ export default {
               if (index < 0) assistant.tool_trace_json.push(payload)
               else this.$set(assistant.tool_trace_json, index, { ...payload, running: false })
             } else if (event === 'structured_card') {
-              this.$set(assistant, 'structured_card_json', payload)
+              assistant.structured_card_json = payload
               this.prepareDraft(assistant)
             } else if (event === 'error') assistant.error_message = payload.message || '本轮生成未完成。'
             else if (event === 'done') {

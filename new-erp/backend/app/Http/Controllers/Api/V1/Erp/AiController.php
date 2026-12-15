@@ -69,6 +69,12 @@ final class AiController extends Controller
         return response()->json(['data' => $this->chat->detail($id, $this->page($request), $actor, $codes)]);
     }
 
+    public function tablePage(Request $request, int $id)
+    {
+        [$actor, $codes] = $this->actor($request);
+        return response()->json(['data' => $this->chat->tablePage($id, $request->all(), $actor, $codes)]);
+    }
+
     public function renameSession(Request $request, int $id)
     {
         [$actor, $codes] = $this->actor($request);

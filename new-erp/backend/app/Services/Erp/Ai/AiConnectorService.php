@@ -238,10 +238,20 @@ final class AiConnectorService
             && in_array($remoteToolName, $connector->enabled_tools_json ?? [], true)
             && isset($catalog[$remoteToolName]) && $this->readDefinition($catalog[$remoteToolName]), 403, '该远端工具未获授权。');
         $result = $this->mcp->call($connector, $remoteToolName, $arguments);
+        $pagination = ['truncated' => false];
         if (is_array($result['structuredContent'] ?? null)) {
             $content = $this->output->sanitize($result['structuredContent']);
             $items = $content['items'] ?? $content;
             if (!is_array($items) || !array_is_list($items)) $items = [$items];
+            // 只透传已脱敏结果中的分页标量，不把远端任意元数据或指令带入对话。
+            if (isset($content['items'])) {
+                foreach (['truncated', 'has_more'] as $key) {
+                    if (is_bool($content[$key] ?? null)) $pagination[$key] = $content[$key];
+                }
+                foreach (['page', 'limit', 'total'] as $key) {
+                    if (is_int($content[$key] ?? null) && $content[$key] >= 0) $pagination[$key] = $content[$key];
+                }
+            }
         } else {
             abort_unless(is_array($result['content'] ?? null), 502, 'MCP 工具未返回有效内容。');
             $items = [];
@@ -252,7 +262,7 @@ final class AiConnectorService
                 $items[] = is_array($decoded) ? $decoded : ['text' => $block['text']];
             }
         }
-        return $this->output->sanitize(['items' => array_slice($items, 0, 15), 'truncated' => count($items) > 15]);
+        return $this->output->sanitize(['items' => $items] + $pagination);
     }
 
     private function disableExcept(AiConnector $connector, array $names, object $actor, bool $delete = false): void

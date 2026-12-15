@@ -11,6 +11,7 @@
     "erp_ai_access_tokens": "2026_12_12_000002_create_erp_ai_access_tokens_table",
     "erp_ai_connectors": "2026_12_12_000003_create_erp_ai_connectors_table",
     "erp_ai_data_sources": "2026_12_12_000004_create_erp_ai_data_sources_table",
+    "erp_dingtalk_user_bindings": "2026_12_15_000001_create_erp_dingtalk_user_bindings_table",
     "erp_regions": "2026_11_09_000001_create_erp_regions_table",
     "cache": "2026_10_12_000001_create_cache_table",
     "cache_locks": "2026_10_12_000002_create_cache_locks_table",
@@ -292,6 +293,9 @@
     "erp_crm_daily_reports": "2026_11_22_000001_create_erp_crm_daily_reports_table",
     "erp_crm_daily_actions": "2026_11_22_000002_create_erp_crm_daily_actions_table",
     "erp_crm_cockpit_scopes": "2026_11_22_000003_create_erp_crm_cockpit_scopes_table"
+  },
+  "migration_sha256": {
+    "2026_12_15_000001_create_erp_dingtalk_user_bindings_table": "90d3da4c33d54c4a965076011edbf2e828b11a2f42ec29ce3d1a3f1a6fd7a738"
   },
   "legacy_migrations": {
     "2026_07_09_000002_remove_legacy_scan_questions_table": "89a9fd386c9acd658007b681a9b8e13c5c1e346f97577c63ab78d34e1fe1cb04",

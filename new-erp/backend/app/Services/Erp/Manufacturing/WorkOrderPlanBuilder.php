@@ -28,7 +28,7 @@ final class WorkOrderPlanBuilder
     ) {}
 
     /**
-     * @return array{bom: ?array, routing: ?array, operations: array, materials: array, block_reasons: array, bom_selection_error: ?string}
+     * @return array{bom: ?array, routing: ?array, operations: array, materials: array, block_reasons: array, non_material_block_reasons: array, bom_selection_error: ?string}
      */
     public function build(Item $item, ?int $productId, ?int $skuId, ?array $configuration, float $qty, ?int $bomId = null, ?int $routingId = null, ?array $bomSnapshot = null, ?array $routingSnapshot = null, bool $allowAnyActiveRouting = false): array
     {
@@ -58,10 +58,13 @@ final class WorkOrderPlanBuilder
         $operations = $routing ? $routing['operations'] : [];
         $production = array_values(array_filter($operations, fn ($op) => $op['execution_context'] === 'production'));
         if ($routing && ! $production) $blocks[] = '工艺路线里没有车间工序，请在路线里补上生产工序';
+        // 销售确认调整后会重新分配用料。路线等阻断须保留，已移除物料的工序阻断不能带入新计划。
+        $nonMaterialBlocks = array_values($blocks);
         $materials = $bom && ($bom['phantom_expansion_complete'] ?? null) !== false ? $this->materials($bom['items'], $operations, $qty, $blocks) : [];
 
         return ['bom' => $bom, 'routing' => $routing, 'operations' => $operations, 'materials' => $materials,
-            'block_reasons' => array_values($blocks), 'bom_selection_error' => $blocks['bom_selection'] ?? null];
+            'block_reasons' => array_values($blocks), 'non_material_block_reasons' => $nonMaterialBlocks,
+            'bom_selection_error' => $blocks['bom_selection'] ?? null];
     }
 
     public function freezeBom(array $bom, int $itemId, bool $lock = false): array
@@ -72,6 +75,7 @@ final class WorkOrderPlanBuilder
     public function applyConfirmedMaterials(array $plan, array $bom, float $qty): array
     {
         $plan['bom'] = $bom;
+        $plan['block_reasons'] = $plan['non_material_block_reasons'];
         $plan['materials'] = $this->materials($bom['items'], $plan['operations'], $qty, $plan['block_reasons']);
         $plan['block_reasons'] = array_values(array_unique($plan['block_reasons']));
         return $plan;

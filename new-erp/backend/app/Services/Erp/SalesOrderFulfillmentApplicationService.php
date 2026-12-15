@@ -386,7 +386,7 @@ class SalesOrderFulfillmentApplicationService
                         : [];
                     $this->addPlannedAllocations($plannedByBalance, $inventoryAllocations);
                     $productionQty = (float) $quantities['production_qty'];
-                    $production = $productionQty > 0 || ! empty($row['bom_replacements'])
+                    $production = $productionQty > 0 || ! empty($row['bom_replacements']) || ! empty($row['bom_removals'])
                         ? $this->productionBom->confirm($line, $productionQty > 0 ? $this->salesToBaseQuantity($line, $productionQty) : 0, $row)
                         : null;
                     $bom = $production['snapshot'] ?? null;

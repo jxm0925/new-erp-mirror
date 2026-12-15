@@ -198,14 +198,21 @@ final class SalesOrderFulfillmentPolicy
             foreach (array_merge(['confirm'], self::TYPES) as $type) {
                 $result[$type.'_qty'] = number_format((float) ($line[$type.'_qty'] ?? 0), 8, '.', '');
             }
+            if (! empty($line['bom_replacements']) || ! empty($line['bom_removals'])) {
+                $result['bom_revision'] = $line['bom_revision'] ?? null;
+                $result['bom_adjustment_reason'] = trim((string) ($line['bom_adjustment_reason'] ?? ''));
+            }
             if (! empty($line['bom_replacements'])) {
                 $replacements = array_map(fn (array $row) => [
                     'position_key' => $row['position_key'], 'replacement_item_id' => (int) $row['replacement_item_id'],
                 ], $line['bom_replacements']);
                 usort($replacements, fn (array $a, array $b) => $a['position_key'] <=> $b['position_key']);
-                $result['bom_revision'] = $line['bom_revision'] ?? null;
-                $result['bom_adjustment_reason'] = trim((string) ($line['bom_adjustment_reason'] ?? ''));
                 $result['bom_replacements'] = $replacements;
+            }
+            if (! empty($line['bom_removals'])) {
+                $removals = array_unique(array_map('strval', $line['bom_removals']));
+                sort($removals, SORT_STRING);
+                $result['bom_removals'] = $removals;
             }
             // 未提交备注的旧客户端保持原哈希；新备注按工序键排序后纳入命令内容。
             if (! empty($line['operation_notes'])) {

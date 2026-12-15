@@ -4,12 +4,10 @@ declare(strict_types=1);
 
 namespace App\Services\Erp\Ai;
 
-use App\Models\Erp\{AiConnector, AiDataSource, AiTool, MfgWorkOrder, SalesOrder, Sku};
-use App\Services\Erp\{AuthContextService, MasterDataAccessService, SalesOrderVisibilityService};
-use App\Services\Erp\Crm\CrmDashboardScopeService;
-use App\Services\Erp\Manufacturing\WorkOrderReadAccessService;
+use App\Models\Erp\{AiConnector, AiDataSource, AiTool, CrmOpportunity, MfgWorkOrder, SalesCustomer, SalesOrder, Sku};
+use App\Services\Erp\{AuthContextService, SalesOrderVisibilityService};
+use App\Services\Erp\Crm\{CrmCustomerAccessService, OpportunityOrderEligibilityService};
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{DB, Schema, Validator};
 
 final class AiDynamicToolRunner
@@ -24,10 +22,9 @@ final class AiDynamicToolRunner
 
     public function __construct(
         private readonly AuthContextService $auth,
-        private readonly CrmDashboardScopeService $crm,
+        private readonly CrmCustomerAccessService $customers,
+        private readonly OpportunityOrderEligibilityService $opportunities,
         private readonly SalesOrderVisibilityService $orders,
-        private readonly WorkOrderReadAccessService $workOrders,
-        private readonly MasterDataAccessService $master,
         private readonly AiOutboundHttp $http,
         private readonly AiConnectorService $connectors,
         private readonly AiToolOutput $output,
@@ -90,14 +87,15 @@ final class AiDynamicToolRunner
 
     private function validateFields(array $config, array $fields): array
     {
-        abort_if(array_diff(array_keys($config), ['entity', 'fields', 'search_fields', 'filters', 'max_limit']), 422, '存在不支持的视图配置。');
-        $config += ['search_fields' => [], 'filters' => [], 'max_limit' => 15];
+        abort_if(array_diff(array_keys($config), ['entity', 'fields', 'search_fields', 'filters', 'max_limit', 'allowed_roles']), 422, '存在不支持的视图配置。');
+        $config += ['search_fields' => [], 'filters' => [], 'max_limit' => AiToolRegistry::ERP_MAX_LIMIT];
         Validator::make($config, [
+            'allowed_roles' => 'sometimes|array|list|max:50', 'allowed_roles.*' => 'required|string|distinct:strict|max:120',
             'fields' => 'required|array|list|min:1|max:20', 'fields.*' => 'required|string|distinct:strict',
             'search_fields' => 'array|list|max:20', 'search_fields.*' => 'required|string|distinct:strict',
             'filters' => 'array|list|max:20', 'filters.*' => 'array:field,operator,value',
             'filters.*.field' => 'required|string', 'filters.*.operator' => 'required|string|in:=,!=,in',
-            'filters.*.value' => 'required', 'max_limit' => 'integer|between:1,15',
+            'filters.*.value' => 'required', 'max_limit' => 'sometimes|integer|between:1,'.AiToolRegistry::ERP_MAX_LIMIT,
         ])->validate();
         foreach (array_merge($config['fields'], $config['search_fields'], array_column($config['filters'], 'field')) as $field) {
             abort_unless(in_array($field, $fields, true), 422, '字段不在当前实体白名单中。');
@@ -113,14 +111,33 @@ final class AiDynamicToolRunner
         return $config;
     }
 
-    /** 目录、签发与真实执行共用判断。传入的定义仅在本次目录构建或执行中复用。 */
-    public function visibleFields(array $config, object $actor, array $actual, bool $super, ?array $definition = null): array
+    /** 旧编辑器自动复制整组实体权限。只有明确提交开放范围时才存 allowed_roles，空数组也保留。 */
+    public static function usesEntityAccess(array $config, array $permissions, array $definition): bool
     {
+        return !isset($config['allowed_roles']) && (!$permissions || $permissions === $definition['required_permissions']);
+    }
+
+    /** 目录、签发与真实执行共用判断。传入的定义仅在本次目录构建或执行中复用。 */
+    public function visibleFields(
+        array $config, object $actor, array $actual, bool $super, ?array $definition = null,
+        array $requiredPermissions = [], ?array $roles = null,
+    ): array {
         $entity = $config['entity'] ?? null;
         if (!is_string($entity)) return [];
         $definition ??= $this->entityCatalog()[$entity] ?? null;
-        if (!$definition || (!$super && !array_intersect($actual, $definition['required_permissions']))) return [];
-        if (in_array($entity, ['customers', 'opportunities'], true) && !$this->crm->abilities($actor)[$entity]) return [];
+        if (!$definition) return [];
+        if (!$super) {
+            $allowedRoles = $config['allowed_roles'] ?? [];
+            if (self::usesEntityAccess($config, $requiredPermissions, $definition)) {
+                if (!array_intersect($actual, $definition['required_permissions'])) return [];
+                if ($entity === 'customers' && !$this->customers->can($actor, 'sales.customer')) return [];
+                if ($entity === 'opportunities' && !$this->customers->can($actor, 'crm.opportunity.view')) return [];
+            } elseif ($allowedRoles || $requiredPermissions) {
+                // 独立开放只替代实体的入口权限，不得伪造超管身份或把工具权限加入员工的实际权限。
+                $roles ??= $allowedRoles ? $this->auth->roleCodes($actor) : [];
+                if (!AiToolRegistry::matchesAccess($allowedRoles, $requiredPermissions, $roles, $actual)) return [];
+            }
+        }
         $fields = $config['fields'] ?? [];
         $search = $config['search_fields'] ?? [];
         $conditions = $config['filters'] ?? [];
@@ -146,7 +163,7 @@ final class AiDynamicToolRunner
         $entity = $config['entity'];
         $actual = array_intersect($this->auth->permissionCodes($actor), $permCodes);
         $super = $this->auth->isSuperAdmin($actor);
-        $fields = $this->visibleFields($config, $actor, $actual, $super, $definition);
+        $fields = $this->visibleFields($config, $actor, $actual, $super, $definition, $tool->required_permissions_json ?? []);
         abort_unless($fields, 403);
         if ($definition['is_builtin']) {
             $model = $this->queryFor($entity, $actor);
@@ -181,9 +198,24 @@ final class AiDynamicToolRunner
                 foreach ($config['search_fields'] as $field) $group->orWhere($column($field), 'like', $like);
             });
         }
-        $limit = min((int) $config['max_limit'], max(1, (int) ($args['limit'] ?? 10)), 15);
-        $rows = $query->orderByDesc($order)->limit($limit)->select($projection)->get();
-        return ['items' => $rows->map(fn ($row) => (array) $row)->all()];
+        // 旧 max_limit 仅作配置兼容。总数必须与明细共用全部权限、归属及搜索条件。
+        $limit = min(AiToolRegistry::ERP_MAX_LIMIT, max(1, (int) ($args['limit'] ?? AiToolRegistry::ERP_DEFAULT_LIMIT)));
+        $page = min(1000, max(1, (int) ($args['page'] ?? 1)));
+        $total = (clone $query)->count();
+        $query->orderByDesc($order);
+        if (!$definition['is_builtin'] && $order !== 'id' && in_array('id', $fields, true)) {
+            // 自定义排序列可能重复，仅用已授权的主键稳定跨页次序。
+            $query->orderByDesc('id');
+        }
+        $rows = $query->forPage($page, $limit)->select($projection)->get();
+        $hasMore = $page * $limit < $total;
+        $labels = array_intersect_key((array) ($definition['field_labels'] ?? []), array_flip($fields));
+        return [
+            ...($labels ? ['field_labels' => $labels] : []),
+            'items' => $rows->map(fn ($row) => (array) $row)->all(),
+            'total' => $total, 'page' => $page, 'limit' => $limit,
+            'has_more' => $hasMore, 'truncated' => $hasMore,
+        ];
     }
 
     private function queryFor(string $entity, object $actor): Builder
@@ -194,17 +226,17 @@ final class AiDynamicToolRunner
                 $this->orders->apply($query, $actor, true);
                 return $query;
             case 'customers':
-                return $this->crm->customers($actor) ?? abort(403);
+                // 看板入口会二次检查菜单权限。直接复用看板底层的可见范围，保留本人、部门、协作和代班隔离。
+                $query = SalesCustomer::query();
+                $this->customers->applyVisible($query, $actor);
+                return $query;
             case 'opportunities':
-                return $this->crm->opportunities($actor) ?? abort(403);
+                $query = CrmOpportunity::query();
+                $this->opportunities->applyVisible($query, $actor);
+                return $query;
             case 'work_orders':
-                $this->workOrders->assertView($actor, true);
                 return MfgWorkOrder::query();
             case 'skus':
-                // 与内置 SKU 工具共用主数据选择权限。只传已认证员工，不转发入向 PAT。
-                $request = Request::create('/');
-                $request->setUserResolver(fn () => (object) ['source_user_id' => (int) $actor->legacy_id]);
-                $this->master->authorizeRead($request, 'skus');
                 return Sku::query()->where('status', 'enabled')->whereHas('product', fn ($q) => $q->where('status', 'enabled'));
             default:
                 abort(422, '无效数据源。');
@@ -215,18 +247,19 @@ final class AiDynamicToolRunner
     {
         $config += [
             'method' => 'GET', 'auth_type' => 'none', 'auth_header_name' => null, 'timeout_sec' => 15,
-            'allow_private_network' => false, 'max_limit' => 15, 'result_path' => null,
-            'body_template' => ['keyword' => '{{keyword}}', 'limit' => '{{limit}}'],
+            'allow_private_network' => false, 'max_limit' => AiToolRegistry::HTTP_MAX_LIMIT, 'result_path' => null,
+            'body_template' => ['keyword' => '{{keyword}}', 'limit' => '{{limit}}', 'page' => '{{page}}'],
         ];
         $rules = [
+            'allowed_roles' => 'sometimes|array|list|max:50',
             'url' => 'required|string|max:500', 'method' => 'required|string|in:GET,POST',
             'auth_type' => 'required|in:none,bearer,header', 'auth_header_name' => 'nullable|string|max:80',
             'allow_private_network' => 'required|boolean', 'timeout_sec' => 'required|integer|between:1,60',
-            'max_limit' => 'required|integer|between:1,15', 'body_template' => 'required|array|max:40',
+            'max_limit' => 'sometimes|integer|between:1,'.AiToolRegistry::HTTP_MAX_LIMIT, 'body_template' => 'required|array|max:40',
             'result_path' => ['nullable', 'string', 'max:180', 'regex:/\A[\w-]+(?:\.[\w-]+){0,9}\z/'],
         ];
         abort_if(array_diff(array_keys($config), array_keys($rules)), 422, '存在不支持的 HTTP 配置。');
-        Validator::make($config, $rules)->validate();
+        Validator::make($config, $rules + ['allowed_roles.*' => 'required|string|distinct:strict|max:120'])->validate();
         $config['allow_private_network'] = (bool) $config['allow_private_network'];
         $config['timeout_sec'] = (int) $config['timeout_sec'];
         $config['max_limit'] = (int) $config['max_limit'];
@@ -240,23 +273,27 @@ final class AiDynamicToolRunner
                 && str_contains(json_encode($config['body_template'], JSON_THROW_ON_ERROR), '{{keyword}}'), 422, 'POST 仅允许带关键词的检索接口。');
         }
         abort_if(array_is_list($config['body_template']) || strlen(json_encode($config['body_template'], JSON_THROW_ON_ERROR)) > 16384, 422, '请填写有效的 JSON 对象模板。');
-        $this->render($config['body_template'], '', 1);
+        $this->render($config['body_template'], '', 1, 1);
 
         return $config;
     }
 
-    private function render(array $template, string $keyword, int $limit, int $depth = 0): array
+    private function render(array $template, string $keyword, int $limit, int $page, int $depth = 0): array
     {
         abort_if($depth > 8, 422, '模板嵌套过深。');
         $rendered = [];
         foreach ($template as $key => $value) {
             abort_if(!preg_match('/\A[a-zA-Z0-9_.-]{1,80}\z/', (string) $key)
                 || preg_match('/token|secret|api.?key|authorization|password|cookie|_method|^method$|^sql$|^mutation$/i', (string) $key), 422, '模板不得包含认证、方法覆盖或执行指令。');
-            // 在解码后的叶子值替换，禁止替换 URL、键名或拼接 JSON。单独的 limit 保留整数类型。
+            // 仅替换解码后的叶子值，禁止替换 URL、键名或拼接 JSON。单独的分页占位符保留整数类型。
             if (is_array($value)) {
-                $value = $this->render($value, $keyword, $limit, $depth + 1);
+                $value = $this->render($value, $keyword, $limit, $page, $depth + 1);
             } elseif (is_string($value)) {
-                $value = $value === '{{limit}}' ? $limit : strtr($value, ['{{keyword}}' => $keyword, '{{limit}}' => (string) $limit]);
+                $value = match ($value) {
+                    '{{limit}}' => $limit,
+                    '{{page}}' => $page,
+                    default => strtr($value, ['{{keyword}}' => $keyword, '{{limit}}' => (string) $limit, '{{page}}' => (string) $page]),
+                };
             }
             $rendered[$key] = $value;
         }
@@ -266,7 +303,13 @@ final class AiDynamicToolRunner
     public function runHttpReadonly(AiTool $tool, array $args, object $actor): array
     {
         $config = $this->validateHttp($tool->config_json ?? []);
-        $limit = min((int) $config['max_limit'], max(1, (int) ($args['limit'] ?? 10)), 15);
+        $limit = min(AiToolRegistry::HTTP_MAX_LIMIT, max(1, (int) ($args['limit'] ?? AiToolRegistry::HTTP_DEFAULT_LIMIT)));
+        $page = min(1000, max(1, (int) ($args['page'] ?? 1)));
+        $template = json_encode($config['body_template'], JSON_THROW_ON_ERROR);
+        $remotePaging = str_contains($template, '{{page}}');
+        // 旧检索模板只有 top_n / limit，没有页码。第 N 页必须重取前 N 页后再切片，仍受单次上限约束。
+        $prefixPaging = !$remotePaging && str_contains($template, '{{limit}}');
+        $requestLimit = $prefixPaging ? min($page * $limit, AiToolRegistry::HTTP_MAX_LIMIT) : $limit;
         $keyword = trim($args['keyword'] ?? '');
         $headers = [];
         if ($config['url'] === self::LEXIANG_URL) {
@@ -274,21 +317,39 @@ final class AiDynamicToolRunner
             $headers = ['x-staff-id' => $actor->username];
         }
         $response = $this->http->request(
-            $config['method'], $config['url'], $this->render($config['body_template'], $keyword, $limit),
+            $config['method'], $config['url'], $this->render($config['body_template'], $keyword, $requestLimit, $page),
             (bool) $config['allow_private_network'], (int) $config['timeout_sec'],
             $config['auth_type'], $config['auth_header_name'], $tool->encrypted_secrets, $headers
         );
         abort_unless($response->successful(), 502);
         // 必须先脱敏整包，再选路径。否则 result_path=…cost 会使数值丢失字段名并逃过脱敏。
         $data = $this->output->sanitize(json_decode($response->body(), true, 32, JSON_THROW_ON_ERROR));
+        $remoteTotal = $remoteHasMore = null;
         if ($config['result_path'] !== null && $config['result_path'] !== '') {
             foreach (explode('.', $config['result_path']) as $part) {
                 abort_unless(is_array($data) && array_key_exists($part, $data), 502);
+                if (is_int($data['total'] ?? null) && $data['total'] >= 0) $remoteTotal = $data['total'];
+                if (is_bool($data['has_more'] ?? null)) $remoteHasMore = $data['has_more'];
                 $data = $data[$part];
             }
         }
         $items = is_array($data) && array_is_list($data) ? $data : [$data];
-        return ['items' => array_slice($items, 0, $limit), 'truncated' => count($items) > $limit];
+        // 未声明 page 的旧模板只能在本次返回的集合内切页。上游已分页时不可再次按页偏移。
+        $count = count($items);
+        $offset = $remotePaging ? 0 : ($page - 1) * $limit;
+        $truncated = $count > $offset + $limit;
+        // 无总数时满页允许再试一页；未提供分页参数或已取到上限时，只能在已收到的集合内继续翻页。
+        $full = $count === $requestLimit;
+        $mayHaveMore = $remoteHasMore ?? ($remoteTotal !== null
+            ? ($remotePaging ? $page * $limit : $count) < $remoteTotal : $full);
+        $canExtend = $remotePaging || ($prefixPaging && $full && $requestLimit < AiToolRegistry::HTTP_MAX_LIMIT);
+        $limited = !$canExtend && $mayHaveMore;
+        return [
+            'items' => array_slice($items, $offset, $limit),
+            'total' => $canExtend ? ($remoteTotal ?? $count) : $count, 'page' => $page, 'limit' => $limit,
+            'has_more' => $truncated || ($canExtend && $mayHaveMore), 'truncated' => $truncated || $limited,
+            ...($limited ? ['note' => '当前模板仅能翻阅已返回的 '.$count.' 条记录。如需更多，请配置支持 {{page}} 的上游接口。'] : []),
+        ];
     }
 
     public function runMcpRemote(AiTool $tool, array $args): array

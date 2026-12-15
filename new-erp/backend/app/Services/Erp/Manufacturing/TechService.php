@@ -292,9 +292,11 @@ final class TechService
             $standalone = $wo->bom_id === null;
             $base = $standalone ? [] : $this->baseItems($tech, $wo);
             $baseById = collect($base)->keyBy('id');
-            $rawSnapshotById = collect((array) data_get($wo->bom_snapshot, 'items', []))->keyBy(fn ($l) => (string) ($l['id'] ?? ''));
-            $salesPositions = collect((array) data_get($wo->bom_snapshot, 'items', []))->filter(fn ($line) => ! empty($line['original_component']))->keyBy('id');
-            foreach ($salesPositions as $id => $position) {
+            // 仅生效明细中的销售替换须原位保留。sales_confirmation.removed_items 是历史留痕，不参与定制用料校验。
+            $activeItems = collect((array) data_get($wo->bom_snapshot, 'items', []));
+            $rawSnapshotById = $activeItems->keyBy(fn ($l) => (string) ($l['id'] ?? ''));
+            $replacedPositions = $activeItems->filter(fn ($line) => ! empty($line['original_component']))->keyBy('id');
+            foreach ($replacedPositions as $id => $position) {
                 $submitted = collect($rows)->first(fn ($row) => (int) ($row['base_line_id'] ?? 0) === (int) $id);
                 if (! $submitted || (int) $submitted['component_item_id'] !== (int) $position['component_item_id']) {
                     $this->fail('sales_bom_locked', '销售已确认的替换物料须保留在原位置；需要改用其他物料时，请先办理订单变更。');
@@ -470,6 +472,7 @@ final class TechService
             if ($tech->custom_bom) {
                 $base = collect($tech->custom_bom['base_items'] ?? [])->keyBy('id');
                 $raw = collect($snapshot['items'] ?? [])->keyBy(fn ($l) => (string) ($l['id'] ?? ''));
+                // 只重建工单快照中的生效明细，沿用原 sales_confirmation，避免仅移除的订单丢失原因和原料快照。
                 $snapshot['items'] = array_map(function ($line) use ($base, $raw) {
                     $orig = $line['base_line_id'] ? ($raw->get((string) $line['base_line_id']) ?? []) : [];
                     $b = $line['base_line_id'] ? $base->get($line['base_line_id']) : null;

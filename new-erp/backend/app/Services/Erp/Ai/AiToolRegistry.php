@@ -6,6 +6,7 @@ namespace App\Services\Erp\Ai;
 
 use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Models\Erp\{AiConnector, AiTool};
+use App\Services\Erp\DingTalk\DingTalkAttendanceService;
 use App\Services\Erp\{AuthContextService, SalesCostVisibilityService};
 use Illuminate\Support\Facades\{Schema, Validator};
 use Illuminate\Validation\ValidationException;
@@ -15,38 +16,75 @@ use Throwable;
 /** 模型只得到目录；工具名、参数、权限与分级都必须在服务端再次校验。 */
 final class AiToolRegistry
 {
+    public const ERP_DEFAULT_LIMIT = 50;
+    public const ERP_MAX_LIMIT = 500;
+    public const DIFY_DEFAULT_LIMIT = 10;
+    public const DIFY_MAX_LIMIT = 50;
+    public const HTTP_DEFAULT_LIMIT = 50;
+    public const HTTP_MAX_LIMIT = 500;
+    private const PAYLOAD_LIMIT = 60000;
+    private const JSON_FLAGS = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR;
+
     public function __construct(
         private readonly AuthContextService $auth,
         private readonly SalesCostVisibilityService $costs,
         private readonly AiErpReadTools $reads,
         private readonly AiDynamicToolRunner $dynamic,
+        private readonly AiDifyKnowledgeService $dify,
         private readonly AiToolOutput $output,
     ) {}
 
+    private function paginationSchema(string $source): array
+    {
+        $http = $source === 'http_readonly';
+        return [
+            'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => $http ? self::HTTP_MAX_LIMIT : self::ERP_MAX_LIMIT,
+                'default' => $http ? self::HTTP_DEFAULT_LIMIT : self::ERP_DEFAULT_LIMIT],
+            'page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 1000, 'default' => 1,
+                'description' => '页码，从 1 开始；当 has_more 为 true 时可递增翻页读取剩余数据'],
+        ];
+    }
+
     public function builtins(): array
     {
-        $keyword = ['type' => 'string', 'maxLength' => 120, 'description' => '单号、名称或规格关键词'];
-        $limit = ['type' => 'integer', 'minimum' => 1, 'maximum' => 15, 'default' => 10];
+        $keyword = ['type' => 'string', 'maxLength' => 200, 'description' => '单号、名称或规格关键词'];
+        $pagination = $this->paginationSchema('builtin');
         $rows = [
             ['erp.sales.orders', '销售订单与发货', '查询当前账号可见的销售订单、行数量与发货摘要；销售金额另行鉴权。', 'L2', ['sales_order.view'],
-                ['keyword' => $keyword, 'limit' => $limit]],
+                ['keyword' => $keyword]],
             ['erp.crm.customers_and_followups', '客户商机与跟进', '搜索可见客户、九步法商机阶段、预计金额、最大障碍及最近跟进。', 'L2', ['sales.customer', 'sales.customer.view', 'crm.opportunity.view', 'crm.lead.view'],
-                ['keyword' => $keyword, 'limit' => $limit]],
+                ['keyword' => $keyword]],
             ['erp.crm.daily_reports', '日报作战表', '读取指定日期范围的已保存日报，分析目标、偏差、连续停滞客户与求助；默认近七天。', 'L2', ['crm.lead.view'],
-                ['date_from' => ['type' => 'string', 'format' => 'date'], 'date_to' => ['type' => 'string', 'format' => 'date'], 'limit' => $limit]],
+                ['date_from' => ['type' => 'string', 'format' => 'date'], 'date_to' => ['type' => 'string', 'format' => 'date']]],
             ['erp.mfg.order_progress', '生产订单进度', '查询销售或备货订单主子工单树、按台完成统计、当前工序人员及未开子工单提醒；零价格零成本。', 'L1', [],
-                ['keyword' => $keyword, 'scope' => ['type' => 'string', 'enum' => ['sales', 'stock']], 'order_id' => ['type' => 'integer', 'minimum' => 1], 'limit' => $limit]],
+                ['keyword' => $keyword, 'scope' => ['type' => 'string', 'enum' => ['sales', 'stock']], 'order_id' => ['type' => 'integer', 'minimum' => 1]]],
             ['erp.mfg.rework_and_labor', '车间返工与工时', '统计近 N 天不合格报工热点，以及当前在制工单标准工时与实际计时；不含计酬金额。', 'L1', ['production.work_order.view', 'production.task.view', 'production.task.execute'],
-                ['days' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 90, 'default' => 7], 'limit' => $limit]],
-            ['erp.master.products_skus_boms', '商品 SKU 与默认 BOM', '搜索启用商品、SKU、规格和对外参考售价；有 BOM 阅读权限时附已审核默认组成物料，不含采购价或成本。', 'L2',
+                ['days' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 365, 'default' => 7]]],
+            ['erp.master.products_skus_boms', '商品 SKU 与默认 BOM', '搜索启用商品、SKU、规格和对外参考售价。有 BOM 阅读权限时可预览已审核默认 BOM，传入 bom_id 可分页查看完整物料明细，不含采购价或成本。', 'L2',
                 ['master.sku', 'master.sku.view', 'sales_order.view', 'crm.lead.view', 'crm.opportunity.view', 'bom.manage', 'bom.manage.view', 'bom.expand', 'production.work_order.view', 'production.task.view', 'production.task.execute'],
-                ['keyword' => $keyword, 'limit' => $limit]],
+                ['keyword' => $keyword, 'bom_id' => ['type' => 'integer', 'minimum' => 1,
+                    'description' => '指定默认 BOM ID 分页查看该 BOM 的全部组成物料明细（不限 200 项）']]],
+            ['erp.dingtalk.attendance', '钉钉考勤记录',
+                '按当前账号数据范围读取原始打卡、外勤地点、请假及加班摘要。默认近7天，最多31天。冬夏令时作息默认每天8小时、周日单休，以返回配置为准。销售主副值及大促补休排班未接入，不将早晚打卡定性为早退、缺卡或旷工。', 'L2', [],
+                ['date_from' => ['type' => 'string', 'format' => 'date'], 'date_to' => ['type' => 'string', 'format' => 'date'],
+                    'keyword' => ['type' => 'string', 'maxLength' => 200, 'description' => '员工姓名或部门']]],
+            ['erp.purchase.documents', '采购进度与单据', '按单据类型、工厂或办公范围、状态、关键词和日期查询采购履约进度及物料明细。日期跨度最多 365 天，不含采购价和金额。', 'L2',
+                ['purchase.order.view', 'purchase.request.view', 'purchase.plan.view', 'purchase.receipt.view'],
+                ['doc_type' => ['type' => 'string', 'enum' => ['orders', 'requests', 'plans', 'receipts'], 'default' => 'orders',
+                    'description' => '依次为采购订单、采购需求、采购计划、采购到货单'],
+                    'management_scope' => ['type' => 'string', 'enum' => ['factory', 'office'], 'description' => '工厂物料或办公用品'],
+                    'status' => ['type' => 'string', 'description' => '对应单据的状态编码，采购订单也可按到货状态查询'],
+                    'keyword' => ['type' => 'string', 'maxLength' => 200, 'description' => '单号、来源单号、供应商、备注、物料名称或编码'],
+                    'date_from' => ['type' => 'string', 'format' => 'date'], 'date_to' => ['type' => 'string', 'format' => 'date']],
+                'allowed_roles' => ['admin', 'department_principal', 'purchaser', 'warehouse_manager']],
         ];
         $result = [];
-        foreach ($rows as [$code, $name, $description, $level, $permissions, $properties]) {
+        foreach ($rows as $row) {
+            [$code, $name, $description, $level, $permissions, $properties] = $row;
             $result[$code] = ['code' => $code, 'name' => $name, 'description' => $description,
-                'parameters' => ['type' => 'object', 'properties' => $properties, 'additionalProperties' => false],
-                'source_type' => 'builtin', 'enabled' => true, 'max_limit' => 15, 'business_version' => 0,
+                'parameters' => ['type' => 'object', 'properties' => $properties + $pagination, 'additionalProperties' => false],
+                'source_type' => 'builtin', 'enabled' => true, 'max_limit' => self::ERP_MAX_LIMIT, 'business_version' => 0,
+                'allowed_roles' => $row['allowed_roles'] ?? [], 'access_custom' => false,
                 'security_level' => $level, 'sensitivity_level' => $level, 'required_permissions' => $permissions, 'allow_external_mcp' => false];
         }
         return $result;
@@ -58,16 +96,19 @@ final class AiToolRegistry
         if (!Schema::hasTable('erp_ai_tools')) return $definitions;
 
         $rows = AiTool::query()->where('source_type', 'builtin')->whereIn('code', array_keys($definitions))
-            ->get(['id', 'code', 'name', 'description', 'allow_external_mcp', 'enabled', 'business_version', 'config_json']);
+            ->get(['id', 'code', 'name', 'description', 'allow_external_mcp', 'enabled', 'business_version', 'config_json', 'required_permissions_json']);
         foreach ($rows as $tool) {
             if (!isset($definitions[$tool->code])) continue;
-            // 覆盖行永远不决定内置权限、分级、处理器或参数类型。
-            $max = max(1, min(15, (int) ($tool->config_json['max_limit'] ?? 15)));
             $entry = &$definitions[$tool->code];
             $entry = array_replace($entry, $tool->only(['id', 'name', 'description', 'allow_external_mcp', 'enabled', 'business_version']));
-            $entry['max_limit'] = $max;
-            $entry['parameters']['properties']['limit']['maximum'] = $max;
-            $entry['parameters']['properties']['limit']['default'] = min(10, $max);
+            // 旧覆盖行只调整名称或启停，不能将其中的空权限误解释为对全员开放。
+            if (($tool->config_json['access_custom'] ?? false) === true) {
+                $entry['access_custom'] = true;
+                $entry['allowed_roles'] = array_values($tool->config_json['allowed_roles'] ?? []);
+                $entry['required_permissions'] = array_values($tool->required_permissions_json ?? []);
+            }
+            // 考勤含员工身份与外勤位置，历史覆盖配置也不能将其开放给外部令牌。
+            if ($tool->code === 'erp.dingtalk.attendance') $entry['allow_external_mcp'] = false;
             unset($entry);
         }
         return $definitions;
@@ -75,11 +116,15 @@ final class AiToolRegistry
 
     public function searchSchema(string $source, array $config): array
     {
-        $max = max(1, min(15, (int) ($config['max_limit'] ?? 15)));
+        if ($source === 'dify_kb') {
+            return ['type' => 'object', 'required' => ['keyword'], 'additionalProperties' => false, 'properties' => [
+                'keyword' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 500],
+                'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => self::DIFY_MAX_LIMIT, 'default' => self::DIFY_DEFAULT_LIMIT],
+            ]];
+        }
         $keyword = $source === 'http_readonly' || !empty($config['search_fields']);
-        $properties = $keyword ? ['keyword' => ['type' => 'string', 'maxLength' => 120]] : [];
-        $properties['limit'] = ['type' => 'integer', 'minimum' => 1, 'maximum' => $max, 'default' => min(10, $max)];
-        $schema = ['type' => 'object', 'properties' => $properties, 'additionalProperties' => false];
+        $properties = $keyword ? ['keyword' => ['type' => 'string', 'maxLength' => 200]] : [];
+        $schema = ['type' => 'object', 'properties' => $properties + $this->paginationSchema($source), 'additionalProperties' => false];
         if ($source === 'http_readonly' && ($config['url'] ?? '') === AiDynamicToolRunner::LEXIANG_URL) {
             $schema['required'] = ['keyword'];
         }
@@ -92,14 +137,15 @@ final class AiToolRegistry
         $source = $tool->source_type;
         $remote = $source === 'mcp_remote';
         $config = $tool->config_json ?? [];
-        $max = max(1, min(15, (int) ($config['max_limit'] ?? 15)));
         $permissions = $tool->required_permissions_json ?? [];
         if ($source === 'erp_view') $entity ??= AiDynamicToolRunner::builtinEntities()[$config['entity'] ?? ''] ?? null;
         $schema = $remote ? ($tool->parameters_schema_json ?? []) : $this->searchSchema($source, $config);
+        $max = $remote ? self::ERP_MAX_LIMIT : $schema['properties']['limit']['maximum'];
         if ($remote && empty($schema['properties'])) $schema['properties'] = (object) [];
         return [
             'code' => $tool->code, 'name' => $tool->name, 'description' => $tool->description,
             'business_version' => $tool->business_version, 'source_type' => $source, 'enabled' => $tool->enabled,
+            'allowed_roles' => array_values($config['allowed_roles'] ?? []),
             'required_permissions' => $permissions, 'entity_permissions' => $entity['required_permissions'] ?? [],
             'security_level' => $tool->security_level, 'sensitivity_level' => $tool->security_level,
             'allow_external_mcp' => !$remote && $tool->allow_external_mcp, 'parameters' => $schema, 'max_limit' => $max,
@@ -111,12 +157,13 @@ final class AiToolRegistry
         return $this->catalog();
     }
 
-    private function catalog(?object $actor = null, array $actual = [], bool $super = false): array
+    private function catalog(?object $actor = null, array $actual = [], bool $super = false, array $roles = []): array
     {
         $builtins = $this->builtinOverrides();
         $result = array_filter($builtins, fn ($tool) => $tool['enabled']);
         if (!Schema::hasTable('erp_ai_tools')) return $result;
-        $rows = AiTool::query()->where('enabled', true)->whereIn('source_type', ['erp_view', 'http_readonly', 'mcp_remote'])
+        $sources = ['erp_view', 'http_readonly', 'dify_kb', 'mcp_remote'];
+        $rows = AiTool::query()->where('enabled', true)->whereIn('source_type', $sources)
             ->whereIn('security_level', ['L1', 'L2'])->orderBy('sort_order')->orderBy('id')
             ->get(['code', 'name', 'description', 'source_type', 'connector_id', 'remote_tool_name', 'enabled', 'security_level',
                 'config_json', 'required_permissions_json', 'parameters_schema_json', 'allow_external_mcp', 'business_version']);
@@ -130,14 +177,14 @@ final class AiToolRegistry
             $entity = null;
             $name = str_replace('.', '_', $tool->code);
             if (in_array($name, $reserved, true) || !in_array($tool->security_level, ['L1', 'L2'], true)
-                || !in_array($tool->source_type, ['erp_view', 'http_readonly', 'mcp_remote'], true)) continue;
+                || !in_array($tool->source_type, $sources, true)) continue;
             if ($tool->source_type === 'mcp_remote' && !in_array($tool->remote_tool_name, $connectors[$tool->connector_id] ?? [], true)) continue;
             if ($tool->source_type === 'erp_view') {
                 $config = $tool->config_json ?? [];
                 $entities ??= $this->dynamic->entityCatalog();
                 if (!is_string($config['entity'] ?? null) || !isset($entities[$config['entity']])) continue;
                 $entity = $entities[$config['entity']];
-                if ($actor && !$this->dynamic->visibleFields($config, $actor, $actual, $super, $entity)) continue;
+                if ($actor && !$this->dynamic->visibleFields($config, $actor, $actual, $super, $entity, $tool->required_permissions_json ?? [], $roles)) continue;
             }
             // 并发创建或历史数据可能在点号映射后重名，歧义工具都不投放，避免调用错对象。
             if (isset($names[$name])) {
@@ -150,6 +197,11 @@ final class AiToolRegistry
         return $result;
     }
 
+    public static function matchesAccess(array $allowedRoles, array $permissions, array $roles, array $actual): bool
+    {
+        return array_intersect($allowedRoles, $roles) || array_intersect($permissions, $actual);
+    }
+
     public function available(object $actor, array $permCodes, string $level = 'L2'): array
     {
         if (!$this->auth->isActiveUser($actor) || !empty($actor->deleted_at) || (int) ($actor->legacy_id ?? 0) <= 0) return [];
@@ -157,8 +209,13 @@ final class AiToolRegistry
         $actual = array_intersect($permCodes, $this->auth->permissionCodes($actor));
         $super = $this->auth->isSuperAdmin($actor);
         if (!in_array($level, ['L1', 'L2'], true)) return [];
-        return array_filter($this->catalog($actor, $actual, $super), fn ($tool) => ($level !== 'L1' || $tool['sensitivity_level'] === 'L1')
-            && ($super || !$tool['required_permissions'] || array_intersect($tool['required_permissions'], $actual)));
+        $roles = $this->auth->roleCodes($actor);
+        return array_filter($this->catalog($actor, $actual, $super, $roles), static function ($tool) use ($level, $super, $roles, $actual): bool {
+            if ($level === 'L1' && $tool['sensitivity_level'] !== 'L1') return false;
+            if ($super) return true;
+            if (!$tool['allowed_roles'] && !$tool['required_permissions']) return $tool['source_type'] !== 'dify_kb';
+            return self::matchesAccess($tool['allowed_roles'], $tool['required_permissions'], $roles, $actual);
+        });
     }
 
     public function availableForExternalToken(object $actor, array $permCodes, array $allowedTools, string $maxLevel): array
@@ -191,32 +248,49 @@ final class AiToolRegistry
 
     public function execute(
         string $code, array $arguments, object $actor, array $permCodes, string $level = 'L2', ?array $allowedTools = null,
+        bool $tablePage = false,
     ): array {
         $started = microtime(true);
         $definition = null;
-        $ok = $denied = $invalid = false;
+        $ok = $denied = $invalid = $isDify = false;
         try {
             // 外部调用在真正执行时重算交集，不能沿用 tools/list 时返回的过期目录。
             $catalog = $allowedTools === null ? $this->available($actor, $permCodes, $level)
                 : $this->availableForExternalToken($actor, $permCodes, $allowedTools, $level);
             $definition = $catalog[$code] ?? null;
             abort_unless($definition, 403, '当前账号无权读取此业务工具。');
-            if ($definition['source_type'] === 'mcp_remote') {
+            // 翻页模式只由会话服务指定，不接受工具入参切换，也不能重放知识库或远程 MCP。
+            if ($tablePage) {
+                abort_unless($allowedTools === null && in_array($definition['source_type'], AiPagedTableService::SOURCES, true), 403);
+                abort_unless(in_array($arguments['limit'] ?? null, AiPagedTableService::PAGE_SIZES, true), 422);
+            }
+            $isDify = $definition['source_type'] === 'dify_kb';
+            if ($isDify) {
+                // 由适配器按当前版本的知识库配置校验必填关键词和条数，不能套用 ERP 的关键词长度和分页规则。
+                $args = $arguments;
+            } elseif ($definition['source_type'] === 'mcp_remote') {
                 abort_if(strlen(json_encode($arguments, JSON_THROW_ON_ERROR)) > 32768, 422);
                 $this->validateRemoteValue($arguments, $definition['parameters']);
                 $args = $arguments;
             } else {
-                abort_if(array_diff(array_keys($arguments), array_keys($definition['parameters']['properties'])), 422);
+                $properties = $definition['parameters']['properties'];
+                abort_if(array_diff_key($arguments, $properties), 422);
                 $args = Validator::make($arguments, [
-                    'keyword' => 'sometimes|string|max:120', 'limit' => 'sometimes|integer|min:1|max:15',
+                    'keyword' => 'sometimes|string|max:200', 'limit' => 'sometimes|integer|min:1|max:'.$definition['max_limit'],
+                    'page' => 'sometimes|integer|min:1|max:1000',
                     'scope' => 'sometimes|in:sales,stock', 'order_id' => 'sometimes|integer|min:1',
-                    'days' => 'sometimes|integer|min:1|max:90', 'date_from' => 'sometimes|date_format:Y-m-d',
-                    'date_to' => 'sometimes|date_format:Y-m-d|before_or_equal:today',
+                    'bom_id' => 'sometimes|integer|min:1',
+                    'days' => 'sometimes|integer|min:1|max:365', 'date_from' => 'sometimes|date_format:Y-m-d',
+                    'date_to' => 'sometimes|date_format:Y-m-d'.($code === 'erp.purchase.documents' ? '' : '|before_or_equal:today'),
+                    'doc_type' => 'sometimes|required|string|in:orders,requests,plans,receipts',
+                    'management_scope' => 'sometimes|required|string|in:factory,office', 'status' => 'sometimes|string',
                 ])->validate();
-                $args['limit'] = min($definition['max_limit'], (int) ($args['limit'] ?? 10));
+                foreach (['limit', 'page'] as $key) {
+                    if (isset($properties[$key])) $args[$key] = (int) ($args[$key] ?? $properties[$key]['default']);
+                }
             }
             if ($definition['source_type'] === 'builtin') {
-                $data = $this->runBuiltin($code, $args, $actor);
+                $data = $this->runBuiltin($code, $args, $actor, $tablePage, $definition['access_custom']);
             } else {
                 // 目录校验和加载密文之间可能发生编辑或停用，拒绝用新配置执行旧授权。
                 $tool = AiTool::query()->where('code', $code)->where('enabled', true)
@@ -225,17 +299,19 @@ final class AiToolRegistry
                 $data = match ($tool->source_type) {
                     'erp_view' => $this->dynamic->runErpView($tool, $args, $actor, $permCodes),
                     'http_readonly' => $this->dynamic->runHttpReadonly($tool, $args, $actor),
+                    'dify_kb' => $this->dify->retrieve($tool, $args),
                     'mcp_remote' => $this->dynamic->runMcpRemote($tool, $args),
                     default => abort(403),
                 };
             }
-            // 原工具存在按多种类型分别取 limit 或按工单展开树的情况，最终摘要仍需遵守管理员配置上限。
-            $max = $definition['source_type'] === 'mcp_remote' ? 15 : $args['limit'];
-            if (count($data['items'] ?? []) > $max) {
-                $data['items'] = array_slice($data['items'], 0, $max);
-                $data['truncated'] = true;
+            if ($isDify) {
+                $data = $this->dify->compact($this->output->sanitizeSecretsOnly($data));
+            } else {
+                // 分页由各来源执行。多分类各占一页，远端按自己的协议返回，不能再按单类 limit 截断。
+                $data = $this->output->sanitize($data);
+                // 交互翻页最多 50 行，由表格格式器裁剪单元格。按模型预算丢弃尾行会让下一页跳过这些记录。
+                if (!$tablePage) $data = $this->compact($data);
             }
-            $data = $this->compact($this->output->sanitize($data));
             $summary = '已读取 '.count($data['items'] ?? []).' 项'.$definition['name'].'摘要';
             $ok = true;
         } catch (Throwable $e) {
@@ -243,24 +319,29 @@ final class AiToolRegistry
             $denied = in_array($status, [401, 403], true);
             $invalid = $status === 422 || $e instanceof ValidationException;
             $summary = $denied ? '无权读取该业务范围' : ($invalid ? '工具参数或配置无效' : '读取未完成，请缩小条件或稍后重试');
-            // SQL、模型输出、凭据及原始异常都不进入对话或审计摘要。
+            // 只透出考勤固定日期提示，其他异常（包括 SQL、凭据和模型输出）不进入对话或审计摘要。
+            if ($invalid && $code === 'erp.dingtalk.attendance' && $e->getMessage() === DingTalkAttendanceService::DATE_RANGE_ERROR) {
+                $summary = DingTalkAttendanceService::DATE_RANGE_ERROR;
+            }
             $data = ['error' => $denied ? 'permission_denied' : ($invalid ? 'invalid_arguments' : 'tool_failed'), 'message' => $summary];
         }
-        return ['payload_for_llm' => json_encode($this->costs->redact($data), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+        return ['payload_for_llm' => json_encode($isDify ? $data : $this->costs->redact($data), self::JSON_FLAGS),
             'trace_summary' => ['tool' => $definition ? $code : 'unknown', 'name' => $definition['name'] ?? '未知工具',
                 'security_level' => $definition['security_level'] ?? null, 'invalid' => $invalid,
                 'summary' => $summary, 'ms' => (int) round((microtime(true) - $started) * 1000), 'ok' => $ok, 'denied' => $denied]];
     }
 
-    private function runBuiltin(string $code, array $args, object $actor): array
+    private function runBuiltin(string $code, array $args, object $actor, bool $tablePage, bool $customAccess): array
     {
         return match ($code) {
+            'erp.purchase.documents' => $this->reads->purchaseDocuments($args, $actor),
             'erp.sales.orders' => $this->reads->salesOrders($args, $actor),
-            'erp.crm.customers_and_followups' => $this->reads->customersAndFollowups($args, $actor),
+            'erp.crm.customers_and_followups' => $this->reads->customersAndFollowups($args, $actor, $tablePage),
             'erp.crm.daily_reports' => $this->reads->dailyReports($args, $actor),
             'erp.mfg.order_progress' => $this->reads->orderProgress($args, $actor),
-            'erp.mfg.rework_and_labor' => $this->reads->reworkAndLabor($args, $actor),
-            'erp.master.products_skus_boms' => $this->reads->productsSkusBoms($args, $actor),
+            'erp.mfg.rework_and_labor' => $this->reads->reworkAndLabor($args, $actor, $tablePage, $customAccess),
+            'erp.master.products_skus_boms' => $this->reads->productsSkusBoms($args, $actor, $customAccess),
+            'erp.dingtalk.attendance' => $this->reads->dingtalkAttendance($args, $actor),
         };
     }
 
@@ -289,37 +370,64 @@ final class AiToolRegistry
         }
     }
 
+    private function jsonLength(mixed $value): int
+    {
+        return mb_strlen(json_encode($value, self::JSON_FLAGS));
+    }
+
     private function compact(array $data): array
     {
-        $truncated = false;
-        $trim = function ($value, int $textLimit = 500, ?int $listLimit = null) use (&$trim, &$truncated) {
-            if (is_string($value)) {
-                if (mb_strlen($value) <= $textLimit) return $value;
-                $truncated = true;
-                return mb_substr($value, 0, $textLimit - 1).'…';
-            }
-            if (!is_array($value)) return $value;
-            if ($listLimit !== null && array_is_list($value) && count($value) > $listLimit) {
-                $value = array_slice($value, 0, $listLimit);
-                $truncated = true;
-            }
-            return array_map(fn ($child) => $trim($child, $textLimit, $listLimit), $value);
-        };
-        $data = $trim($data);
-        // 先压缩单条长日报/工单树，再裁剪条数；否则一条大记录就会被整条删光，返回空数据误导模型。
-        foreach ($data['items'] ?? [] as $index => $item) {
-            foreach ([[240, 3], [120, 2], [60, 1]] as [$textLimit, $listLimit]) {
-                if (mb_strlen(json_encode($item, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)) <= 1800) break;
-                $item = $trim($item, $textLimit, $listLimit);
-            }
-            $data['items'][$index] = $item;
+        if (empty($data['items']) && $this->jsonLength($data) <= self::PAYLOAD_LIMIT) return $data;
+        // 逐条累计实际编码后的字符数，避免大页反复序列化整包。空数组的方括号已计入外层。
+        $items = $data['items'] ?? [];
+        $data['items'] = [];
+        $length = $this->jsonLength($data);
+        foreach ($items as $item) {
+            $length += $this->jsonLength($item) + ($data['items'] ? 1 : 0);
+            $data['items'][] = $item;
+            if ($length > self::PAYLOAD_LIMIT) break;
         }
-        if ($truncated) $data['truncated'] = true;
-        // 以整条摘要裁剪，始终保持有效 JSON，不能截断 JSON 字符串冒充完整查询结果。
-        while (mb_strlen(json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)) > 6000 && !empty($data['items'])) {
-            array_pop($data['items']);
-            $data['truncated'] = true;
+        if ($length <= self::PAYLOAD_LIMIT) return $data;
+
+        $data['truncated'] = true;
+        $data['has_more'] = true;
+        // 超预算后直接翻到下一页会漏掉本页末尾，先缩小查询范围或减小页长重新分页。
+        $data['pagination_hint'] = '结果过长，请缩小筛选范围。支持分页时可减小 limit 从第一页重读，再递增 page 翻页。';
+        $length = $this->jsonLength($data);
+        while ($length > self::PAYLOAD_LIMIT && count($data['items']) > 1) {
+            $length -= $this->jsonLength(array_pop($data['items'])) + 1;
         }
+        if ($length <= self::PAYLOAD_LIMIT) return $data;
+
+        // 仅剩一项仍过长时，按 JSON 实际预算二分寻找可保留的最大文本长度。
+        $item = array_pop($data['items']);
+        $budget = self::PAYLOAD_LIMIT - $this->jsonLength($data);
+        if ($budget < 0) return ['items' => [], 'truncated' => true, 'has_more' => true, 'pagination_hint' => $data['pagination_hint']];
+        // 只有键名和数字等结构本身就装不下时才允许缩短嵌套列表，保留订单 ID 以供继续查明细。
+        $trimLists = $this->jsonLength($this->clipItem($item, 1, false)) > $budget;
+        $low = 1;
+        $high = $budget;
+        $best = null;
+        while ($low <= $high) {
+            $mid = intdiv($low + $high, 2);
+            $candidate = $this->clipItem($item, $mid, $trimLists);
+            if ($this->jsonLength($candidate) <= $budget) {
+                $best = $candidate;
+                $low = $mid + 1;
+            } else {
+                $high = $mid - 1;
+            }
+        }
+        if ($best !== null) $data['items'][] = $best;
         return $data;
+    }
+
+    private function clipItem(mixed $value, int $limit, bool $trimLists): mixed
+    {
+        if (is_array($value)) {
+            if ($trimLists && array_is_list($value)) $value = array_slice($value, 0, $limit);
+            return array_map(fn ($child) => $this->clipItem($child, $limit, $trimLists), $value);
+        }
+        return is_string($value) && mb_strlen($value) > $limit ? mb_substr($value, 0, $limit - 1).'…' : $value;
     }
 }

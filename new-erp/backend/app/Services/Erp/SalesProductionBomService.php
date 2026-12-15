@@ -22,6 +22,13 @@ final class SalesProductionBomService
         private readonly ItemCategoryApplicationService $categories,
     ) {}
 
+    public static function hasConfirmedAdjustments(?array $snapshot): bool
+    {
+        return (bool) (data_get($snapshot, 'sales_confirmation.has_adjustments')
+            || data_get($snapshot, 'sales_confirmation.has_replacements')
+            || data_get($snapshot, 'sales_confirmation.has_removals'));
+    }
+
     public function preview(SalesOrderLine $line, float $baseQty): array
     {
         try {
@@ -35,18 +42,28 @@ final class SalesProductionBomService
     public function confirm(SalesOrderLine $line, float $baseQty, array $decision): array
     {
         $replacements = $decision['bom_replacements'] ?? [];
+        $removals = $decision['bom_removals'] ?? [];
+        if (! $replacements && ! $removals) return $this->resolve($line, $baseQty, true);
         $reason = trim((string) ($decision['bom_adjustment_reason'] ?? ''));
-        if (! $replacements) return $this->resolve($line, $baseQty, true);
-        if ($baseQty <= 0) $this->invalid('有替换物料时，本次工单生产数量必须大于零。');
-        if ($reason === '') $this->invalid('请填写本单 BOM 的替换原因。');
+        if ($baseQty <= 0) $this->invalid('调整本单 BOM 时，本次工单生产数量必须大于零。', 'production_qty');
+        if ($reason === '') $this->invalid('请填写本单 BOM 的调整原因。', 'bom_adjustment_reason');
 
         $resolved = $this->resolve($line, $baseQty, true);
         $this->assertRevision($resolved['snapshot'], $decision['bom_revision'] ?? null);
         $snapshot = $resolved['snapshot'];
         $positions = collect($snapshot['items'])->keyBy('sales_position_key');
+        $removedKeys = [];
+        foreach ($removals as $key) {
+            if (isset($removedKeys[$key])) $this->invalid('同一 BOM 位置不能重复移除。', 'bom_removals');
+            $position = $positions->get($key);
+            if (! $position) $this->invalid('移除位置不在当前销售行的标准 BOM 中，请重新核对。', 'bom_removals');
+            if ($position['removal_block_reason'] !== null) $this->invalid($position['removal_block_reason'], 'bom_removals');
+            $removedKeys[$key] = true;
+        }
         $selected = [];
         foreach ($replacements as $replacement) {
             $key = $replacement['position_key'];
+            if (isset($removedKeys[$key])) $this->invalid('同一 BOM 位置不能同时替换和移除。', 'bom_removals');
             if (isset($selected[$key])) $this->invalid('同一 BOM 位置只能选择一项替换物料。');
             $position = $positions->get($key);
             if (! $position) $this->invalid('所选位置不在当前销售行的标准 BOM 中，请重新选择。');
@@ -54,15 +71,33 @@ final class SalesProductionBomService
             $selected[$key] = (int) $replacement['replacement_item_id'];
         }
 
+        // 同一物料可能在多个位置使用。按位置分开完整快照，只有保留项参与用料、齐套和子工单计算。
+        [$removed, $kept] = collect($snapshot['items'])->partition(fn (array $row) => isset($removedKeys[$row['sales_position_key']]));
+        if ($kept->isEmpty()) $this->invalid('本单 BOM 至少保留 1 项物料，不能全部移除。', 'bom_removals');
+        $snapshot['items'] = $kept->values()->all();
+        $snapshot['sales_confirmation'] = array_merge($snapshot['sales_confirmation'], [
+            'adjustment_reason' => $reason,
+            'has_replacements' => (bool) $replacements,
+            'has_removals' => (bool) $removals,
+            'has_adjustments' => true,
+            'removed_items' => $removed->values()->all(),
+        ]);
+        if ($selected) $this->applyReplacements($snapshot['items'], $selected, (int) $line->item_id);
+
+        return ['snapshot' => $snapshot, 'plan' => $this->plans->applyConfirmedMaterials($resolved['plan'], $snapshot, $baseQty), 'block_reason' => null];
+    }
+
+    private function applyReplacements(array &$positions, array $selected, int $outputItemId): void
+    {
         // 多个位置按统一物料顺序加锁，避免同批验证和随后建工单读到不同物料状态。
         $items = $this->materialQuery()->with(['unit' => fn ($q) => $q->lockForUpdate(), 'unit.standardUnit' => fn ($q) => $q->lockForUpdate()])
             ->whereKey(array_values($selected))->orderBy('erp_items.id')->lockForUpdate()->get()->keyBy('id');
-        foreach ($snapshot['items'] as &$position) {
+        foreach ($positions as &$position) {
             $id = $selected[$position['sales_position_key']] ?? null;
             if ($id === null) continue;
             $item = $items->get($id);
             $unit = $this->units->canonicalUnit($item?->unit);
-            if (! $item || $id === (int) $line->item_id || $id === (int) $position['component_item_id']
+            if (! $item || $id === $outputItemId || $id === (int) $position['component_item_id']
                 || (int) $unit?->id !== (int) $position['sales_unit_id']) {
                 $this->invalid('所选物料已不可替换或库存基本单位与标准物料不一致，请重新选择。');
             }
@@ -74,9 +109,6 @@ final class SalesProductionBomService
             $position['unit_id'] = $item->unit_id;
         }
         unset($position);
-        $snapshot['sales_confirmation']['adjustment_reason'] = $reason;
-        $snapshot['sales_confirmation']['has_replacements'] = true;
-        return ['snapshot' => $snapshot, 'plan' => $this->plans->applyConfirmedMaterials($resolved['plan'], $snapshot, $baseQty), 'block_reason' => null];
     }
 
     public function candidates(SalesOrderLine $line, array $input): array
@@ -157,6 +189,7 @@ final class SalesProductionBomService
         $routingIdentity = collect($plan['operations'])->map(fn (array $op) => array_intersect_key($op, array_flip([
             'routing_operation_id', 'operation_id', 'sequence', 'execution_context', 'operation_name', 'material_supply_rules',
         ])))->all();
+        $removalBlock = $snapshot['phantom_expansion_complete'] ? null : 'BOM 还有虚拟件未完整展开，请先补齐生产资料。';
         foreach ($snapshot['items'] as &$position) {
             $item = $items->get((int) $position['component_item_id']);
             $unit = $this->units->canonicalUnit($item?->unit);
@@ -172,7 +205,7 @@ final class SalesProductionBomService
             $position['sales_operation_name'] = $materialOperations->get($position['id'], collect())
                 ->map(fn (array $row) => $operationNames->get($row['operation_key']))->filter()->unique()->implode('、') ?: null;
             $position['replacement_block_reason'] = match (true) {
-                ! $snapshot['phantom_expansion_complete'] => 'BOM 还有虚拟件未完整展开，请先补齐生产资料。',
+                $removalBlock !== null => $removalBlock,
                 ! $item || ! $unit || $bomUnit?->id !== $unit->id => '原物料的库存基本单位和 BOM 用量单位不一致。',
                 $item->isPhantom(), ! empty($position['child_bom_id']), WorkOrderService::isChildOrderItem($item) => '此位置涉及子 BOM，请由技术处理。',
                 $item->cuttingMode() !== 'none', $item->materialManagementMode() !== 'quantity', ! empty($position['cutting_quantity_snapshot']) => '此位置涉及尺寸下料或按实物管理，请由技术处理。',
@@ -182,6 +215,12 @@ final class SalesProductionBomService
         unset($position);
 
         $snapshot['sales_confirmation'] = ['revision' => hash('sha256', json_encode([$snapshot, $routingIdentity], JSON_THROW_ON_ERROR)), 'has_replacements' => false];
+        // 移除资格和展开行序均由已有快照决定，追加展示字段不应使旧版替换草稿失效。
+        foreach ($snapshot['items'] as $index => &$position) {
+            $position['removal_block_reason'] = $removalBlock;
+            $position['sales_position_index'] = $index;
+        }
+        unset($position);
         $plan['bom'] = $snapshot;
         return ['snapshot' => $snapshot, 'plan' => $plan, 'block_reason' => implode('；', $snapshot['phantom_expansion_block_reasons'] ?? []) ?: null];
     }
@@ -189,25 +228,31 @@ final class SalesProductionBomService
     private function detail(?array $snapshot, float $baseQty, bool $historical = false): ?array
     {
         if ($snapshot === null) return null;
+        $display = fn (array $position) => [
+            'position_key' => $position['sales_position_key'],
+            'position_index' => $position['sales_position_index'] ?? null,
+            'component_item_id' => (int) $position['component_item_id'],
+            'component_item_code' => $position['component_item_code'], 'component_item_name' => $position['component_item_name'],
+            'spec' => $position['component_snapshot']['spec'], 'unit_name' => $position['component_snapshot']['unit_name'],
+            'qty' => (float) (data_get($position, 'cutting_quantity_snapshot.theoretical_qty') ?? $position['qty']),
+            'loss_rate' => (float) ($position['loss_rate'] ?? 0), 'fixed_qty' => (float) ($position['fixed_qty'] ?? 0),
+            'total_required_qty' => $baseQty > 0 ? WorkOrderPlanBuilder::requiredQuantity($position, $baseQty) : 0,
+            'operation_name' => $position['sales_operation_name'],
+            'can_replace' => ! $historical && $position['replacement_block_reason'] === null,
+            'replacement_block_reason' => $position['replacement_block_reason'],
+            'can_remove' => ! $historical && ($position['removal_block_reason'] ?? null) === null,
+            'removal_block_reason' => $position['removal_block_reason'] ?? null,
+            'original_component' => $position['original_component'] ?? null,
+        ];
         return [
             'id' => (int) $snapshot['id'], 'bom_no' => $snapshot['bom_no'], 'version' => $snapshot['version'],
             'revision' => data_get($snapshot, 'sales_confirmation.revision'),
             'production_base_qty' => $baseQty,
             'adjustment_reason' => data_get($snapshot, 'sales_confirmation.adjustment_reason'),
             'block_reason' => implode('；', $snapshot['phantom_expansion_block_reasons'] ?? []) ?: null,
-            'items' => array_map(fn (array $position) => [
-                'position_key' => $position['sales_position_key'],
-                'component_item_id' => (int) $position['component_item_id'],
-                'component_item_code' => $position['component_item_code'], 'component_item_name' => $position['component_item_name'],
-                'spec' => $position['component_snapshot']['spec'], 'unit_name' => $position['component_snapshot']['unit_name'],
-                'qty' => (float) (data_get($position, 'cutting_quantity_snapshot.theoretical_qty') ?? $position['qty']),
-                'loss_rate' => (float) ($position['loss_rate'] ?? 0), 'fixed_qty' => (float) ($position['fixed_qty'] ?? 0),
-                'total_required_qty' => $baseQty > 0 ? WorkOrderPlanBuilder::requiredQuantity($position, $baseQty) : 0,
-                'operation_name' => $position['sales_operation_name'],
-                'can_replace' => ! $historical && $position['replacement_block_reason'] === null,
-                'replacement_block_reason' => $position['replacement_block_reason'],
-                'original_component' => $position['original_component'] ?? null,
-            ], $snapshot['items']),
+            'items' => array_map($display, $snapshot['items']),
+            'removed_items' => array_map(fn (array $position) => $display($position) + ['removed' => true],
+                data_get($snapshot, 'sales_confirmation.removed_items', [])),
         ];
     }
 
@@ -239,12 +284,12 @@ final class SalesProductionBomService
     private function assertRevision(?array $snapshot, ?string $revision): void
     {
         if (! $snapshot || ! $revision || ! hash_equals($snapshot['sales_confirmation']['revision'], $revision)) {
-            throw new WorkOrderDomainException('bom_revision_conflict', '标准 BOM 或用料工序已变化，请重新计算并核对本单替换。', 409);
+            throw new WorkOrderDomainException('bom_revision_conflict', '标准 BOM 或用料工序已变化，请重新计算并核对本单调整。', 409);
         }
     }
 
-    private function invalid(string $message): never
+    private function invalid(string $message, string $field = 'bom_replacements'): never
     {
-        throw ValidationException::withMessages(['bom_replacements' => $message]);
+        throw ValidationException::withMessages([$field => $message]);
     }
 }

@@ -31,10 +31,10 @@ final class AiAgentService
     public function ensureBuiltinAgents(): void
     {
         $builtins = [
-            // 新安装也只默认挂载原六项能力，外部工具必须由发布人明确选择。
+            // 默认只挂载内置工具，外部工具必须由发布人明确选择。
             ['general', '简谈 AI · 通用助手', 'general', 'L2', array_keys($this->tools->builtins()),
                 '像自然的中文聊天助手一样交流。用户问 ERP 业务时主动调用可用只读工具，说明查询范围和时间；无数据、无权限或工具失败时如实说明。',
-                '串联销售、客户与生产记录，帮你快速查单据、看进展、理清今天的业务重点。',
+                '串联销售、客户、采购与生产记录，帮你快速查单据、看进展、理清今天的业务重点。',
                 ['列出本周待交付的销售订单，标明交期与当前进度', '帮我查看近期商机的跟进记录和待确认事项', '查看双滤高配智能款的现有 SKU 与默认 BOM']],
             ['water_config', '水质配置单助手', 'sales', 'L2', ['erp.master.products_skus_boms'],
                 '根据客户水质参数和化验单文字匹配真实商品与 SKU，输出建议配置单。先追问缺失的产水量、用途、原水指标和 380V/220V 电源条件。仅使用查询到的型号与规格，不编造去除能力、认证或配件，不触碰采购价、成本和毛利。',
@@ -69,6 +69,17 @@ final class AiAgentService
         }
     }
 
+    private function includePurchaseTool(AiAgent $agent): void
+    {
+        // 对已有通用助手只补运行时默认能力，不重写已发布版本或恢复停用的助手。
+        // 每次对话仍与当前员工可用目录取交集，历史版本的其他工具选择保持原样。
+        if ($agent->code !== 'general' || $agent->scope_type !== 'system' || $agent->security_level !== 'L2') return;
+        $version = $agent->publishedVersion;
+        if ($version && !in_array('erp.purchase.documents', $version->tool_codes ?? [], true)) {
+            $version->tool_codes = [...($version->tool_codes ?? []), 'erp.purchase.documents'];
+        }
+    }
+
     private function visibleQuery(object $actor): Builder
     {
         $query = AiAgent::query()->whereIn('security_level', ['L1', 'L2']);
@@ -94,6 +105,7 @@ final class AiAgentService
         elseif (!$this->canManage($actor)) $query->where(fn ($q) => $q->where('status', 'published')->orWhere('owner_legacy_id', $actor->legacy_id));
         if (!empty($filters['keyword'])) $query->where('name', 'like', '%'.addcslashes($filters['keyword'], '\\%_').'%');
         return $query->orderBy('sort_order')->orderBy('id')->paginate($filters['per_page'] ?? 10)->through(function (AiAgent $agent) use ($actor): array {
+            $this->includePurchaseTool($agent);
             return $agent->toArray() + ['is_mine' => $agent->scope_type === 'personal' && (int) $agent->owner_legacy_id === (int) $actor->legacy_id,
                 'can_manage' => $this->canManage($actor) || ($agent->scope_type === 'personal' && (int) $agent->owner_legacy_id === (int) $actor->legacy_id)];
         })->toArray();
@@ -112,6 +124,7 @@ final class AiAgentService
         }
         $agent = $this->visibleQuery($actor)->where('code', $code)->where('status', 'published')->with('publishedVersion')->first();
         abort_unless($agent && $agent->publishedVersion && (int) $agent->publishedVersion->agent_id === (int) $agent->id, 404, '智能体不存在、已停用或不在可见范围。');
+        $this->includePurchaseTool($agent);
         return ['id' => $agent->id, 'code' => $agent->code, 'name' => $agent->name, 'security_level' => $agent->security_level]
             + $agent->publishedVersion->only(['system_prompt', 'tool_codes', 'quick_prompts', 'temperature', 'service_code', 'model_name']);
     }
