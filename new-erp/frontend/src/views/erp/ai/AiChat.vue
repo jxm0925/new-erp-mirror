@@ -58,6 +58,10 @@
         </div>
         <div class="topbar-actions">
           <button v-if="!historyOpen" class="ai-button" :disabled="generating || loadingSession" @click="newConversation">+ 新对话</button>
+          <button class="ai-button kb-entry" :disabled="!bootReady" aria-haspopup="dialog" title="文档、图片和视频仅本人可见，可接入本人 WorkBuddy MCP" @click="openPersonalKb('list')">
+            <i class="el-icon-collection" aria-hidden="true"></i>我的知识库
+            <span v-if="personalKb.enabled_count > 0" class="kb-count-chip" :aria-label="personalKb.enabled_count + ' 篇已启用'">{{ personalKb.enabled_count }}</span>
+          </button>
           <button class="ai-button" :disabled="!bootReady" @click="openManager">管理智能体</button>
           <button v-if="permissions.tools_manage || permissions.token_manage" class="ai-button accent" @click="$router.push('/ai/tools-mcp')"><i class="el-icon-connection" aria-hidden="true"></i>工具与 MCP</button>
           <button v-if="permissions.audit_view" class="ai-button" @click="openAudit">调用审计</button>
@@ -215,6 +219,7 @@
               <div class="input-tools">
                 <input ref="fileInput" class="file-input" type="file" :accept="documentExtensions.join(',')" @change="uploadAttachment">
                 <button class="ai-button" :title="documentHint" :disabled="generating || uploading || attachments.length >= 3 || !bootReady" @click="$refs.fileInput.click()"><i :class="uploading ? 'green-spinner' : 'el-icon-paperclip'" aria-hidden="true"></i>{{ uploading ? '正在解析…' : '传文档' }}</button>
+                <button class="ai-button" :disabled="!bootReady" aria-haspopup="dialog" title="新建个人知识，支持文档、图片和视频" @click="openPersonalKb('create')"><i class="el-icon-collection" aria-hidden="true"></i>存入我的知识库</button>
                 <button class="ai-button" :disabled="generating || !bootReady" :aria-expanded="String(atOpen)" @click="toggleAt">@ 选智能体</button>
               </div>
               <div class="send-actions">
@@ -231,6 +236,8 @@
         </div>
       </footer>
     </section>
+
+    <AiPersonalKbDialog :visible.sync="personalKbOpen" :initial-mode="personalKbMode" @updated="personalKb = $event" />
 
     <el-dialog class="ai-dialog list-dialog manager-dialog" modal-class="ai-chat-mask" title="管理智能体" :visible.sync="managerOpen" width="960px" append-to-body :close-on-click-modal="false">
       <div class="dialog-content">
@@ -320,10 +327,31 @@
       <div slot="footer"><button class="ai-button" @click="auditOpen = false">关闭</button></div>
     </el-dialog>
 
-    <el-dialog class="ai-dialog action-dialog" modal-class="ai-chat-action-mask" :title="actionTitle" :visible.sync="actionOpen" width="560px" append-to-body :close-on-click-modal="false" :before-close="closeAction">
+    <el-dialog class="ai-dialog action-dialog" modal-class="ai-chat-action-mask" :title="actionTitle" :visible.sync="actionOpen" :width="actionType === 'editAgent' ? '660px' : '560px'" append-to-body :close-on-click-modal="false" :before-close="closeAction">
       <form class="action-form" @submit.prevent="submitAction">
-        <template v-if="actionType === 'editAgent'"><label>名称<input v-model="actionForm.name" class="ai-input" maxlength="100" :disabled="actionBusy" required></label></template>
-        <label v-if="actionType === 'editAgent'">系统指引<textarea v-model="actionForm.system_prompt" class="ai-input prompt-editor" rows="10" maxlength="12000" :disabled="actionBusy" required></textarea></label>
+        <template v-if="actionType === 'editAgent'">
+          <label>名称<input v-model="actionForm.name" class="ai-input" maxlength="100" :disabled="actionBusy" required></label>
+          <label>系统指引<textarea v-model="actionForm.system_prompt" class="ai-input prompt-editor" rows="4" maxlength="12000" :disabled="actionBusy" required></textarea></label>
+          <div class="agent-tools" role="group" aria-label="挂载工具">
+            <div class="agent-tools-heading">
+              挂载工具
+              <span class="kb-count-chip" aria-live="polite">已选 {{ actionForm.tool_codes.length }} / {{ toolLimit }}</span>
+            </div>
+            <p v-if="editingGeneral" class="muted">通用助手会自动接入已启用的公司知识库（仍按员工角色与权限隔离）。</p>
+            <p v-if="actionForm.tool_codes.length >= toolLimit" class="muted">最多选择 {{ toolLimit }} 项，请先取消一项再添加。</p>
+            <p v-if="editingGeneral && editToolOptions.some(tool => tool.automatic && !tool.selected)" class="muted">标为“自动”的工具即使未勾选，对话时仍会接入。</p>
+            <div v-if="editToolOptions.length" class="agent-tool-grid">
+              <button v-for="tool in editToolOptions" :key="tool.code" type="button" class="agent-tool"
+                :aria-pressed="String(tool.selected)" :disabled="actionBusy || (!tool.selected && actionForm.tool_codes.length >= toolLimit)"
+                @click="toggleAgentTool(tool.code)">
+                <i :class="tool.selected ? 'el-icon-check' : 'el-icon-plus'" aria-hidden="true"></i>
+                <span>{{ tool.name }}</span>
+                <small>{{ tool.source }}{{ tool.automatic ? ' · 自动' : '' }}</small>
+              </button>
+            </div>
+            <p v-else class="muted">当前账号在此密级下暂无可用工具。</p>
+          </div>
+        </template>
         <p v-if="actionType === 'deleteSession'">确定删除「{{ actionTarget.title }}」及其会话入口？</p>
         <p v-if="actionType === 'deleteAgent'">确定删除「{{ actionTarget.name }}」？删除后无法再选择该智能体，新对话请改用其他智能体。</p>
         <p v-if="actionError" class="error-text" role="alert">{{ actionError }}</p>
@@ -358,6 +386,7 @@
 import { getAiBootstrap, listAiSessions, createAiSession, getAiSession, renameAiSession, deleteAiSession, extractAiAttachment, listAiAgents, publishAiAgentDraft, updateAiAgent, deleteAiAgent, listAiAuditLogs, streamAiMessage } from '../../../api/erp/ai'
 import { renderAiMarkdown, stripAgentDraft } from '../../../utils/aiMarkdown'
 import AiPagedTableCard from './AiPagedTableCard.vue'
+import AiPersonalKbDialog from './AiPersonalKbDialog.vue'
 
 const promptSuggestions = {
   general: ['列出本周待交付的销售订单，标明交期与当前进度', '帮我查看近期商机的跟进记录和待确认事项', '查看双滤高配智能款的现有 SKU 与默认 BOM', '梳理当前生产工单中需要协调的缺件问题'],
@@ -368,6 +397,7 @@ const promptSuggestions = {
   agent_builder: ['帮我创建一个整理客户跟进记录的助手', '创建一个关注工单交期与缺件的生产助手', '我想把团队日报汇总成明日行动清单', '创建一个根据现有商品配置起草客户回复的助手']
 }
 const builtinOrder = ['general', 'water_config', 'crm_reply', 'daily_report', 'mfg_insight']
+const toolSources = { builtin: 'ERP 内置', dify_kb: '公司知识库', erp_view: '自定义视图', http_readonly: '外部接口', mcp_remote: '远端 MCP' }
 const documentExtensions = ['.txt', '.md', '.csv', '.json', '.docx', '.xlsx', '.xls']
 const unwrap = response => response.data.data
 
@@ -389,7 +419,7 @@ function syncCopyFeedback(el, { value, oldValue }) {
 
 export default {
   name: 'AiChat',
-  components: { AiPagedTableCard },
+  components: { AiPagedTableCard, AiPersonalKbDialog },
   directives: {
     copyFeedback: { inserted: syncCopyFeedback, componentUpdated: syncCopyFeedback }
   },
@@ -398,6 +428,7 @@ export default {
       historyOpen: window.innerWidth > 1180, narrow: window.innerWidth <= 1180,
       documentExtensions, documentHint: '支持 ' + documentExtensions.join('、') + ' 文档，单份不超过 5MB。',
       bootLoading: false, bootReady: false, bootError: '', runtime: { configured: false, providers: [] }, permissions: {}, agents: [], tools: [],
+      personalKb: { enabled_count: 0, total_count: 0, media_bytes: 0 }, personalKbOpen: false, personalKbMode: 'list',
       selectedAgentCode: 'general', selectedServiceCode: '', selectedModelName: '', agentPage: 1, agentLastPage: 1, loadingMoreAgents: false,
       modelOpen: false, hoveredProviderCode: '', modelPosition: {},
       sessions: [], sessionPage: 1, sessionTotal: 0, sessionKeyword: '', sessionQuery: '', sessionError: '', sessionsLoading: false,
@@ -412,7 +443,7 @@ export default {
       auditStatusOptions: [{ value: '', label: '全部状态' }, { value: 'ok', label: '成功' }, { value: 'stopped', label: '已停止' }, { value: 'denied', label: '无权限' }, { value: 'failed', label: '失败' }],
       auditFieldOptions: [{ value: 'agent_code', label: '智能体代码' }, { value: 'user_legacy_id', label: '操作人编号' }, { value: 'trace_id', label: '调用追踪号' }],
       scopeOptions: [{ value: 'personal', label: '个人智能体' }, { value: 'system', label: '系统智能体' }],
-      actionOpen: false, actionType: '', actionTarget: {}, actionForm: { name: '', system_prompt: '' }, actionBusy: false, actionError: ''
+      actionOpen: false, actionType: '', actionTarget: {}, actionForm: { name: '', system_prompt: '', tool_codes: [] }, toolLimit: 20, actionBusy: false, actionError: ''
     }
   },
   computed: {
@@ -525,6 +556,20 @@ export default {
       })
     },
     lastAssistantKey() { return this.conversation.filter(row => row.message.role === 'assistant').slice(-1)[0]?.message._key },
+    editingGeneral() {
+      return this.actionType === 'editAgent' && this.actionTarget.scope_type === 'system' && this.actionTarget.code === 'general'
+    },
+    editToolOptions() {
+      const levels = this.actionTarget.security_level === 'L2' ? ['L1', 'L2'] : ['L1']
+      return this.tools.filter(tool => levels.includes(tool.sensitivity_level)).map(tool => {
+        const personal = tool.code === 'erp.personal.knowledge'
+        return {
+          code: tool.code, name: tool.name, selected: this.actionForm.tool_codes.includes(tool.code),
+          source: personal ? '个人知识库' : toolSources[tool.source_type] || tool.source_type,
+          automatic: this.editingGeneral && (personal || tool.code === 'erp.purchase.documents' || tool.source_type === 'dify_kb')
+        }
+      })
+    },
     actionTitle() {
       return { deleteSession: '删除对话', editAgent: '编辑智能体', deleteAgent: '删除智能体' }[this.actionType] || '确认操作'
     }
@@ -672,13 +717,21 @@ export default {
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        if (this.generating || this.loadingSession || this.pendingTurn || this.managerOpen || this.auditOpen || this.actionOpen || this.renameBusy) return
+        if (this.generating || this.loadingSession || this.pendingTurn || this.personalKbOpen || this.managerOpen || this.auditOpen || this.actionOpen || this.renameBusy) return
         this.newConversation()
         this.$nextTick(() => this.$refs.composer?.focus())
       }
     },
+    openPersonalKb(mode) {
+      this.closeModelPanel()
+      this.closeHandoff()
+      this.atOpen = false
+      this.personalKbMode = mode
+      this.personalKbOpen = true
+    },
     async loadBootstrap() {
       const request = ++this.requests.bootstrap
+      const previousQuota = this.personalKb
       this.bootLoading = true
       this.bootError = ''
       try {
@@ -686,6 +739,8 @@ export default {
         if (!this.alive || request !== this.requests.bootstrap) return
         this.runtime = data.runtime
         this.permissions = data.permissions || {}
+        // 智能体发布也会刷新工作台，迟到的响应不能覆盖弹窗刚同步的配额。
+        if (data.personal_kb && this.personalKb === previousQuota) this.personalKb = data.personal_kb
         this.agents = data.agents.data || []
         this.tools = data.tools || []
         this.agentPage = Math.max(1, Math.ceil((data.agents.to || this.agents.length) / 10))
@@ -1330,10 +1385,24 @@ export default {
       } catch (error) { this.managerError = this.errorText(error) }
       finally { this.managerBusy = null }
     },
+    validAgentTools(codes) {
+      const available = new Set(this.editToolOptions.map(tool => tool.code))
+      // 列表含运行时补齐的知识库，按原版本顺序优先保留人工挂载项。
+      return [...new Set(codes)].filter(code => available.has(code)).slice(0, this.toolLimit)
+    },
+    toggleAgentTool(code) {
+      const codes = this.actionForm.tool_codes
+      const index = codes.indexOf(code)
+      if (index >= 0) codes.splice(index, 1)
+      else if (codes.length < this.toolLimit) codes.push(code)
+    },
     showAction(type, target) {
       this.actionType = type
       this.actionTarget = { ...target }
-      this.actionForm = { name: target.name || '', system_prompt: target.published_version?.system_prompt || '' }
+      this.actionForm = {
+        name: target.name || '', system_prompt: target.published_version?.system_prompt || '',
+        tool_codes: type === 'editAgent' ? this.validAgentTools(target.published_version?.tool_codes || []) : []
+      }
       this.actionError = ''
       this.actionOpen = true
     },
@@ -1353,7 +1422,10 @@ export default {
           await this.loadSessions()
         } else {
           if (type === 'deleteAgent') await deleteAiAgent(target.id, target.business_version)
-          else await updateAiAgent(target.id, { business_version: target.business_version, name: this.actionForm.name.trim(), system_prompt: this.actionForm.system_prompt.trim() })
+          else await updateAiAgent(target.id, {
+            business_version: target.business_version, name: this.actionForm.name.trim(),
+            system_prompt: this.actionForm.system_prompt.trim(), tool_codes: this.validAgentTools(this.actionForm.tool_codes)
+          })
           await Promise.all([this.loadManagedAgents(), this.loadBootstrap()])
         }
         this.actionOpen = false
@@ -1790,11 +1862,28 @@ export default {
   max-width: 100%;
   flex-wrap: wrap;
 }
-.topbar-actions .ai-button {
+.topbar-actions .ai-button,
+.input-tools .ai-button {
   flex: none;
 }
 .topbar-actions {
   margin-left: auto;
+}
+.ai-button.kb-entry {
+  border-color: var(--chat-green-border);
+  background: var(--chat-soft);
+  color: var(--chat-green);
+  font-weight: 600;
+}
+.kb-count-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--chat-green);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
 }
 .agent-title {
   font-size: 14px;
@@ -3132,6 +3221,7 @@ export default {
 }
 .input-tools,
 .send-actions {
+  max-width: 100%;
   flex-wrap: wrap;
 }
 .send-actions {
@@ -3756,6 +3846,62 @@ export default {
 .action-form p {
   overflow-wrap: anywhere;
 }
+.agent-tools-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.agent-tools p {
+  margin: 4px 0 0;
+}
+.agent-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.agent-tool {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--chat-border);
+  border-radius: 8px;
+  background: #fff;
+  color: #475569;
+  font: inherit;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+.agent-tool > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.agent-tool > i {
+  flex: none;
+  font-size: 14px;
+  font-weight: 700;
+}
+.agent-tool > small {
+  flex: none;
+  margin-left: auto;
+  color: #64748b;
+  font-size: 11px;
+}
+.agent-tool:enabled:hover,
+.agent-tool[aria-pressed="true"] {
+  border-color: var(--chat-green-border);
+  background: var(--chat-soft);
+  color: var(--chat-hover);
+}
+.agent-tool:enabled:hover {
+  border-color: var(--chat-green);
+}
+.agent-tool[aria-pressed="true"] > i {
+  color: var(--chat-green);
+}
 .ai-workspace ::v-deep .el-pagination,
 .ai-dialog ::v-deep .el-pagination {
   max-width: 100%;
@@ -3824,6 +3970,13 @@ export default {
   .chat-topbar {
     padding-block: 9px;
   }
+  .stream-area {
+    min-height: 0;
+  }
+  .agent-tag-bar,
+  .input-context-row {
+    max-height: 68px;
+  }
   .chat-stream {
     padding-block: 10px;
   }
@@ -3871,6 +4024,16 @@ export default {
     padding-block: 9px;
   }
 }
+@media (max-width: 1440px) {
+  .topbar-actions,
+  .input-tools {
+    gap: 6px;
+  }
+  .topbar-actions .ai-button,
+  .input-tools .ai-button {
+    padding-inline: 8px;
+  }
+}
 @media (max-width: 1180px) {
   .ai-workspace,
   .ai-workspace.history-visible {
@@ -3908,13 +4071,6 @@ export default {
     flex-direction: row;
     flex-wrap: wrap;
     justify-content: space-between;
-  }
-  .stream-area {
-    min-height: 0;
-  }
-  .agent-tag-bar,
-  .input-context-row {
-    max-height: 68px;
   }
   .topbar-identity {
     flex: 1 1 100%;
@@ -3991,6 +4147,9 @@ export default {
   }
   .ai-dialog {
     padding: 16px;
+  }
+  .agent-tool-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
   .ai-dialog ::v-deep .el-dialog__header,
   .ai-dialog ::v-deep .el-dialog__body,

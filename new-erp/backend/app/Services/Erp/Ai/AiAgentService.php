@@ -4,10 +4,11 @@ declare(strict_types=1);
 
 namespace App\Services\Erp\Ai;
 
-use App\Models\Erp\{AiAgent, AiAgentVersion};
+use App\Models\Erp\{AiAgent, AiAgentVersion, AiTool};
 use App\Services\Erp\AuthContextService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Throwable;
@@ -31,7 +32,7 @@ final class AiAgentService
     public function ensureBuiltinAgents(): void
     {
         $builtins = [
-            // 默认只挂载内置工具，外部工具必须由发布人明确选择。
+            // 初始版本只保存内置工具，通用助手在读取时补齐公司知识库。
             ['general', '简谈 AI · 通用助手', 'general', 'L2', array_keys($this->tools->builtins()),
                 '像自然的中文聊天助手一样交流。用户问 ERP 业务时主动调用可用只读工具，说明查询范围和时间；无数据、无权限或工具失败时如实说明。',
                 '串联销售、客户、采购与生产记录，帮你快速查单据、看进展、理清今天的业务重点。',
@@ -69,15 +70,25 @@ final class AiAgentService
         }
     }
 
-    private function includePurchaseTool(AiAgent $agent): void
+    private function includeGeneralTools(AiAgent $agent): void
     {
         // 对已有通用助手只补运行时默认能力，不重写已发布版本或恢复停用的助手。
         // 每次对话仍与当前员工可用目录取交集，历史版本的其他工具选择保持原样。
-        if ($agent->code !== 'general' || $agent->scope_type !== 'system' || $agent->security_level !== 'L2') return;
+        if ($agent->code !== 'general' || $agent->scope_type !== 'system') return;
         $version = $agent->publishedVersion;
-        if ($version && !in_array('erp.purchase.documents', $version->tool_codes ?? [], true)) {
-            $version->tool_codes = [...($version->tool_codes ?? []), 'erp.purchase.documents'];
+        if (!$version) return;
+        $codes = $version->tool_codes ?? [];
+        $defaults = $agent->security_level === 'L2'
+            ? ['erp.purchase.documents', AiToolRegistry::PERSONAL_KNOWLEDGE]
+            : [AiToolRegistry::PERSONAL_KNOWLEDGE];
+        if (Schema::hasTable('erp_ai_tools')) {
+            $knowledgeCodes = AiTool::query()->where('source_type', 'dify_kb')->where('enabled', true)
+                ->whereIn('security_level', $agent->security_level === 'L2' ? ['L1', 'L2'] : ['L1'])
+                ->orderBy('sort_order')->orderBy('id')->pluck('code')->all();
+            $defaults = [...$defaults, ...$knowledgeCodes];
         }
+        // 20 项限制针对人工提交的版本，不能截断运行时接入的知识库。
+        $version->tool_codes = array_values(array_unique([...$codes, ...$defaults]));
     }
 
     private function visibleQuery(object $actor): Builder
@@ -104,8 +115,16 @@ final class AiAgentService
         if (empty($filters['include_disabled'])) $query->where('status', 'published');
         elseif (!$this->canManage($actor)) $query->where(fn ($q) => $q->where('status', 'published')->orWhere('owner_legacy_id', $actor->legacy_id));
         if (!empty($filters['keyword'])) $query->where('name', 'like', '%'.addcslashes($filters['keyword'], '\\%_').'%');
-        return $query->orderBy('sort_order')->orderBy('id')->paginate($filters['per_page'] ?? 10)->through(function (AiAgent $agent) use ($actor): array {
-            $this->includePurchaseTool($agent);
+        $visibleCodes = [];
+        return $query->orderBy('sort_order')->orderBy('id')->paginate($filters['per_page'] ?? 10)->through(function (AiAgent $agent) use ($actor, $permCodes, &$visibleCodes): array {
+            $this->includeGeneralTools($agent);
+            // 列表也不能暴露无权知识库的编码，包括其他智能体手动挂载的工具。仅在本页内按密级复用目录。
+            $version = $agent->publishedVersion;
+            if ($version && $version->tool_codes) {
+                $level = $agent->security_level;
+                $visibleCodes[$level] ??= array_keys($this->tools->available($actor, $permCodes, $level));
+                $version->tool_codes = array_values(array_intersect($version->tool_codes, $visibleCodes[$level]));
+            }
             return $agent->toArray() + ['is_mine' => $agent->scope_type === 'personal' && (int) $agent->owner_legacy_id === (int) $actor->legacy_id,
                 'can_manage' => $this->canManage($actor) || ($agent->scope_type === 'personal' && (int) $agent->owner_legacy_id === (int) $actor->legacy_id)];
         })->toArray();
@@ -124,7 +143,7 @@ final class AiAgentService
         }
         $agent = $this->visibleQuery($actor)->where('code', $code)->where('status', 'published')->with('publishedVersion')->first();
         abort_unless($agent && $agent->publishedVersion && (int) $agent->publishedVersion->agent_id === (int) $agent->id, 404, '智能体不存在、已停用或不在可见范围。');
-        $this->includePurchaseTool($agent);
+        $this->includeGeneralTools($agent);
         return ['id' => $agent->id, 'code' => $agent->code, 'name' => $agent->name, 'security_level' => $agent->security_level]
             + $agent->publishedVersion->only(['system_prompt', 'tool_codes', 'quick_prompts', 'temperature', 'service_code', 'model_name']);
     }

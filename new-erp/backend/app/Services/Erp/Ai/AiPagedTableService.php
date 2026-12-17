@@ -122,6 +122,8 @@ final class AiPagedTableService
         $selected = [];
         foreach ($toolCalls as $call) {
             $code = $call['code'] ?? '';
+            // 个人知识库虽是内置工具，正文和短时签名仍只用于本轮回答，不能落入分页表格快照。
+            if ($code === AiToolRegistry::PERSONAL_KNOWLEDGE) continue;
             $data = $call['data'] ?? [];
             if (!is_string($code) || !$code || !is_array($data['items'] ?? null) || !$data['items']
                 || isset($data['error']) || !($call['ok'] ?? true) || !empty($call['denied'])) continue;

@@ -65,6 +65,11 @@ final class AiToolsMcpController extends Controller
         return $this->respond($request, fn ($actor) => $this->tools->listAssignablePermissions($request->query(), $actor));
     }
 
+    public function difyDatasets(Request $request): JsonResponse
+    {
+        return $this->respond($request, fn ($actor) => $this->tools->listDifyDatasets($request->all(), $actor));
+    }
+
     public function createTool(Request $request): JsonResponse
     {
         return $this->respond($request, fn ($actor) => $this->tools->createCustom($request->all(), $actor), 201);
@@ -140,12 +145,17 @@ final class AiToolsMcpController extends Controller
 
     public function issueToken(Request $request): JsonResponse
     {
-        return $this->respond($request, fn ($actor) => $this->tokens->issueToken($request->all(), $actor), 201);
+        return $this->respond($request, fn ($actor) => $this->tokens->issueToken($request->all(), $actor, $request), 201);
     }
 
     public function updateToken(Request $request, int $id): JsonResponse
     {
         return $this->respond($request, fn ($actor) => $this->tokens->updateToken($id, $request->all(), $actor));
+    }
+
+    public function rotateToken(Request $request, int $id): JsonResponse
+    {
+        return $this->respond($request, fn ($actor) => $this->tokens->rotateToken($id, $this->version($request), $actor, $request));
     }
 
     public function revokeToken(Request $request, int $id): JsonResponse

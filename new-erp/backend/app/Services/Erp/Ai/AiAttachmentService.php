@@ -15,10 +15,32 @@ use PhpOffice\PhpSpreadsheet\IOFactory;
 use Throwable;
 use ZipArchive;
 
-/** 文档只在短期加密缓存中参与本轮推理，消息表仅保存文件元信息。 */
+/** 共享文档解析。对话附件仅短期加密缓存，个人知识库返回正文供员工确认。 */
 final class AiAttachmentService
 {
+    private const CHAT_MAX_CHARS = 12000;
+    private const PERSONAL_MAX_CHARS = 50000;
+
     public function extract(UploadedFile $file): array
+    {
+        return $this->extractDocument($file, self::CHAT_MAX_CHARS);
+    }
+
+    public function extractForPersonalKb(UploadedFile $file, int $maxChars = self::PERSONAL_MAX_CHARS): array
+    {
+        $result = $this->extractDocument($file, max(1, min($maxChars, self::PERSONAL_MAX_CHARS)));
+        abort_unless($result['supported'], 422, '图片请通过媒体附件上传。');
+
+        return [
+            'name' => $result['metadata']['name'],
+            'type' => $result['metadata']['type'],
+            'size' => $result['metadata']['size'],
+            'text' => $result['text'],
+            'truncated' => $result['truncated'],
+        ];
+    }
+
+    private function extractDocument(UploadedFile $file, int $maxChars): array
     {
         abort_unless($file->isValid() && $file->getSize() > 0 && $file->getSize() <= 5 * 1024 * 1024, 422, '请选择不超过 5MB 的有效文件。');
         $extension = strtolower($file->getClientOriginalExtension());
@@ -33,8 +55,8 @@ final class AiAttachmentService
         try {
             if (in_array($extension, ['docx', 'xlsx'], true)) $this->inspectZip($path);
             $text = match ($extension) {
-                'docx' => $this->word($path),
-                'xlsx', 'xls' => $this->spreadsheet($path, $extension),
+                'docx' => $this->word($path, $maxChars),
+                'xlsx', 'xls' => $this->spreadsheet($path, $extension, $maxChars),
                 default => $this->plainText($path),
             };
         } catch (Throwable) {
@@ -42,8 +64,8 @@ final class AiAttachmentService
         }
         $text = trim(str_replace("\0", '', $text));
         abort_if($text === '', 422, '文件中没有可提取的文字，请使用包含文字的文档。');
-        return ['supported' => true, 'metadata' => $metadata, 'text' => mb_substr($text, 0, 12000),
-            'truncated' => mb_strlen($text) > 12000, 'message' => '文档文字仅参与本轮对话；Excel 最多读取前三张表的前 200 行、50 列。'];
+        return ['supported' => true, 'metadata' => $metadata, 'text' => mb_substr($text, 0, $maxChars),
+            'truncated' => mb_strlen($text) > $maxChars, 'message' => '文档文字仅参与本轮对话；Excel 最多读取前三张表的前 200 行、50 列。'];
     }
 
     public function store(UploadedFile $file, object $actor): array
@@ -71,7 +93,7 @@ final class AiAttachmentService
             $texts[] = '文件：'.$row['metadata']['name']."\n".$row['text'];
             $metadata[] = $row['metadata'];
         }
-        return ['text' => mb_substr(implode("\n\n", $texts), 0, 12000), 'metadata' => $metadata];
+        return ['text' => mb_substr(implode("\n\n", $texts), 0, self::CHAT_MAX_CHARS), 'metadata' => $metadata];
     }
 
     private function plainText(string $path): string
@@ -101,7 +123,7 @@ final class AiAttachmentService
         } finally { $zip->close(); }
     }
 
-    private function word(string $path): string
+    private function word(string $path, int $maxChars): string
     {
         $zip = new ZipArchive();
         abort_unless($zip->open($path) === true, 422);
@@ -112,19 +134,22 @@ final class AiAttachmentService
         try {
             $dom = new DOMDocument();
             abort_unless($dom->loadXML($xml, LIBXML_NONET | LIBXML_COMPACT), 422);
-            $lines = [];
+            $text = '';
             $size = 0;
             foreach ($dom->getElementsByTagNameNS('http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'p') as $paragraph) {
-                $line = $paragraph->textContent;
-                $lines[] = $line;
+                $line = $text === '' ? ltrim($paragraph->textContent) : $paragraph->textContent;
+                if ($text === '' && $line === '') continue;
+                $text .= $line."\n";
+                // 最后一个换行会被 trim，需读到实际超限的字符才能标记截断。
+                $lineLength = mb_strlen(rtrim($line));
+                if ($lineLength > 0 && $size + $lineLength > $maxChars) break;
                 $size += mb_strlen($line) + 1;
-                if ($size > 12000) break;
             }
-            return implode("\n", $lines);
+            return $text;
         } finally { libxml_clear_errors(); libxml_use_internal_errors($old); }
     }
 
-    private function spreadsheet(string $path, string $extension): string
+    private function spreadsheet(string $path, string $extension, int $maxChars): string
     {
         // 固定 Reader，拒绝把伪装的 xls 当 HTML 读取；不执行公式、不加载图片和外部链接。
         $reader = IOFactory::createReader($extension === 'xlsx' ? 'Xlsx' : 'Xls');
@@ -149,10 +174,10 @@ final class AiAttachmentService
                         $value = $cell->getValue();
                         if ($cell->isFormula()) $value = $cell->getOldCalculatedValue() ?? '[公式未缓存]';
                         if ($value instanceof \PhpOffice\PhpSpreadsheet\RichText\RichText) $value = $value->getPlainText();
-                        if (is_scalar($value) && (string) $value !== '') $values[] = $cell->getColumn().'='.mb_substr((string) $value, 0, 12000);
+                        if (is_scalar($value) && (string) $value !== '') $values[] = $cell->getColumn().'='.mb_substr((string) $value, 0, $maxChars);
                     }
                     $text .= implode(' | ', $values)."\n";
-                    if (mb_strlen($text) > 12000) return $text;
+                    if (mb_strlen(rtrim($text)) > $maxChars) return $text;
                 }
             }
             return $text;

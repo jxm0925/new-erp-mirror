@@ -17,21 +17,26 @@
       </details>
     </template>
     <div v-else-if="Object.keys(properties).length" class="form-grid">
-      <div v-for="(spec, key) in properties" :key="key" class="form-item">
-        <label :id="'trial-label-' + key" :for="spec.enum ? null : 'trial-' + key">{{ labels[key] || spec.title || key }}{{ required.includes(key) ? ' *' : '' }}</label>
-        <div v-if="spec.enum" class="segmented" role="group" :aria-labelledby="'trial-label-' + key">
+      <div v-for="(spec, key) in properties" :key="key" class="form-item" :class="{ full: fullWidth(key) }">
+        <label :id="'trial-label-' + key" :for="spec.enum ? null : 'trial-' + key">
+          {{ labels[key] || spec.title || key }}<span v-if="required.includes(key)" :class="{ 'required-mark': difyKb }"> *</span>
+        </label>
+        <div v-if="spec.enum" class="segmented" :class="{ 'dify-actions': difyKb && key === 'action' }"
+          role="group" :aria-labelledby="'trial-label-' + key">
           <button v-if="!required.includes(key) && key !== 'scope' && spec.default == null" :disabled="busy"
             :aria-pressed="args[key] === ''" :class="{ active: args[key] === '' }" @click="args[key] = ''">
-            {{ key === 'management_scope' ? '全部范围' : '使用默认值' }}
+            {{ defaultLabels[key] || '使用默认值' }}
           </button>
           <button v-for="item in spec.enum" :key="item" :class="{ active: args[key] === item }"
-            :aria-pressed="args[key] === item" :disabled="busy" @click="args[key] = item">{{ optionLabels[item] || item }}</button>
+            :aria-pressed="args[key] === item" :disabled="busy" @click="selectOption(key, item)">{{ optionLabels[item] || item }}</button>
         </div>
         <input v-else-if="numeric(spec)" :id="'trial-' + key" v-model.number="args[key]" type="number" class="input"
           :min="spec.minimum" :max="spec.maximum" :disabled="busy"
           :placeholder="spec.minimum != null && spec.maximum != null ? spec.minimum + ' 至 ' + spec.maximum : ''">
         <input v-else :id="'trial-' + key" v-model.trim="args[key]" class="input" :maxlength="spec.maxLength"
+          :aria-required="required.includes(key)"
           :placeholder="spec.format === 'date' ? 'YYYY-MM-DD' : spec.description" :disabled="busy">
+        <small v-if="personalKb && key === 'media_type'">“纯文档”按正文筛选，也会返回附带图片或视频的文档。</small>
       </div>
     </div>
     <span v-else>无需参数</span>
@@ -65,10 +70,27 @@
 import { testAiTool } from '../../../api/erp/ai'
 import { copyText, errorText } from './aiMcpUtils'
 
+const difyModes = {
+  retrieve: {
+    fields: ['action', 'keyword', 'dataset_id', 'limit'], required: ['keyword'],
+    hint: '请输入检索关键词', datasetHint: '选填，留空则跨全部知识库检索'
+  },
+  read_document: {
+    fields: ['action', 'dataset_id', 'document_id', 'keyword', 'page', 'limit'], required: ['dataset_id', 'document_id'],
+    hint: '选填，筛选文档内的段落', datasetHint: '填写检索结果或文档目录中的知识库 ID'
+  },
+  list_documents: {
+    fields: ['action', 'keyword', 'dataset_id', 'page', 'limit'], required: [],
+    hint: '选填，按文档标题筛选', datasetHint: '选填，留空则浏览全部知识库目录'
+  }
+}
+
 export default {
   name: 'AiToolTrial',
   props: { row: { type: Object, required: true } },
   data() {
+    const personalKb = this.row.code === 'erp.personal.knowledge'
+    const difyKb = this.row.source_type === 'dify_kb'
     const properties = this.row.parameters?.properties || {}
     const args = {}
     if (this.row.source_type !== 'mcp_remote') {
@@ -77,14 +99,24 @@ export default {
       }
     }
     return {
-      args, properties, raw: '{}', busy: false, outcome: null, error: '', copyState: '',
-      required: this.row.parameters?.required || [],
+      args, personalKb, difyKb, raw: '{}', busy: false, outcome: null, error: '', copyState: '',
+      // 关键词含义随查询方式变化，避免把检索词带到全文回读中漏掉其他段落。
+      difyDrafts: difyKb ? {
+        retrieve: args,
+        read_document: { ...args, action: 'read_document', limit: 20 },
+        list_documents: { ...args, action: 'list_documents' }
+      } : null,
       labels: {
         keyword: '关键词', limit: '每页条数', page: '页码', days: '最近天数', scope: '订单来源',
         date_from: '开始日期', date_to: '结束日期', order_id: '订单 ID', bom_id: '默认 BOM ID',
-        doc_type: '单据类型', management_scope: '管理范围', status: '状态编码'
+        doc_type: '单据类型', management_scope: '管理范围', status: '状态编码',
+        ...(personalKb ? { category: '个人分类', media_type: '内容类型' } : {}),
+        ...(difyKb ? { action: '查询方式', dataset_id: '知识库 ID', document_id: '文档 ID', limit: '返回条数' } : {})
       },
-      optionLabels: {
+      defaultLabels: personalKb ? { media_type: '全部' } : { management_scope: '全部范围' },
+      optionLabels: difyKb ? {
+        retrieve: '片段检索', read_document: '读取完整文档', list_documents: '浏览文档目录'
+      } : personalKb ? { doc: '纯文档', image: '含图片', video: '含视频' } : {
         sales: '销售订单', stock: '备货订单',
         orders: '采购订单', requests: '采购需求', plans: '采购计划', receipts: '采购到货单',
         factory: '工厂物料', office: '办公用品'
@@ -92,6 +124,26 @@ export default {
     }
   },
   computed: {
+    difyMode() {
+      return this.difyKb ? difyModes[this.args.action || 'retrieve'] : null
+    },
+    required() {
+      return this.difyMode ? this.difyMode.required.filter(key => this.properties[key]) : this.row.parameters?.required || []
+    },
+    properties() {
+      const schema = this.row.parameters?.properties || {}
+      if (!this.difyMode) return schema
+      // 渲染与提交共用字段清单，隐藏参数不会进入后端各模式的严格校验。
+      const fields = {}
+      for (const key of this.difyMode.fields) {
+        if (schema[key]) fields[key] = schema[key]
+      }
+      fields.keyword = { ...schema.keyword, description: this.difyMode.hint }
+      if (this.difyMode !== difyModes.retrieve) fields.keyword.maxLength = 200
+      if (fields.dataset_id) fields.dataset_id = { ...fields.dataset_id, description: this.difyMode.datasetHint }
+      if (fields.document_id) fields.document_id = { ...fields.document_id, description: '填写检索结果或文档目录中的文档 ID' }
+      return fields
+    },
     resultJson() {
       return this.outcome ? this.pretty(this.outcome.result) : ''
     },
@@ -108,6 +160,21 @@ export default {
     clearTimeout(this.copyTimer)
   },
   methods: {
+    fullWidth(key) {
+      if (this.difyKb) {
+        const list = this.args.action === 'list_documents'
+        return key === 'action' || (key === 'keyword' && (this.properties.dataset_id ? !list : list))
+      }
+      return this.personalKb && key === 'media_type'
+    },
+    selectOption(key, item) {
+      if (this.difyKb && key === 'action') {
+        this.args = this.difyDrafts[item]
+        this.error = ''
+        return
+      }
+      this.args[key] = item
+    },
     pretty(value) {
       return JSON.stringify(value, null, 2)
     },
@@ -171,8 +238,16 @@ export default {
       }
       const missing = this.required.find(key => !Object.prototype.hasOwnProperty.call(params, key))
       if (missing) {
-        this.error = '请填写必需参数 ' + missing
+        this.error = '请填写必需参数 ' + (this.difyKb ? this.labels[missing] : missing)
         return
+      }
+      if (this.difyKb) {
+        for (const key of ['dataset_id', 'document_id']) {
+          if (params[key] && !/^[a-zA-Z0-9_-]{8,80}$/.test(params[key])) {
+            this.error = this.labels[key] + ' 须为 8 至 80 位字母、数字、下划线或短横线。'
+            return
+          }
+        }
       }
       this.busy = true
       try {
@@ -202,6 +277,22 @@ summary {
   margin-bottom: 6px;
   text-align: left;
 }
+.required-mark {
+  color: var(--danger);
+}
+.form-item > .dify-actions {
+  align-self: stretch;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.dify-actions button {
+  white-space: nowrap;
+}
+@media (max-width: 420px) {
+  .form-item > .dify-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .trial-run:disabled,
 .copy-result.copied {
   color: var(--green-text);
@@ -228,7 +319,9 @@ summary {
   animation: result-reveal .18s cubic-bezier(.22, 1, .36, 1);
 }
 @keyframes trial-spin {
-  to { transform: rotate(360deg); }
+  to {
+    transform: rotate(360deg);
+  }
 }
 @keyframes result-reveal {
   from {

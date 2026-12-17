@@ -16,6 +16,7 @@ use Throwable;
 /** 模型只得到目录；工具名、参数、权限与分级都必须在服务端再次校验。 */
 final class AiToolRegistry
 {
+    public const PERSONAL_KNOWLEDGE = 'erp.personal.knowledge';
     public const ERP_DEFAULT_LIMIT = 50;
     public const ERP_MAX_LIMIT = 500;
     public const DIFY_DEFAULT_LIMIT = 10;
@@ -77,15 +78,22 @@ final class AiToolRegistry
                     'keyword' => ['type' => 'string', 'maxLength' => 200, 'description' => '单号、来源单号、供应商、备注、物料名称或编码'],
                     'date_from' => ['type' => 'string', 'format' => 'date'], 'date_to' => ['type' => 'string', 'format' => 'date']],
                 'allowed_roles' => ['admin', 'department_principal', 'purchaser', 'warehouse_manager']],
+            [self::PERSONAL_KNOWLEDGE, '我的个人知识库',
+                '检索当前登录账号本人的私有个人知识库（含个人文档、笔记、图片和视频说明），严格仅限本人数据；包含图片/视频时自动返回 30 分钟有效访问链接。', 'L1', [],
+                ['keyword' => ['type' => 'string', 'maxLength' => 200, 'description' => '搜索标题、分类、标签、正文、媒体名称或说明，留空按最近更新返回'],
+                    'category' => ['type' => 'string', 'maxLength' => 40, 'description' => '个人知识库分类'],
+                    'media_type' => ['type' => 'string', 'enum' => ['doc', 'image', 'video'], 'description' => '按文档、图片或视频筛选'],
+                    'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 50, 'default' => 10]],
+                'allow_external_mcp' => true],
         ];
         $result = [];
         foreach ($rows as $row) {
             [$code, $name, $description, $level, $permissions, $properties] = $row;
             $result[$code] = ['code' => $code, 'name' => $name, 'description' => $description,
                 'parameters' => ['type' => 'object', 'properties' => $properties + $pagination, 'additionalProperties' => false],
-                'source_type' => 'builtin', 'enabled' => true, 'max_limit' => self::ERP_MAX_LIMIT, 'business_version' => 0,
+                'source_type' => 'builtin', 'enabled' => true, 'max_limit' => $properties['limit']['maximum'] ?? self::ERP_MAX_LIMIT, 'business_version' => 0,
                 'allowed_roles' => $row['allowed_roles'] ?? [], 'access_custom' => false,
-                'security_level' => $level, 'sensitivity_level' => $level, 'required_permissions' => $permissions, 'allow_external_mcp' => false];
+                'security_level' => $level, 'sensitivity_level' => $level, 'required_permissions' => $permissions, 'allow_external_mcp' => $row['allow_external_mcp'] ?? false];
         }
         return $result;
     }
@@ -117,10 +125,23 @@ final class AiToolRegistry
     public function searchSchema(string $source, array $config): array
     {
         if ($source === 'dify_kb') {
-            return ['type' => 'object', 'required' => ['keyword'], 'additionalProperties' => false, 'properties' => [
-                'keyword' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 500],
-                'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => self::DIFY_MAX_LIMIT, 'default' => self::DIFY_DEFAULT_LIMIT],
-            ]];
+            $properties = [
+                'action' => ['type' => 'string', 'enum' => ['retrieve', 'read_document', 'list_documents'], 'default' => 'retrieve',
+                    'description' => '查询方式：retrieve=按关键词检索相关片段（默认），read_document=按 document_id 分页读取完整文档，list_documents=按关键词分页浏览知识库文档目录'],
+                'keyword' => ['type' => 'string', 'maxLength' => 500,
+                    'description' => 'retrieve 时必填；read_document / list_documents 时可选，用于文档内定位或按标题筛选'],
+                'document_id' => ['type' => 'string', 'maxLength' => 80,
+                    'description' => '文档 ID；action 为 read_document 时必填，来自 retrieve 或 list_documents 返回的 document_id'],
+                'page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 200, 'default' => 1,
+                    'description' => '页码，从 1 开始；read_document / list_documents 翻页时使用'],
+                'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => self::DIFY_MAX_LIMIT, 'default' => self::DIFY_DEFAULT_LIMIT,
+                    'description' => '返回条数，默认 10，最多 50'],
+            ];
+            if (AiDifyKnowledgeService::isMultiDataset($config)) {
+                $properties['dataset_id'] = ['type' => 'string', 'maxLength' => 80,
+                    'description' => '知识库 ID；多库或全部知识库模式下 read_document 必填，retrieve / list_documents 可选用于限定单个知识库'];
+            }
+            return ['type' => 'object', 'additionalProperties' => false, 'properties' => $properties];
         }
         $keyword = $source === 'http_readonly' || !empty($config['search_fields']);
         $properties = $keyword ? ['keyword' => ['type' => 'string', 'maxLength' => 200]] : [];
@@ -213,6 +234,7 @@ final class AiToolRegistry
         return array_filter($this->catalog($actor, $actual, $super, $roles), static function ($tool) use ($level, $super, $roles, $actual): bool {
             if ($level === 'L1' && $tool['sensitivity_level'] !== 'L1') return false;
             if ($super) return true;
+            if ($tool['code'] === self::PERSONAL_KNOWLEDGE && !in_array('ai.workspace.use', $actual, true)) return false;
             if (!$tool['allowed_roles'] && !$tool['required_permissions']) return $tool['source_type'] !== 'dify_kb';
             return self::matchesAccess($tool['allowed_roles'], $tool['required_permissions'], $roles, $actual);
         });
@@ -252,21 +274,21 @@ final class AiToolRegistry
     ): array {
         $started = microtime(true);
         $definition = null;
-        $ok = $denied = $invalid = $isDify = false;
+        $ok = $denied = $invalid = $isKnowledge = false;
         try {
             // 外部调用在真正执行时重算交集，不能沿用 tools/list 时返回的过期目录。
             $catalog = $allowedTools === null ? $this->available($actor, $permCodes, $level)
                 : $this->availableForExternalToken($actor, $permCodes, $allowedTools, $level);
             $definition = $catalog[$code] ?? null;
             abort_unless($definition, 403, '当前账号无权读取此业务工具。');
+            $isKnowledge = $definition['source_type'] === 'dify_kb' || $code === self::PERSONAL_KNOWLEDGE;
             // 翻页模式只由会话服务指定，不接受工具入参切换，也不能重放知识库或远程 MCP。
             if ($tablePage) {
-                abort_unless($allowedTools === null && in_array($definition['source_type'], AiPagedTableService::SOURCES, true), 403);
+                abort_unless(!$isKnowledge && $allowedTools === null && in_array($definition['source_type'], AiPagedTableService::SOURCES, true), 403);
                 abort_unless(in_array($arguments['limit'] ?? null, AiPagedTableService::PAGE_SIZES, true), 422);
             }
-            $isDify = $definition['source_type'] === 'dify_kb';
-            if ($isDify) {
-                // 由适配器按当前版本的知识库配置校验必填关键词和条数，不能套用 ERP 的关键词长度和分页规则。
+            if ($definition['source_type'] === 'dify_kb') {
+                // 由知识库适配器按查询方式校验必填项、允许的字段和分页范围。
                 $args = $arguments;
             } elseif ($definition['source_type'] === 'mcp_remote') {
                 abort_if(strlen(json_encode($arguments, JSON_THROW_ON_ERROR)) > 32768, 422);
@@ -278,6 +300,7 @@ final class AiToolRegistry
                 $args = Validator::make($arguments, [
                     'keyword' => 'sometimes|string|max:200', 'limit' => 'sometimes|integer|min:1|max:'.$definition['max_limit'],
                     'page' => 'sometimes|integer|min:1|max:1000',
+                    'category' => 'sometimes|string|max:40', 'media_type' => 'sometimes|required|string|in:doc,image,video',
                     'scope' => 'sometimes|in:sales,stock', 'order_id' => 'sometimes|integer|min:1',
                     'bom_id' => 'sometimes|integer|min:1',
                     'days' => 'sometimes|integer|min:1|max:365', 'date_from' => 'sometimes|date_format:Y-m-d',
@@ -299,13 +322,15 @@ final class AiToolRegistry
                 $data = match ($tool->source_type) {
                     'erp_view' => $this->dynamic->runErpView($tool, $args, $actor, $permCodes),
                     'http_readonly' => $this->dynamic->runHttpReadonly($tool, $args, $actor),
-                    'dify_kb' => $this->dify->retrieve($tool, $args),
+                    'dify_kb' => $this->dify->execute($tool, $args),
                     'mcp_remote' => $this->dynamic->runMcpRemote($tool, $args),
                     default => abort(403),
                 };
             }
-            if ($isDify) {
-                $data = $this->dify->compact($this->output->sanitizeSecretsOnly($data));
+            if ($isKnowledge) {
+                // 个人笔记和 Dify 一样只屏蔽凭据与 L3，文档中的“节省成本”等正常文字可读。
+                $data = $this->output->sanitizeSecretsOnly($data);
+                $data = $code === self::PERSONAL_KNOWLEDGE ? $this->compact($data, true) : $this->dify->compact($data);
             } else {
                 // 分页由各来源执行。多分类各占一页，远端按自己的协议返回，不能再按单类 limit 截断。
                 $data = $this->output->sanitize($data);
@@ -325,7 +350,7 @@ final class AiToolRegistry
             }
             $data = ['error' => $denied ? 'permission_denied' : ($invalid ? 'invalid_arguments' : 'tool_failed'), 'message' => $summary];
         }
-        return ['payload_for_llm' => json_encode($isDify ? $data : $this->costs->redact($data), self::JSON_FLAGS),
+        return ['payload_for_llm' => json_encode($isKnowledge ? $data : $this->costs->redact($data), self::JSON_FLAGS),
             'trace_summary' => ['tool' => $definition ? $code : 'unknown', 'name' => $definition['name'] ?? '未知工具',
                 'security_level' => $definition['security_level'] ?? null, 'invalid' => $invalid,
                 'summary' => $summary, 'ms' => (int) round((microtime(true) - $started) * 1000), 'ok' => $ok, 'denied' => $denied]];
@@ -342,6 +367,7 @@ final class AiToolRegistry
             'erp.mfg.rework_and_labor' => $this->reads->reworkAndLabor($args, $actor, $tablePage, $customAccess),
             'erp.master.products_skus_boms' => $this->reads->productsSkusBoms($args, $actor, $customAccess),
             'erp.dingtalk.attendance' => $this->reads->dingtalkAttendance($args, $actor),
+            self::PERSONAL_KNOWLEDGE => $this->reads->personalKnowledge($args, $actor),
         };
     }
 
@@ -375,7 +401,7 @@ final class AiToolRegistry
         return mb_strlen(json_encode($value, self::JSON_FLAGS));
     }
 
-    private function compact(array $data): array
+    private function compact(array $data, bool $personalKnowledge = false): array
     {
         if (empty($data['items']) && $this->jsonLength($data) <= self::PAYLOAD_LIMIT) return $data;
         // 逐条累计实际编码后的字符数，避免大页反复序列化整包。空数组的方括号已计入外层。
@@ -390,7 +416,7 @@ final class AiToolRegistry
         if ($length <= self::PAYLOAD_LIMIT) return $data;
 
         $data['truncated'] = true;
-        $data['has_more'] = true;
+        if (!$personalKnowledge || count($items) > 1) $data['has_more'] = true;
         // 超预算后直接翻到下一页会漏掉本页末尾，先缩小查询范围或减小页长重新分页。
         $data['pagination_hint'] = '结果过长，请缩小筛选范围。支持分页时可减小 limit 从第一页重读，再递增 page 翻页。';
         $length = $this->jsonLength($data);
@@ -403,6 +429,21 @@ final class AiToolRegistry
         $item = array_pop($data['items']);
         $budget = self::PAYLOAD_LIMIT - $this->jsonLength($data);
         if ($budget < 0) return ['items' => [], 'truncated' => true, 'has_more' => true, 'pagination_hint' => $data['pagination_hint']];
+        if ($personalKnowledge) {
+            // 个人库的 total 是数据库命中数。保留分页和完整媒体链接，再按剩余预算裁正文；
+            // 不能像普通单元格一样逐字段截断签名，也不能用 Dify 的段落数覆盖 total。
+            $content = $item['content'];
+            $item['content'] = '';
+            while ($this->jsonLength($item) >= $budget && !empty($item['media_links'])) {
+                array_pop($item['media_links']);
+            }
+            $remaining = $budget - $this->jsonLength($item);
+            if ($remaining > 0) {
+                $item['content'] = $this->dify->clipText($content, self::PAYLOAD_LIMIT, $data['truncated'], $remaining);
+                $data['items'][] = $item;
+            }
+            return $data;
+        }
         // 只有键名和数字等结构本身就装不下时才允许缩短嵌套列表，保留订单 ID 以供继续查明细。
         $trimLists = $this->jsonLength($this->clipItem($item, 1, false)) > $budget;
         $low = 1;

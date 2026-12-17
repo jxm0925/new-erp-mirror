@@ -55,6 +55,12 @@ final class AiErpReadTools
         return app(DingTalkAttendanceService::class)->queryForActor($args, $actor);
     }
 
+    public function personalKnowledge(array $args, object $actor): array
+    {
+        // 个人库需通过 AiAgentService 复核工作台权限，延迟解析以免形成 Registry 构造依赖环。
+        return app(AiPersonalKnowledgeService::class)->searchForActor($args, $actor);
+    }
+
     // 采购备注可能手填报价。检索与展示共用这一层过滤，避免通过关键词命中数反推已隐藏的备注。
     private const PURCHASE_MONEY_TEXT = '单价|总价|报价|采购价|进价|价格|含税|未税|税额|税率|税费|运费|折扣|折让|金额|货款|费用|成本|利润|毛利'
         .'|price|amount|freight|discount|tax|cost|profit|margin|[¥￥$€£]|[0-9０-９]\s*(万?元|块钱|人民币|美元|欧元|美金|RMB|CNY|USD|EUR)|(RMB|CNY|USD|EUR)\s*[0-9０-９]';

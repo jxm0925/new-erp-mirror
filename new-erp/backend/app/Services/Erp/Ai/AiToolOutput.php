@@ -47,7 +47,7 @@ final class AiToolOutput
         return $result;
     }
 
-    /** 仅用于 Dify 文档。产品说明中的成本、利润等词需要原样保留。 */
+    /** 用于 Dify 和个人知识库。产品说明中的成本、利润等词需要原样保留。 */
     public function sanitizeSecretsOnly(mixed $data): mixed
     {
         return $this->cleanSecrets($data);
@@ -68,6 +68,8 @@ final class AiToolOutput
                     return json_encode($this->cleanSecrets($decoded, $depth + 1), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
                 }
             }
+            // 文档中粘贴的 L3 标记可能位于代码块或说明段落内，不能仅依靠整段 JSON 解析。
+            if (preg_match('/(?:security_level|sensitivity_level)["\x27]?\s*[:=]\s*["\x27]?L3\b/iu', $value)) return '[已隐藏]';
             return preg_match(self::SECRET_ONLY, $value) === 0 ? $value : '[已隐藏]';
         }
         if ($value instanceof \stdClass) $value = (array) $value;

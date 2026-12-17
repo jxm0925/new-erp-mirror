@@ -125,16 +125,72 @@
                 :placeholder="dify.allow_private_network ? 'http://192.168.1.50/v1' : 'https://api.dify.ai/v1'">
             </div>
             <div class="form-item">
-              <label for="dify-dataset">知识库 Dataset ID</label>
-              <input id="dify-dataset" v-model.trim="dify.dataset_id" class="input" maxlength="80" spellcheck="false"
-                placeholder="8–80 位字母、数字、下划线或短横线">
-            </div>
-            <div class="form-item">
               <label for="dify-key">Dify 知识库 API Key</label>
               <input id="dify-key" v-model="secret" class="input" type="password" maxlength="4096" autocomplete="new-password"
                 :placeholder="secretMask && !difyScopeChanged ? '已加密保存，留空保持不变' : '填写 API Key，无需 Bearer 前缀'">
               <small v-if="difyScopeChanged && !secret" class="scope-warning" role="status">认证范围已变更，请重新输入 API Key。</small>
             </div>
+          </div>
+          <div class="form-item dataset-picker">
+            <div class="inline">
+              <label>知识库范围</label>
+              <div class="segmented" role="group" aria-label="知识库范围">
+                <button v-for="(label, scope) in datasetScopes" :key="scope" type="button"
+                  :class="{ active: dify.dataset_scope === scope }" :aria-pressed="dify.dataset_scope === scope"
+                  @click="dify.dataset_scope = scope">{{ label }}</button>
+              </div>
+              <span v-if="!allDatasets" class="badge green" aria-live="polite">已选 {{ dify.dataset_ids.length }} 个知识库</span>
+              <button type="button" class="btn dataset-fetch" :disabled="loadingDatasets || stale" @click="loadDatasets">
+                <i :class="loadingDatasets ? 'el-icon-loading' : 'el-icon-refresh'" aria-hidden="true"></i>
+                {{ loadingDatasets ? '正在获取…' : '获取知识库列表' }}
+              </button>
+            </div>
+            <small v-if="allDatasets">自动检索并浏览该 API Key 下的全部知识库，无需手填 Dataset ID。</small>
+            <div v-else-if="dify.dataset_ids.length" class="inline dataset-tags" aria-label="已选知识库">
+              <button v-for="id in dify.dataset_ids" :key="'selected-' + id" type="button" class="dataset-tag" :title="id"
+                :aria-label="'移除 ' + (datasetNames.get(id) || id)" @click="toggleDataset(id)">
+                <span>{{ datasetNames.get(id) || id }}</span>
+                <i class="el-icon-close" aria-hidden="true"></i>
+              </button>
+            </div>
+            <small v-else>获取列表后点击卡片选择，可多选，最多 50 个。</small>
+            <small v-if="datasetError" class="error-text" role="alert">{{ datasetError }}</small>
+            <template v-if="datasetResult">
+              <small v-if="!datasetResult.items.length" role="status">当前 API Key 下未找到可用知识库。</small>
+              <div v-else-if="allDatasets" class="inline dataset-tags" aria-label="知识库预览">
+                <span v-for="item in datasetResult.items" :key="'preview-' + item.id" class="dataset-tag" :title="item.id">
+                  <span>{{ item.name || item.id }}</span>
+                  <span class="dataset-count">{{ item.document_count == null ? '篇数未知' : item.document_count + ' 篇' }}</span>
+                </span>
+              </div>
+              <div v-else class="dataset-grid" role="group" aria-label="选择知识库">
+                <button v-for="item in datasetResult.items" :key="'dataset-' + item.id" type="button" class="dataset-card"
+                  :title="item.id" :aria-pressed="dify.dataset_ids.includes(item.id) ? 'true' : 'false'"
+                  :disabled="dify.dataset_ids.length >= 50 && !dify.dataset_ids.includes(item.id)" @click="toggleDataset(item.id)">
+                  <span class="dataset-head">
+                    <strong>{{ item.name || item.id }}</strong>
+                    <span class="dataset-count">{{ item.document_count == null ? '篇数未知' : item.document_count + ' 篇' }}</span>
+                    <i class="el-icon-check" aria-hidden="true"></i>
+                  </span>
+                  <small v-if="item.description" :title="item.description">{{ item.description }}</small>
+                </button>
+              </div>
+              <small v-if="datasetResult.has_more" class="scope-warning">列表最多显示前 200 个知识库，其他知识库可在指定模式下手动添加。</small>
+            </template>
+            <template v-if="!allDatasets">
+              <small v-if="dify.dataset_ids.length >= 50" class="scope-warning" role="status">最多选择 50 个知识库，请先移除再添加。</small>
+              <details class="dataset-manual">
+                <summary>手动添加 Dataset ID（备用）</summary>
+                <div class="inline">
+                  <input v-model.trim="manualDatasetId" class="input" aria-label="Dataset ID" spellcheck="false" autocomplete="off"
+                    placeholder="8–80 位字母、数字、下划线或短横线" @input="manualDatasetError = ''" @keyup.enter="addDataset">
+                  <button type="button" class="btn" :disabled="dify.dataset_ids.length >= 50" @click="addDataset">添加</button>
+                </div>
+                <small v-if="manualDatasetError" class="error-text" role="alert">{{ manualDatasetError }}</small>
+              </details>
+            </template>
+          </div>
+          <div class="form-grid dify-options">
             <div class="form-item">
               <label>检索方式</label>
               <div class="segmented dify-methods" role="group" aria-label="检索方式">
@@ -156,9 +212,9 @@
         </section>
         <section class="dify-section mcp-reveal">
           <div class="inline section-head">
-            <strong><i class="el-icon-picture-outline" aria-hidden="true"></i> 阿里云 OSS 媒体动态签名</strong>
+            <strong><i class="el-icon-picture-outline" aria-hidden="true"></i> 阿里云 OSS 文档与媒体动态签名</strong>
             <label class="switch">
-              <input v-model="dify.oss_sign_enabled" type="checkbox" aria-label="启用 OSS 媒体动态签名">
+              <input v-model="dify.oss_sign_enabled" type="checkbox" aria-label="启用 OSS 文档与媒体动态签名">
               <span class="slider"></span>
             </label>
           </div>
@@ -248,19 +304,21 @@
 </template>
 
 <script>
-import { createAiTool, updateBuiltinAiTool, updateCustomAiTool } from '../../../api/erp/ai'
+import { createAiTool, fetchDifyDatasets, updateBuiltinAiTool, updateCustomAiTool } from '../../../api/erp/ai'
 import AiOutboundFields from './AiOutboundFields.vue'
 import AiToolPermissionPicker from './AiToolPermissionPicker.vue'
 import { errorText, outboundError } from './aiMcpUtils'
 
 const toolTypes = [
   { type: 'erp_view', name: 'ERP 业务数据视图', detail: '从白名单选择字段' },
-  { type: 'dify_kb', name: 'Dify 知识库', detail: '权限隔离 + OSS 媒体动态签名' },
+  { type: 'dify_kb', name: 'Dify 知识库', detail: '权限隔离 + 全文回读 + OSS 文档/媒体签名' },
   { type: 'http_readonly', name: '外部 HTTP 只读接口', detail: '检索乐享或其他接口' }
 ]
 const searchMethods = {
   hybrid_search: '混合检索', semantic_search: '语义检索', full_text_search: '全文检索', keyword_search: '关键词'
 }
+const datasetIdRule = /^[a-zA-Z0-9_-]{8,80}$/
+const datasetIdError = 'Dataset ID 须为 8 至 80 位字母、数字、下划线或短横线。'
 
 const labels = {
   sales_order_no: '销售订单号', customer_name: '客户名称', order_date: '下单日期', required_delivery_date: '要求交期',
@@ -281,8 +339,12 @@ function makeHttpConfig(config = {}) {
 }
 
 function makeDifyConfig(config = {}) {
+  // 未升级的工具只有单库 ID。首次编辑也必须沿用原范围，避免无意扩大到整个工作区。
+  const ids = new Set(config.dataset_ids || [])
+  if (config.dataset_id) ids.add(config.dataset_id)
+  const scope = config.dataset_scope || (ids.size ? 'selected' : 'all')
   return {
-    base_url: config.base_url || '', dataset_id: config.dataset_id || '',
+    base_url: config.base_url || '', dataset_scope: scope, dataset_ids: scope === 'selected' ? [...ids] : [],
     allow_private_network: config.allow_private_network ?? true,
     search_method: config.search_method || 'hybrid_search', score_threshold: config.score_threshold ?? '',
     timeout_sec: config.timeout_sec ?? 20,
@@ -291,7 +353,7 @@ function makeDifyConfig(config = {}) {
   }
 }
 
-function validateDifyUrl(base, dataset, allowPrivate) {
+function validateDifyUrl(base, allowPrivate) {
   let url
   try {
     url = new URL(base)
@@ -313,9 +375,10 @@ function validateDifyUrl(base, dataset, allowPrivate) {
   if (!allowPrivate && (privateV4 || privateV6)) {
     throw new Error('Dify 地址位于内网，请勾选「允许内网地址」或更换地址。')
   }
-  // 后端会再次校验拼接后的检索地址，须为数据集路径预留长度。
-  const endpoint = base + (base.endsWith('/v1') ? '' : '/v1') + '/datasets/' + dataset + '/retrieve'
-  if (Array.from(endpoint).length > 500) throw new Error('Dify API 地址过长，完整检索地址不能超过 500 个字符。')
+  // 全部模式没有固定库 ID，按最长的知识库和文档 ID 校验回读路径。
+  const datasetUrl = base + (base.endsWith('/v1') ? '' : '/v1') + '/datasets/' + 'a'.repeat(80)
+  const segmentsUrl = datasetUrl + '/documents/' + 'a'.repeat(80) + '/segments'
+  if (Array.from(segmentsUrl).length > 500) throw new Error('Dify API 地址过长，完整文档分段地址不能超过 500 个字符。')
 }
 
 function makeFilter(filter, key) {
@@ -364,6 +427,9 @@ export default {
       form: { name: row.name || '', description: row.description || '', enabled: row.enabled !== false, allow_external_mcp: !!row.allow_external_mcp },
       toolTypes, searchMethods, securityLevel: row.security_level || 'L2',
       dify: makeDifyConfig(row.source_type === 'dify_kb' ? config : undefined),
+      datasetScopes: { all: '全部知识库', selected: '指定知识库' },
+      datasetResult: null, loadingDatasets: false, datasetError: '', datasetSeq: 0,
+      manualDatasetId: '', manualDatasetError: '',
       roles: accessDrafts(row.source_type, row.allowed_roles),
       permissions: accessDrafts(row.source_type, row.required_permissions),
       view: {
@@ -391,11 +457,20 @@ export default {
       return options.concat(missing.map(code => ({ code, name: code + '（已失效）' })))
     },
     difyBase() { return this.dify.base_url.replace(/\/+$/, '') },
+    allDatasets() { return this.dify.dataset_scope === 'all' },
+    datasetNames() {
+      // 实时名称优先。未重新拉取、列表截断或手动添加时，保留同一实例已保存的名称。
+      const names = new Map(Object.entries(this.difyScopeChanged ? {} : this.row?.config?.dataset_names || {}))
+      for (const item of this.datasetResult?.items || []) {
+        if (item.name) names.set(item.id, item.name)
+      }
+      return names
+    },
     difyScopeChanged() {
       if (!this.isDify || !this.secretMask) return false
       const saved = this.row.config
-      return this.difyBase !== saved.base_url || this.dify.dataset_id !== saved.dataset_id ||
-        this.dify.allow_private_network !== saved.allow_private_network
+      return this.difyBase !== saved.base_url.replace(/\/+$/, '') ||
+        this.dify.allow_private_network !== (saved.allow_private_network ?? true)
     },
     ttlOptions() {
       // 接口允许 60–3600 秒，保留从其他入口配置的有效期，避免编辑时无意改变签名范围。
@@ -431,7 +506,13 @@ export default {
       }
     }
   },
+  watch: {
+    difyBase: 'resetDatasetList',
+    'dify.allow_private_network': 'resetDatasetList',
+    secret: 'resetDatasetList'
+  },
   beforeDestroy() {
+    this.datasetSeq++
     this.secret = ''
   },
   methods: {
@@ -486,20 +567,82 @@ export default {
       this.error = ''
       this.$emit('toast', '已套用' + item.name + '模板')
     },
-    difyPayload() {
-      const config = { ...this.dify, base_url: this.difyBase }
-      validateDifyUrl(config.base_url, config.dataset_id, config.allow_private_network)
-      if (!/^[a-zA-Z0-9_-]{8,80}$/.test(config.dataset_id)) {
-        throw new Error('Dataset ID 须为 8 至 80 位字母、数字、下划线或短横线。')
-      }
+    difyConnection() {
+      const { allow_private_network, timeout_sec } = this.dify
+      validateDifyUrl(this.difyBase, allow_private_network)
       if (!this.secret && (!this.secretMask || this.difyScopeChanged)) {
         throw new Error(this.difyScopeChanged ? '认证范围已变更，请重新输入 API Key。' : '请填写 Dify 知识库 API Key。')
       }
-      if (!Number.isInteger(config.timeout_sec) || config.timeout_sec < 5 || config.timeout_sec > 60) {
+      if (!Number.isInteger(timeout_sec) || timeout_sec < 5 || timeout_sec > 60) {
         throw new Error('超时秒数须为 5 至 60 的整数。')
       }
-      const issue = outboundError({ auth_type: 'bearer', timeout_sec: config.timeout_sec }, this.secret, this.secretMask)
+      const issue = outboundError({ auth_type: 'bearer', timeout_sec }, this.secret, this.secretMask)
       if (issue) throw new Error(issue)
+      return { base_url: this.difyBase, allow_private_network, timeout_sec }
+    },
+    resetDatasetList() {
+      // 地址、内网开关或密钥变化后，旧请求即使稍后完成也不能覆盖当前连接的清单。
+      this.datasetSeq++
+      this.loadingDatasets = false
+      this.datasetResult = null
+      this.datasetError = ''
+    },
+    async loadDatasets() {
+      if (this.loadingDatasets || this.stale || this.saving) return
+      this.datasetError = ''
+      let connection
+      try {
+        connection = this.difyConnection()
+      } catch (error) {
+        this.datasetError = error.message
+        return
+      }
+      const seq = ++this.datasetSeq
+      this.loadingDatasets = true
+      try {
+        const auth = this.secret ? { token: this.secret } : { tool_id: this.row.id }
+        const { data } = await fetchDifyDatasets({ ...connection, ...auth })
+        if (seq !== this.datasetSeq) return
+        this.datasetResult = data.data
+      } catch (error) {
+        if (seq !== this.datasetSeq) return
+        if (error.response?.status === 403) return this.$emit('forbidden')
+        this.datasetResult = null
+        this.datasetError = '获取知识库列表失败，' + errorText(error)
+      } finally {
+        if (seq === this.datasetSeq) this.loadingDatasets = false
+      }
+    },
+    toggleDataset(id) {
+      this.manualDatasetError = ''
+      const ids = this.dify.dataset_ids
+      if (ids.includes(id)) this.dify.dataset_ids = ids.filter(item => item !== id)
+      else if (ids.length < 50) ids.push(id)
+    },
+    addDataset() {
+      if (this.dify.dataset_ids.length >= 50) return
+      if (!datasetIdRule.test(this.manualDatasetId)) {
+        this.manualDatasetError = datasetIdError
+        return
+      }
+      if (this.dify.dataset_ids.includes(this.manualDatasetId)) {
+        this.manualDatasetError = '该知识库已选中。'
+        return
+      }
+      this.toggleDataset(this.manualDatasetId)
+      this.manualDatasetId = ''
+    },
+    difyPayload() {
+      const config = { ...this.dify, ...this.difyConnection() }
+      const ids = this.allDatasets ? [] : this.dify.dataset_ids
+      if (!this.allDatasets && !ids.length) throw new Error('指定知识库模式请至少选择一个知识库。')
+      if (ids.length > 50) throw new Error('最多选择 50 个知识库。')
+      if (ids.some(id => !datasetIdRule.test(id))) throw new Error(datasetIdError)
+      // 保留已存映射的键顺序，避免只因数据库 JSON 排序不同产生无意义的配置更新。
+      const names = [...this.datasetNames].filter(([id]) => ids.includes(id))
+      config.dataset_ids = ids
+      config.dataset_id = ids.length === 1 ? ids[0] : null
+      config.dataset_names = names.length ? Object.fromEntries(names) : []
       const score = config.score_threshold
       if (this.$refs.score.validity.badInput || (score !== '' && (!Number.isFinite(score) || score < 0 || score > 1))) {
         throw new Error('相关度阈值须在 0 至 1 之间，或留空。')
@@ -731,6 +874,105 @@ export default {
 }
 .form-item .scope-warning {
   color: var(--amber-text);
+}
+.dataset-picker {
+  gap: 8px;
+}
+.dataset-fetch {
+  margin-left: auto;
+  border-color: var(--green);
+  color: var(--green);
+}
+.dataset-grid,
+.dataset-tags {
+  max-height: min(248px, 35vh);
+  overflow-y: auto;
+  padding: 2px;
+}
+.dataset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  gap: 8px;
+}
+.dataset-tag,
+.dataset-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dataset-tag {
+  max-width: 100%;
+  padding: 3px 10px;
+  border: 1px solid var(--green-border);
+  border-radius: 14px;
+  background: var(--green-soft);
+  color: var(--green-text);
+  font-size: 12px;
+}
+.dataset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid #d5e4da;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  transition: var(--mcp-control);
+}
+.dataset-card:enabled:hover,
+.dataset-tag:enabled:hover,
+.dataset-card[aria-pressed="true"] {
+  border-color: var(--green);
+  background: var(--green-soft);
+  color: var(--green-text);
+}
+.dataset-head {
+  width: 100%;
+}
+.dataset-count,
+.dataset-tag i,
+.dataset-head i {
+  flex: none;
+}
+.dataset-count {
+  margin-left: auto;
+  color: var(--text-sub);
+  font-size: 11px;
+}
+.dataset-head i {
+  visibility: hidden;
+  color: var(--green);
+  font-weight: 700;
+}
+.dataset-card[aria-pressed="true"] i {
+  visibility: visible;
+}
+.dataset-card small {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.dataset-manual summary {
+  width: fit-content;
+  color: var(--green-hover);
+  font-size: 12px;
+  cursor: pointer;
+  outline-color: var(--green);
+}
+.dataset-manual .inline {
+  margin-top: 6px;
+}
+.dataset-manual .input {
+  flex: 1 1 140px;
+}
+@media (min-width: 781px) {
+  .dify-options {
+    grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+  }
 }
 .form-item > .dify-methods {
   align-self: stretch;

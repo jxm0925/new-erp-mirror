@@ -1,6 +1,6 @@
 <?php
 
-use App\Http\Controllers\Api\V1\Erp\{AiMcpServerController, AiToolsMcpController};
+use App\Http\Controllers\Api\V1\Erp\{AiMcpServerController, AiPersonalKnowledgeController, AiToolsMcpController};
 use App\Http\Middleware\{EnsureErpAuthenticated, FilterInventoryAmounts};
 use App\Http\Controllers\Api\V1\Erp\ImportController;
 use App\Http\Controllers\Api\V1\Erp\BomController;
@@ -1027,10 +1027,23 @@ Route::prefix('v1/erp/ai')->group(function () {
         Route::post('tools/{toolCode}/invoke', [AiMcpServerController::class, 'invoke']);
     });
 
+    Route::prefix('personal-kb')->controller(AiPersonalKnowledgeController::class)->group(function () {
+        Route::get('/', 'index');
+        Route::post('/', 'create');
+        Route::post('extract-document', 'extractDocument');
+        Route::post('upload-media', 'uploadMedia');
+        Route::delete('media', 'deleteMedia');
+        Route::get('{id}', 'detail')->whereNumber('id');
+        Route::put('{id}', 'update')->whereNumber('id');
+        Route::patch('{id}/status', 'status')->whereNumber('id');
+        Route::delete('{id}', 'delete')->whereNumber('id');
+    });
+
     Route::controller(AiToolsMcpController::class)->group(function () {
         Route::get('tools', 'tools');
         Route::get('tools/meta', 'meta');
         Route::get('tools/permissions', 'toolPermissions');
+        Route::post('tools/dify-datasets', 'difyDatasets');
         Route::post('tools', 'createTool');
         Route::patch('tools/builtin/{code}', 'updateBuiltin');
         Route::post('tools/{code}/test', 'testTool');
@@ -1049,6 +1062,7 @@ Route::prefix('v1/erp/ai')->group(function () {
         Route::get('tokens/employees', 'employees');
         Route::post('tokens', 'issueToken');
         Route::patch('tokens/{id}', 'updateToken')->whereNumber('id');
+        Route::post('tokens/{id}/rotate', 'rotateToken')->whereNumber('id');
         Route::post('tokens/{id}/revoke', 'revokeToken')->whereNumber('id');
 
         Route::get('connectors', 'connectors');

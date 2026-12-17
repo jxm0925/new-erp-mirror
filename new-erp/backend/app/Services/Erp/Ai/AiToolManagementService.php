@@ -112,6 +112,39 @@ final class AiToolManagementService
         return ['items' => $items, 'total' => $total, 'page' => $page, 'per_page' => $size];
     }
 
+    public function listDifyDatasets(array $input, object $actor): array
+    {
+        $this->access->assertManageTools($actor);
+        $rules = [
+            'base_url' => 'required|string|max:500',
+            'allow_private_network' => 'sometimes|boolean',
+            'timeout_sec' => 'sometimes|integer|between:5,60',
+            'token' => 'nullable|string|max:4096',
+            'tool_id' => 'nullable|integer|min:1',
+        ];
+        abort_if(array_diff_key($input, $rules), 422, '存在不支持的 Dify 知识库列表参数。');
+        $data = Validator::make($input, $rules)->validate();
+        $baseUrl = rtrim($data['base_url'], '/');
+        $allowPrivate = (bool) ($data['allow_private_network'] ?? true);
+        $timeoutSec = (int) ($data['timeout_sec'] ?? 20);
+        $token = $data['token'] ?? '';
+        $encryptedSecrets = null;
+        if (filled($token) && $token !== '********') {
+            $encryptedSecrets = $this->http->encryptSecret($token, 'bearer');
+        } elseif (isset($data['tool_id'])) {
+            $this->requireTable();
+            $tool = AiTool::query()->where('source_type', 'dify_kb')
+                ->find((int) $data['tool_id'], ['config_json', 'encrypted_secrets']);
+            if ($tool) {
+                $this->assertAuthScope($tool, true, ['base_url' => $baseUrl, 'allow_private_network' => $allowPrivate]);
+                $encryptedSecrets = $tool->encrypted_secrets;
+            }
+        }
+        abort_unless(filled($encryptedSecrets), 422, '请先填写 Dify 知识库 API Key。');
+
+        return $this->dify->listWorkspaceDatasets($baseUrl, $allowPrivate, $timeoutSec, $encryptedSecrets);
+    }
+
     private function assignablePermissions(): Builder
     {
         return DB::table('erp_rbac_permissions')->where('enabled', true)->whereNotIn('code', self::EXCLUDED_PERMISSIONS);
@@ -304,7 +337,13 @@ final class AiToolManagementService
         $code = $data['code'] ?? $tool->code;
         abort_if(preg_match('/^ext[._]/', $code), 422, 'ext 前缀保留给 MCP 连接器。');
         $previous = $tool->config_json ?? [];
-        $config = array_replace($previous, $data['config'] ?? []);
+        $changes = $data['config'] ?? [];
+        // 新旧客户端可能只提交一种 ID。改选时不合并历史 ID，清空选择也必须明确传 all 才能扩大到整个工作区。
+        if ($source === 'dify_kb' && $tool->exists && (array_key_exists('dataset_ids', $changes) || array_key_exists('dataset_id', $changes))) {
+            unset($previous['dataset_ids'], $previous['dataset_id']);
+            $previous['dataset_scope'] = 'selected';
+        }
+        $config = array_replace($previous, $changes);
         $submitted = isset($data['allowed_roles']) || isset($data['required_permissions']);
         $permissions = $tool->required_permissions_json ?? [];
         if ($source === 'erp_view') {
@@ -358,11 +397,17 @@ final class AiToolManagementService
             return;
         }
         abort_unless($tool->encrypted_secrets, 422, '请提供认证密钥。');
-        // 同一 Dify 实例切换数据集也要重新授权，不能沿用其他知识库的密钥。
-        $scope = $dify ? ['base_url', 'dataset_id', 'allow_private_network']
+        $this->assertAuthScope($tool, $dify, $config);
+    }
+
+    private function assertAuthScope(AiTool $tool, bool $dify, array $config): void
+    {
+        // Dify 密钥属于工作区。预览和保存共用同一边界，防止借已存密钥请求其他地址或放开内网。
+        $scope = $dify ? ['base_url', 'allow_private_network']
             : ['url', 'auth_type', 'auth_header_name', 'allow_private_network'];
         foreach ($scope as $key) {
-            abort_if(($tool->config_json[$key] ?? null) !== $config[$key], 422, '认证范围已变更，请重新提供密钥。');
+            abort_if(($tool->config_json[$key] ?? null) !== $config[$key], 422,
+                $dify ? '认证范围已变更，请重新填写 Dify 知识库 API Key。' : '认证范围已变更，请重新提供密钥。');
         }
     }
 

@@ -6,7 +6,7 @@ namespace App\Http\Controllers\Api\V1\Erp;
 
 use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
-use App\Services\Erp\Ai\{AiAgentService, AiChatService, AiGatewayService, AiToolAccess, AiToolRegistry};
+use App\Services\Erp\Ai\{AiAgentService, AiChatService, AiGatewayService, AiPersonalKnowledgeService, AiToolAccess, AiToolRegistry};
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
@@ -20,6 +20,7 @@ final class AiController extends Controller
         private readonly AiGatewayService $gateway,
         private readonly AiToolRegistry $tools,
         private readonly AiToolAccess $toolAccess,
+        private readonly AiPersonalKnowledgeService $personalKnowledge,
     ) {}
 
     private function actor(Request $request): array
@@ -42,6 +43,7 @@ final class AiController extends Controller
         return response()->json(['data' => [
             'runtime' => $this->gateway->runtimeStatus(), 'agents' => $this->agents->listing($actor, $codes, ['per_page' => 50]),
             'tools' => array_values($this->tools->available($actor, $codes)),
+            'personal_kb' => $this->personalKnowledge->summary($actor),
             'agent_builder' => ['code' => 'agent_builder', 'name' => '对话创建智能体'],
             'permissions' => ['studio_manage' => $this->agents->canManage($actor),
                 'token_manage' => $this->toolAccess->canManageTokens($actor),

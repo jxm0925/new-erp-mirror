@@ -64,7 +64,7 @@ final class AiMcpServerController extends Controller
                 $error = 'origin_denied';
                 $response = $this->rpcError(null, -32000, '请求来源不受信任。', 403);
             } elseif (!$rpc && $toolCode === null) {
-                $response = $this->document($this->catalog($token, $actor, $permissions));
+                $response = $this->document($request, $this->catalog($token, $actor, $permissions));
             } else {
                 $body = $this->body($request);
                 if ($rpc) {
@@ -102,10 +102,13 @@ final class AiMcpServerController extends Controller
     private function validOrigin(Request $request): bool
     {
         if (!$request->headers->has('Origin')) return true;
+        $origins = $request->headers->all('Origin');
+        if (count($origins) !== 1) return false;
+        if (strcasecmp($this->tokens->publicOrigin($request), $origins[0]) === 0) return true;
         $base = parse_url((string) config('app.url'));
         if (!isset($base['scheme'], $base['host'])) return false;
         $origin = $base['scheme'].'://'.$base['host'].(isset($base['port']) ? ':'.$base['port'] : '');
-        return count($request->headers->all('Origin')) === 1 && strcasecmp($origin, $request->header('Origin')) === 0;
+        return strcasecmp($origin, $origins[0]) === 0;
     }
 
     private function body(Request $request): mixed
@@ -232,7 +235,7 @@ final class AiMcpServerController extends Controller
         return $schema;
     }
 
-    private function document(array $catalog): Response
+    private function document(Request $request, array $catalog): Response
     {
         $paths = [];
         foreach ($catalog as $code => $tool) {
@@ -251,7 +254,7 @@ final class AiMcpServerController extends Controller
         }
         return $this->json([
             'openapi' => '3.1.0', 'info' => ['title' => '简谈 ERP 只读工具', 'version' => '1.0.0'],
-            'servers' => [['url' => rtrim((string) config('app.url'), '/')]],
+            'servers' => [['url' => $this->tokens->publicOrigin($request)]],
             'components' => ['securitySchemes' => ['BearerAuth' => ['type' => 'http', 'scheme' => 'bearer']]],
             'security' => [['BearerAuth' => []]], 'paths' => (object) $paths,
         ]);

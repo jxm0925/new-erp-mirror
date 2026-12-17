@@ -1,3 +1,32 @@
+export function resolveAiApiBase() {
+  // 以站点根地址解析 API 前缀，避免把后台部署目录或路由片段带进客户端配置。
+  const api = new URL(process.env.VUE_APP_BASE_API || '/api', window.location.origin)
+  const path = api.pathname.replace(/\/+$/, '') || '/api'
+  return `${api.origin}${path}/v1/erp/ai`
+}
+
+export const resolveAiMcpEndpoint = () => resolveAiApiBase() + '/mcp'
+export const resolveAiOpenApiUrl = () => resolveAiApiBase() + '/openapi.json'
+
+export function isLocalOrigin(url) {
+  try {
+    const host = new URL(url).hostname.replace(/\.$/, '')
+    if (['localhost', '127.0.0.1', '[::1]', '0.0.0.0'].includes(host)) return true
+    return /^(?:10\.\d+|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(host)
+  } catch {
+    return false
+  }
+}
+
+export function employeeId() {
+  try {
+    const uid = Number(JSON.parse(localStorage.getItem('erp_user') || '{}')?.legacy_id)
+    return Number.isSafeInteger(uid) && uid > 0 ? uid : null
+  } catch {
+    return null
+  }
+}
+
 export function errorText(error) {
   if (error?.code === 'ECONNABORTED') return '请求超时，请刷新列表核对最新状态后再操作。'
   return error?.userMessage || error?.response?.data?.message || '请求失败，请稍后重试。'

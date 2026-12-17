@@ -32,8 +32,8 @@
             </button>
             <span v-if="inkStyle" class="tab-ink" :style="inkStyle" aria-hidden="true"></span>
           </div>
-          <button class="endpoint-pill" :class="{ copied: endpointCopied }" title="点击复制完整 MCP 服务端点" @click="copyEndpoint">
-            MCP 端点：/api/v1/erp/ai/mcp
+          <button class="endpoint-pill" :class="{ copied: endpointCopied }" :title="endpoint" @click="copyEndpoint">
+            复制 MCP 端点
             <span class="copy-state" aria-live="polite">
               <i class="el-icon-document-copy" aria-hidden="true"></i>
               <span :aria-hidden="!endpointCopied">✓ 已复制</span>
@@ -233,7 +233,7 @@
       @saved="sourceSaved" @stale="refreshSources()" @forbidden="loseAccess('dataSources')" @close="close" />
     <ai-tool-trial v-if="dialog === 'trial'" :row="current" @close="close" />
     <ai-token-dialog v-if="canIssue && (dialog === 'token' || dialog === 'guide')" :row="current" :guide="dialog === 'guide'"
-      :endpoint="endpoint" @saved="tokenSaved" @stale="load('tokens')" @toast="notify" @close="close" />
+      @saved="tokenSaved" @stale="load('tokens')" @toast="notify" @close="close" />
     <ai-connector-dialog v-if="dialog === 'connector' || dialog === 'pick'" :row="current" :picking="dialog === 'pick'"
       @saved="connectorSaved" @stale="load('connectors')" @toast="notify" @close="close" />
 
@@ -267,7 +267,7 @@ import AiToolTrial from './AiToolTrial.vue'
 import AiTokenDialog from './AiTokenDialog.vue'
 import AiConnectorDialog from './AiConnectorDialog.vue'
 import AiMcpPager from './AiMcpPager.vue'
-import { copyText, errorText } from './aiMcpUtils'
+import { copyText, errorText, resolveAiMcpEndpoint } from './aiMcpUtils'
 
 const sources = {
   builtin: 'ERP 内置', erp_view: '业务视图', dify_kb: 'Dify 知识库', http_readonly: '外部 HTTP', mcp_remote: '远端 MCP'
@@ -330,7 +330,7 @@ export default {
     dialog: '', current: null, confirmTab: '', confirming: false, confirmError: '', message: '', toastFailed: false,
     inkStyle: null, switchedWhileLoading: false, endpointCopied: false, reducedMotion: false,
     kpiValues: { tools: null, tokens: null, connectors: null, calls: null },
-    endpoint: new URL('/api/v1/erp/ai/mcp', window.location.origin).href
+    endpoint: resolveAiMcpEndpoint()
   }),
   computed: {
     canManage() { return !!(this.meta.permissions?.tools_manage || this.canIssue) },

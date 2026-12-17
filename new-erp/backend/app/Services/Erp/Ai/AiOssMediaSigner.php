@@ -6,6 +6,7 @@ namespace App\Services\Erp\Ai;
 
 use AlphaSnow\Flysystem\Aliyun\AliyunFactory;
 use Illuminate\Validation\ValidationException;
+use League\Flysystem\PathPrefixer;
 use OSS\OssClient;
 use Throwable;
 
@@ -19,14 +20,22 @@ final class AiOssMediaSigner
         if (!preg_match('~\A[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*/?\z~D', $prefix)) {
             throw ValidationException::withMessages(['oss_allowed_prefix' => '请填写合法的 OSS 相对目录前缀，例如 kb/。']);
         }
-        return rtrim($prefix, '/').'/';
+        // Dify 的目录由管理员配置，不能借公司知识库给个人目录签名（包括已保存的旧配置）。
+        $prefix = rtrim($prefix, '/').'/';
+        if (str_starts_with($prefix, 'ai-personal-kb/')) {
+            throw ValidationException::withMessages(['oss_allowed_prefix' => '个人知识库目录不可用于公司知识库。']);
+        }
+        return $prefix;
     }
 
     /** @return array{content:string, media_links:list<array{placeholder:string, url:string, expires_in:int}>, warning:?string} */
     public function signInText(
         string $content, string $allowedPrefix = 'kb/', int $ttlSec = 1800, ?int $urlBudget = null,
     ): array {
-        $allowedPrefix = $this->normalizePrefix($allowedPrefix);
+        // 个人服务只传由登录员工 ID 构造的完整目录，绝不允许整个个人库根目录。
+        if (!preg_match('~\Aai-personal-kb/u[1-9][0-9]*/\z~D', $allowedPrefix)) {
+            $allowedPrefix = $this->normalizePrefix($allowedPrefix);
+        }
         $ttlSec = max(60, min(3600, $ttlSec));
         $links = [];
         $warning = $client = $disk = null;
@@ -57,8 +66,8 @@ final class AiOssMediaSigner
                     unset($disk['provider'], $disk['security_token']);
                     $client = app(AliyunFactory::class)->createClient($disk);
                 }
-                $prefix = trim((string) ($disk['prefix'] ?? ''), '/');
-                $fullKey = $prefix === '' ? $key : $prefix.'/'.$key;
+                // 与 AliyunAdapter::writeStream 使用相同的前缀规则，数据库始终只保留相对键。
+                $fullKey = (new PathPrefixer((string) ($disk['prefix'] ?? '')))->prefixPath($key);
                 if (strlen($fullKey) > 1023) {
                     $warning = 'OSS 对象路径过长，已保留对应占位符。';
                     return $placeholder;
@@ -90,6 +99,19 @@ final class AiOssMediaSigner
             return ['content' => $content, 'media_links' => [], 'warning' => 'OSS 媒体占位符解析失败，已保留原文。'];
         }
         return ['content' => $signed, 'media_links' => array_values($links), 'warning' => $warning];
+    }
+
+    /** 删除前也按签名时的分段、解码和标点规则识别正文中的引用。 */
+    public function referencedKeys(string $content, string $allowedPrefix): array
+    {
+        if (!str_contains($content, 'oss://'.$allowedPrefix)) return [];
+        abort_if(preg_match_all(self::PLACEHOLDER, $content, $matches) === false, 422, '无法识别正文媒体引用。');
+        $keys = [];
+        foreach ($matches[1] as $rawKey) {
+            $key = $this->relativeKey($rawKey, $allowedPrefix);
+            if ($key !== null) $keys[$key] = true;
+        }
+        return array_keys($keys);
     }
 
     private function relativeKey(string $rawKey, string $allowedPrefix): ?string

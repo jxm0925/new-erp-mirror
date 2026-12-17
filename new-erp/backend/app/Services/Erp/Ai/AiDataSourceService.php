@@ -22,7 +22,7 @@ final class AiDataSourceService
     private const BLOCKED_TABLES = [
         'users', 'erp_users', 'personal_access_tokens', 'password_reset_tokens', 'sessions', 'cache', 'cache_locks',
         'jobs', 'job_batches', 'failed_jobs', 'migrations', 'erp_legacy_admin_users', 'erp_third_party_services',
-        'erp_dingtalk_user_bindings',
+        'erp_dingtalk_user_bindings', 'erp_ai_personal_docs',
         'erp_operation_logs', 'erp_department_users', 'erp_crm_assign_grants', 'erp_crm_customer_identities',
         'erp_approval_action_executions', 'erp_crm_cockpit_scopes', 'erp_crm_lead_delegations',
         'erp_sales_order_share_users', 'erp_crm_customer_collaborators',

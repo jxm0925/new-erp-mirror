@@ -11,6 +11,7 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\{Cache, DB, Validator};
+use Symfony\Component\HttpFoundation\Exception\RequestExceptionInterface;
 use Symfony\Component\HttpFoundation\IpUtils;
 
 /** 外部接入密钥与 ERP 登录令牌分开签发、分开鉴权，绝不回退到浏览器身份。 */
@@ -75,10 +76,64 @@ final class AiAccessTokenService
         ];
     }
 
-    public function issueToken(array $input, object $actor): array
+    private function validHost(string $host): bool
     {
-        $this->access->assertManageTokens($actor);
+        if (!preg_match('/\A(\[[a-f0-9:.]+\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?\z/i', $host, $parts)) return false;
+        if (isset($parts[2]) && ((int) $parts[2] < 1 || (int) $parts[2] > 65535)) return false;
+        $name = $parts[1];
+        if ($name[0] === '[') return (bool) filter_var(substr($name, 1, -1), FILTER_VALIDATE_IP, FILTER_FLAG_IPV6);
+        if (filter_var($name, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) return true;
+
+        // 避免把非法 IPv4、缩写或十六进制 IP 当成域名，再被客户端解释为另一台主机。
+        return !preg_match('/(?:^|\.)(?:[0-9]+|0x[0-9a-f]+)\.?\z/i', $name)
+            && filter_var($name, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME);
+    }
+
+    public function publicOrigin(?Request $request = null): string
+    {
+        $fallback = rtrim((string) config('app.url'), '/');
+        if (!preg_match('~\A(https?)://([^/]+)(?:/[^?#\s]*)?\z~i', $fallback, $app) || !$this->validHost($app[2])) {
+            $fallback = 'http://localhost';
+            $app = [];
+        }
+        if (!$request) return $fallback;
+
+        // 反代须覆盖外部同名转发头。只取首段，拒绝控制字符，避免在带 PAT 的配置里拼入路径或用户信息。
+        $host = trim(explode(',', (string) $request->header('X-Forwarded-Host'), 2)[0], ' ');
+        try {
+            if (!$this->validHost($host)) {
+                // getHttpHost 会规范化端口及空白，原始 Host 也必须合法。
+                $raw = $request->headers->all('host');
+                if ($raw && (count($raw) !== 1 || !$this->validHost($raw[0]))) return $fallback;
+                $host = $request->getHttpHost();
+                if (!$this->validHost($host)) return $fallback;
+            }
+            $secure = $request->isSecure();
+        } catch (RequestExceptionInterface) {
+            return $fallback;
+        }
+        $host = strtolower($host);
+        $proto = trim(explode(',', (string) $request->header('X-Forwarded-Proto'), 2)[0], ' ');
+        $local = in_array(parse_url('http://'.$host, PHP_URL_HOST), ['localhost', '127.0.0.1', '[::1]'], true);
+        $https = $secure || (!$local && (strcasecmp($proto, 'https') === 0
+            || ($app && strtolower($app[1]) === 'https' && strtolower($app[2]) === $host)));
+        return ($https ? 'https://' : 'http://').$host;
+    }
+
+    public function issueToken(array $input, object $actor, ?Request $request = null): array
+    {
+        // 普通员工只可为本人生成个人库专用 MCP 密钥。工作台权限、工具开关和角色范围
+        // 仍由 attributes 通过实时目录复核，不能借此授予其他工具或管理权限。
+        $manager = $this->access->canManageTokens($actor);
+        if (!$manager) {
+            abort_unless((int) ($actor->legacy_id ?? 0) > 0 && empty($actor->deleted_at) && $this->auth->isActiveUser($actor)
+                && ($input['allowed_tools'] ?? null) === [AiToolRegistry::PERSONAL_KNOWLEDGE]
+                && ($input['channels'] ?? null) === ['mcp'] && ($input['max_security_level'] ?? 'L1') === 'L1',
+                403, '仅可为本人签发个人知识库专用 MCP 密钥。');
+        }
         $data = $this->validateInput($input);
+        abort_if(!$manager && (int) $data['user_legacy_id'] !== (int) $actor->legacy_id, 403, '仅可为本人签发密钥。');
+        abort_if(!$manager && (int) ($data['rate_limit_per_min'] ?? 30) > 30, 422, '个人知识库专用密钥每分钟最多调用 30 次。');
         $plain = 'jterp_pat_'.bin2hex(random_bytes(20));
         $token = DB::transaction(function () use ($data, $actor, $plain) {
             $user = $this->employee((int) $data['user_legacy_id'], true);
@@ -93,8 +148,39 @@ final class AiAccessTokenService
             return $token;
         }, 3);
 
-        // 不信任来路 Host 拼接含 Authorization 的客户端配置，防止把 PAT 发往被替换的服务器。
-        $base = rtrim((string) config('app.url'), '/').'/api/v1/erp/ai';
+        return $this->credentialPayload($token, $plain, $request);
+    }
+
+    public function rotateToken(int $id, int $businessVersion, object $actor, ?Request $request = null): array
+    {
+        $manager = $this->access->canManageTokens($actor);
+        abort_unless($manager || ((int) ($actor->legacy_id ?? 0) > 0 && empty($actor->deleted_at)
+            && $this->auth->isActiveUser($actor)), 403, '无权重新生成该密钥。');
+
+        return DB::transaction(function () use ($id, $businessVersion, $actor, $manager, $request): array {
+            $token = $this->lockToken($id, $businessVersion, $manager ? null : (int) $actor->legacy_id);
+            abort_if($token->expires_at && $token->expires_at->lte(now()), 422, '接入密钥已过期，请先延长有效期或重新签发。');
+            // 轮换会返回新明文，即便是管理员也不能由此取得其他员工的私有资料。
+            abort_if(in_array(AiToolRegistry::PERSONAL_KNOWLEDGE, $token->allowed_tools_json ?? [], true)
+                && (int) $token->user_legacy_id !== (int) $actor->legacy_id,
+                403, '个人知识库密钥仅允许本人重新生成，不可代为重置。');
+            $user = $this->employee((int) $token->user_legacy_id, true);
+            abort_unless($user, 422, '绑定员工已离职或停用，请吊销该密钥。');
+
+            $plain = 'jterp_pat_'.bin2hex(random_bytes(20));
+            $token->update([
+                'token_prefix' => substr($plain, 0, 16), 'token_hash' => hash('sha256', $plain),
+                'updated_by_legacy_id' => $actor->legacy_id, 'updated_by_name' => $this->name($actor),
+                'business_version' => $businessVersion + 1,
+            ]);
+            $this->audit->change('rotate', $token, $actor);
+            return $this->credentialPayload($token, $plain, $request);
+        }, 3);
+    }
+
+    private function credentialPayload(AiAccessToken $token, string $plain, ?Request $request): array
+    {
+        $base = $this->publicOrigin($request).'/api/v1/erp/ai';
         $headers = ['Authorization' => 'Bearer '.$plain];
         $server = ['url' => $base.'/mcp', 'headers' => $headers];
         return $this->describe($token, now()) + [
@@ -127,9 +213,11 @@ final class AiAccessTokenService
 
     public function revokeToken(int $id, int $businessVersion, object $actor): array
     {
-        $this->access->assertManageTokens($actor);
-        return DB::transaction(function () use ($id, $businessVersion, $actor): array {
-            $token = $this->lockToken($id, $businessVersion);
+        $manager = $this->access->canManageTokens($actor);
+        abort_unless($manager || ((int) ($actor->legacy_id ?? 0) > 0 && empty($actor->deleted_at)
+            && $this->auth->isActiveUser($actor)), 403, '无权吊销该密钥。');
+        return DB::transaction(function () use ($id, $businessVersion, $actor, $manager): array {
+            $token = $this->lockToken($id, $businessVersion, $manager ? null : (int) $actor->legacy_id);
             $name = $this->name($actor);
             $token->update([
                 'revoked_at' => now(), 'revoked_by_legacy_id' => $actor->legacy_id, 'revoked_by_name' => $name,
@@ -165,6 +253,10 @@ final class AiAccessTokenService
         if (!in_array($token->max_security_level, ['L1', 'L2'], true) || !is_array($token->allowed_tools_json)
             || !array_is_list($token->allowed_tools_json)) {
             $deny(403, 'scope_denied', '此接入密钥的授权范围无效。');
+        }
+        if ($token->created_by_legacy_id !== $token->user_legacy_id) {
+            // 历史代签令牌保留原有工具范围，仅剔除个人库，不回写配置。
+            $token->allowed_tools_json = array_values(array_diff($token->allowed_tools_json, [AiToolRegistry::PERSONAL_KNOWLEDGE]));
         }
         if (!$this->ipAllowed($ip, $token->ip_whitelist_json)) $deny(403, 'ip_denied', '来源 IP 不在接入白名单。');
         if (!$this->withinRateLimit($token)) $deny(429, 'rate_limited', '已超过接入密钥每分钟频次限制。');
@@ -249,9 +341,14 @@ final class AiAccessTokenService
         ])->validate() + ['page' => 1, 'per_page' => 10];
     }
 
-    private function lockToken(int $id, int $version): AiAccessToken
+    private function lockToken(int $id, int $version, ?int $personalOwner = null): AiAccessToken
     {
-        $token = AiAccessToken::query()->lockForUpdate()->findOrFail($id);
+        $query = AiAccessToken::query();
+        if ($personalOwner !== null) {
+            $query->where('user_legacy_id', $personalOwner)->where('created_by_legacy_id', $personalOwner)
+                ->whereJsonLength('allowed_tools_json', 1)->whereJsonContains('allowed_tools_json', AiToolRegistry::PERSONAL_KNOWLEDGE);
+        }
+        $token = $query->lockForUpdate()->findOrFail($id);
         abort_if($token->revoked_at, 409, '接入密钥已吊销。');
         abort_if((int) $token->business_version !== $version, 409, '接入密钥配置已变化，请刷新后重试。');
         return $token;
@@ -280,6 +377,20 @@ final class AiAccessTokenService
     {
         $level = $data['max_security_level'] ?? $current?->max_security_level ?? 'L1';
         $allowed = $data['allowed_tools'] ?? $current?->allowed_tools_json ?? [];
+        // 代签人能看见签发时的明文。不得替别人签发个人库权限，也不能给已有代签密钥追加该工具。
+        if (in_array(AiToolRegistry::PERSONAL_KNOWLEDGE, $allowed, true)) {
+            abort_unless((int) $actor->legacy_id === (int) $user->legacy_id
+                && (!$current || $current->created_by_legacy_id === (int) $user->legacy_id),
+                403, '个人知识库仅允许使用本人签发的密钥。');
+            if ($current && !in_array(AiToolRegistry::PERSONAL_KNOWLEDGE, $current->allowed_tools_json, true)) {
+                // 本人签发的普通密钥也可能已由他人轮换。改名会覆盖 updated_by，须按最近一次轮换确认明文归属。
+                $rotatedBy = DB::table('erp_operation_logs')->where('module', 'ai')->where('action', 'rotate')
+                    ->where('target_type', $current->getTable())->where('target_id', $current->id)
+                    ->orderByDesc('id')->value('operator_id');
+                abort_if($rotatedBy !== null && (int) $rotatedBy !== (int) $user->legacy_id,
+                    403, '请先由本人重新生成密钥，再添加个人知识库权限。');
+            }
+        }
         $effective = $this->tools->availableForExternalToken($user, $this->auth->permissionCodes($user), $allowed, $level);
         abort_if(!$allowed || array_diff($allowed, array_keys($effective)), 422, '所选工具超出员工权限、密钥等级或外部开放范围。');
         $expires = $current?->expires_at;

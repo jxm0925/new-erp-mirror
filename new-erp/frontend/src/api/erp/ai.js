@@ -34,11 +34,30 @@ function managementList(path, params = {}) {
   return api.get(`${base}/${path}`, { params: query })
 }
 
+const personalKb = `${base}/personal-kb`
+
+function postPersonalKbFile(action, file, config) {
+  const body = new FormData()
+  body.append('file', file)
+  return api.post(`${personalKb}/${action}`, body, config)
+}
+
+export const listPersonalKb = params => managementList('personal-kb', params)
+export const getPersonalKb = id => api.get(`${personalKb}/${id}`)
+export const createPersonalKb = data => api.post(personalKb, data)
+export const updatePersonalKb = (id, data) => api.put(`${personalKb}/${id}`, data)
+export const togglePersonalKbStatus = (id, data) => api.patch(`${personalKb}/${id}/status`, data)
+export const deletePersonalKb = (id, businessVersion) => api.delete(`${personalKb}/${id}`, { data: { business_version: businessVersion } })
+export const extractPersonalKbDocument = file => postPersonalKbFile('extract-document', file)
+export const uploadPersonalKbMedia = (file, onUploadProgress) => postPersonalKbFile('upload-media', file, { timeout: 180000, onUploadProgress })
+export const deletePersonalKbMedia = ossKey => api.delete(`${personalKb}/media`, { data: { oss_key: ossKey } })
+
 // 远端检索与 MCP 握手可配置到 60 秒，给服务端脱敏、审计和网络往返留出余量。
 const remoteTimeout = 75000
 export const fetchAiSessionTablePage = (sessionId, payload) => api.post(`${base}/chat/sessions/${sessionId}/table-page`, payload, { timeout: remoteTimeout })
 export const listAiTools = params => managementList('tools', params)
 export const listAiToolPermissions = params => managementList('tools/permissions', params)
+export const fetchDifyDatasets = payload => api.post(`${base}/tools/dify-datasets`, payload, { timeout: remoteTimeout })
 export const getAiToolsMeta = () => api.get(`${base}/tools/meta`)
 export const createAiTool = payload => api.post(`${base}/tools`, payload)
 export const updateBuiltinAiTool = (code, payload) => api.patch(`${base}/tools/builtin/${encodeURIComponent(code)}`, payload)
@@ -49,7 +68,9 @@ export const testAiTool = (code, argumentsObj = {}) => api.post(`${base}/tools/$
 export const listAiTokens = params => managementList('tokens', params)
 export const searchAiTokenEmployees = params => managementList('tokens/employees', params)
 export const issueAiToken = payload => api.post(`${base}/tokens`, payload)
+export const createAiToken = issueAiToken
 export const updateAiToken = (id, payload) => api.patch(`${base}/tokens/${id}`, payload)
+export const rotateAiToken = (id, businessVersion) => api.post(`${base}/tokens/${id}/rotate`, { business_version: businessVersion })
 export const revokeAiToken = (id, businessVersion) => api.post(`${base}/tokens/${id}/revoke`, { business_version: businessVersion })
 
 export const listAiConnectors = params => managementList('connectors', params)
