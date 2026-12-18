@@ -22,9 +22,11 @@ export function routeSearchKeyword(route) {
 }
 
 export function canAccessRoute(route, access) {
-  return route.matched.every(({ meta }) => {
+  return route.matched.every(({ meta, path }) => {
     // 发票搜索仅承接只读摘要，不能凭搜索资格进入完整台账或详情。
     const required = meta.searchPermission && routeSearchKeyword(route) ? meta.searchPermission : meta.permission
-    return hasPermission(required, access) && (meta.allPermissions || []).every(code => hasPermission(code, access))
+    // 负责人可进入同一路由的员工空间页签，具体页签和员工范围仍由服务端判定。
+    const storagePrincipal = path === '/ai/tools-mcp' && access.profile.is_department_principal === true
+    return (storagePrincipal || hasPermission(required, access)) && (meta.allPermissions || []).every(code => hasPermission(code, access))
   })
 }

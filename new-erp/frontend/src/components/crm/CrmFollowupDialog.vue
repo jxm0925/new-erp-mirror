@@ -1,6 +1,9 @@
 <template>
   <el-dialog class="crm-dialog" :title="form.id ? '修改跟进' : '新增跟进'" :visible.sync="visible" width="900px" append-to-body :close-on-click-modal="false" :before-close="close">
     <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon />
+    <div v-if="aiPrefilled" class="ai-prefill-banner" role="status">
+      <strong>已由 AI 预填本次沟通要点（尚未保存）</strong>，请核对并确认下次联系时间后手动点击「保存跟进」
+    </div>
     <el-form ref="form" :model="form" label-width="106px" size="small" :disabled="saving || loading || !!loadError">
       <div class="crm-form-grid">
         <el-form-item label="关联客户"><el-input :value="subject.customer_name" disabled /></el-form-item>
@@ -70,7 +73,7 @@ const followupTime = value => {
 export default {
   name: 'CrmFollowupDialog',
   components: { CrmAttachments },
-  data: () => ({ loadError: '', visible: false, saving: false, loading: false, uploading: false, session: 0, subject: {}, metadata: {}, target: {}, probabilities, contacts: [], form: blank(), originalPayDate: '', attachments: [], methods: actions, results: ['已联系', '未接通', '已约见', '待回复', '继续跟进'], contactTimeOptions: { disabledDate: date => date.getTime() > Date.now() } }),
+  data: () => ({ loadError: '', visible: false, saving: false, loading: false, uploading: false, aiPrefilled: false, session: 0, subject: {}, metadata: {}, target: {}, probabilities, contacts: [], form: blank(), originalPayDate: '', attachments: [], methods: actions, results: ['已联系', '未接通', '已约见', '待回复', '继续跟进'], contactTimeOptions: { disabledDate: date => date.getTime() > Date.now() } }),
   computed: {
     targetAbilities() { return this.target.abilities || {} },
     canChangePool() { return this.subject.subject_type === 'customer' ? !!this.targetAbilities.edit : this.subject.subject_type === 'opportunity' ? !!this.targetAbilities.stage : !!this.targetAbilities.pool },
@@ -90,8 +93,10 @@ export default {
   },
   beforeDestroy() { this.session += 1 },
   methods: {
-    async open(subject, row) {
+    async open(subject, row, prefill = null) {
       const session = ++this.session
+      const aiPrefill = !row && prefill && typeof prefill === 'object' && !Array.isArray(prefill) ? prefill : null
+      this.aiPrefilled = false
       this.subject = { ...subject }
       this.target = { ...subject }
       this.metadata = {}
@@ -101,7 +106,7 @@ export default {
       this.form.contacted_at = followupTime(!this.form.id && (initialContactAt === '' || initialContactAt == null) ? new Date() : initialContactAt)
       this.form.next_contact_at = followupTime(this.form.next_contact_at)
       this.attachments = row ? [...(row.attachments || [])] : []
-      this.contacts = [...(subject.contacts || [])]
+      this.contacts = aiPrefill ? [] : [...(subject.contacts || [])]
       this.form.contact_name = this.form.contact_name || subject.contact_name || ''
       this.visible = true
       this.loadError = ''
@@ -119,6 +124,14 @@ export default {
         this.metadata = meta.data.data || meta.data
         applyCombatDictionaries(this.metadata)
         this.target = detail.data.data || detail.data
+        if (aiPrefill) {
+          const customer = subject.subject_type === 'customer' ? this.target : this.target.customer
+          const customerChanged = subject.customer_id && Number(subject.customer_id) !== Number(customer?.id)
+          if (!this.targetAbilities.follow || !customer || customerChanged || ['disabled', 'blacklisted'].includes(customer.status)) {
+            this.loadError = '跟进对象已变更或当前不可跟进，请关闭后重新选择'
+            return
+          }
+        }
         if (!this.contacts.length) this.contacts = (this.target.contacts || []).filter(item => item.status !== 'disabled')
         // 修改既有沟通也以对象当前进度预填，避免旧快照把今天的池与阶段回退。
         this.form.customer_pool = this.target.customer_pool || ''
@@ -130,17 +143,53 @@ export default {
         this.originalPayDate = erpDateTime(this.form.id ? (snapshot || {}).expected_pay_date : this.target.expected_deal_date || this.target.expected_close_date, 10)
         this.form.expected_pay_date = this.originalPayDate
         this.form.followup_schedule_mode = row ? (row.followup_schedule_mode || (row.next_contact_at ? 'scheduled' : 'nurture')) : (this.target.next_contact_at ? 'scheduled' : 'nurture')
-        if (!row && !this.form.next_contact_at) { this.form.next_contact_at = followupTime(this.target.next_contact_at); this.form.next_plan = this.target.next_plan || '' }
+        if (!row && !aiPrefill && !this.form.next_contact_at) { this.form.next_contact_at = followupTime(this.target.next_contact_at); this.form.next_plan = this.target.next_plan || '' }
         this.form.contact_name = this.form.contact_name || this.target.contact_name || ''
         this.scheduleChanged()
         const customerId = subject.customer_id || (subject.subject_type === 'customer' ? subject.subject_id : null)
-        if (customerId && !subject.delegated && !this.contacts.length && (!this.$can || this.$can('sales.customer'))) {
+        // AI 卡片只携带对象标识，代班的联系人范围以刚加载的业务详情为准。
+        if (customerId && subject.subject_type !== 'customer' && !subject.delegated && !this.target.delegated && !this.contacts.length
+          && this.target.customer?.visible !== false && (!this.$can || this.$can('sales.customer') || this.$can('sales.customer.view'))) {
           const { data } = await getSalesCustomer(customerId)
-          if (session === this.session) this.contacts = (data.contacts || []).filter(item => item.status !== 'disabled')
+          if (session !== this.session) return
+          if (aiPrefill && ['disabled', 'blacklisted'].includes(data.status)) {
+            this.loadError = '关联客户已停用或列入黑名单，请关闭后重新选择'
+            return
+          }
+          this.contacts = (data.contacts || []).filter(item => item.status !== 'disabled')
         }
+        if (aiPrefill) this.applyAiPrefill(aiPrefill)
       } catch (error) {
         if (session === this.session) this.loadError = crmError(error, '跟进资料加载失败，请关闭后重试')
       } finally { if (session === this.session) this.loading = false }
+    },
+    applyAiPrefill(fields) {
+      // 仅接收沟通字段，版本、阶段、时间和联系人 ID 都不能来自模型。
+      const text = key => typeof fields[key] === 'string' ? fields[key].trim() : ''
+      if (this.methods.includes(text('method'))) this.form.method = text('method')
+      for (const key of ['content', 'result', 'next_plan']) {
+        if (text(key)) this.form[key] = text(key)
+      }
+      if (this.canChangeDetails) {
+        if (blockers.includes(text('current_blocker'))) this.form.current_blocker = text('current_blocker')
+        if (text('customer_promise')) this.form.customer_promise = text('customer_promise')
+      }
+      if (['scheduled', 'nurture', 'completed'].includes(fields.followup_schedule_mode)) {
+        this.form.followup_schedule_mode = fields.followup_schedule_mode
+      }
+      this.form.next_contact_at = ''
+      const name = text('contact_name')
+      if (!this.contacts.length) {
+        if (!this.form.contact_name) this.form.contact_name = name
+      } else {
+        // 重名时留给销售选择，不能把未匹配的姓名藏在空白选择器后面提交。
+        const exact = value => this.contacts.filter(item => item.contact_name === value)
+        const suggested = name ? exact(name) : []
+        const matches = suggested.length ? suggested : exact(this.form.contact_name)
+        this.form.contact_id = matches.length === 1 ? matches[0].id : null
+        this.contactChanged(this.form.contact_id)
+      }
+      this.aiPrefilled = true
     },
     stageChanged(value) { const stage = this.stages.find(item => item.value === value); if (stage && stage.probability) this.form.win_probability = stage.probability },
     probabilityChanged(value) {
@@ -151,7 +200,7 @@ export default {
       if (this.form.followup_schedule_mode !== 'scheduled') { this.form.next_contact_at = ''; this.form.next_plan = '' }
     },
     contactChanged(id) { this.form.contact_name = (this.contacts.find(item => item.id === id) || {}).contact_name || '' },
-    close() { if (this.saving) return; this.session += 1; this.visible = false; if (this.$refs.attachments) this.$refs.attachments.reset() },
+    close() { if (this.saving) return; this.session += 1; this.visible = false; this.aiPrefilled = false; if (this.$refs.attachments) this.$refs.attachments.reset() },
     async save() {
       if (this.saving || this.uploading || this.loading || this.loadError) return
       this.scheduleChanged()
@@ -186,6 +235,7 @@ export default {
         const { data } = await saveCrmFollowup(payload)
         if (session !== this.session) return
         this.visible = false
+        this.aiPrefilled = false
         this.$message.success('跟进已保存')
         this.$emit('saved', data.data || data)
       } catch (error) { if (session === this.session) this.$message.error(crmError(error, '跟进保存失败')) } finally { if (session === this.session) this.saving = false }
@@ -195,6 +245,20 @@ export default {
 </script>
 
 <style scoped>
+.ai-prefill-banner {
+  box-sizing: border-box;
+  min-width: 0;
+  margin-bottom: 14px;
+  padding: 11px 16px;
+  border: 1px solid #bbf7d0;
+  border-left: 4px solid #008b4b;
+  border-radius: 10px;
+  background: #f0fdf4;
+  color: #064e3b;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
 .crm-followup-actions {
   display: flex;
   flex-wrap: wrap;

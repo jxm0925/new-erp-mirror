@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Throwable;
+use ZipArchive;
 
 /** 仅由个人知识库在鉴权后调用。目录和对象元数据都由服务端确定。 */
 final class AiPersonalMediaService
@@ -18,6 +19,9 @@ final class AiPersonalMediaService
         'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png',
         'webp' => 'image/webp', 'gif' => 'image/gif',
         'mp4' => 'video/mp4', 'mov' => 'video/quicktime', 'webm' => 'video/webm',
+        'pdf' => 'application/pdf', 'doc' => 'application/msword', 'xls' => 'application/vnd.ms-excel',
+        'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     ];
 
     public function __construct(private readonly AiOssMediaSigner $signer) {}
@@ -36,16 +40,63 @@ final class AiPersonalMediaService
             422, '媒体路径无效或不属于当前员工。');
     }
 
-    public function upload(UploadedFile $file, int $uid, int $remaining): array
+    private function validateUpload(UploadedFile $file): array
     {
-        abort_unless($file->isValid() && $file->getSize() > 0, 422, '请选择有效的媒体文件。');
+        abort_unless($file->isValid() && $file->getSize() > 0, 422, '请选择有效的附件。');
         $size = $file->getSize();
         $extension = strtolower($file->getClientOriginalExtension());
         $mime = self::MIME[$extension] ?? null;
-        abort_unless($mime && $mime === $file->getMimeType(), 422, '仅支持真实格式与扩展名一致的 JPG、PNG、WebP、GIF、MP4、MOV 或 WebM 文件。');
-        $type = str_starts_with($mime, 'image/') ? 'image' : 'video';
-        abort_if($size > ($type === 'image' ? 15 : 100) * 1024 * 1024, 422, '图片不得超过 15 MB，视频不得超过 100 MB。');
-        abort_if($size > $remaining, 422, '个人知识库媒体空间不足。');
+        abort_unless($mime, 422, '仅支持 PDF、DOCX、DOC、XLSX、XLS、JPG、PNG、WebP、GIF、MP4、MOV 或 WebM 文件。');
+        if (!str_starts_with($mime, 'application/')) {
+            abort_unless($mime === $file->getMimeType(), 422, '图片或视频的真实格式与扩展名不符。');
+            $type = str_starts_with($mime, 'image/') ? 'image' : 'video';
+            abort_if($size > ($type === 'image' ? 15 : 100) * 1024 * 1024, 422, '图片不得超过 15 MB，视频不得超过 100 MB。');
+            return [$type, $extension, $mime, $size];
+        }
+
+        abort_if($size > ($extension === 'pdf' ? 30 : 20) * 1024 * 1024, 422, 'PDF 原件不得超过 30 MB，Word、Excel 原件不得超过 20 MB。');
+        $path = $file->getRealPath();
+        if (in_array($extension, ['docx', 'xlsx'], true)) {
+            self::validateOfficeArchive($path, $extension, false);
+        } elseif ($extension === 'pdf') {
+            abort_unless(str_contains((string) @file_get_contents($path, false, null, 0, 1024), '%PDF-')
+                && in_array($file->getMimeType(), ['application/pdf', 'application/octet-stream'], true),
+                422, 'PDF 原件格式无效，请检查文件内容。');
+        } else {
+            abort_unless(@file_get_contents($path, false, null, 0, 8) === "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1",
+                422, 'DOC 或 XLS 原件格式无效，请检查文件内容。');
+        }
+        return ['document', $extension, $mime, $size];
+    }
+
+    public static function validateOfficeArchive(string $path, string $extension, bool $forExtraction = true): void
+    {
+        $main = match ($extension) {
+            'docx' => 'word/document.xml',
+            'xlsx' => 'xl/workbook.xml',
+            default => abort(422, '不支持该 Office 文件格式。'),
+        };
+        $zip = new ZipArchive();
+        abort_unless($zip->open($path, ZipArchive::RDONLY | ZipArchive::CHECKCONS) === true, 422, 'Word 或 Excel 文件已损坏或加密。');
+        try {
+            abort_if($zip->numFiles > 2048 || $zip->locateName($main) === false, 422, 'Office 文件结构异常或与扩展名不符。');
+            // 原件只检查目录，不解压或重新打包。解析正文会把 XML 载入内存，另保留原解析器单项 16 MB 限制。
+            $total = 0;
+            for ($index = 0; $index < $zip->numFiles; $index++) {
+                $entry = $zip->statIndex($index);
+                abort_if(!$entry || $entry['size'] < 0 || ($entry['encryption_method'] ?? 0) !== 0, 422, 'Office 文件已损坏或加密。');
+                $total += $entry['size'];
+                abort_if($total > 64 * 1024 * 1024 || ($forExtraction && $entry['size'] > 16 * 1024 * 1024),
+                    422, 'Office 文件展开后过大，请精简后上传。');
+            }
+        } finally {
+            $zip->close();
+        }
+    }
+
+    public function upload(UploadedFile $file, int $uid): array
+    {
+        [$type, $extension, $mime, $size] = $this->validateUpload($file);
 
         $name = basename(str_replace('\\', '/', $file->getClientOriginalName()));
         abort_unless(mb_check_encoding($name) && mb_strlen($name) <= 255, 422, '文件名无效或超过 255 字。');
@@ -58,7 +109,13 @@ final class AiPersonalMediaService
         $this->assertOwned($key, $uid);
         try {
             // Flysystem 自行应用 oss.prefix。上传、删除及签名入口均传同一相对键。
-            $path = Storage::disk('oss')->putFileAs($directory, $file, $stored, ['visibility' => 'private']);
+            $options = ['visibility' => 'private'];
+            if ($type === 'document') {
+                // 对象键经过清洗且含 UUID，下载时用原文件名。编码后传给响应头，避免文件名注入换行。
+                $options['options'] = ['Content-Type' => $mime];
+                $options['headers'] = ['Content-Disposition' => "inline; filename*=UTF-8''".rawurlencode($name)];
+            }
+            $path = Storage::disk('oss')->putFileAs($directory, $file, $stored, $options);
         } catch (Throwable) {
             abort(503, '媒体上传失败，请稍后重试。');
         }
@@ -81,6 +138,8 @@ final class AiPersonalMediaService
         // 单表方案无暂存行。将媒体 ID 与服务端实测的大小、类型和对象绑定，
         // 避免客户端调小 size_bytes 绕过配额。密钥轮换后仍接受框架保留的旧密钥。
         $identity = [$item['oss_key'], $item['type'], $item['mime_type'], (int) $item['size_bytes']];
+        // 新增的文档还要防止提交时篡改展示名和扩展名，既有图片与视频仍按历史回执校验。
+        if ($item['type'] === 'document') $identity[] = trim($item['name']);
         return hash_hmac('sha256', json_encode($identity, JSON_THROW_ON_ERROR), $secret);
     }
 
@@ -123,6 +182,7 @@ final class AiPersonalMediaService
         $placeholder = 'oss://'.$item['oss_key'];
         $signed = $this->signer->signInText($placeholder, $this->prefix($uid), self::TTL);
         $item['placeholder'] = $placeholder;
+        // signInText 对所有扩展名统一返回 media_links，document_links 仅由知识库检索层投影。
         $item['preview_url'] = $signed['media_links'][0]['url'] ?? null;
         return $item;
     }

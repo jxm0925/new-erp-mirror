@@ -39,13 +39,18 @@ final class AiToolManagementService
         $filters = Validator::make($filters, [
             'page' => 'sometimes|integer|min:1|max:10000000', 'per_page' => 'sometimes|integer|between:1,100',
             'keyword' => 'nullable|string|max:160', 'source_type' => 'nullable|in:builtin,'.implode(',', self::SOURCES),
-            'security_level' => 'nullable|in:L1,L2', 'enabled' => 'nullable|boolean', 'allow_external_mcp' => 'nullable|boolean',
+            'security_level' => 'nullable|in:L1,L2,L3', 'enabled' => 'nullable|boolean', 'allow_external_mcp' => 'nullable|boolean',
         ])->validate();
         $page = (int) ($filters['page'] ?? 1);
         $size = (int) ($filters['per_page'] ?? 10);
         $offset = ($page - 1) * $size;
         $keyword = trim($filters['keyword'] ?? '');
         $builtins = $this->registry->builtinOverrides();
+        $reserved = array_keys($builtins);
+        if (!$this->access->canAnalyzeCost($actor)) {
+            // 先过滤再做计数、搜索与分页，工具管理员也无法从总数或翻页偏移看到隐藏工具。
+            $builtins = array_filter($builtins, static fn ($tool) => in_array($tool['security_level'], ['L1', 'L2'], true));
+        }
         $kpi = [
             'enabled_count' => count(array_filter($builtins, fn ($t) => $t['enabled'])),
             'builtin_count' => count($builtins), 'custom_count' => 0,
@@ -64,7 +69,7 @@ final class AiToolManagementService
         if (Schema::hasTable('erp_ai_tools')) {
             // 前段是内置目录与覆盖行的并集。按筛选后的内置数量校正数据库偏移，不把所有自定义配置加载到内存。
             $query = AiTool::query()->whereIn('source_type', self::SOURCES)->whereIn('security_level', ['L1', 'L2'])
-                ->whereNotIn('code', array_keys($builtins));
+                ->whereNotIn('code', $reserved);
             // 管理列表含完整投影和筛选配置，普通工具管理员不能从此处反查自定义白名单。
             if (!$this->access->canManageDataSources($actor)) {
                 $query->where(fn ($q) => $q->where('source_type', '!=', 'erp_view')
@@ -171,13 +176,14 @@ final class AiToolManagementService
     {
         $this->access->assertManageTools($actor);
         $manageSources = $this->access->canManageDataSources($actor);
+        $canAnalyzeCost = $this->access->canAnalyzeCost($actor);
         return [
             'entities' => $manageSources ? $this->runner->entityCatalog() : AiDynamicToolRunner::builtinEntities(),
             'roles' => $this->enabledRoles()->orderBy('id')->get(['code', 'name'])->all(),
             'operators' => ['=', '!=', 'in'],
-            'security_levels' => ['L1', 'L2'], 'max_limit' => AiToolRegistry::ERP_MAX_LIMIT,
+            'security_levels' => $canAnalyzeCost ? ['L1', 'L2', 'L3'] : ['L1', 'L2'], 'max_limit' => AiToolRegistry::ERP_MAX_LIMIT,
             'permissions' => ['tools_manage' => true, 'token_manage' => $this->access->canManageTokens($actor),
-                'data_sources_manage' => $manageSources],
+                'data_sources_manage' => $manageSources, 'cost_analyze' => $canAnalyzeCost],
             'http_templates' => [
                 ['name' => '通用 GET 检索', 'config' => ['url' => '', 'method' => 'GET', 'auth_type' => 'none',
                     'body_template' => ['keyword' => '{{keyword}}', 'limit' => '{{limit}}', 'page' => '{{page}}'], 'result_path' => 'data.list']],
@@ -191,7 +197,7 @@ final class AiToolManagementService
     {
         $this->access->assertManageTools($actor);
         $default = $this->registry->builtins()[$code] ?? null;
-        abort_unless($default, 404, '内置工具不存在。');
+        abort_unless($default && ($default['security_level'] !== 'L3' || $this->access->canAnalyzeCost($actor)), 404, '内置工具不存在。');
         $data = Validator::make($input, [
             'name' => 'sometimes|required|string|max:100', 'description' => 'nullable|string|max:600',
             'enabled' => 'sometimes|boolean', 'allow_external_mcp' => 'sometimes|boolean',
@@ -199,6 +205,14 @@ final class AiToolManagementService
             'business_version' => 'sometimes|integer|min:0', 'security_level' => 'prohibited',
             ...self::ACCESS_RULES,
         ])->validate();
+        if ($default['security_level'] === 'L3') {
+            abort_if(!empty($data['allow_external_mcp']) || !empty($data['allowed_roles'])
+                || ($data['required_permissions'] ?? $default['required_permissions']) !== $default['required_permissions']
+                || (int) ($data['max_limit'] ?? $default['max_limit']) !== $default['max_limit'],
+                422, 'L3 成本工具禁止对外开放，权限和查询上限固定。');
+            // 编辑器可能回传系统权限，此权限不能写进支持角色并集的普通自定义授权。
+            unset($data['required_permissions'], $data['allowed_roles']);
+        }
         $this->requireTable();
         DB::transaction(function () use ($actor, $code, $default, $data) {
             $tool = AiTool::withTrashed()->where('code', $code)->lockForUpdate()->first();
@@ -289,12 +303,16 @@ final class AiToolManagementService
     public function testTool(string $code, array $arguments, object $actor, array $permCodes, ?string $ip): array
     {
         $this->access->assertManageTools($actor);
-        $result = $this->registry->execute($code, $arguments, $actor, $permCodes);
+        $costTool = in_array($code, AiToolRegistry::COST_TOOLS, true);
+        if ($costTool) {
+            abort_unless(in_array('ai.cost.analyze', $permCodes, true) && $this->access->canAnalyzeCost($actor), 403, '当前账号无权试跑该工具。');
+        }
+        $result = $this->registry->execute($code, $arguments, $actor, $permCodes, $costTool ? 'L3' : 'L2');
         $trace = $result['trace_summary'];
         $data = json_decode($result['payload_for_llm'], false, 128, JSON_THROW_ON_ERROR);
         $status = $trace['ok'] ? 'ok' : ($trace['denied'] ? 'denied' : 'failed');
         $this->audit->record('tool_test', $status, $actor, null, $ip, $trace['ms'],
-            $trace['tool'] === 'unknown' ? null : $code, $data->error ?? null, $trace['security_level']);
+            $trace['tool'] === 'unknown' ? null : $code, $data->error ?? null, $costTool ? 'L3' : $trace['security_level']);
         return ['ok' => $trace['ok'], 'latency_ms' => $trace['ms'], 'status' => $status, 'result' => $data];
     }
 
@@ -427,7 +445,8 @@ final class AiToolManagementService
     private function lockCustom(int $id, int $version, object $actor, bool $includeRemote = false): AiTool
     {
         $this->requireTable();
-        $tool = AiTool::query()->whereIn('source_type', $includeRemote ? self::SOURCES : self::CUSTOM)->lockForUpdate()->findOrFail($id);
+        $tool = AiTool::query()->whereIn('source_type', $includeRemote ? self::SOURCES : self::CUSTOM)
+            ->whereIn('security_level', ['L1', 'L2'])->whereNotIn('code', AiToolRegistry::COST_TOOLS)->lockForUpdate()->findOrFail($id);
         if ($tool->source_type === 'erp_view') $this->assertViewManagement($tool->config_json ?? [], $actor);
         $this->checkVersion($tool, $version);
         return $tool;

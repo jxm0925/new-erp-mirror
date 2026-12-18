@@ -7,14 +7,17 @@ const base = '/v1/erp/ai'
 export const getAiBootstrap = () => api.get(`${base}/bootstrap`)
 export const listAiSessions = (params = {}) => api.get(`${base}/sessions`, { params: { per_page: 10, ...params } })
 export const createAiSession = payload => api.post(`${base}/sessions`, payload)
-export const getAiSession = (id, params = {}) => api.get(`${base}/sessions/${id}`, { params: { per_page: 50, ...params } })
+export const getAiSession = (id, params = {}) => api.get(`${base}/sessions/${id}`, { params: { per_page: 10, ...params } })
 export const renameAiSession = (id, title) => api.patch(`${base}/sessions/${id}`, { title })
 export const deleteAiSession = id => api.delete(`${base}/sessions/${id}`)
-export const extractAiAttachment = file => {
+export const deleteAiAttachment = id => api.delete(`${base}/attachments/${encodeURIComponent(id)}`)
+export const extractAiAttachment = (file, extra = {}) => {
   const body = new FormData()
   body.append('file', file)
-  // 由浏览器生成 multipart boundary，不能手写不带 boundary 的 Content-Type。
-  return api.post(`${base}/attachments/extract`, body)
+  if (extra.service_code) body.append('service_code', extra.service_code)
+  if (extra.model_name) body.append('model_name', extra.model_name)
+  // PDF 可能还要识别扫描页，压缩包需逐文件提取。multipart boundary 由浏览器生成。
+  return api.post(`${base}/attachments/extract`, body, { timeout: 90000 })
 }
 export const listAiAgents = (params = {}) => api.get(`${base}/agents`, { params: { per_page: 10, ...params } })
 export const publishAiAgentDraft = draft => api.post(`${base}/agents/publish-from-draft`, { draft })
@@ -34,6 +37,16 @@ function managementList(path, params = {}) {
   return api.get(`${base}/${path}`, { params: query })
 }
 
+export const listAiStorageUsers = params => managementList('storage/users', params)
+export const updateAiUserStorageQuota = (id, quotaMb) => api.patch(`${base}/storage/users/${id}/quota`, { quota_mb: quotaMb })
+export const listAiUserChatAttachments = (id, params) => managementList(`storage/users/${id}/chat-attachments`, params)
+export const deleteAiChatAttachmentItem = (messageId, index) => api.delete(`${base}/storage/chat-attachments/items`, {
+  data: { message_id: messageId, attachment_index: index }
+})
+export const purgeAiUserChatAttachments = (id, olderThanDays = null) => api.post(
+  `${base}/storage/users/${id}/chat-attachments/purge`, { older_than_days: olderThanDays }, { timeout: 180000 }
+)
+
 const personalKb = `${base}/personal-kb`
 
 function postPersonalKbFile(action, file, config) {
@@ -48,7 +61,7 @@ export const createPersonalKb = data => api.post(personalKb, data)
 export const updatePersonalKb = (id, data) => api.put(`${personalKb}/${id}`, data)
 export const togglePersonalKbStatus = (id, data) => api.patch(`${personalKb}/${id}/status`, data)
 export const deletePersonalKb = (id, businessVersion) => api.delete(`${personalKb}/${id}`, { data: { business_version: businessVersion } })
-export const extractPersonalKbDocument = file => postPersonalKbFile('extract-document', file)
+export const extractPersonalKbDocument = file => postPersonalKbFile('extract-document', file, /\.pdf$/i.test(file.name) ? { timeout: 90000 } : undefined)
 export const uploadPersonalKbMedia = (file, onUploadProgress) => postPersonalKbFile('upload-media', file, { timeout: 180000, onUploadProgress })
 export const deletePersonalKbMedia = ossKey => api.delete(`${personalKb}/media`, { data: { oss_key: ossKey } })
 
@@ -92,14 +105,15 @@ export const deleteAiDataSource = (id, businessVersion) => api.delete(`${base}/d
 
 function requestError(body, status) {
   const message = Object.values(body?.errors || {}).flat().find(Boolean) || body?.message || fallbackMessage
-  return Object.assign(new Error(message), { userMessage: message, status, errorCode: body?.error_code })
+  return Object.assign(new Error(message), { userMessage: message, status, errorCode: body?.error_code, runtime: body?.runtime })
 }
 
 export const streamAiMessage = async (sessionId, payload, { onEvent = () => {}, signal } = {}) => {
   const token = localStorage.getItem('erp_token')
   const response = await fetch(`${process.env.VUE_APP_BASE_API}${base}/sessions/${sessionId}/messages/stream`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', Authorization: `Bearer ${token || ''}` },
+    // Laravel 根据首个 Accept 类型渲染开流前的异常，识图校验失败需要保留 422 的中文 JSON 提示。
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token || ''}` },
     body: JSON.stringify(payload),
     signal
   })

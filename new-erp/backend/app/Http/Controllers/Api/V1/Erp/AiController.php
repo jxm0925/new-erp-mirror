@@ -6,9 +6,13 @@ namespace App\Http\Controllers\Api\V1\Erp;
 
 use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
-use App\Services\Erp\Ai\{AiAgentService, AiChatService, AiGatewayService, AiPersonalKnowledgeService, AiToolAccess, AiToolRegistry};
+use App\Services\Erp\Ai\AiAttachmentTempStore;
+use App\Services\Erp\Ai\{AiAgentService, AiBusinessContextService, AiChatService, AiGatewayService, AiPersonalKnowledgeService, AiToolAccess, AiToolRegistry};
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Throwable;
 
 final class AiController extends Controller
@@ -40,23 +44,37 @@ final class AiController extends Controller
         [$actor, $codes] = $this->actor($request);
         $this->agents->assertWorkspace($actor, $codes);
         $this->agents->ensureBuiltinAgents();
+        $super = $this->auth->isSuperAdmin($actor);
+        $storageScope = $this->toolAccess->storageScope($actor);
+        $canAnalyzeCost = $this->toolAccess->canAnalyzeCost($actor);
+        $tools = array_values($this->tools->available($actor, $codes));
+        // 仅在工作台汇总可见的工具说明。模型执行和外部 MCP 仍按各自的密级独立取目录。
+        if ($canAnalyzeCost) {
+            $tools = array_merge($tools, array_values($this->tools->available($actor, $codes, 'L3')));
+        }
         return response()->json(['data' => [
             'runtime' => $this->gateway->runtimeStatus(), 'agents' => $this->agents->listing($actor, $codes, ['per_page' => 50]),
-            'tools' => array_values($this->tools->available($actor, $codes)),
+            'tools' => $tools,
             'personal_kb' => $this->personalKnowledge->summary($actor),
             'agent_builder' => ['code' => 'agent_builder', 'name' => '对话创建智能体'],
             'permissions' => ['studio_manage' => $this->agents->canManage($actor),
+                'cost_analyze' => $canAnalyzeCost,
                 'token_manage' => $this->toolAccess->canManageTokens($actor),
                 'tools_manage' => $this->toolAccess->canManageTools($actor),
+                'storage_manage' => $storageScope !== null, 'storage_scope' => $storageScope,
                 'data_sources_manage' => $this->toolAccess->canManageDataSources($actor),
-                'audit_view' => $this->auth->isSuperAdmin($actor) || in_array('ai.audit.view', $codes, true)],
+                'sales_order_create' => $super || in_array('sales_order.create', $codes, true),
+                'crm_followup_use' => $super || AiBusinessContextService::canUseFollowup($codes),
+                'third_party_manage' => $super || in_array('system.third_party_service.manage', $codes, true),
+                'audit_view' => $super || in_array('ai.audit.view', $codes, true)],
         ]]);
     }
 
     public function sessions(Request $request)
     {
         [$actor, $codes] = $this->actor($request);
-        return response()->json(['data' => $this->chat->sessions($this->page($request), $actor, $codes)]);
+        return response()->json(['data' => $this->chat->sessions($this->page($request), $actor, $codes)],
+            200, ['Cache-Control' => 'private, no-store']);
     }
 
     public function createSession(Request $request)
@@ -68,13 +86,15 @@ final class AiController extends Controller
     public function session(Request $request, int $id)
     {
         [$actor, $codes] = $this->actor($request);
-        return response()->json(['data' => $this->chat->detail($id, $this->page($request), $actor, $codes)]);
+        return response()->json(['data' => $this->chat->detail($id, $this->page($request), $actor, $codes)],
+            200, ['Cache-Control' => 'private, no-store']);
     }
 
     public function tablePage(Request $request, int $id)
     {
         [$actor, $codes] = $this->actor($request);
-        return response()->json(['data' => $this->chat->tablePage($id, $request->all(), $actor, $codes)]);
+        return response()->json(['data' => $this->chat->tablePage($id, $request->all(), $actor, $codes)],
+            200, ['Cache-Control' => 'private, no-store']);
     }
 
     public function renameSession(Request $request, int $id)
@@ -95,29 +115,37 @@ final class AiController extends Controller
     public function stream(Request $request, int $id): StreamedResponse
     {
         [$actor, $codes] = $this->actor($request);
-        $data = $this->chat->validateTurn($id, $request->all(), $actor, $codes);
-        $ip = $request->ip();
-        return new StreamedResponse(function () use ($id, $data, $actor, $codes, $ip): void {
+        $send = static function (string $event, array $payload): void {
+            if (connection_aborted()) return;
+            echo 'event: '.$event."\n";
+            echo 'data: '.json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE)."\n\n";
+            flush();
+        };
+        $turn = $this->chat->streamTurn($id, $request->all(), $actor, $codes, $send, $request->ip());
+        // 先运行到用户消息提交点。空间不足和 OSS 故障必须在 SSE 发送 200 前返回，不能只发流内错误。
+        // 归档也处于请求生命周期内，避免大文件已上传却在写消息或执行补偿时触发 PHP 默认超时。
+        @set_time_limit(0);
+        try {
+            $turn->rewind();
+        } catch (HttpExceptionInterface|ValidationException|ModelNotFoundException $e) {
+            throw $e;
+        } catch (Throwable) {
+            abort(503, '对话暂时无法保存，请稍后重试。');
+        }
+        return new StreamedResponse(function () use ($id, $turn, $send): void {
             // 继续执行仅用于感知停止后保存已有答案；curl 回调负责及时中断上游，不能放任模型继续生成。
             $oldIgnore = ignore_user_abort(true);
-            @set_time_limit(0);
             @ini_set('zlib.output_compression', '0');
             while (ob_get_level() > 0) { if (!@ob_end_flush()) break; }
-            $send = static function (string $event, array $payload): void {
-                if (connection_aborted()) return;
-                echo 'event: '.$event."\n";
-                echo 'data: '.json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE)."\n\n";
-                flush();
-            };
-            // 立即写出帧并周期心跳，配合禁缓冲响应头让 Nginx 和开发代理转发实时增量。
             $send('ready', ['session_id' => $id]);
-            try { $this->chat->streamTurn($id, $data, $actor, $codes, $send, $ip); }
-            catch (Throwable) {
+            try {
+                $turn->next();
+            } catch (Throwable) {
                 // 持久化异常也只返回固定文案，不把 SQL、输入文档或凭据带入 SSE/应用日志。
                 $send('error', ['code' => 'persistence_failed', 'message' => '对话保存未完成，请刷新确认后再重试。']);
             } finally { ignore_user_abort((bool) $oldIgnore); }
         }, 200, [
-            'Content-Type' => 'text/event-stream; charset=UTF-8', 'Cache-Control' => 'no-cache, no-transform',
+            'Content-Type' => 'text/event-stream; charset=UTF-8', 'Cache-Control' => 'private, no-store, no-transform',
             'X-Accel-Buffering' => 'no', 'X-Content-Type-Options' => 'nosniff',
         ]);
     }
@@ -125,8 +153,20 @@ final class AiController extends Controller
     public function extract(Request $request)
     {
         [$actor, $codes] = $this->actor($request);
-        $request->validate(['file' => 'required|file|max:5120']);
-        return response()->json(['data' => $this->chat->storeAttachment($request->file('file'), $actor, $codes)]);
+        $data = $request->validate([
+            'file' => 'required|file|max:30720',
+            'service_code' => 'nullable|string|max:64', 'model_name' => 'nullable|string|max:120',
+        ]);
+        return response()->json(['data' => $this->chat->storeAttachment(
+            $data['file'], $actor, $codes, $data['service_code'] ?? null, $data['model_name'] ?? null
+        )]);
+    }
+
+    public function deleteAttachment(Request $request, string $id, AiAttachmentTempStore $temp)
+    {
+        [$actor] = $this->actor($request);
+        $temp->delete($id, (int) $actor->legacy_id);
+        return response()->json(['message' => '暂存附件已移除。']);
     }
 
     public function agents(Request $request)
@@ -161,7 +201,9 @@ final class AiController extends Controller
     {
         [$actor, $codes] = $this->actor($request);
         $filters = $this->page($request) + $request->validate(['user_legacy_id' => 'sometimes|integer|min:1',
+            'security_level' => 'sometimes|in:L1,L2,L3',
             'agent_code' => 'sometimes|string|max:64', 'status' => 'sometimes|in:ok,stopped,denied,failed', 'trace_id' => 'sometimes|string|max:64']);
-        return response()->json(['data' => $this->chat->auditLogs($filters, $actor, $codes)]);
+        return response()->json(['data' => $this->chat->auditLogs($filters, $actor, $codes)],
+            200, ['Cache-Control' => 'private, no-store']);
     }
 }

@@ -15,6 +15,16 @@ final class AiPagedTableService
     private const MAX_TABLES = 3;
     private const CELL_LIMIT = 240;
 
+    // 成本表格只投影五个已核算金额。工单材料对照、冲回明细等留在工具结果中，避免与合计并列重复计算。
+    private const COST_COLUMNS = [
+        'order_no' => '订单号', 'customer_name' => '客户名称', 'order_date' => '下单日期', 'items_summary' => '商品',
+        'group_name' => '分组', 'order_count' => '订单数', 'provisional_count' => '暂估单数', 'currency' => '币种',
+        'net_revenue' => '销售净收入', 'goods_and_material_cost' => '商品及材料净成本', 'packing_material_cost' => '包装材料',
+        'actual_freight_cost' => '实际承运费', 'piece_commission_cost' => '计件提成', 'aftersales_loss_cost' => '售后损耗',
+        'total_actual_cost' => '实际总成本', 'gross_profit' => '综合毛利', 'gross_margin_percent' => '毛利率（%）',
+        'settlement_status' => '结算状态', 'warnings' => '提示',
+    ];
+
     private const BOM_MATERIAL_COLUMNS = [
         'line_no' => '行号', 'item_code' => '物料编码', 'component_item_name' => '物料名称', 'model' => '型号',
         'spec' => '规格', 'qty' => '用量', 'unit_name' => '单位',
@@ -181,11 +191,16 @@ final class AiPagedTableService
         $total = (int) ($data['total'] ?? count($items));
         $items = array_map(static fn ($row) => is_array($row) && !array_is_list($row) ? $row : ['value' => $row],
             array_slice($items, 0, $perPage));
+        $cost = in_array($code, ['erp.cost.order_full_cost', 'erp.cost.margin_summary'], true);
+        if ($cost) {
+            $items = array_map(static fn (array $row) => $row + ($row['cost_breakdown'] ?? []), $items);
+        }
         $available = [];
         foreach ($items as $row) $available += $row;
         // HTTP 列名来自远端，超长键会在每行重复。动态列沿用 ERP 视图 20 列上限，排除特殊对象属性。
         $bomMaterials = $this->isBomMaterials($code, $data);
         $fields = $bomMaterials ? array_keys(self::BOM_MATERIAL_COLUMNS) : (self::COLUMNS[$code] ?? array_keys($available));
+        if ($cost) $fields = array_keys(self::COST_COLUMNS);
         $columns = $rows = [];
         $limited = false;
         foreach ($fields as $key) {
@@ -199,6 +214,7 @@ final class AiPagedTableService
             $label = $bomMaterials ? self::BOM_MATERIAL_COLUMNS[$key]
                 : ($data['field_labels'][$key] ?? self::LABELS[$key] ?? (preg_match('/\p{Han}/u', (string) $key) ? $key : '字段（'.$key.'）'));
             if ($key === 'name' && $code === 'erp.dingtalk.attendance') $label = '员工姓名';
+            if ($cost) $label = self::COST_COLUMNS[$key];
             if ($key === 'name' && $code === 'erp.crm.customers_and_followups') $label = '商机名称';
             if ($code === 'erp.purchase.documents') {
                 if ($key === 'lines') $label = '物料明细';
@@ -256,6 +272,7 @@ final class AiPagedTableService
             'management_scope' => ['factory' => '工厂物料', 'office' => '办公用品'],
             'priority' => ['urgent' => '紧急', 'high' => '高', 'normal' => '中', 'low' => '低'],
             'audit_status' => ['pending' => '待审核'] + self::STATUS,
+            'settlement_status' => ['settled' => '已结清', 'provisional' => '暂估/含在制'] + self::STATUS,
             'receipt_status' => ['partial' => '部分到货'] + self::STATUS,
             'stock_post_status', 'inventory_posting_status' => ['pending' => '待过账', 'not_required' => '无需过账'] + self::STATUS,
             default => $key === 'status' || str_ends_with($key, '_status') ? self::STATUS : [],

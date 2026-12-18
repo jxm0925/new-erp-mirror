@@ -22,10 +22,20 @@ final class AiOssMediaSigner
         }
         // Dify 的目录由管理员配置，不能借公司知识库给个人目录签名（包括已保存的旧配置）。
         $prefix = rtrim($prefix, '/').'/';
-        if (str_starts_with($prefix, 'ai-personal-kb/')) {
-            throw ValidationException::withMessages(['oss_allowed_prefix' => '个人知识库目录不可用于公司知识库。']);
+        if (str_starts_with($prefix, 'ai-personal-kb/') || str_starts_with($prefix, 'ai-chat-attachments/')) {
+            throw ValidationException::withMessages(['oss_allowed_prefix' => '个人知识库和对话附件目录不可用于公司知识库。']);
         }
         return $prefix;
+    }
+
+    public function configured(): bool
+    {
+        $disk = (array) config('filesystems.disks.oss');
+        foreach (['access_key_id', 'access_key_secret', 'bucket', 'endpoint'] as $field) {
+            if (trim((string) ($disk[$field] ?? '')) === '') return false;
+        }
+        return empty($disk['security_token']) && !str_starts_with(trim($disk['access_key_id']), 'STS.')
+            && !str_contains(strtolower($disk['endpoint']), '-internal.aliyuncs.com');
     }
 
     /** @return array{content:string, media_links:list<array{placeholder:string, url:string, expires_in:int}>, warning:?string} */
@@ -33,7 +43,7 @@ final class AiOssMediaSigner
         string $content, string $allowedPrefix = 'kb/', int $ttlSec = 1800, ?int $urlBudget = null,
     ): array {
         // 个人服务只传由登录员工 ID 构造的完整目录，绝不允许整个个人库根目录。
-        if (!preg_match('~\Aai-personal-kb/u[1-9][0-9]*/\z~D', $allowedPrefix)) {
+        if (!preg_match('~\A(?:ai-personal-kb|ai-chat-attachments)/u[1-9][0-9]*/\z~D', $allowedPrefix)) {
             $allowedPrefix = $this->normalizePrefix($allowedPrefix);
         }
         $ttlSec = max(60, min(3600, $ttlSec));
@@ -57,8 +67,7 @@ final class AiOssMediaSigner
                 if ($client === null) {
                     // AppServiceProvider 已应用后台生效配置。只修改本地副本，防止影响 ERP 上传的内网通道。
                     $disk = (array) config('filesystems.disks.oss');
-                    if (empty($disk['access_key_id']) || empty($disk['access_key_secret']) || empty($disk['bucket'])
-                        || empty($disk['endpoint']) || !empty($disk['security_token']) || str_starts_with($disk['access_key_id'], 'STS.')) {
+                    if (!$this->configured()) {
                         $warning = 'OSS 公网签名配置不完整或仅有临时凭证，已保留媒体占位符。';
                         return $placeholder;
                     }

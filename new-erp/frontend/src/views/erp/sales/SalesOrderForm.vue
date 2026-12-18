@@ -75,13 +75,18 @@ Do not change layout without approval.
         </div>
       </div>
       <div class="toolbar-actions">
+        <el-button v-if="!isEdit && !platformPaymentOnly && $can('ai.workspace.use')" size="small" icon="el-icon-magic-stick" class="ai-order-action" :disabled="saveBusy || opportunityContextLoading" @click="openAiOrderAssistant">AI 辅助配单</el-button>
         <el-button size="small" @click="$router.push(returnPath)">{{ returnLabel }}</el-button>
         <el-button v-if="canEditOrder" size="small" class="btn-emerald-plain" :disabled="saveBusy" @click="save(false)">{{ isConfirmedEdit ? '保存修改' : '保存草稿' }}</el-button>
         <el-button v-if="canEditOrder && !isConfirmedEdit && ($can('sales_order.submit_confirmation') || $can('sales_order.formal_confirm'))" size="small" type="success" icon="el-icon-check" class="btn-emerald-primary" :disabled="saveBusy" @click="save(true)">保存并确认</el-button>
       </div>
     </header>
 
-    <div v-if="!isEdit || canEditOrder || platformPaymentOnly" class="form-body">
+    <div v-if="!isEdit || canEditOrder || platformPaymentOnly" v-loading="aiPrefilling" class="form-body">
+      <div v-if="aiPrefill && !isEdit && !platformPaymentOnly" class="ai-prefill-banner" role="status">
+        <div><strong>已由 AI 预填 {{ aiPrefill.count }} 项（仅填入表单，尚未保存）</strong>，请核对含税单价、要求交期与收货信息后手动点击保存</div>
+        <el-button size="small" :disabled="saveBusy" @click="clearAiPrefill">清空本次预填</el-button>
+      </div>
       <!-- 按受影响主子工单实际工时及财务影响判断审核 -->
       <div v-if="!platformPaymentOnly && editStageTip" :class="['stage-tip', `stage-tip--${editStageTip.type}`]">
         <i :class="editStageTip.icon" />
@@ -192,7 +197,7 @@ Do not change layout without approval.
                 </div>
                 <div class="field">
                   <label>要求交期</label>
-                  <el-date-picker v-model="form.required_delivery_date" size="small" value-format="yyyy-MM-dd" placeholder="选择日期" />
+                  <el-date-picker v-model="form.required_delivery_date" :class="{ 'ai-review-field': aiPrefill && !form.required_delivery_date }" size="small" value-format="yyyy-MM-dd" placeholder="选择日期" />
                 </div>
                 <div class="field span-2">
                   <label>加急 / 延期设置</label>
@@ -260,7 +265,7 @@ Do not change layout without approval.
               </div>
               <div class="field">
                 <label>联系电话</label>
-                <el-input v-model="form.customer_phone" size="small" placeholder="手机或固话" />
+                <el-input v-model="form.customer_phone" :class="{ 'ai-review-field': aiPrefill }" size="small" placeholder="手机或固话" />
               </div>
               <div class="field span-full">
                 <label>收货详细地址</label>
@@ -359,7 +364,7 @@ Do not change layout without approval.
                         <label class="required">{{ row.line_type === 'deduction' ? '扣减金额' : '销售单价' }}</label>
                         <div class="input-addon">
                           <span class="addon">¥</span>
-                          <erp-money-input number-control v-model="row.unit_price" size="small" :min="0" :precision="2" :controls="false" placeholder="请填写单价" @change="recalc" />
+                          <erp-money-input number-control v-model="row.unit_price" :class="{ 'ai-review-field': aiPrefill && row.unit_price == null }" size="small" :min="0" :precision="2" :controls="false" placeholder="请填写单价" @change="recalc" />
                         </div>
                       </div>
                       <div class="field">
@@ -508,7 +513,7 @@ Do not change layout without approval.
             <template slot-scope="{row}">
               <div class="price-cell">
                 <span class="unit-text">¥</span>
-                <erp-money-input v-model.number="row.unit_price" size="mini" class="inline-input text-right" placeholder="请填写单价" @input="recalc" />
+                <erp-money-input v-model.number="row.unit_price" size="mini" class="inline-input text-right" :class="{ 'ai-review-field': aiPrefill && row.unit_price == null }" placeholder="请填写单价" @input="recalc" />
               </div>
             </template>
           </el-table-column>
@@ -724,9 +729,10 @@ import WarehouseManagerPicker from '@/components/master/WarehouseManagerPicker.v
 import SalesCarrierPicker from '@/components/sales/SalesCarrierPicker.vue'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import { listUsers } from '@/api/erp/rbac'
-import { getSalesOrder, saveSalesOrder, confirmSalesOrder, getSalesOrderOptions, uploadSalesOrderAttachment, deleteSalesOrderAttachment, downloadSalesOrderAttachment, previewSalesOrderEditImpact, submitSalesOrderEditImpact, listSalesOrderChangeProductionUnits, updateSalesOrderPlatformPayment } from '@/api/erp/sales'
+import { getSalesOrder, saveSalesOrder, confirmSalesOrder, getSalesOrderOptions, searchSalesOrderSkus, listSalesCustomers, uploadSalesOrderAttachment, deleteSalesOrderAttachment, downloadSalesOrderAttachment, previewSalesOrderEditImpact, submitSalesOrderEditImpact, listSalesOrderChangeProductionUnits, updateSalesOrderPlatformPayment } from '@/api/erp/sales'
 import { createPageSession, reserveForCreatePage, clearCreatePageReservation } from '@/utils/documentNumberReservation'
 import { salesOrderOriginalNo } from '@/utils/salesOrderOriginalNo'
+import { consumeOrderPrefill } from '@/utils/aiPrefillBridge'
 
 const withoutInternalFreight = source => {
   const result = { ...(source || {}) }
@@ -779,6 +785,8 @@ export default {
   mixins: [cachedPageRoute],
   components: { EntityDetailDialogHost, ProductSkuPicker, CustomerPicker, CrmIdentityReviewDialog, WarehouseManagerPicker, SalesCarrierPicker, SystemRecordPicker, SalesOrderAttachmentPreviewDialog, SalesOrderConfirmedDrawings, OrderEditImpactDialog },
   data: () => ({
+    aiPrefilling: false,
+    aiPrefill: null,
     selectedLine: null,
     salesUserPickerVisible: false,
     selectedSalesUser: null,
@@ -885,7 +893,7 @@ export default {
       return Boolean(this.pageRoute.params.id)
     },
     saveBusy() {
-      return this.saving || this.reservingNumber || this.impactRechecking || this.impactSubmitting || this.platformPaymentSaving || this.deletingFiles.length > 0
+      return this.aiPrefilling || this.saving || this.reservingNumber || this.impactRechecking || this.impactSubmitting || this.platformPaymentSaving || this.deletingFiles.length > 0
     },
     customerLocked() {
       return Boolean(this.form.opportunity_id || (!this.isEdit && this.pageRoute.query.opportunity_id))
@@ -1088,14 +1096,30 @@ export default {
     }
   },
   async created() {
-    await this.loadOptions()
-    if (this.isEdit) await this.load()
-    else {
-      const form = this.form
-      this.form.funding_policy_id = this.defaultFundingPolicy ? this.defaultFundingPolicy.id : null
-      await Promise.all([this.reserveSalesOrderNumber(), this.loadOpportunityContext()])
-      if (this.form === form) await this.defaultSalesUser()
+    const fromAi = !this.isEdit && !this.platformPaymentOnly && this.pageRoute.query.ai_prefill === '1'
+    this.aiPrefilling = fromAi
+    try {
+      const token = fromAi && localStorage.getItem('erp_token')
+      const card = fromAi ? this.takeAiOrderPrefill() : null
+      await this.loadOptions()
+      if (this._isDestroyed || (fromAi && token !== localStorage.getItem('erp_token'))) return
+      if (this.isEdit) await this.load()
+      else {
+        const form = this.form
+        this.form.funding_policy_id = this.defaultFundingPolicy ? this.defaultFundingPolicy.id : null
+        const [, , matches, customer] = await Promise.all([
+          this.initializeSalesOrderNumber(fromAi), this.loadOpportunityContext(),
+          card && this.matchAiOrderSkus(card.lines, token), this.resolveAiCustomer(card?.customer)
+        ])
+        if (this._isDestroyed || this.form !== form || this.isEdit) return
+        if (card && token === localStorage.getItem('erp_token') && this.$can('sales_order.create') && this.$can('ai.workspace.use')) {
+          this.applyAiOrderPrefill(card, matches, customer)
+        }
+      }
+    } finally {
+      this.aiPrefilling = false
     }
+    if (!this.isEdit) await this.defaultSalesUser()
     if (!this.selectedLine) this.selectedLine = this.form.lines[0]
     if (!this.isEdit && this.form.lines[0]) this.expandedLineKeys = [this.form.lines[0].line_uuid]
     if (process.env.NODE_ENV !== 'production' && this.pageRoute.query.impact_preview === 'master') this.impactDialogVisible = true
@@ -1140,7 +1164,137 @@ export default {
     lineSnapshotImage(row) {
       return (row.sku_snapshot && row.sku_snapshot.image) || (row.product_snapshot && row.product_snapshot.image) || (row.sku && row.sku.image) || (row.product && row.product.image) || ''
     },
+    openAiOrderAssistant() {
+      if (this.isEdit || this.platformPaymentOnly || !this.$can('ai.workspace.use')) return
+      const query = { agent: 'water_config' }
+      if (this.form.opportunity_id) {
+        query.context_type = 'opportunity'
+        query.context_id = String(this.form.opportunity_id)
+        query.context_label = [this.sourceOpportunity?.name, this.sourceOpportunity?.opportunity_no].filter(Boolean).join(' · ')
+      } else if (this.form.customer_id) {
+        query.context_type = 'customer'
+        query.context_id = String(this.form.customer_id)
+        query.context_label = this.form.customer_name
+      }
+      this.$router.push({ path: '/ai/chat', query })
+    },
+    takeAiOrderPrefill() {
+      const card = consumeOrderPrefill()
+      const { path, hash } = this.pageRoute
+      const query = { ...this.pageRoute.query }
+      delete query.ai_prefill
+      this.$router.replace({ path, query, hash }).catch(() => {
+        if (!this._isDestroyed) this.$message.warning('预填入口已失效，刷新页面不会重复带入')
+      })
+      if (!this.$can('ai.workspace.use') || !this.$can('sales_order.create')) return null
+      if (!card || String(card.opportunity?.id || '') !== String(query.opportunity_id || '')) {
+        this.$message.warning('本次预填已失效或关联商机不一致，请回到 AI 对话重新确认')
+        return null
+      }
+      return card
+    },
+    async resolveAiCustomer(customer) {
+      if (!customer?.id || this.customerLocked || !this.canQueryCustomers) return null
+      // 卡片不含客户类型和代班关系，直接拿它选客会把企业默认为个人，且不能正确锁定代班销售。
+      try {
+        const { data } = await listSalesCustomers({ picker: 1, ids: [customer.id], page: 1, per_page: 10 })
+        return data.data.find(row => row.id === customer.id && row.customer_code === customer.customer_code &&
+          row.visible && row.selectable && row.abilities?.select && ['enabled', 'potential'].includes(row.status))
+      } catch {
+        return null
+      }
+    },
+    async matchAiOrderSkus(lines, token) {
+      const matches = new Map()
+      // 卡片没有物料、换算或电气选项。按已核实编码复用选品查询，只接收同一商品、规格、销售单位的结果。
+      const unique = [...new Map(lines.map(item => [item.sku_id, item])).values()]
+      let unavailable = false
+      for (let i = 0; i < unique.length; i += 4) {
+        if (unavailable || this._isDestroyed || token !== localStorage.getItem('erp_token')) break
+        await Promise.all(unique.slice(i, i + 4).map(async item => {
+          try {
+            const { data } = await searchSalesOrderSkus({ keyword: item.sku_code, product_id: item.product_id, page: 1, per_page: 10 })
+            const row = data.data.find(sku => sku.id === item.sku_id && sku.sku_code === item.sku_code &&
+              sku.product?.id === item.product_id && sku.sales_unit_id === item.unit_id)
+            if (row) matches.set(item.sku_id, row)
+          } catch {
+            // 未取得当前匹配信息时保留卡片的已核实字段，绝不猜测物料或换算关系。
+            unavailable = true
+          }
+        }))
+      }
+      return matches
+    },
+    applyAiOrderPrefill(card, matches, customer) {
+      const form = this.form
+      const prefill = { count: 0, customer: null, remark: '', lines: new Map() }
+      if (!this.customerLocked && card.customer?.id && !form.customer_id && customer) {
+        const before = { ...form }
+        this.applyCustomer(customer)
+        prefill.customer = Object.keys(form).filter(key => before[key] !== form[key])
+          .map(key => ({ key, before: before[key], applied: form[key] }))
+        prefill.count++
+      } else if (!this.customerLocked && card.customer?.id && !customer) {
+        this.$message.warning('未能核实客户当前可选状态，请手动选择客户')
+      }
+      if (card.remark && !form.remark) {
+        form.remark = prefill.remark = card.remark
+        prefill.count++
+      }
+      if (card.lines.length) {
+        form.lines = card.lines.map(item => {
+          const line = emptyLine()
+          const sku = matches.get(item.sku_id) || {
+            id: item.sku_id, sku_name: item.sku_name, sku_code: item.sku_code, spec_text: item.spec_text,
+            product: { id: item.product_id, product_name: item.product_name, product_code: item.product_code },
+            sales_unit_id: item.unit_id, sales_unit: { unit_name: item.unit_name, unit_code: item.unit_code },
+            line_type: item.line_type, fulfillment_type: item.fulfillment_type
+          }
+          this.applySkuToLine(line, sku, false)
+          line.order_qty = item.quantity
+          // 服务和虚拟行的定制开关不可操作，正式建单也禁止打标，仍保留原要求供销售核对。
+          line.is_customized = this.isPhysicalLine(line) && item.is_custom === true
+          line.remark = item.custom_requirements || ''
+          prefill.lines.set(line.line_uuid, JSON.stringify(line))
+          return line
+        })
+        prefill.count += form.lines.length
+        this.selectedLine = form.lines[0]
+        this.syncHeaderFlags()
+        if (card.lines.some(item => !matches.has(item.sku_id))) {
+          this.$message.warning('部分 SKU 未能刷新物料匹配信息，请重新选择对应规格核对')
+        }
+      }
+      if (prefill.count) this.aiPrefill = prefill
+      else this.$message.info('没有可直接带入的商品或备注，请手动选择商品')
+    },
+    clearAiPrefill() {
+      const { aiPrefill, form } = this
+      if (!aiPrefill || this.isEdit || this.saveBusy) return
+      // 仅回退本次带入且尚未更改的值，商机锁定客户、手改明细、附件及后来新增的行均保留。
+      if (!this.customerLocked && aiPrefill.customer?.some(field => field.key === 'customer_snapshot' && field.applied === form.customer_snapshot)) {
+        aiPrefill.customer.forEach(({ key, before, applied }) => {
+          if (form[key] === applied) form[key] = before
+        })
+        if (this.delegatedSalesUser) {
+          this.selectedSalesUser = this.delegatedSalesUser = null
+          this.defaultSalesUser()
+        }
+      }
+      if (aiPrefill.remark && form.remark === aiPrefill.remark) form.remark = ''
+      form.lines = form.lines.filter(line => !aiPrefill.lines.has(line.line_uuid) || aiPrefill.lines.get(line.line_uuid) !== JSON.stringify(line))
+      if (!form.lines.length) form.lines = [emptyLine()]
+      if (!form.lines.includes(this.selectedLine)) {
+        this.selectedLine = form.lines[0]
+        this.expandedLineKeys = [this.selectedLine.line_uuid]
+      }
+      if (form.lines.some(line => aiPrefill.lines.has(line.line_uuid))) this.$message.info('已保留手动修改过的商品行')
+      this.syncHeaderFlags()
+      this.aiPrefill = null
+    },
     async initializeCreateForm() {
+      this.aiPrefill = null
+      this.aiPrefilling = false
       const form = this.emptyForm()
       this.form = form
       this.numberReservation = null
@@ -1153,7 +1307,7 @@ export default {
       this.loadedAgreedDeposit = null
       this.selectedLine = form.lines[0]
       this.expandedLineKeys = form.lines[0] ? [form.lines[0].line_uuid] : []
-      await Promise.all([this.reserveSalesOrderNumber(), this.loadOpportunityContext()])
+      await Promise.all([this.initializeSalesOrderNumber(), this.loadOpportunityContext()])
       if (this.form === form) await this.defaultSalesUser()
     },
     async loadOpportunityContext() {
@@ -1202,7 +1356,7 @@ export default {
         if (!this._isDestroyed && this.form === form) this.sourceOpportunity = data.data || data
       } catch { /* 商机超出查看范围时仅保留订单已有的关联编号。 */ }
     },
-    async reserveSalesOrderNumber() {
+    async initializeSalesOrderNumber(deferReservation = false) {
       const form = this.form
       const opportunityId = this.pageRoute.query.opportunity_id
       const context = opportunityId ? `/sales/orders/create?opportunity_id=${opportunityId}` : '/sales/orders/create'
@@ -1212,6 +1366,8 @@ export default {
         this.numberReservation = session
         if (!form.creation_session_id) form.draft_token = session.creation_session_id
         form.creation_session_id = session.creation_session_id
+        // 预填只建立本地幂等会话。等销售主动保存时，由建单事务按此会话取号，打开预填页不发送预占请求。
+        if (deferReservation) return
         const reservation = await reserveForCreatePage('sales_order', '/sales/orders/create', context)
         if (this._isDestroyed || this.isEdit || this.form !== form) return
         // 上次建单已提交但浏览器未收到响应，刷新后继续打开原单。
@@ -1580,6 +1736,11 @@ export default {
         line.item_match_status = 'pending'
         return
       }
+      this.applySkuToLine(line, row)
+      this.syncHeaderFlags()
+      this.$nextTick(() => this.openLineDetail(line))
+    },
+    applySkuToLine(line, row, useDefaultPrice = true) {
       if (row.product) {
         line.product_id = row.product.id
         line.product_name = row.product.product_name
@@ -1598,7 +1759,8 @@ export default {
       line.sku_name = row.sku_name
       line.sku_code_snapshot = row.sku_code
       line.spec_text_snapshot = row.spec_text
-      const defaultPrice = row.default_price ?? row.sale_price
+      // AI 带入时连 SKU 的默认售价也不采用，保留空值以触发正式的手填单价校验。
+      const defaultPrice = useDefaultPrice ? (row.default_price ?? row.sale_price) : undefined
       line.unit_price = defaultPrice === null || defaultPrice === undefined || defaultPrice === '' ? undefined : Number(defaultPrice)
       line.discount_rate = 1
       line.tax_rate = Number(row.default_tax_rate || 0)
@@ -1659,8 +1821,6 @@ export default {
       }
       line.electric = ''
       line.need_pump = null
-      this.syncHeaderFlags()
-      this.$nextTick(() => this.openLineDetail(line))
     },
     salesUnitName(line) {
       const snapshot = line && line.sku_snapshot
@@ -2320,7 +2480,7 @@ export default {
           clearCreatePageReservation(reservation)
           form.sales_order_no = ''
           delete form.reservation_token
-          await this.reserveSalesOrderNumber()
+          await this.initializeSalesOrderNumber()
           return this.$message.warning('预占编号已失效，已重新申请，请重试保存')
         }
         if (this.handleCustomerIdentityConflict(error)) return
@@ -2629,11 +2789,57 @@ export default {
 }
 .toolbar-actions {
   display: flex;
+  min-width: 0;
+  max-width: 100%;
   gap: 8px;
   flex-wrap: wrap;
 }
 .toolbar-actions .el-button + .el-button {
   margin-left: 0;
+}
+.toolbar-actions .ai-order-action,
+.ai-prefill-banner .el-button:hover,
+.ai-prefill-banner .el-button:focus {
+  color: #00763f;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  border-radius: 6px;
+}
+.toolbar-actions .ai-order-action:not(.is-disabled):hover {
+  color: #006334;
+  border-color: #008b4b;
+}
+.ai-prefill-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 11px 16px;
+  border: 1px solid #bbf7d0;
+  border-left: 4px solid #008b4b;
+  border-radius: 10px;
+  background: #f0fdf4;
+  color: #047857;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.ai-prefill-banner > div {
+  flex: 1 1 400px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ai-prefill-banner strong {
+  color: #064e3b;
+}
+.ai-prefill-banner .el-button {
+  flex-shrink: 0;
+}
+.sales-form-page .ai-review-field ::v-deep .el-input__inner {
+  background: #fffbeb;
+  border-color: #fcd34d;
 }
 
 /* 主体布局 */

@@ -3,6 +3,7 @@
     :title="'试跑 · ' + row.name" :close-on-click-modal="false" @close="$emit('close')">
     <div slot="title" class="inline">
       <span class="el-dialog__title">试跑 · {{ row.name }}</span>
+      <span v-if="isL3" class="badge amber"><i class="el-icon-lock" aria-hidden="true"></i> L3 机密</span>
       <span class="code-pill">{{ row.code }}</span>
     </div>
     <template v-if="row.source_type === 'mcp_remote'">
@@ -30,9 +31,9 @@
           <button v-for="item in spec.enum" :key="item" :class="{ active: args[key] === item }"
             :aria-pressed="args[key] === item" :disabled="busy" @click="selectOption(key, item)">{{ optionLabels[item] || item }}</button>
         </div>
-        <input v-else-if="numeric(spec)" :id="'trial-' + key" v-model.number="args[key]" type="number" class="input"
-          :min="spec.minimum" :max="spec.maximum" :disabled="busy"
-          :placeholder="spec.minimum != null && spec.maximum != null ? spec.minimum + ' 至 ' + spec.maximum : ''">
+        <input v-else-if="numeric(spec)" :id="'trial-' + key" ref="numericInputs" v-model="args[key]" type="number" class="input"
+          :min="spec.minimum" :max="spec.maximum" :step="spec.type === 'number' ? 'any' : 1" :disabled="busy"
+          :placeholder="spec.minimum != null && spec.maximum != null ? spec.minimum + ' 至 ' + spec.maximum : spec.description">
         <input v-else :id="'trial-' + key" v-model.trim="args[key]" class="input" :maxlength="spec.maxLength"
           :aria-required="required.includes(key)"
           :placeholder="spec.format === 'date' ? 'YYYY-MM-DD' : spec.description" :disabled="busy">
@@ -42,7 +43,7 @@
     <span v-else>无需参数</span>
     <div v-if="outcome" class="form-item trial-result" aria-live="polite">
       <div class="inline">
-        <strong>脱敏结果</strong>
+        <strong>{{ isL3 ? 'L3 核算结果（仅本次试跑可见）' : '脱敏结果' }}</strong>
         <span class="badge" :class="outcome.ok ? 'green' : outcome.status === 'denied' ? 'amber' : 'red'">{{ outcome.status }}</span>
         <span>{{ outcome.latency_ms }} ms</span>
         <button v-if="resultJson" type="button" class="btn copy-result" :class="{ copied: copyState === 'copied' }"
@@ -109,6 +110,7 @@ export default {
       labels: {
         keyword: '关键词', limit: '每页条数', page: '页码', days: '最近天数', scope: '订单来源',
         date_from: '开始日期', date_to: '结束日期', order_id: '订单 ID', bom_id: '默认 BOM ID',
+        sku_id: 'SKU ID', quantity: '预计数量', quoted_unit_price: '拟报价单价（元）', group_by: '汇总维度',
         doc_type: '单据类型', management_scope: '管理范围', status: '状态编码',
         ...(personalKb ? { category: '个人分类', media_type: '内容类型' } : {}),
         ...(difyKb ? { action: '查询方式', dataset_id: '知识库 ID', document_id: '文档 ID', limit: '返回条数' } : {})
@@ -118,12 +120,14 @@ export default {
         retrieve: '片段检索', read_document: '读取完整文档', list_documents: '浏览文档目录'
       } : personalKb ? { doc: '纯文档', image: '含图片', video: '含视频' } : {
         sales: '销售订单', stock: '备货订单',
+        month: '按月份', product: '按产品', customer: '按客户', order: '按订单',
         orders: '采购订单', requests: '采购需求', plans: '采购计划', receipts: '采购到货单',
         factory: '工厂物料', office: '办公用品'
       }
     }
   },
   computed: {
+    isL3() { return this.row.security_level === 'L3' },
     difyMode() {
       return this.difyKb ? difyModes[this.args.action || 'retrieve'] : null
     },
@@ -212,13 +216,33 @@ export default {
         return
       }
       if (!remote) {
+        // 浏览器会将未输完整的数字（如单独的负号）读作空字符串，不能误当作未填报价。
+        const invalidInput = this.$refs.numericInputs?.find(input => input.validity.badInput)
+        if (invalidInput) {
+          this.error = '请填写有效的数字。'
+          invalidInput.focus()
+          return
+        }
         for (const [key, spec] of Object.entries(this.properties)) {
-          const value = this.args[key]
+          let value = this.args[key]
           if (value === '') continue
-          if (this.numeric(spec) && (!Number.isFinite(value) || (spec.type === 'integer' && !Number.isInteger(value)) ||
-            value < spec.minimum || value > spec.maximum)) {
-            this.error = (this.labels[key] || key) + '超出允许范围或格式不正确。'
-            return
+          if (this.numeric(spec)) {
+            const number = Number(value)
+            if (!Number.isFinite(number) || (spec.type === 'integer' && !Number.isInteger(number)) ||
+              (spec.minimum != null && number < spec.minimum) || (spec.maximum != null && number > spec.maximum)) {
+              this.error = (this.labels[key] || key) + '超出允许范围或格式不正确。'
+              return
+            }
+            if (this.isL3 && key === 'quoted_unit_price') {
+              // 成本服务接收精确十进制文本，12 位整数加 4 位小数直接转浮点会丢失末位。
+              value = String(value).replace(/^\./, '0.')
+              if (!/^\d{1,12}(?:\.\d{1,4})?$/.test(value)) {
+                this.error = '拟报价单价请填写非负金额，整数最多 12 位，小数最多 4 位。'
+                return
+              }
+            } else {
+              value = number
+            }
           }
           if (spec.format === 'date' && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) ||
             new Date(value).toISOString().slice(0, 10) !== value)) {
@@ -227,11 +251,16 @@ export default {
           }
           params[key] = value
         }
+        if (this.row.code === 'erp.cost.pre_quote_estimate' && !params.sku_id && !params.bom_id && !params.keyword) {
+          this.error = '请填写 SKU ID、默认 BOM ID 或关键词中的至少一项。'
+          return
+        }
         if (params.date_from && params.date_to && params.date_from > params.date_to) {
           this.error = '结束日期不能早于开始日期。'
           return
         }
-        if (params.date_from && params.date_to && Date.parse(params.date_to) - Date.parse(params.date_from) > 365 * 86400000) {
+        const maxDayGap = this.isL3 ? 364 : 365
+        if (params.date_from && params.date_to && Date.parse(params.date_to) - Date.parse(params.date_from) > maxDayGap * 86400000) {
           this.error = '日期跨度最多 365 天。'
           return
         }

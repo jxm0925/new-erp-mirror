@@ -80,14 +80,19 @@ class ThirdPartyServiceController extends Controller
     public function checkAi(Request $request, CrmAnalysisProvider $provider)
     {
         $this->authorizeActor($request, ['system.third_party_service.manage']);
-        $provider->check($request->only(['service_code','provider','base_url','api_key','model','version']));
-        return ['message' => '连接成功，模型已返回有效 JSON。', 'data' => $provider->settings()];
+        $result = $provider->check($request->only(['service_code','provider','base_url','api_key','model','version']));
+        $message = match ($result['vision_support']) {
+            'supported' => '连接成功，该模型支持识图。',
+            'unsupported' => '连接成功，该模型仅支持文本。',
+            default => '连接成功，识图能力暂未确认，请稍后重试。',
+        };
+        return $result + ['message' => $message, 'data' => $provider->settings()];
     }
 
     public function listAiModels(Request $request, CrmAnalysisProvider $provider)
     {
         $this->authorizeActor($request, ['system.third_party_service.manage']);
-        return ['data' => $provider->models($request->only(['service_code','provider','base_url','api_key','version']))];
+        return ['data' => $provider->models($request->only(['service_code','provider','base_url','api_key','version','models']))];
     }
 
     public function setDefaultAi(Request $request, string $serviceCode, CrmAnalysisProvider $provider)

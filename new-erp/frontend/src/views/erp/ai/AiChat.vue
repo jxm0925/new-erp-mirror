@@ -29,7 +29,10 @@
                 </form>
                 <button v-else class="history-open" :disabled="generating || loadingSession || renameBusy" @click="openSession(session)">
                   <strong :title="session.title">{{ session.title }}</strong>
-                  <span>{{ session.agent_name_snapshot }}</span>
+                  <span class="history-agent">
+                    <span>{{ session.agent_name_snapshot }}</span>
+                    <span v-if="session.security_level === 'L3'" class="level-badge l3"><i class="el-icon-lock" aria-hidden="true"></i>L3</span>
+                  </span>
                 </button>
                 <div v-if="renamingId !== session.id" class="history-actions">
                   <button class="icon-button" :disabled="generating || loadingSession || renameBusy" title="重命名" aria-label="重命名会话" @click="startRename(session)"><i class="el-icon-edit"></i></button>
@@ -46,14 +49,18 @@
       </aside>
     </div>
 
-    <section class="chat-shell" @focusin="dismissHistory" @click="dismissHistory">
+    <section class="chat-shell" :class="{ 'cost-mode': isL3Mode }" @focusin="dismissHistory" @click="dismissHistory">
       <header class="chat-topbar" :inert="narrow && historyOpen ? '' : null">
-        <div class="topbar-identity">
+        <div class="topbar-identity" :class="{ l3: isL3Mode }">
           <button ref="historyToggle" class="icon-button history-toggle" aria-controls="ai-history" :aria-expanded="String(historyOpen)" :title="historyOpen ? '收起会话历史' : '展开会话历史'" aria-label="切换会话历史" @click="toggleHistory"><i :class="historyOpen ? 'el-icon-s-fold' : 'el-icon-s-unfold'" aria-hidden="true"></i></button>
           <strong class="agent-title">{{ activeAgent.name }}</strong>
-          <span v-if="activeAgent.security_level" class="level-badge">{{ activeAgent.security_level }}</span>
+          <span v-if="isL3Mode" class="level-badge l3"><i class="el-icon-lock" aria-hidden="true"></i>L3 机密</span>
+          <span v-else-if="activeAgent.security_level" class="level-badge">{{ activeAgent.security_level }}</span>
           <button ref="modelTrigger" class="model-picker" :disabled="generating || !providers.length" aria-haspopup="dialog" :aria-expanded="String(modelOpen)" aria-controls="ai-model-panel" aria-label="选择模型服务商与具体型号" @click.stop="toggleModelPanel" @keydown.down.prevent="openModelPanel">
-            <span class="provider-name">{{ activeProvider ? activeProvider.name : bootLoading ? '加载模型…' : '暂无服务商' }}</span><span class="model-divider" aria-hidden="true">/</span><span class="model-name">{{ selectedModelName || '暂无可用型号' }}</span><i class="el-icon-arrow-down" aria-hidden="true"></i>
+            <span class="provider-name">{{ activeProvider ? activeProvider.name : bootLoading ? '加载模型…' : '暂无服务商' }}</span><span class="model-divider" aria-hidden="true">/</span>
+            <span class="model-name">{{ selectedModelName || '暂无可用型号' }}</span>
+            <span v-if="supportsVision(selectedServiceCode, selectedModelName)" class="vision-mini">识图</span>
+            <i class="el-icon-arrow-down" aria-hidden="true"></i>
           </button>
         </div>
         <div class="topbar-actions">
@@ -64,17 +71,28 @@
           </button>
           <button class="ai-button" :disabled="!bootReady" @click="openManager">管理智能体</button>
           <button v-if="permissions.tools_manage || permissions.token_manage" class="ai-button accent" @click="$router.push('/ai/tools-mcp')"><i class="el-icon-connection" aria-hidden="true"></i>工具与 MCP</button>
+          <button v-else-if="permissions.storage_manage" class="ai-button accent" @click="$router.push('/ai/tools-mcp?tab=storage')"><i class="el-icon-folder-opened" aria-hidden="true"></i>空间与额度管理</button>
           <button v-if="permissions.audit_view" class="ai-button" @click="openAudit">调用审计</button>
           <button v-if="bootReady && !runtime.configured && $can('system.third_party_service.view')" class="ai-button" @click="configureModel">配置模型</button>
         </div>
       </header>
+      <div v-if="isL3Mode" class="l3-banner" role="status">
+        <i class="el-icon-lock" aria-hidden="true"></i>
+        <span><strong>L3 核心机密成本分析模式</strong> · 仅限已授成本分析权限的账号在 ERP 内部独立对话使用，禁止对外 MCP 调用；使用当前已启用模型实时核算。</span>
+      </div>
+      <div v-if="businessContext" class="context-banner">
+        <span><i class="el-icon-link" aria-hidden="true"></i> 已关联{{ businessContext.type }}：<strong>{{ businessContext.label }}</strong></span>
+        <button v-if="!currentSession" class="text-button" :disabled="generating || loadingSession" @click="clearContext">取消关联</button>
+      </div>
       <div v-if="bootReady && !runtime.configured" class="configuration-notice">
         <span>当前尚未启用 AI 模型服务，请先在「系统管理 → 第三方服务」启用 DeepSeek 或其他模型后即可对话</span>
         <button v-if="$can('system.third_party_service.view')" class="text-button" @click="configureModel">前往配置</button>
       </div>
       <div v-if="bootError" class="notice error-text" role="alert">{{ bootError }} <button class="text-button" :disabled="bootLoading" @click="loadBootstrap">重新加载</button></div>
       <div v-if="notice.text" class="notice" :class="{ 'error-text': notice.error }" role="status">
-        <span>{{ notice.text }}</span><button class="icon-button" aria-label="关闭提示" @click="notice.text = ''">×</button>
+        <span>{{ notice.text }}</span>
+        <button v-if="notice.vision && permissions.third_party_manage" class="text-button" @click="configureModel">前往配置</button>
+        <button class="icon-button" aria-label="关闭提示" @click="notice.text = ''">×</button>
       </div>
       <div v-if="pendingTurn" class="configuration-notice" role="status">
         <span>已保留本轮内容，保存状态待确认。刷新后再继续对话。</span>
@@ -89,13 +107,14 @@
         <section ref="stream" class="chat-stream" :class="{ 'is-loading': streamLoading }" aria-label="对话消息" :aria-busy="generating || streamLoading" @scroll="onStreamScroll">
           <button v-if="messagePage < messageLastPage" class="text-button load-earlier" :disabled="loadingEarlier || generating" @click="loadEarlier">{{ loadingEarlier ? '正在加载…' : '加载更早消息' }}</button>
           <transition v-if="!streamLoading && !messages.length && !generating" name="welcome-fade" mode="out-in" appear @before-leave="disableLeavingControls">
-            <div :key="selectedAgentCode" class="welcome">
+            <div :key="selectedAgentCode" class="welcome" :class="{ l3: isL3Mode }">
               <div class="avatar assistant welcome-avatar"><i :class="agentIcon(activeAgent.code)" aria-hidden="true"></i></div>
               <h1>{{ activeAgent.name }}</h1>
               <p>{{ activeAgent.description || '直接说出你的问题，或上传文档一起分析。' }}</p>
               <div class="welcome-capabilities">
-                <span class="capability-label">当前可实时查询的 ERP 数据</span>
-                <div v-if="activeTools.length" class="capability-pills"><span v-for="tool in activeTools" :key="tool.code"><i class="el-icon-connection" aria-hidden="true"></i>{{ tool.name }}</span></div>
+                <span class="capability-label">{{ isL3Mode ? '当前已授权的 L3 成本核算工具' : '当前可实时查询的 ERP 数据' }}</span>
+                <div v-if="activeTools.length" class="capability-pills"><span v-for="tool in activeTools" :key="tool.code"><i :class="isL3Mode ? 'el-icon-lock' : 'el-icon-connection'" aria-hidden="true"></i>{{ tool.name }}</span></div>
+                <small v-else-if="isL3Mode">暂无已启用的成本核算工具，请联系管理员。</small>
                 <small v-else>{{ selectedAgentCode === 'agent_builder' ? '通过对话配置智能体，确认发布后使用挂载能力' : '当前智能体暂无可用的 ERP 查询工具，可直接对话或分析文档' }}</small>
               </div>
               <div class="quick-prompts">
@@ -110,11 +129,23 @@
               <div class="bubble">
                 <template v-if="row.message.role === 'user'">
                   <div v-if="row.message.attachments_json.length" class="attachment-list">
-                    <span v-for="(file, index) in row.message.attachments_json" :key="index" class="attachment-pill">📎 {{ file.name }}</span>
+                    <span v-for="(file, index) in row.message.attachments_json" :key="index" class="attachment-pill">
+                      <span v-if="file.kind === 'archive'" role="img" aria-label="压缩包">📦</span>
+                      <i v-else-if="file.kind === 'image'" class="el-icon-picture-outline" aria-label="图片"></i>
+                      <i v-else-if="file.type === 'pdf'" class="el-icon-document-checked" aria-label="PDF"></i>
+                      <i v-else class="el-icon-document" aria-label="文档"></i>
+                      <button v-if="hasPreview(file) && file.kind === 'image'" class="attachment-link" type="button" aria-haspopup="dialog"
+                        title="查看大图，链接 30 分钟有效" @click="previewImage = { name: file.name, url: file.preview_url, failed: false }">{{ file.name }}</button>
+                      <a v-else-if="hasPreview(file)" class="attachment-link" :href="file.preview_url" target="_blank" rel="noopener noreferrer"
+                        title="在新标签页预览或下载原件，链接 30 分钟有效">{{ file.name }}{{ pdfLabel(file) }} <i class="el-icon-top-right" aria-hidden="true"></i></a>
+                      <span v-else>{{ file.name }}{{ pdfLabel(file) }}</span>
+                      <span v-if="file.kind === 'archive'" class="archive-count">{{ file.file_count }} 份</span>
+                      <span v-if="file.oss_deleted" class="attachment-cleaned">已清理</span>
+                    </span>
                   </div>
                   <div v-if="editingKey === row.message._key" class="message-editor">
                     <textarea ref="messageEditor" v-model="editContent" class="ai-input" rows="4" maxlength="50000" :disabled="generating" aria-label="编辑用户消息" @keydown.esc.stop.prevent="cancelEdit"></textarea>
-                    <p v-if="row.message.attachments_json.length" class="muted">原文档仅参与原轮次，请在下方输入盒重新上传后发送。</p>
+                    <p v-if="row.message.attachments_json.length" class="muted">原附件仅参与原轮次，请在下方输入盒重新上传后发送。</p>
                     <div class="edit-actions"><button class="ai-button" :disabled="generating" @click="cancelEdit">取消</button><button class="ai-button primary" :disabled="!canStartTurn || !editContent.trim() && !attachments.length" @click="submitEdit(row.message)">保存并重新发送</button></div>
                   </div>
                   <div v-else class="user-content">{{ row.message.content }}</div>
@@ -126,15 +157,23 @@
                   </details>
                   <details v-if="row.message.reasoning_content" class="reasoning" open>
                     <summary><i class="el-icon-magic-stick" aria-hidden="true"></i>深度思考过程<i class="el-icon-arrow-down" aria-hidden="true"></i></summary>
-                    <div>{{ row.message.reasoning_content }}</div>
+                    <div>{{ stripAgentDraft(row.message.reasoning_content) }}</div>
                   </details>
                   <div v-if="isConnecting(row.message)" class="connecting" role="status"><span class="breathing-dots" aria-hidden="true"><i></i><i></i><i></i></span>正在连接 {{ selectedModelName || '模型' }}…</div>
                   <div v-copy-feedback="copiedBlock && copiedBlock.key === row.message._key ? copiedBlock : null" class="markdown-body" @click="copyMarkdown($event, row.message._key)" v-html="messageHtml(row.message)"></div>
+                  <ai-prefill-card
+                    v-if="!isL3Mode && isPrefill(row.message.structured_card_json)"
+                    :card="row.message.structured_card_json"
+                    :can-apply-order="canApplyOrder"
+                    :can-apply-followup="canApplyFollowup(row.message.structured_card_json)"
+                    @apply-order="applyOrder"
+                    @apply-followup="applyFollowup"
+                  />
                   <ai-paged-table-card
-                    v-if="row.message.structured_card_json && row.message.structured_card_json.type === 'paged_tables' && row.message.structured_card_json.tables && row.message.structured_card_json.tables.length"
+                    v-if="pagedCard(row.message.structured_card_json)"
                     :session-id="activeSessionId"
                     :message-id="row.message.id"
-                    :card="row.message.structured_card_json"
+                    :card="pagedCard(row.message.structured_card_json)"
                   />
                   <span v-if="row.message.streaming && !isConnecting(row.message)" class="stream-cursor" aria-label="正在生成"></span>
                   <div v-if="row.message.structured_card_json && row.message.structured_card_json.type === 'agent_draft'" class="agent-draft-card">
@@ -165,7 +204,7 @@
                   <button class="text-button copy-message" :class="{ 'is-copied': copiedKey === row.message._key }" :disabled="!row.message.content" :aria-label="row.message.role === 'user' ? '复制用户消息' : '复制全文'" @click="copyMessage(row.message)"><i :class="copiedKey === row.message._key ? 'el-icon-check' : 'el-icon-document-copy'" aria-hidden="true"></i>{{ copiedKey === row.message._key ? '已复制' : row.message.role === 'user' ? '复制' : '复制全文' }}</button>
                   <button v-if="row.message.role === 'user' && isServerId(row.message.id)" class="text-button" :disabled="!canStartTurn" @click="startEdit(row.message)"><i class="el-icon-edit" aria-hidden="true"></i>编辑</button>
                   <button v-if="row.message.role === 'assistant'" class="text-button" :disabled="!canStartTurn || !isServerId(row.message.parent_id)" @click="regenerate(row.message)"><i class="el-icon-refresh-right" aria-hidden="true"></i>重新生成</button>
-                  <div v-if="row.message.role === 'assistant'" class="handoff-picker" @click.stop>
+                  <div v-if="!isL3Mode && row.message.role === 'assistant'" class="handoff-picker" @click.stop>
                     <button class="text-button" :disabled="generating || loadingSession || !!pendingTurn || !messageText(row.message).trim()" aria-haspopup="true" :aria-expanded="String(handoffKey === row.message._key)" @click="toggleHandoff(row.message, $event)"><i class="el-icon-position" aria-hidden="true"></i>带结论问其他智能体</button>
                     <transition name="popover-scale" @before-leave="disableLeavingControls">
                       <div v-if="handoffKey === row.message._key" class="handoff-options" :style="handoffPosition" role="group" aria-label="选择接力智能体">
@@ -192,33 +231,72 @@
         <div class="composer-inner">
           <div class="agent-tag-bar" aria-label="选择智能体">
             <span class="tag-bar-label">智能体：</span>
-            <button v-for="agent in tagAgents" :key="agent.code" class="agent-pill" :class="{ selected: selectedAgentCode === agent.code, mine: agent.is_mine }" :aria-pressed="String(selectedAgentCode === agent.code)" :disabled="generating || loadingSession" @click="chooseAgent(agent)"><i :class="agentIcon(agent.code)" aria-hidden="true"></i>{{ agent.name }}<span v-if="agent.is_mine" class="pill-sub">我创建的</span></button>
+            <button v-for="agent in tagAgents" :key="agent.code" class="agent-pill"
+              :class="{ selected: selectedAgentCode === agent.code, mine: agent.is_mine, l3: agent.security_level === 'L3' }"
+              :aria-pressed="String(selectedAgentCode === agent.code)" :disabled="generating || loadingSession" @click="chooseAgent(agent)">
+              <i :class="agentIcon(agent.code)" aria-hidden="true"></i>{{ agent.name }}
+              <span v-if="agent.security_level === 'L3'" class="pill-sub">L3</span>
+              <span v-else-if="agent.is_mine" class="pill-sub">我创建的</span>
+            </button>
             <button v-if="agentPage < agentLastPage" class="agent-pill" :disabled="loadingMoreAgents" @click="loadMoreAgents">{{ loadingMoreAgents ? '加载中…' : '更多智能体' }}</button>
             <button class="agent-pill create" :class="{ selected: selectedAgentCode === 'agent_builder' }" :disabled="generating || loadingSession || !bootReady" @click="chooseAgent(builderAgent)">+ 对话创建智能体</button>
           </div>
           <div class="input-box" :class="{ dragging: dragDepth > 0 }" @dragenter.prevent="onDragEnter" @dragover.prevent="onDragOver" @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
             <transition name="fade">
-              <div v-if="dragDepth > 0" class="drop-overlay"><i class="el-icon-upload" aria-hidden="true"></i><span>松开以解析文档</span></div>
+              <div v-if="dragDepth > 0" class="drop-overlay"><i class="el-icon-upload" aria-hidden="true"></i><span>{{ isL3Mode ? '松开以解析文档或图片' : '松开以解析文档、图片或压缩包' }}</span></div>
             </transition>
             <transition name="popover-scale" @before-leave="disableLeavingControls">
               <div v-if="atOpen" class="at-popover" role="listbox" aria-label="智能体快捷选择">
                 <div class="at-heading"><span>选择智能体</span><button class="icon-button" aria-label="关闭智能体选择" @click="atOpen = false">×</button></div>
-                <button v-for="(agent, index) in atAgents" :key="agent.code" class="at-option" :class="{ selected: selectedAgentCode === agent.code, highlighted: atIndex === index }" role="option" :aria-selected="String(selectedAgentCode === agent.code)" @mouseenter="atIndex = index" @click="pickAtAgent(agent)"><strong>{{ agent.name }}</strong><span>{{ agent.security_level }}</span></button>
+                <button v-for="(agent, index) in atAgents" :key="agent.code" class="at-option" :class="{ selected: selectedAgentCode === agent.code, highlighted: atIndex === index }" role="option" :aria-selected="String(selectedAgentCode === agent.code)" @mouseenter="atIndex = index" @click="pickAtAgent(agent)">
+                  <strong>{{ agent.name }}</strong>
+                  <span v-if="agent.security_level === 'L3'" class="level-badge l3"><i class="el-icon-lock" aria-hidden="true"></i>L3 机密</span>
+                  <span v-else>{{ agent.security_level }}</span>
+                </button>
                 <p v-if="!atAgents.length" class="empty-note">没有匹配的智能体</p>
               </div>
             </transition>
             <transition-group name="chip-pop" tag="div" class="input-context-row">
-              <span key="agent" class="context-chip">当前智能体：{{ activeAgent.name }}</span>
+              <span key="agent" class="context-chip" :class="{ l3: isL3Mode }">当前智能体：{{ activeAgent.name }}</span>
               <span v-for="file in attachments" :key="'file-' + file.extraction_id" class="context-chip">
-                <i class="el-icon-paperclip" aria-hidden="true"></i>{{ file.metadata.name }}
-                <button class="chip-remove" :disabled="generating" :aria-label="'移除 ' + file.metadata.name" @click="removeAttachment(file)">×</button>
+                <button v-if="file.metadata.kind === 'archive'" class="archive-toggle" type="button"
+                  :title="file.metadata.name + ' · 查看或收起文件清单'" :aria-expanded="String(archiveId === file.extraction_id)"
+                  @click="toggleArchive(file)">
+                  <span aria-hidden="true">📦</span><span class="attachment-name">{{ file.metadata.name }}</span>
+                  <span class="archive-size">（{{ file.metadata.file_count }} 份）</span>
+                  <i :class="archiveId === file.extraction_id ? 'el-icon-arrow-down' : 'el-icon-arrow-up'" aria-hidden="true"></i>
+                </button>
+                <template v-else>
+                  <img v-if="file.previewUrl" class="attachment-thumb" :src="file.previewUrl" alt="">
+                  <i v-else class="el-icon-document" aria-hidden="true"></i>
+                  <span class="attachment-name" :title="file.metadata.name">{{ file.metadata.name }}</span>
+                  <span v-if="file.metadata.type === 'pdf'" class="pdf-info">{{ pdfLabel(file.metadata) }}</span>
+                </template>
+                <button class="chip-remove" :disabled="generating || !!pendingTurn" :aria-label="'移除 ' + file.metadata.name" @click="removeAttachment(file)">×</button>
               </span>
             </transition-group>
-            <textarea ref="composer" v-model="input" class="chat-textarea" rows="2" maxlength="50000" :readonly="generating" aria-label="对话输入框" placeholder="直接打字提问、粘贴客户回复，或上传文档… 输入 @ 可切换智能体" @input="onInput" @keydown="onComposerKeydown" @click="updateMention"></textarea>
+            <section v-if="activeArchive" class="archive-panel" aria-label="压缩包文件清单">
+              <div class="archive-heading">
+                <strong class="attachment-name" :title="activeArchive.metadata.name">{{ activeArchive.metadata.name }}</strong>
+                <span>可分析 {{ activeArchive.files.length }} 份</span>
+                <span v-if="activeArchive.metadata.skipped_count" class="archive-skipped">已跳过 {{ activeArchive.metadata.skipped_count }} 项</span>
+                <button class="icon-button" type="button" aria-label="收起文件清单" @click="archiveId = ''">×</button>
+              </div>
+              <div :key="archiveId + '-' + archivePage" class="archive-files" tabindex="0">
+                <div v-for="(item, index) in activeArchive.files.slice((archivePage - 1) * 10, archivePage * 10)" :key="item.file_index" class="archive-entry">
+                  <span>{{ (archivePage - 1) * 10 + index + 1 }}. {{ item.path }}</span>
+                  <small>{{ archiveDescription(item) }}</small>
+                </div>
+              </div>
+              <AiMcpPager v-if="activeArchive.files.length > 10" :page="archivePage" :total="activeArchive.files.length" @change="archivePage = $event" />
+            </section>
+            <textarea ref="composer" v-model="input" class="chat-textarea" rows="2" maxlength="50000" :readonly="generating" aria-label="对话输入框"
+              :placeholder="isL3Mode ? '输入成本核算问题，或上传文档、图片…' : '直接提问、粘贴截图，或上传文档、图片、压缩包… 输入 @ 可切换智能体'"
+              @paste="onPaste" @input="onInput" @keydown="onComposerKeydown" @click="updateMention"></textarea>
             <div class="input-toolbar">
               <div class="input-tools">
-                <input ref="fileInput" class="file-input" type="file" :accept="documentExtensions.join(',')" @change="uploadAttachment">
-                <button class="ai-button" :title="documentHint" :disabled="generating || uploading || attachments.length >= 3 || !bootReady" @click="$refs.fileInput.click()"><i :class="uploading ? 'green-spinner' : 'el-icon-paperclip'" aria-hidden="true"></i>{{ uploading ? '正在解析…' : '传文档' }}</button>
+                <input ref="fileInput" class="file-input" type="file" multiple :accept="documentExtensions.join(',')" @change="onFileChange">
+                <button class="ai-button" :title="documentHint" :disabled="generating || uploading || attachments.length >= 3 || !bootReady || loadingSession || !!pendingTurn" @click="$refs.fileInput.click()"><i :class="uploading ? 'green-spinner' : 'el-icon-paperclip'" aria-hidden="true"></i>{{ uploading ? '正在解析…' : '传文件' }}</button>
                 <button class="ai-button" :disabled="!bootReady" aria-haspopup="dialog" title="新建个人知识，支持文档、图片和视频" @click="openPersonalKb('create')"><i class="el-icon-collection" aria-hidden="true"></i>存入我的知识库</button>
                 <button class="ai-button" :disabled="generating || !bootReady" :aria-expanded="String(atOpen)" @click="toggleAt">@ 选智能体</button>
               </div>
@@ -238,6 +316,51 @@
     </section>
 
     <AiPersonalKbDialog :visible.sync="personalKbOpen" :initial-mode="personalKbMode" @updated="personalKb = $event" />
+    <crm-followup-dialog ref="aiFollowupDialog" @saved="onFollowupSaved" />
+    <el-dialog class="ai-dialog image-dialog" modal-class="ai-chat-mask" title="图片预览" :visible="!!previewImage"
+      width="960px" append-to-body :close-on-press-escape="true" @close="previewImage = null">
+      <template v-if="previewImage">
+        <p v-if="previewImage.failed" role="alert">图片无法加载。链接有效期为 30 分钟，请重新打开对话后再试。</p>
+        <img v-else class="image-original" :src="previewImage.url" :alt="previewImage.name" referrerpolicy="no-referrer"
+          @error="previewImage && (previewImage.failed = true)">
+        <div class="image-caption">{{ previewImage.name }}</div>
+      </template>
+    </el-dialog>
+    <el-dialog class="ai-dialog list-dialog" modal-class="ai-chat-mask" title="选择跟进对象" :visible.sync="targetOpen"
+      width="780px" append-to-body :close-on-click-modal="false" @close="closeTargetPicker">
+      <div class="dialog-content">
+        <form class="dialog-filters" @submit.prevent="searchTargets">
+          <div class="segmented" role="group" aria-label="跟进对象类型">
+            <button v-for="type in targetTypes" :key="type" type="button" :class="{ selected: type === targetType }"
+              :aria-pressed="String(type === targetType)" @click="switchTargetType(type)">{{ contextLabels[type] }}</button>
+          </div>
+          <input v-model="targetKeyword" class="ai-input" maxlength="160" aria-label="搜索跟进对象"
+            :placeholder="targetType === 'opportunity' ? '商机编号、名称或客户名称' : '客户编码、名称、联系人或电话'">
+          <button class="ai-button primary" :disabled="targetLoading"><i class="el-icon-search"></i>查询</button>
+          <button class="ai-button" type="button" @click="resetTargets">重置</button>
+        </form>
+        <div ref="targetScroll" class="table-scroll" :aria-busy="targetLoading">
+          <table class="management-table target-table">
+            <thead><tr><th>{{ contextLabels[targetType] }}编号</th><th>名称</th><th>对接人</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr v-if="targetLoading"><td colspan="4" class="empty-cell">正在查询…</td></tr>
+              <tr v-else-if="targetError"><td colspan="4" class="empty-cell error-text" role="alert">{{ targetError }}</td></tr>
+              <tr v-else-if="!targetRows.length"><td colspan="4" class="empty-cell">暂无匹配的{{ contextLabels[targetType] }}</td></tr>
+              <tr v-for="row in targetRows" :key="targetType + row.id">
+                <td>{{ targetType === 'opportunity' ? row.opportunity_no : row.customer_code }}</td>
+                <td><strong v-if="targetType === 'opportunity'">{{ row.name }}</strong>{{ row.customer_name }}</td>
+                <td>{{ row.contact_name || '—' }}</td>
+                <td>
+                  <button v-if="canSelectTarget(row)" class="text-button" @click="selectTarget(row)">选择并带入</button>
+                  <span v-else class="muted">不可跟进</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <ai-mcp-pager slot="footer" :page="targetPage" :total="targetTotal" :size="10" :disabled="targetLoading" @change="loadTargets" />
+    </el-dialog>
 
     <el-dialog class="ai-dialog list-dialog manager-dialog" modal-class="ai-chat-mask" title="管理智能体" :visible.sync="managerOpen" width="960px" append-to-body :close-on-click-modal="false">
       <div class="dialog-content">
@@ -255,11 +378,15 @@
               <tr v-for="agent in managedAgents" :key="agent.id">
                 <td>{{ agent.name }}</td>
                 <td>{{ agent.scope_type === 'system' ? '系统' : agent.is_mine ? '个人 · 我创建的' : '个人 · ' + (agent.created_by_name || '其他用户') }}</td>
-                <td><span class="level-badge">{{ agent.security_level }}</span></td>
+                <td>
+                  <span v-if="agent.security_level === 'L3'" class="level-badge l3"><i class="el-icon-lock" aria-hidden="true"></i>L3 机密</span>
+                  <span v-else class="level-badge">{{ agent.security_level }}</span>
+                </td>
                 <td>v{{ agent.published_version ? agent.published_version.version_no : '—' }}</td>
                 <td><span class="status-pill" :class="{ ok: agent.status === 'published' }">{{ agent.status === 'published' ? '启用' : '停用' }}</span></td>
                 <td>
-                  <div v-if="agent.can_manage" class="table-actions">
+                  <span v-if="agent.security_level === 'L3'" class="muted">系统内置（只读）</span>
+                  <div v-else-if="agent.can_manage" class="table-actions">
                     <button class="text-button" :disabled="!!managerBusy || generating" @click="toggleAgent(agent)">{{ agent.status === 'published' ? '停用' : '启用' }}</button>
                     <button class="text-button" :disabled="!!managerBusy || generating" @click="showAction('editAgent', agent)">编辑</button>
                     <button class="text-button danger-text" :disabled="!!managerBusy || generating" @click="showAction('deleteAgent', agent)">删除</button>
@@ -305,9 +432,12 @@
                 </td>
                 <td>{{ log.user_name }}<small>#{{ log.user_legacy_id }}</small></td>
                 <td>{{ agentName(log.agent_code) }}<small>{{ log.agent_code }}</small></td>
-                <td><span class="level-badge">{{ log.security_level }}</span></td>
                 <td>
-                  <div v-for="code in log.tool_codes_used || []" :key="code">{{ toolName(code) }}</div>
+                  <span v-if="log.security_level === 'L3'" class="level-badge l3"><i class="el-icon-lock" aria-hidden="true"></i>L3 机密</span>
+                  <span v-else class="level-badge">{{ log.security_level }}</span>
+                </td>
+                <td>
+                  <div v-for="code in log.tool_codes_used || []" :key="code">{{ toolName(code, log.security_level) }}</div>
                   <span v-if="!log.tool_codes_used || !log.tool_codes_used.length">—</span>
                 </td>
                 <td>{{ log.model_name || '—' }}</td>
@@ -352,7 +482,7 @@
             <p v-else class="muted">当前账号在此密级下暂无可用工具。</p>
           </div>
         </template>
-        <p v-if="actionType === 'deleteSession'">确定删除「{{ actionTarget.title }}」及其会话入口？</p>
+        <p v-if="actionType === 'deleteSession'">确定删除对话「{{ actionTarget.title }}」？所有分支的对话附件原件将同步删除，无法恢复。个人知识库不受影响。</p>
         <p v-if="actionType === 'deleteAgent'">确定删除「{{ actionTarget.name }}」？删除后无法再选择该智能体，新对话请改用其他智能体。</p>
         <p v-if="actionError" class="error-text" role="alert">{{ actionError }}</p>
       </form>
@@ -370,7 +500,8 @@
           <div class="model-list" role="group" aria-label="次要模型 / 具体型号">
             <span class="panel-label">次要模型 / 具体型号</span>
             <button v-for="model in hoveredProviderModels" :key="model" type="button" :class="{ selected: hoveredProviderCode === selectedServiceCode && model === selectedModelName }" :aria-pressed="String(hoveredProviderCode === selectedServiceCode && model === selectedModelName)" @click="chooseModel(model)">
-              <span><strong>{{ model }}</strong><small>{{ modelDescription(model) }}</small></span><small v-if="hoveredProvider && hoveredProvider.default_model === model" class="default-badge">默认</small><i v-if="hoveredProviderCode === selectedServiceCode && model === selectedModelName" class="el-icon-check" aria-label="已选中"></i>
+              <span><strong>{{ model }} <span v-if="supportsVision(hoveredProviderCode, model)" class="vision-mini">识图</span></strong><small>{{ modelDescription(model) }}</small></span>
+              <small v-if="hoveredProvider && hoveredProvider.default_model === model" class="default-badge">默认</small><i v-if="hoveredProviderCode === selectedServiceCode && model === selectedModelName" class="el-icon-check" aria-label="已选中"></i>
             </button>
             <p v-if="!hoveredProviderModels.length" class="empty-note">该服务商暂无可用型号</p>
           </div>
@@ -383,8 +514,14 @@
 </template>
 
 <script>
-import { getAiBootstrap, listAiSessions, createAiSession, getAiSession, renameAiSession, deleteAiSession, extractAiAttachment, listAiAgents, publishAiAgentDraft, updateAiAgent, deleteAiAgent, listAiAuditLogs, streamAiMessage } from '../../../api/erp/ai'
+import { getAiBootstrap, listAiSessions, createAiSession, getAiSession, renameAiSession, deleteAiSession, extractAiAttachment, deleteAiAttachment, listAiAgents, publishAiAgentDraft, updateAiAgent, deleteAiAgent, listAiAuditLogs, streamAiMessage } from '../../../api/erp/ai'
 import { renderAiMarkdown, stripAgentDraft } from '../../../utils/aiMarkdown'
+import { writeOrderPrefill, clearOrderPrefill } from '@/utils/aiPrefillBridge'
+import { listCrmOpportunities } from '@/api/erp/crm'
+import { listSalesCustomers } from '@/api/erp/sales'
+import CrmFollowupDialog from '@/components/crm/CrmFollowupDialog.vue'
+import AiMcpPager from './AiMcpPager.vue'
+import AiPrefillCard from './AiPrefillCard.vue'
 import AiPagedTableCard from './AiPagedTableCard.vue'
 import AiPersonalKbDialog from './AiPersonalKbDialog.vue'
 
@@ -394,11 +531,26 @@ const promptSuggestions = {
   crm_reply: ['客户说双滤高配智能款报价偏高，帮我起草一段解释配置价值的微信回复', '客户催问交期，帮我写一段不擅自承诺日期的回复', '整理近期商机的客户顾虑，并建议下一次跟进怎么问', '客户还在比较不同配置，帮我准备三条需求确认问题'],
   daily_report: ['汇总本周可见日报中的目标、实际进展和待办事项', '查看最近七天的客户跟进，哪些商机需要优先推进？', '整理本周日报里提出的求助，标明已有的处理记录', '根据本周日报和商机记录，整理明天的跟进建议'],
   mfg_insight: ['查看本周待完工工单，按交期列出当前工序与风险', '哪些工单有缺件提醒或子件尚未开工？', '汇总本周焊接、打磨和总装的返工及实际工时', '整理当前工单的主子件进展，列出需要协调的环节'],
+  cost_advisor: [
+    '拆解最近发货的净水设备订单，分别列出材料、包装、承运费、提成和售后损耗',
+    '双滤高配智能款做 3 台，按默认 BOM 测算成本，标出缺价物料和采购涨跌超过 10% 的物料',
+    '查看近 30 天各产品的毛利和亏损订单，区分已结清与含在制的订单',
+    '双滤高配智能款每台拟报价 8000 元，比较原价、95 折、9 折和 85 折的预计毛利'
+  ],
   agent_builder: ['帮我创建一个整理客户跟进记录的助手', '创建一个关注工单交期与缺件的生产助手', '我想把团队日报汇总成明日行动清单', '创建一个根据现有商品配置起草客户回复的助手']
 }
-const builtinOrder = ['general', 'water_config', 'crm_reply', 'daily_report', 'mfg_insight']
+const builtinOrder = ['general', 'water_config', 'crm_reply', 'daily_report', 'mfg_insight', 'cost_advisor']
+const ordinaryToolLevels = { L1: ['L1'], L2: ['L1', 'L2'] }
 const toolSources = { builtin: 'ERP 内置', dify_kb: '公司知识库', erp_view: '自定义视图', http_readonly: '外部接口', mcp_remote: '远端 MCP' }
-const documentExtensions = ['.txt', '.md', '.csv', '.json', '.docx', '.xlsx', '.xls']
+const imageExtensions = ['.jpg', '.jpeg', '.png', '.webp']
+const imageTypes = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' }
+const directExtensions = ['.txt', '.md', '.csv', '.json', '.docx', '.xlsx', '.xls', '.pdf', ...imageExtensions]
+const isArchive = file => /\.(zip|rar)$/i.test(file.name)
+const costArchiveNotice = '成本分析对话请直接上传文档或图片，暂不支持压缩包。'
+const MB = 1024 * 1024
+const usesVision = file => ['image', 'scanned_pdf'].includes(file.metadata.kind)
+const contextLabels = { opportunity: '商机', customer: '客户', lead: '线索', sales_order: '销售订单' }
+const visionNotice = '已自动检测当前已启用的模型，均不支持识图。请在「系统管理 → 第三方服务 → AI 模型服务」添加并启用支持看图的模型（如通义千问 VL、豆包视觉、Gemini、GPT-4o）。'
 const unwrap = response => response.data.data
 
 // SSE 会替换 v-html 内的按钮。只记录消息、按钮类型和序号，每次渲染后在当前消息内定位。
@@ -419,14 +571,18 @@ function syncCopyFeedback(el, { value, oldValue }) {
 
 export default {
   name: 'AiChat',
-  components: { AiPagedTableCard, AiPersonalKbDialog },
+  components: { AiPagedTableCard, AiPersonalKbDialog, AiPrefillCard, AiMcpPager, CrmFollowupDialog },
   directives: {
     copyFeedback: { inserted: syncCopyFeedback, componentUpdated: syncCopyFeedback }
   },
   data() {
     return {
       historyOpen: window.innerWidth > 1180, narrow: window.innerWidth <= 1180,
-      documentExtensions, documentHint: '支持 ' + documentExtensions.join('、') + ' 文档，单份不超过 5MB。',
+      handoffDraft: false,
+      archiveId: '', archivePage: 1, previewImage: null,
+      contextLabels, pendingContext: null,
+      targetOpen: false, targetCard: null, targetType: '', targetKeyword: '', targetQuery: '',
+      targetLoading: false, targetRows: [], targetPage: 1, targetTotal: 0, targetError: '',
       bootLoading: false, bootReady: false, bootError: '', runtime: { configured: false, providers: [] }, permissions: {}, agents: [], tools: [],
       personalKb: { enabled_count: 0, total_count: 0, media_bytes: 0 }, personalKbOpen: false, personalKbMode: 'list',
       selectedAgentCode: 'general', selectedServiceCode: '', selectedModelName: '', agentPage: 1, agentLastPage: 1, loadingMoreAgents: false,
@@ -447,7 +603,35 @@ export default {
     }
   },
   computed: {
+    isL3Mode() {
+      return this.activeAgent.security_level === 'L3' || this.currentSession?.security_level === 'L3'
+    },
+    authorizedCostAgent() {
+      return this.permissions.cost_analyze && this.activeAgent.code === 'cost_advisor' && this.activeAgent.security_level === 'L3'
+    },
+    documentExtensions() {
+      return this.isL3Mode ? directExtensions : [...directExtensions, '.zip', '.rar']
+    },
+    documentHint() {
+      const archive = this.isL3Mode ? '' : 'ZIP / RAR ≤30 MB，每包最多分析 30 份文件。'
+      return `每轮最多 3 份附件。${archive}PDF ≤15 MB，扫描件识别前 3 页。TXT、MD、CSV、JSON、DOCX、XLSX、XLS、JPG、JPEG、PNG、WebP ≤5 MB。发送后按配置归档原件，与个人知识库共用空间。`
+    },
+    activeArchive() {
+      return this.attachments.find(file => file.extraction_id === this.archiveId && file.metadata.kind === 'archive')
+    },
     activeSessionId() { return this.currentSession?.id || null },
+    businessContext() {
+      const ref = this.currentSession || this.pendingContext
+      if (!ref?.context_ref_id) return null
+      const type = ref.context_ref_type === 'crm_opportunity' ? 'opportunity' : ref.context_ref_type
+      return { type: contextLabels[type] || '业务', label: ref.context_label || '#' + ref.context_ref_id }
+    },
+    canApplyOrder() {
+      return !!this.permissions.sales_order_create && this.$can('sales_order.create')
+    },
+    targetTypes() {
+      return ['opportunity', 'customer'].filter(this.canFollowType)
+    },
     streamLoading() { return this.loadingSession || (this.bootLoading && !this.bootReady) },
     builderAgent() {
       return { code: 'agent_builder', name: '对话创建智能体', security_level: 'L2', description: '告诉我想创建的智能体做什么、需要哪些信息，我会在对话中生成配置确认卡。' }
@@ -460,18 +644,21 @@ export default {
       }
     },
     tagAgents() {
-      return this.agents.filter(agent => agent.scope_type === 'system' || agent.is_mine).sort((left, right) => {
-        const rank = agent => agent.scope_type === 'system' ? (builtinOrder.includes(agent.code) ? builtinOrder.indexOf(agent.code) : 5) : agent.is_mine ? 6 : 7
-        return rank(left) - rank(right)
-      })
+      const rank = agent => {
+        if (agent.scope_type !== 'system') return builtinOrder.length + (agent.is_mine ? 1 : 2)
+        const index = builtinOrder.indexOf(agent.code)
+        return index < 0 ? builtinOrder.length : index
+      }
+      return this.agents.filter(agent => agent.scope_type === 'system' || agent.is_mine).sort((left, right) => rank(left) - rank(right))
     },
     atAgents() {
       const query = (this.mention?.query || '').toLocaleLowerCase()
       return [...this.tagAgents, this.builderAgent].filter(agent => agent.name.toLocaleLowerCase().includes(query))
     },
     quickPrompts() {
+      if (this.selectedAgentCode === 'cost_advisor' && !this.isL3Mode) return []
       const configured = this.activeAgent.published_version?.quick_prompts || []
-      const suggestions = promptSuggestions[this.selectedAgentCode] || ['介绍一下你能帮我做什么']
+      const suggestions = Array.isArray(promptSuggestions[this.selectedAgentCode]) ? promptSuggestions[this.selectedAgentCode] : ['介绍一下你能帮我做什么']
       return [...new Set([...configured, ...suggestions])].slice(0, 4)
     },
     providers() { return this.runtime.providers || [] },
@@ -480,8 +667,15 @@ export default {
     hoveredProvider() { return this.providers.find(provider => provider.service_code === this.hoveredProviderCode) },
     hoveredProviderModels() { return this.hoveredProvider?.models || [] },
     activeTools() {
-      const codes = this.activeAgent.published_version?.tool_codes || []
-      return this.tools.filter(tool => codes.includes(tool.code) && (this.activeAgent.security_level !== 'L1' || tool.sensitivity_level === 'L1'))
+      const agent = this.activeAgent
+      const codes = agent.published_version?.tool_codes || []
+      // bootstrap 同时包含普通与成本工具。L3 为独立目录，不能按「不高于当前密级」继承。
+      if (this.isL3Mode) {
+        if (!this.authorizedCostAgent) return []
+        return this.tools.filter(tool => tool.sensitivity_level === 'L3' && codes.includes(tool.code))
+      }
+      const levels = ordinaryToolLevels[agent.security_level] || []
+      return this.tools.filter(tool => levels.includes(tool.sensitivity_level) && codes.includes(tool.code))
     },
     sessionGroups() {
       const today = new Date()
@@ -500,6 +694,7 @@ export default {
     },
     canStartTurn() {
       return this.bootReady && this.runtime.configured && !this.generating && !this.loadingSession && !this.loadingEarlier && !this.uploading && !this.pendingTurn
+        && (!this.isL3Mode || (this.authorizedCostAgent && (!this.currentSession || this.currentSession.security_level === 'L3')))
         && !!this.activeProvider && this.providerModels.includes(this.selectedModelName)
         && (this.selectedAgentCode === 'agent_builder' || this.agents.some(agent => agent.code === this.selectedAgentCode))
     },
@@ -560,7 +755,7 @@ export default {
       return this.actionType === 'editAgent' && this.actionTarget.scope_type === 'system' && this.actionTarget.code === 'general'
     },
     editToolOptions() {
-      const levels = this.actionTarget.security_level === 'L2' ? ['L1', 'L2'] : ['L1']
+      const levels = ordinaryToolLevels[this.actionTarget.security_level] || []
       return this.tools.filter(tool => levels.includes(tool.sensitivity_level)).map(tool => {
         const personal = tool.code === 'erp.personal.knowledge'
         return {
@@ -576,12 +771,27 @@ export default {
   },
   created() {
     this.alive = true
-    this.requests = { bootstrap: 0, sessions: 0, detail: 0, manager: 0, audit: 0 }
+    this.entryToken = localStorage.getItem('erp_token')
+    this.requests = { bootstrap: 0, runtime: 0, sessions: 0, detail: 0, manager: 0, audit: 0, targets: 0 }
     this.localSequence = 0
     this.markdownCache = new Map()
     this.streamController = null
+    this.readEntryContext(this.$route.query)
     this.loadBootstrap()
     this.loadSessions()
+  },
+  beforeRouteUpdate(to, from, next) {
+    // 清理关联参数不重建组件。相同智能体再次带着业务对象进入时仍须隔离前一个会话。
+    if (to.query.agent === from.query.agent && to.query.context_id && to.query.context_type) {
+      if (this.generating || this.loadingSession || this.pendingTurn) {
+        this.notify('请先完成当前对话后再切换关联对象。', true)
+        return next(false)
+      }
+      this.pendingContext = null
+      this.newConversation()
+      this.readEntryContext(to.query)
+    } else if (!to.query.context_id) this.pendingContext = null
+    next()
   },
   mounted() {
     window.addEventListener('resize', this.onResize)
@@ -593,6 +803,7 @@ export default {
   },
   beforeDestroy() {
     this.alive = false
+    this.clearAttachments()
     this.streamController?.abort()
     window.removeEventListener('resize', this.onResize)
     document.removeEventListener('click', this.onOutsideClick)
@@ -604,6 +815,137 @@ export default {
     clearTimeout(this.blockCopyTimer)
   },
   methods: {
+    stripAgentDraft,
+    readEntryContext(query) {
+      const { agent, context_type: type, context_id: id, context_label: label } = query
+      if (typeof agent === 'string' && agent && (!this.bootReady || this.agents.some(item => item.code === agent))) this.selectedAgentCode = agent
+      if (!Object.keys(contextLabels).includes(type) || typeof id !== 'string' || !this.isServerId(id) || !Number.isSafeInteger(Number(id))) return
+      // 路由标签只供首问前显示。创建会话时由后端按当前账号重新检查对象并返回权威标签。
+      this.pendingContext = { context_ref_type: type, context_ref_id: Number(id), context_label: typeof label === 'string' ? label.trim().slice(0, 200) : '' }
+    },
+    clearContext() {
+      if (!this.pendingContext) return
+      this.pendingContext = null
+      const { path, query, hash } = this.$route
+      const rest = { ...query }
+      delete rest.context_type
+      delete rest.context_id
+      delete rest.context_label
+      this.$router.replace({ path, query: rest, hash }).catch(() => {})
+    },
+    supportsVision(code, name) {
+      return (this.runtime.models || []).some(model => model.service_code === code && model.model_name === name && model.supports_vision)
+    },
+    isPrefill(card) {
+      return card?.type === 'sales_order_prefill' || card?.type === 'crm_followup_prefill'
+    },
+    pagedCard(card) {
+      const page = this.isPrefill(card) ? card.secondary_paged_tables : card
+      return page?.type === 'paged_tables' && page.tables?.length ? page : null
+    },
+    isCurrentLogin() {
+      // 另一标签页可能已切换账号，禁止用新账号给旧会话的卡片重新签上归属。
+      if (this.entryToken && this.entryToken === localStorage.getItem('erp_token') && this.$can('ai.workspace.use')) return true
+      this.notify('登录状态已变化，请刷新工作台后重试。', true)
+      return false
+    },
+    async applyOrder(card) {
+      if (!this.isCurrentLogin()) return
+      if (card.type !== 'sales_order_prefill' || !card.valid || !card.can_apply || !this.permissions.sales_order_create || !this.$can('sales_order.create')) {
+        return this.notify('当前无法带入销售订单，请核对建单权限。', true)
+      }
+      if (!writeOrderPrefill(card)) return this.notify('预填内容暂存失败，请检查登录状态或浏览器存储权限。', true)
+      const query = { ai_prefill: '1' }
+      if (card.opportunity?.id) query.opportunity_id = String(card.opportunity.id)
+      try {
+        await this.$router.push({ path: '/sales/orders/create', query })
+      } catch {
+        clearOrderPrefill()
+        this.notify('未能打开销售订单，已清除本次预填内容。', true)
+      }
+    },
+    canFollowType(type) {
+      if (!this.permissions.crm_followup_use) return false
+      if (type === 'opportunity') return this.$can('crm.opportunity.view') && this.$can('crm.opportunity.follow')
+      if (type === 'customer') return this.$can(['sales.customer', 'sales.customer.view']) && this.$can('crm.lead.follow')
+      return type === 'lead' && this.$can('crm.lead.view') && this.$can('crm.lead.follow')
+    },
+    canApplyFollowup(card) {
+      return card.target_resolved ? this.canFollowType(card.subject?.subject_type) : !!this.targetTypes.length
+    },
+    applyFollowup(card) {
+      if (!this.isCurrentLogin()) return
+      if (card.type !== 'crm_followup_prefill' || !card.valid || !card.fields || !card.can_apply || !this.canApplyFollowup(card)) {
+        return this.notify('当前无法带入跟进，请核对跟进权限。', true)
+      }
+      if (card.target_resolved) return this.$refs.aiFollowupDialog.open(card.subject, null, card.fields)
+      this.targetCard = card
+      this.targetOpen = true
+      this.switchTargetType(this.targetTypes[0])
+    },
+    onFollowupSaved() {
+      this.$nextTick(() => this.$refs.composer?.focus())
+    },
+    closeTargetPicker() {
+      this.requests.targets++
+      this.targetCard = null
+      this.targetRows = []
+      this.targetLoading = false
+    },
+    switchTargetType(type) {
+      if (!this.canFollowType(type)) return
+      this.targetType = type
+      this.resetTargets()
+    },
+    resetTargets() {
+      this.targetKeyword = ''
+      this.searchTargets()
+    },
+    searchTargets() {
+      this.targetQuery = this.targetKeyword.trim()
+      this.loadTargets(1)
+    },
+    async loadTargets(page) {
+      if (!this.targetOpen || !this.canFollowType(this.targetType)) return
+      // 切换对象或重新查询时立即移除旧行，避免迟到的商机结果被当成客户带入。
+      const request = ++this.requests.targets
+      this.targetLoading = true
+      this.targetError = ''
+      this.targetRows = []
+      const params = { tab: 'all', keyword: this.targetQuery, page, per_page: 10 }
+      try {
+        const { data } = await (this.targetType === 'opportunity' ? listCrmOpportunities(params) : listSalesCustomers({ ...params, picker: 1 }))
+        if (!this.alive || request !== this.requests.targets) return
+        this.targetRows = data.data || []
+        this.targetTotal = Number(data.total) || 0
+        this.targetPage = Number(data.current_page) || page
+        if (this.$refs.targetScroll) this.$refs.targetScroll.scrollTop = 0
+      } catch (error) {
+        if (!this.alive || request !== this.requests.targets) return
+        this.targetError = this.errorText(error)
+        this.targetTotal = 0
+        this.targetPage = 1
+      } finally {
+        if (request === this.requests.targets) this.targetLoading = false
+      }
+    },
+    canSelectTarget(row) {
+      const customer = this.targetType === 'customer' ? row : row.customer
+      return this.canFollowType(this.targetType) && row.abilities?.follow && !!customer
+        && (this.targetType === 'customer' || !!row.customer_id) && !['disabled', 'blacklisted'].includes(customer.status)
+    },
+    selectTarget(row) {
+      const card = this.targetCard
+      if (!this.isCurrentLogin()) { this.targetOpen = false; return }
+      if (!this.targetOpen || !card?.can_apply || !this.targetRows.includes(row) || !this.canSelectTarget(row)) return
+      const subject = {
+        subject_type: this.targetType, subject_id: row.id,
+        customer_id: this.targetType === 'customer' ? row.id : row.customer_id,
+        customer_name: row.customer_name, opportunity_name: row.name, contact_name: row.contact_name
+      }
+      this.targetOpen = false
+      this.$nextTick(() => this.$refs.aiFollowupDialog?.open(subject, null, card.fields))
+    },
     isServerId(id) { return /^\d+$/.test(String(id)) && Number(id) > 0 },
     branchKey(message) { return `${message.role}:${message.parent_id ?? 'root'}` },
     selectProvider() {
@@ -643,9 +985,13 @@ export default {
     dismissHistory(event) {
       if (this.narrow && this.historyOpen && !event.target.closest('.history-toggle')) this.historyOpen = false
     },
-    configureModel() { if (this.$can('system.third_party_service.view')) { this.closeModelPanel(); this.$router.push('/system/third-party-services') } },
+    configureModel() {
+      if (!this.$can('system.third_party_service.view')) return this.notify('当前账号缺少第三方服务查看权限，请联系管理员。', true)
+      this.closeModelPanel()
+      this.$router.push({ path: '/system/third-party-services', query: { service: 'crm_ai' } })
+    },
     agentIcon(code) {
-      return { general: 'el-icon-magic-stick', water_config: 'el-icon-water-cup', crm_reply: 'el-icon-chat-dot-round', daily_report: 'el-icon-data-analysis', mfg_insight: 'el-icon-setting', agent_builder: 'el-icon-circle-plus-outline' }[code] || 'el-icon-user'
+      return { general: 'el-icon-magic-stick', water_config: 'el-icon-water-cup', crm_reply: 'el-icon-chat-dot-round', daily_report: 'el-icon-data-analysis', mfg_insight: 'el-icon-setting', cost_advisor: 'el-icon-lock', agent_builder: 'el-icon-circle-plus-outline' }[code] || 'el-icon-user'
     },
     modelDescription(model) {
       return { 'deepseek-chat': '对话与查数主力', 'deepseek-reasoner': '深度推理', 'deepseek-flash': '极速响应' }[model] || '已配置的可用型号'
@@ -713,11 +1059,12 @@ export default {
         this.closeHandoff()
         this.closeModelPanel(true)
         this.atOpen = false
+        this.archiveId = ''
         this.dragDepth = 0
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        if (this.generating || this.loadingSession || this.pendingTurn || this.personalKbOpen || this.managerOpen || this.auditOpen || this.actionOpen || this.renameBusy) return
+        if (this.generating || this.loadingSession || this.pendingTurn || this.previewImage || this.personalKbOpen || this.managerOpen || this.auditOpen || this.actionOpen || this.renameBusy) return
         this.newConversation()
         this.$nextTick(() => this.$refs.composer?.focus())
       }
@@ -729,15 +1076,28 @@ export default {
       this.personalKbMode = mode
       this.personalKbOpen = true
     },
-    async loadBootstrap() {
-      const request = ++this.requests.bootstrap
+    applyRuntime(runtime) {
+      this.runtime = runtime
+      if (!this.activeProvider) this.selectedServiceCode = this.providers.find(provider => provider.service_code === runtime.service_code)?.service_code || this.providers[0]?.service_code || ''
+      if (!this.providerModels.includes(this.selectedModelName)) this.selectProvider()
+      if (this.modelOpen && !this.hoveredProvider) this.closeModelPanel()
+    },
+    async loadBootstrap({ runtimeOnly = false } = {}) {
+      // 上传被拒后仅同步最新模型能力，不重置用户已选智能体、翻页和当前对话。
+      const request = runtimeOnly ? this.requests.bootstrap : ++this.requests.bootstrap
+      const runtimeRequest = ++this.requests.runtime
       const previousQuota = this.personalKb
-      this.bootLoading = true
-      this.bootError = ''
+      if (!runtimeOnly) {
+        this.bootLoading = true
+        this.bootError = ''
+      }
       try {
         const data = unwrap(await getAiBootstrap())
         if (!this.alive || request !== this.requests.bootstrap) return
-        this.runtime = data.runtime
+        if (runtimeRequest === this.requests.runtime) this.applyRuntime(data.runtime)
+        const costRevoked = this.permissions.cost_analyze && !data.permissions?.cost_analyze
+        if (runtimeOnly && !costRevoked) return
+        const wasCost = this.isL3Mode
         this.permissions = data.permissions || {}
         // 智能体发布也会刷新工作台，迟到的响应不能覆盖弹窗刚同步的配额。
         if (data.personal_kb && this.personalKb === previousQuota) this.personalKb = data.personal_kb
@@ -746,11 +1106,19 @@ export default {
         this.agentPage = Math.max(1, Math.ceil((data.agents.to || this.agents.length) / 10))
         this.agentLastPage = Math.max(1, Math.ceil((data.agents.total || this.agents.length) / 10))
         this.bootReady = true
-        if (!this.activeProvider) this.selectedServiceCode = this.providers.find(provider => provider.service_code === this.runtime.service_code)?.service_code || this.providers[0]?.service_code || ''
-        if (!this.providerModels.includes(this.selectedModelName)) this.selectProvider()
-        if (!this.currentSession && !this.agents.some(agent => agent.code === this.selectedAgentCode) && this.selectedAgentCode !== 'agent_builder') this.selectedAgentCode = this.agents[0]?.code || 'agent_builder'
-      } catch (error) { if (this.alive && request === this.requests.bootstrap) this.bootError = this.errorText(error) }
-      finally { if (this.alive && request === this.requests.bootstrap) this.bootLoading = false }
+        // 刷新目录发现参谋已不可用时，不能把机密草稿留给自动选中的普通助手。
+        if (wasCost && !this.authorizedCostAgent) {
+          this.newConversation()
+        } else if (!this.currentSession && !this.agents.some(agent => agent.code === this.selectedAgentCode) && this.selectedAgentCode !== 'agent_builder') {
+          this.selectedAgentCode = this.defaultAgentCode()
+        }
+        if (costRevoked) {
+          this.loadSessions()
+          if (this.managerOpen) this.loadManagedAgents()
+          if (this.auditOpen) this.loadAudit()
+        }
+      } catch (error) { if (!runtimeOnly && this.alive && request === this.requests.bootstrap) this.bootError = this.errorText(error) }
+      finally { if (!runtimeOnly && this.alive && request === this.requests.bootstrap) this.bootLoading = false }
     },
     async loadMoreAgents() {
       if (this.loadingMoreAgents) return
@@ -840,6 +1208,7 @@ export default {
         const data = unwrap(await getAiSession(session.id, { per_page: 10 }))
         if (!this.alive || request !== this.requests.detail) return
         this.currentSession = data.session
+        this.clearContext()
         this.messages = data.messages.data.map(this.normalizeMessage)
         this.branches = {}
         this.initializeBranches()
@@ -847,8 +1216,9 @@ export default {
         this.messageLastPage = data.messages.last_page
         this.messageTotal = data.messages.total
         this.selectedAgentCode = data.session.agent_code
+        this.handoffDraft = false
         this.pendingTurn = null
-        this.attachments = []
+        this.clearAttachments()
         this.input = ''
         this.atOpen = false
         this.mention = null
@@ -886,19 +1256,24 @@ export default {
       } catch (error) { this.notify(this.errorText(error), true) }
       finally { if (request === this.requests.detail) this.loadingEarlier = false }
     },
+    defaultAgentCode() {
+      return this.agents.find(agent => agent.security_level !== 'L3')?.code || 'agent_builder'
+    },
     newConversation() {
       if (this.generating || this.loadingSession) return
       this.requests.detail++
       this.currentSession = null
+      this.clearContext()
       this.messages = []
       this.branches = {}
       this.branchAnchorId = null
       this.pendingTurn = null
+      this.handoffDraft = false
       this.messagePage = 1
       this.messageLastPage = 1
       this.messageTotal = 0
       this.loadingEarlier = false
-      this.attachments = []
+      this.clearAttachments()
       this.input = ''
       this.atOpen = false
       this.mention = null
@@ -911,7 +1286,7 @@ export default {
       this.dragDepth = 0
       this.notice.text = ''
       this.markdownCache.clear()
-      if (!this.agents.some(agent => agent.code === this.selectedAgentCode) && this.selectedAgentCode !== 'agent_builder') this.selectedAgentCode = this.agents[0]?.code || 'agent_builder'
+      if (!this.agents.some(agent => agent.code === this.selectedAgentCode) && this.selectedAgentCode !== 'agent_builder') this.selectedAgentCode = this.defaultAgentCode()
       if (this.narrow) this.historyOpen = false
       this.resizeComposer()
     },
@@ -919,15 +1294,29 @@ export default {
       if (this.generating || this.loadingSession || agent.code === this.selectedAgentCode) return
       if (this.pendingTurn || this.syncingTurn) { this.notify('请先刷新对话确认本轮已保存，再切换智能体。'); return }
       const hasConversation = !!this.currentSession || this.messages.length > 0
+      const toCost = agent.security_level === 'L3'
+      if (toCost !== this.isL3Mode && this.uploading) return this.notify('请等待附件解析完成后再切换智能体。', true)
+      // 接力会先生成一段可编辑草稿。再次用 Tag 或 @ 切换时，不能把这段结论间接送进成本对话。
+      if (!hasConversation && toCost && this.handoffDraft && this.input.trim()) {
+        return this.notify('接力结论不能带入成本分析，请清空输入框或开启新对话。', true)
+      }
+      if (!hasConversation && this.isL3Mode && (this.input.trim() || this.attachments.length)) {
+        return this.notify('为保护成本资料，请先清空草稿并移除附件，或开启新对话后再切换。', true)
+      }
       if (hasConversation) this.newConversation()
+      const archives = toCost ? this.attachments.filter(file => file.metadata.kind === 'archive') : []
+      archives.forEach(this.removeAttachment)
+      if (toCost !== this.isL3Mode) this.notice.text = ''
       this.selectedAgentCode = agent.code
       this.atOpen = false
       this.mention = null
-      this.notify(hasConversation ? `已为「${agent.name}」开启新对话，原对话保留在历史中` : `已切换至「${agent.name}」`)
+      if (archives.length) this.notify('已移除暂存的压缩包。成本分析对话请直接上传文档或图片。')
+      else this.notify(hasConversation ? `已为「${agent.name}」开启新对话，原对话保留在历史中` : `已切换至「${agent.name}」`)
       this.$nextTick(() => this.$refs.composer?.focus())
     },
     handoffAgents(message) {
-      return this.tagAgents.filter(agent => agent.code !== this.selectedAgentCode && agent.code !== message.agent_code)
+      if (this.isL3Mode || message.agent_code === 'cost_advisor') return []
+      return this.tagAgents.filter(agent => agent.security_level !== 'L3' && agent.code !== this.selectedAgentCode && agent.code !== message.agent_code)
     },
     closeHandoff() { this.handoffKey = '' },
     onOverlayScroll(event) {
@@ -952,13 +1341,14 @@ export default {
     },
     handoffConclusion(message, agent) {
       if (this.generating || this.loadingSession || this.pendingTurn || this.syncingTurn || !this.handoffAgents(message).some(item => item.code === agent.code)) return
-      const text = stripAgentDraft(this.messageText(message)).replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+)/gm, '')
+      const text = this.messageText(message).replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+)/gm, '')
         .replace(/\*\*|__/g, '').replace(/^[ \t]+|[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim()
       if (!text) return
       const characters = Array.from(text)
       const summary = characters.length > 600 ? characters.slice(0, 599).join('') + '…' : text
       this.newConversation()
       this.selectedAgentCode = agent.code
+      this.handoffDraft = true
       this.input = `参考以下前序结论，请继续处理：\n${summary.split('\n').map(line => `> ${line}`).join('\n')}`
       this.notify(`已带入结论至「${agent.name}」，核对后即可发送`)
       this.resizeComposer()
@@ -971,7 +1361,11 @@ export default {
       this.atOpen = !!match
       this.atIndex = 0
     },
-    onInput() { this.updateMention(); this.resizeComposer() },
+    onInput() {
+      if (!this.input.trim()) this.handoffDraft = false
+      this.updateMention()
+      this.resizeComposer()
+    },
     toggleAt() { this.mention = null; this.atIndex = 0; this.atOpen = !this.atOpen; this.$nextTick(() => this.$refs.composer?.focus()) },
     pickAtAgent(agent) {
       if (this.generating || this.loadingSession || this.pendingTurn || this.syncingTurn) return
@@ -1029,36 +1423,123 @@ export default {
       if (event.dataTransfer) event.dataTransfer.dropEffect = this.generating || this.uploading || !this.bootReady || this.attachments.length >= 3 ? 'none' : 'copy'
     },
     onDragLeave() { this.dragDepth = Math.max(0, this.dragDepth - 1) },
-    async onDrop(event) {
+    onDrop(event) {
       this.dragDepth = 0
-      const files = Array.from(event.dataTransfer?.files || [])
+      this.uploadFiles(Array.from(event.dataTransfer?.files || []))
+    },
+    onFileChange(event) {
+      const files = Array.from(event.target.files)
+      event.target.value = ''
+      this.uploadFiles(files)
+    },
+    onPaste(event) {
+      const items = Array.from(event.clipboardData?.items || [])
+      const files = items.filter(item => item.kind === 'file').map(item => item.getAsFile()).filter(Boolean)
       if (!files.length) return
-      if (this.generating || this.uploading || !this.bootReady) { this.notify('请等待当前操作完成后再上传文档。', true); return }
+      event.preventDefault()
+      // 浏览器可能给截图提供空文件名，或将复制的 JPEG 重新编码为 PNG。后端会核实后缀和实际格式。
+      this.uploadFiles(files.map((file, index) => {
+        const ext = imageTypes[file.type]
+        if (!ext || file.name.toLowerCase().endsWith(ext) || (ext === '.jpg' && /\.jpeg$/i.test(file.name))) return file
+        return new File([file], (file.name.replace(/\.[^.]*$/, '') || '粘贴图片-' + (index + 1)) + ext, { type: file.type })
+      }))
+    },
+    pdfLabel(file) {
+      if (file.type !== 'pdf') return ''
+      const pages = file.page_count ? ` · ${file.page_count} 页` : ''
+      return (file.kind === 'scanned_pdf' ? ' · 扫描件' : '') + pages
+    },
+    toggleArchive(file) {
+      this.archivePage = 1
+      this.archiveId = this.archiveId === file.extraction_id ? '' : file.extraction_id
+    },
+    archiveDescription(item) {
+      const parts = [item.kind === 'scanned_pdf' ? '扫描件 PDF' : item.ext.toUpperCase()]
+      if (item.page_count) parts.push(`${item.page_count} 页`)
+      if (item.char_count) parts.push(`${item.char_count.toLocaleString()} 字`)
+      if (item.truncated) parts.push('已截取')
+      return parts.join(' · ')
+    },
+    async uploadFiles(files) {
+      if (!files.length) return
+      // 先检查整批，避免前一个文件已开始上传才发现同批有超限压缩包。
+      if (this.isL3Mode && files.some(isArchive)) return this.notify(costArchiveNotice, true)
+      const oversized = files.find(file => isArchive(file) && file.size > 30 * MB)
+      if (oversized) {
+        const size = (Math.ceil(oversized.size * 100 / MB) / 100).toFixed(2)
+        return this.notify(`压缩包「${oversized.name}」体积为 ${size} MB，超出在线分析上限（30 MB）。大文件包请先在本地电脑解压整理后分批上传，或使用本机 WorkBuddy / 知识库工具批量处理。`, true)
+      }
+      if (files.some(file => /\.pdf$/i.test(file.name) && file.size > 15 * MB)) {
+        return this.notify('PDF 文件不超过 15 MB，超大 PDF 请在本地拆分后上传。', true)
+      }
+      if (this.generating || this.uploading || !this.bootReady || this.loadingSession || this.pendingTurn) {
+        return this.notify('请等待当前操作完成后再上传附件。', true)
+      }
+      if (!this.isCurrentLogin()) return
       const detailVersion = this.requests.detail
       for (const file of files) {
         if (!this.alive || detailVersion !== this.requests.detail) break
-        if (this.attachments.length >= 3) { this.notify('每轮最多上传 3 份文档，请移除后继续。', true); break }
-        await this.uploadAttachment(file)
+        if (this.attachments.length >= 3) { this.notify('每轮最多上传 3 份附件，请移除后继续。', true); break }
+        if (!this.documentExtensions.some(ext => file.name.toLowerCase().endsWith(ext))) { this.notify(this.documentHint, true); continue }
+        if (!file.size || (!/\.(pdf|zip|rar)$/i.test(file.name) && file.size > 5 * MB)) {
+          this.notify(!file.size ? '请选择非空文件。' : '请选择不超过 5MB 的有效文件。', true)
+          continue
+        }
+        const isImage = imageExtensions.some(ext => file.name.toLowerCase().endsWith(ext))
+        if (isImage && !this.runtime.vision_configured && !this.runtime.vision_unprobed) {
+          if (this.runtime.configured) this.notice = { text: visionNotice, error: false, vision: true }
+          else this.notify('请先在第三方服务中配置并启用可用的 AI 模型。', true)
+          continue
+        }
+        await this.uploadAttachment(file, isImage)
       }
     },
-    async uploadAttachment(source) {
-      const file = source instanceof File ? source : source.target.files[0]
-      if (!(source instanceof File)) source.target.value = ''
-      if (!file || this.uploading || this.generating || !this.bootReady || this.attachments.length >= 3) return
-      if (!this.documentExtensions.some(ext => file.name.toLowerCase().endsWith(ext))) { this.notify(this.documentHint, true); return }
-      if (file.size > 5 * 1024 * 1024 || !file.size) { this.notify('请选择不超过 5MB 的有效文件。', true); return }
+    notifyAttachmentError(error, hasImage) {
+      const text = this.errorText(error)
+      if ((hasImage || text === visionNotice) && (error.response?.status || error.status) === 422) {
+        this.notice = { text, error: true, image: true, vision: text === visionNotice }
+        this.loadBootstrap({ runtimeOnly: true })
+      } else this.notify(text, true)
+    },
+    async uploadAttachment(file, isImage) {
       const detailVersion = this.requests.detail
       this.uploading = true
       try {
-        const result = unwrap(await extractAiAttachment(file))
+        const result = unwrap(await extractAiAttachment(file, isImage || /\.pdf$/i.test(file.name) ? {
+          service_code: this.selectedServiceCode, model_name: this.selectedModelName
+        } : {}))
         if (!this.alive || detailVersion !== this.requests.detail) return
         if (!result.supported) { this.notify(result.message, true); return }
-        this.attachments.push({ extraction_id: result.extraction_id, metadata: result.metadata, expires_at: Date.now() + result.expires_in * 1000 })
+        if (result.runtime) {
+          // 已在本次上传探测过，不能让更早发出的 bootstrap 覆盖新徽标。
+          this.requests.runtime++
+          this.applyRuntime(result.runtime)
+          if (this.notice.image || this.notice.vision) this.notice.text = ''
+        }
+        const previewUrl = result.metadata.kind === 'image' ? URL.createObjectURL(file) : ''
+        // 本地缩略图只供本轮输入框使用，消息气泡使用落库后签发的原件链接。
+        this.attachments.push({ extraction_id: result.extraction_id, metadata: result.metadata, files: result.files || [],
+          previewUrl, expires_at: Date.now() + result.expires_in * 1000 })
         this.notify(`${result.metadata.name} 已解析${result.truncated ? '，内容较长已截取' : ''}。${result.message || ''}`)
-      } catch (error) { this.notify(this.errorText(error), true) }
+      } catch (error) { if (this.alive && detailVersion === this.requests.detail) this.notifyAttachmentError(error, isImage) }
       finally { this.uploading = false }
     },
-    removeAttachment(file) { this.attachments = this.attachments.filter(item => item.extraction_id !== file.extraction_id) },
+    hasPreview(file) {
+      return !file.oss_deleted && /^https?:\/\//i.test(file.preview_url || '')
+    },
+    removeAttachment(file) {
+      if (this.generating || this.pendingTurn) return
+      if (this.archiveId === file.extraction_id) this.archiveId = ''
+      if (file.previewUrl) URL.revokeObjectURL(file.previewUrl)
+      this.attachments = this.attachments.filter(item => item !== file)
+      // 发送成功也会清空输入框，此时压缩包仍供模型逐项读取，只有主动移除才删除解析缓存。
+      deleteAiAttachment(file.extraction_id).catch(() => { /* 断网时由服务端过期回收。 */ })
+    },
+    clearAttachments() {
+      this.archiveId = ''
+      this.attachments.forEach(file => { if (file.previewUrl) URL.revokeObjectURL(file.previewUrl) })
+      this.attachments = []
+    },
     quickSend(prompt) { if (this.canStartTurn) { this.input = prompt; this.sendMessage() } },
     sendMessage() {
       if (!this.canStartTurn || this.editingKey || !this.input.trim() && !this.attachments.length) return
@@ -1068,7 +1549,12 @@ export default {
     regenerate(message) {
       if (!this.canStartTurn || this.editingKey) return
       const user = this.messages.find(row => row.id === message.parent_id)
-      if (user?.attachments_json.length && !this.attachments.length) { this.notify('原文档正文只参与当轮，请先重新上传文档，再点击这条回答的「重新生成」。', true); return }
+      if (user?.attachments_json.length && !this.attachments.length) { this.notify('原附件只参与当轮，请先重新上传，再点击这条回答的「重新生成」。', true); return }
+      if (this.attachments.length) {
+        // 新上传的原件必须绑定到新问题分支，不能替换历史问题的原件。沿用编辑发送以保留输入框草稿。
+        if (!user) return this.notify('请先加载更早消息，再携带新附件重新生成。', true)
+        return this.runTurn({ content: user.content, parent_id: user.parent_id == null ? 0 : user.parent_id }, true)
+      }
       this.runTurn({ regenerate: true, parent_id: message.parent_id })
     },
     selectBranch(row, direction) {
@@ -1089,18 +1575,20 @@ export default {
     cancelEdit() { if (!this.generating) { this.editingKey = ''; this.editContent = '' } },
     submitEdit(message) {
       if (!this.canStartTurn || this.editingKey !== message._key || !this.editContent.trim() && !this.attachments.length) return
-      if (message.attachments_json.length && !this.attachments.length) { this.notify('请先重新上传原文档，再保存并重新发送。', true); return }
+      if (message.attachments_json.length && !this.attachments.length) { this.notify('请先重新上传原附件，再保存并重新发送。', true); return }
       this.runTurn({ content: this.editContent.trim(), parent_id: message.parent_id == null ? 0 : message.parent_id }, true)
     },
     isConnecting(message) { return message.streaming && !message.content && !message.reasoning_content && !message.tool_trace_json.length && !message.error_message },
     async runTurn(turn, editing = false) {
-      if (!this.canStartTurn) return
-      if (this.attachments.some(file => file.expires_at <= Date.now())) { this.notify('文档解析已过期，请移除后重新上传。', true); return }
+      if (!this.canStartTurn || !this.isCurrentLogin()) return
+      if (this.isL3Mode && this.attachments.some(file => file.metadata.kind === 'archive')) return this.notify(costArchiveNotice, true)
+      if (this.attachments.some(file => file.expires_at <= Date.now())) { this.notify('附件已过期，请移除后重新上传。', true); return }
       const controller = new AbortController()
       this.streamController = controller
       this.generating = true
       this.preparingTurn = true
       this.atOpen = false
+      this.archiveId = ''
       this.closeModelPanel()
       this.closeHandoff()
       this.notice.text = ''
@@ -1120,14 +1608,22 @@ export default {
       const lastKnownId = Math.max(0, ...this.messages.map(message => Number(message.id) || 0))
       try {
         if (!this.currentSession) {
-          const session = unwrap(await createAiSession({ agent_code: agent.code }))
+          const payload = { agent_code: agent.code }
+          if (this.pendingContext) {
+            payload.context_ref_type = this.pendingContext.context_ref_type
+            payload.context_ref_id = this.pendingContext.context_ref_id
+          }
+          const session = unwrap(await createAiSession(payload))
           if (!this.alive) return
           this.currentSession = session
+          this.clearContext()
         }
         if (controller.signal.aborted || !this.alive) return
         if (!turn.regenerate) {
           const branchIndex = Math.max(0, ...this.messages.filter(message => message.role === 'user' && message.parent_id === parent).map(message => message.branch_index || 1)) + 1
-          user = this.normalizeMessage({ id: `local-user-${++this.localSequence}`, role: 'user', content: turn.content || '请分析所附文档。', parent_id: parent, branch_index: branchIndex,
+          const defaultPrompt = files.some(file => file.metadata.kind === 'archive') ? '请逐个分析压缩包内的文件及本轮其他资料，并标明出处。'
+            : files.some(usesVision) ? '请分析本轮所附图片和资料。' : '请分析所附文档。'
+          user = this.normalizeMessage({ id: `local-user-${++this.localSequence}`, role: 'user', content: turn.content || defaultPrompt, parent_id: parent, branch_index: branchIndex,
             attachments_json: files.map(file => file.metadata), created_at: new Date().toISOString() })
           this.messages.push(user)
           this.$set(this.branches, turnBranchKey, user.id)
@@ -1150,12 +1646,16 @@ export default {
             if (!this.alive || controller.signal.aborted) return
             if (event === 'meta') {
               gotMeta = true
-              if (user) { user.id = payload.user_message_id; this.$set(this.branches, this.branchKey(user), user.id) }
+              if (user) {
+                user.id = payload.user_message_id
+                if (Array.isArray(payload.attachments_json)) user.attachments_json = payload.attachments_json
+                this.$set(this.branches, this.branchKey(user), user.id)
+              }
               assistant.parent_id = payload.parent_id
               assistant.branch_index = payload.branch_index
               this.$set(this.branches, this.branchKey(assistant), assistant.id)
               if (!turn.regenerate && !editing) this.input = ''
-              this.attachments = []
+              this.clearAttachments()
               this.resizeComposer()
             } else if (event === 'delta') assistant.content += payload.text || ''
             else if (event === 'reasoning') assistant.reasoning_content += payload.text || ''
@@ -1183,7 +1683,7 @@ export default {
                 this.messageTotal += turn.regenerate ? 1 : 2
                 if (!gotMeta) {
                   if (!turn.regenerate && !editing) this.input = ''
-                  this.attachments = []
+                  this.clearAttachments()
                   this.resizeComposer()
                 }
               } else {
@@ -1202,7 +1702,7 @@ export default {
           // HTTP 校验失败发生在建消息前，可直接重试；断流可能已经落库，禁止自动重发造成重复对话。
           if (error.status && !gotMeta) {
             this.messages = this.messages.filter(message => message !== assistant && message !== user)
-            this.notify(this.errorText(error), true)
+            this.notifyAttachmentError(error, files.some(usesVision))
           }
         } else if (error.name !== 'AbortError') this.notify(this.errorText(error), true)
       } finally {
@@ -1267,19 +1767,18 @@ export default {
         this.messageLastPage = data.messages.last_page
         this.messageTotal = data.messages.total
         if (!pending.regenerate && !pending.editing) this.input = ''
-        this.attachments = []
+        this.clearAttachments()
         this.resizeComposer()
         this.notify('已确认本轮保存，可以继续对话。')
       } catch (error) { this.notify(this.errorText(error), true) }
       finally { this.syncingTurn = false }
     },
-    messageText(message) { return message.structured_card_json?.type === 'agent_draft' ? stripAgentDraft(message.content) : message.content },
+    messageText(message) { return message.role === 'assistant' ? stripAgentDraft(message.content) : message.content },
     messageHtml(message) {
-      const stripDraft = message.structured_card_json?.type === 'agent_draft' || message.agent_code === 'agent_builder' && message.streaming
       const cached = this.markdownCache.get(message._key)
-      if (cached?.source === message.content && cached.stripDraft === stripDraft) return cached.html
-      const html = renderAiMarkdown(message.content, { stripDraft })
-      this.markdownCache.set(message._key, { source: message.content, stripDraft, html })
+      if (cached?.source === message.content) return cached.html
+      const html = renderAiMarkdown(message.content, { stripDraft: true })
+      this.markdownCache.set(message._key, { source: message.content, html })
       return html
     },
     async copyText(text, feedback = '已复制') {
@@ -1337,7 +1836,11 @@ export default {
       if (trace.interrupted) return `查询已中断：${trace.name || trace.tool}`
       return `${trace.ok ? '✓ ' : '⚠ '}${trace.summary || trace.name || trace.tool} · ${trace.ms || 0}ms`
     },
-    toolName(code) { return this.tools.find(tool => tool.code === code)?.name || code },
+    toolName(code, level) {
+      const costAudit = level === 'L3' && this.permissions.cost_analyze
+      const catalog = costAudit ? ['L3'] : ordinaryToolLevels.L2
+      return this.tools.find(tool => tool.code === code && catalog.includes(tool.sensitivity_level))?.name || code
+    },
     agentName(code) { return code === 'agent_builder' ? '对话创建智能体' : this.agents.find(agent => agent.code === code)?.name || code || '—' },
     async publishDraft(message) {
       if (this.publishingKey || this.publishedCards[message._key]) return
@@ -1376,7 +1879,7 @@ export default {
       finally { if (this.alive && request === this.requests.manager) this.managerLoading = false }
     },
     async toggleAgent(agent) {
-      if (!agent.can_manage || this.managerBusy) return
+      if (!agent.can_manage || agent.security_level === 'L3' || this.managerBusy) return
       this.managerBusy = agent.id
       this.managerError = ''
       try {
@@ -1397,6 +1900,7 @@ export default {
       else if (codes.length < this.toolLimit) codes.push(code)
     },
     showAction(type, target) {
+      if (type !== 'deleteSession' && (!target.can_manage || target.security_level === 'L3')) return
       this.actionType = type
       this.actionTarget = { ...target }
       this.actionForm = {
@@ -1468,6 +1972,9 @@ export default {
   --chat-soft: #f0fdf4;
   --chat-tint: #edf7f0;
   --chat-green-border: #bbf7d0;
+  --chat-amber: #92400e;
+  --chat-amber-bg: #fffbeb;
+  --chat-amber-border: #fde68a;
   --chat-border: #e2ebe6;
   --chat-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --chat-spring: cubic-bezier(.34, 1.45, .64, 1);
@@ -1785,6 +2292,20 @@ export default {
 .history-item.selected .history-open strong {
   color: var(--chat-hover);
 }
+
+.history-agent {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 3px 6px;
+}
+
+.history-agent .level-badge {
+  padding-inline: 5px;
+  line-height: 16px;
+  font-size: 10px;
+}
 .history-actions {
   position: absolute;
   right: 5px;
@@ -1891,6 +2412,8 @@ export default {
 }
 .level-badge {
   display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: none;
   padding: 0 8px;
   border: 1px solid var(--chat-green-border);
@@ -1899,6 +2422,33 @@ export default {
   color: var(--chat-hover);
   font-size: 11px;
   line-height: 20px;
+  white-space: nowrap;
+}
+.level-badge.l3,
+.context-chip.l3,
+.agent-pill.l3,
+.welcome.l3 .capability-pills > span,
+.welcome.l3 .welcome-avatar {
+  border: 1px solid var(--chat-amber-border);
+  background: var(--chat-amber-bg);
+  color: var(--chat-amber);
+}
+
+.level-badge.l3 {
+  font-weight: 600;
+}
+
+.vision-mini {
+  display: inline-block;
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--chat-green-border);
+  border-radius: 4px;
+  background: var(--chat-soft);
+  color: var(--chat-hover);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
   white-space: nowrap;
 }
 .model-picker {
@@ -2075,6 +2625,41 @@ export default {
   white-space: normal;
   font-size: 11px;
 }
+/* 关联业务、附件和异常提示同时存在时保留消息阅读区，超高内容可纵向滚动到发送栏。 */
+.chat-shell.cost-mode {
+  overflow-y: auto;
+}
+
+.cost-mode .stream-area {
+  min-height: 120px;
+}
+
+.l3-banner {
+  display: flex;
+  align-items: baseline;
+  flex: none;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--chat-amber-border);
+  background: var(--chat-amber-bg);
+  color: var(--chat-amber);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.l3-banner i {
+  flex: none;
+  font-size: 14px;
+}
+
+.l3-banner span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.context-banner,
 .configuration-notice,
 .notice {
   display: flex;
@@ -2087,6 +2672,22 @@ export default {
   padding: 8px 18px;
   font-size: 12px;
   overflow-wrap: anywhere;
+}
+.context-banner {
+  border-bottom: 1px solid var(--chat-green-border);
+  background: var(--chat-soft);
+  color: #065f46;
+  font-size: 12.5px;
+}
+.context-banner > span {
+  min-width: 0;
+  flex: 1 1 180px;
+  max-height: 12vh;
+  overflow-y: auto;
+}
+.context-banner button,
+.notice button {
+  flex: none;
 }
 .configuration-notice {
   border-bottom: 1px solid #fde68a;
@@ -2545,6 +3146,23 @@ export default {
 .welcome-avatar:hover {
   transform: translateY(-2px) scale(1.06);
 }
+
+.welcome.l3 {
+  max-width: 760px;
+}
+
+.welcome.l3 .welcome-avatar {
+  box-shadow: 0 4px 12px rgba(146, 64, 14, .09);
+}
+
+.welcome.l3 .welcome-avatar::before {
+  display: none;
+}
+
+.welcome.l3 .capability-label {
+  color: var(--chat-amber);
+  font-weight: 600;
+}
 .bubble-wrap {
   display: flex;
   flex-direction: column;
@@ -2673,6 +3291,10 @@ export default {
   margin-bottom: 8px;
 }
 .attachment-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   min-width: 0;
   max-width: 100%;
   padding: 3px 8px;
@@ -2681,6 +3303,52 @@ export default {
   background: rgba(255, 255, 255, 0.16);
   font-size: 12px;
   overflow-wrap: anywhere;
+}
+.attachment-link {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.attachment-link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+}
+.attachment-link:hover::after,
+.attachment-link:focus-visible::after {
+  background: rgba(255, 255, 255, .13);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.attachment-cleaned {
+  flex: none;
+  font-size: 11px;
+  opacity: .85;
+  white-space: nowrap;
+}
+.attachment-pill > span,
+.archive-entry > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.attachment-pill .archive-count,
+.pdf-info,
+.archive-size {
+  flex: none;
+  white-space: nowrap;
+}
+.attachment-pill .archive-count {
+  border-left: 1px solid rgba(255, 255, 255, .45);
+  padding-left: 6px;
 }
 .reasoning {
   min-width: 0;
@@ -3108,6 +3776,26 @@ export default {
   background: rgba(255, 255, 255, 0.22);
   color: #ffffff;
 }
+.agent-pill.l3 .pill-sub {
+  background: #fef3c7;
+  color: var(--chat-amber);
+  font-weight: 700;
+}
+
+.agent-pill.l3:enabled:hover,
+.agent-pill.l3.selected,
+.agent-pill.l3.selected:enabled:hover {
+  border-color: #d9a34e;
+  background: #fef3c7;
+  color: var(--chat-amber);
+  box-shadow: 0 2px 6px rgba(146, 64, 14, .10);
+}
+
+.agent-pill.l3.selected .pill-sub {
+  background: var(--chat-amber);
+  color: #fff;
+}
+
 .input-box {
   position: relative;
   min-width: 0;
@@ -3178,6 +3866,83 @@ export default {
   color: var(--chat-hover);
   font-size: 11px;
   overflow-wrap: anywhere;
+}
+.attachment-thumb {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 6px;
+  object-fit: cover;
+}
+.attachment-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.archive-toggle,
+.archive-heading,
+.archive-entry {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.archive-toggle {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.archive-toggle:hover .attachment-name,
+.archive-toggle[aria-expanded="true"] .attachment-name {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.archive-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: min(196px, 23vh);
+  margin: 6px 0 10px;
+  padding: 4px 10px 8px;
+  border: 1px solid var(--chat-green-border);
+  border-radius: 10px;
+  font-size: 12px;
+  color: #334155;
+  background: #fbfdfc;
+}
+.archive-heading {
+  flex-wrap: wrap;
+  color: var(--chat-hover);
+  gap: 2px 10px;
+}
+.archive-heading .attachment-name {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.archive-skipped {
+  color: #92400e;
+}
+.archive-files {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  outline-color: var(--chat-green);
+}
+.archive-entry {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  border-top: 1px solid #edf2ef;
+  padding: 5px 4px 5px 0;
+  line-height: 1.5;
+}
+.archive-entry small {
+  color: #64748b;
+  font-size: 11px;
 }
 .chip-remove {
   flex: none;
@@ -3614,6 +4379,22 @@ export default {
 .ai-dialog.manager-dialog ::v-deep .el-dialog {
   height: min(524px, 85vh, calc(100vh - 48px));
 }
+.image-dialog ::v-deep .el-dialog__header .el-dialog__title {
+  color: var(--chat-green);
+}
+.image-original {
+  display: block;
+  max-width: 100%;
+  max-height: calc(85vh - 144px);
+  object-fit: contain;
+  margin: 0 auto;
+}
+.image-caption {
+  margin-top: 10px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  color: #475569;
+}
 .ai-dialog ::v-deep .el-dialog__header {
   flex: none;
   padding: 16px 48px 16px 20px;
@@ -3728,6 +4509,22 @@ export default {
 }
 .table-scroll td {
   overflow-wrap: anywhere;
+}
+.target-table {
+  table-layout: fixed;
+}
+.target-table strong {
+  display: block;
+  color: #1e293b;
+}
+.target-table th:first-child {
+  width: 23%;
+}
+.target-table th:nth-child(3) {
+  width: 18%;
+}
+.target-table th:last-child {
+  width: 100px;
 }
 .audit-table th:first-child {
   width: 19%;
@@ -3993,6 +4790,20 @@ export default {
     margin: 9px 0 3px;
     font-size: 20px;
   }
+
+  .welcome.l3 .welcome-avatar,
+  .welcome.l3 h1 {
+    display: inline-flex;
+    margin: 0 4px 6px;
+    vertical-align: middle;
+  }
+
+  .welcome.l3 .welcome-avatar {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    font-size: 16px;
+  }
   .welcome p {
     max-width: 580px;
     margin-bottom: 8px;
@@ -4034,6 +4845,17 @@ export default {
     padding-inline: 8px;
   }
 }
+@media (min-width: 1181px) {
+  .topbar-identity.l3 {
+    flex: 1 1 360px;
+    flex-wrap: nowrap;
+  }
+
+  .topbar-identity.l3 .agent-title {
+    flex: none;
+  }
+}
+
 @media (max-width: 1180px) {
   .ai-workspace,
   .ai-workspace.history-visible {
@@ -4091,6 +4913,8 @@ export default {
 }
 @media (max-width: 780px) {
   .chat-topbar,
+  .l3-banner,
+  .context-banner,
   .notice,
   .configuration-notice {
     padding-left: 12px;
@@ -4169,6 +4993,23 @@ export default {
   }
 }
 @media (max-width: 540px) {
+  .target-table thead {
+    display: none;
+  }
+  .target-table tbody,
+  .target-table tr,
+  .target-table td {
+    display: block;
+    min-width: 0;
+  }
+  .target-table tr {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--chat-border);
+  }
+  .target-table td {
+    padding: 2px 0;
+    border-bottom: 0;
+  }
   .quick-prompts {
     grid-template-columns: minmax(0, 1fr);
   }

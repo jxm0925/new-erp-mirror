@@ -5,7 +5,8 @@ function escapeHtml(value) {
 }
 
 export function stripAgentDraft(content) {
-  return String(content || '').replace(/```agent_draft\s*\r?\n[\s\S]*?(?:\r?\n```|$)/g, '').trim()
+  // SSE 的正文先于结构化卡片到达，围栏尚未闭合时也不能显示或复制其中的字段。
+  return String(content || '').replace(/```[ \t]*(?:agent_draft|sales_order_prefill|crm_followup_prefill)\b[\s\S]*?(?:```|$)/gi, '').trim()
 }
 
 function inline(text, depth = 0) {

@@ -16,9 +16,32 @@ final class AiToolAccess
         return $this->allowed($actor, ['ai.studio.manage', 'ai.mcp.token.manage']);
     }
 
+    public function canAnalyzeCost(object $actor): bool
+    {
+        // 即使是超管也必须实际取得启用中的权限。不能复用允许超管跳过权限码的管理判定。
+        return (int) ($actor->legacy_id ?? 0) > 0 && empty($actor->deleted_at)
+            && $this->auth->isActiveUser($actor)
+            && in_array('ai.cost.analyze', $this->auth->permissionCodes($actor), true);
+    }
+
     public function canManageTokens(object $actor): bool
     {
         return $this->allowed($actor, ['ai.mcp.token.manage']);
+    }
+
+    public function canManageStorage(object $actor): bool
+    {
+        return $this->storageScope($actor) !== null;
+    }
+
+    public function storageScope(object $actor): ?string
+    {
+        if ((int) ($actor->legacy_id ?? 0) <= 0 || !empty($actor->deleted_at) || !$this->auth->isActiveUser($actor)) {
+            return null;
+        }
+        // 工作台、密钥以及其他业务模块的全公司数据权限都不能扩大员工文件管理范围。
+        if ($this->auth->isSuperAdmin($actor)) return 'all';
+        return $this->auth->isDepartmentPrincipal($actor) ? 'department' : null;
     }
 
     public function canManageDataSources(object $actor): bool

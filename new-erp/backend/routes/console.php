@@ -2,6 +2,10 @@
 
 use Illuminate\Support\Facades\Schedule;
 
+// 上传时已做有界清理；空闲期没有新上传，仍由现有调度器回收最后一批过期原件和解析结果。
+Schedule::call(fn () => app(\App\Services\Erp\Ai\AiAttachmentTempStore::class)->gc())
+    ->name('ai-attachment-temp-gc')->everyFiveMinutes();
+
 Schedule::call(fn () => app(\App\Services\Erp\ApprovalNotificationService::class)->sendDueReminders())
     ->name('approval-sla-reminders')->everyFiveMinutes()->withoutOverlapping();
 

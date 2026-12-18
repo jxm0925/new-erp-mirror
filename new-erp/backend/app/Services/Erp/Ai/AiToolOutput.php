@@ -53,36 +53,52 @@ final class AiToolOutput
         return $this->cleanSecrets($data);
     }
 
+    /** 仅限已复核权限的内置成本查询。知识库仍逐层拒绝带 L3 标记的对象和文本。 */
+    public function sanitizeL3SecretsOnly(mixed $data): mixed
+    {
+        return $this->cleanSecrets($data, allowL3: true);
+    }
+
     public function isL3(array $value): bool
     {
         return in_array('L3', [$value['security_level'] ?? null, $value['sensitivity_level'] ?? null], true);
     }
 
-    private function cleanSecrets(mixed $value, int $depth = 0): mixed
+    private function containsCredential(string $text, bool $allowL3): bool
+    {
+        if (preg_match(self::SECRET_ONLY, $text) !== 0) return true;
+        // 成本明细的名称或备注可能是手填的中文凭据、下划线拼接的 Token 字段或粘贴的认证头。
+        return $allowL3 && preg_match('/token|cookie|credential|passphrase|passwd|(?:^|[^a-z])pwd(?:$|[^a-z])|(?:access|private|signing)[_ -]?key|\bsk-[a-z0-9_-]{12,}|口令|密码|密钥|令牌/iu', $text) !== 0;
+    }
+
+    private function cleanSecrets(mixed $value, int $depth = 0, bool $allowL3 = false): mixed
     {
         if ($depth > 32) return '[已隐藏]';
         if (is_string($value)) {
             if (preg_match('/^\s*[\[{]/', $value)) {
                 $decoded = json_decode($value, true, 32);
                 if (is_array($decoded)) {
-                    return json_encode($this->cleanSecrets($decoded, $depth + 1), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                    return json_encode($this->cleanSecrets($decoded, $depth + 1, $allowL3), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
                 }
             }
             // 文档中粘贴的 L3 标记可能位于代码块或说明段落内，不能仅依靠整段 JSON 解析。
-            if (preg_match('/(?:security_level|sensitivity_level)["\x27]?\s*[:=]\s*["\x27]?L3\b/iu', $value)) return '[已隐藏]';
-            return preg_match(self::SECRET_ONLY, $value) === 0 ? $value : '[已隐藏]';
+            if (!$allowL3 && preg_match('/(?:security_level|sensitivity_level)["\x27]?\s*[:=]\s*["\x27]?L3\b/iu', $value)) return '[已隐藏]';
+            return $this->containsCredential($value, $allowL3) ? '[已隐藏]' : $value;
+        }
+        if ($allowL3 && is_object($value)) {
+            return $this->cleanSecrets($value instanceof \JsonSerializable ? $value->jsonSerialize() : get_object_vars($value), $depth + 1, true);
         }
         if ($value instanceof \stdClass) $value = (array) $value;
         if (!is_array($value)) return $value;
-        if ($this->isL3($value)) return [];
+        if (!$allowL3 && $this->isL3($value)) return [];
         // 成对的凭证名和值须整行丢弃，防止仅删掉标签却留下明文值。
         foreach (['label', 'field', 'field_name', 'semantic_key', 'key', 'metric', 'name', 'title'] as $label) {
-            if (is_string($value[$label] ?? null) && preg_match(self::SECRET_ONLY, $value[$label]) !== 0) return [];
+            if (is_string($value[$label] ?? null) && $this->containsCredential($value[$label], $allowL3)) return [];
         }
         $result = [];
         foreach ($value as $key => $item) {
-            if (is_string($key) && preg_match(self::SECRET_ONLY, $key) !== 0) continue;
-            $result[$key] = $this->cleanSecrets($item, $depth + 1);
+            if (is_string($key) && $this->containsCredential($key, $allowL3)) continue;
+            $result[$key] = $this->cleanSecrets($item, $depth + 1, $allowL3);
         }
         return $result;
     }

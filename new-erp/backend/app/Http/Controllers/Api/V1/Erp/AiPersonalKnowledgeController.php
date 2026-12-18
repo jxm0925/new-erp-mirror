@@ -71,7 +71,7 @@ final class AiPersonalKnowledgeController extends Controller
     public function extractDocument(Request $request): JsonResponse
     {
         return $this->respond($request, function ($actor) use ($request) {
-            $request->validate(['file' => 'required|file|max:5120']);
+            $request->validate(['file' => 'required|file|max:15360']);
             return $this->knowledge->extractDocument($request->file('file'), $actor);
         });
     }

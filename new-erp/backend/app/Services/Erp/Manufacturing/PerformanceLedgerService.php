@@ -73,24 +73,9 @@ final class PerformanceLedgerService
                 $sb = $this->scrapFraction($unit, $start, false);
                 $se = $this->scrapFraction($unit, $end, true);
                 $events = array_filter($this->events($unit), fn ($e) => $e['date'] >= $start && $e['date'] <= $end);
-                if ($unit['kind'] === 'work_order') {
-                    foreach ($events as &$event) $event['rf'] = $this->opRateFor((int) $unit['wo']->id, $op['operation'], $event);
-                    unset($event);
-                }
-                // 提成池按订单分开：同一批产出可能卖进多张订单，每张订单可以有自己调整/结算后的个人份额。
-                $pools = [];
-                foreach ($events as $event) {
-                    $amount = $this->lines[$event['line_id']]['amount'] ?? null;
-                    // 同批产出可能进入不同整机位置或单独销售，比例按实际销售事件取。
-                    $factor = $op['rate'] === 'event' ? ($event['rf'] ?? null) : $op['rate'];
-                    if ($amount !== null && $factor !== null && bccomp($factor, '0', 12) > 0) {
-                        $orderId = (int) ($this->lines[$event['line_id']]['order_id'] ?? 0);
-                        $pools[$orderId] = bcadd($pools[$orderId] ?? '0', bcmul(bcmul($amount, $event['lf'], 12), $factor, 12), 12);
-                    }
-                }
                 $allocated = [];
-                foreach ($pools as $orderId => $pool) {
-                    foreach ($this->calc->splitCommission($pool, $this->sharesFor($unit['key'], $opId, $orderId)) as $emp => $amount)
+                foreach ($this->commissionPools($unit, $opId, $op, $events) as $pool) {
+                    foreach ($pool['allocated'] as $emp => $amount)
                         $allocated[$emp] = bcadd($allocated[$emp] ?? '0', $amount, 2);
                 }
                 // 没有计时的协同人也按份额分提成（用户规则不看工时），工时部分为 0。
@@ -400,7 +385,57 @@ final class PerformanceLedgerService
             'settled_minutes' => round($total * $f, 1), 'scrap_minutes' => round($total * $sf, 1), 'unsettled_minutes' => round(max(0, $total * (1 - $f - $sf)), 1)], 'usage' => $usage];
     }
 
+    /** 与月账共用出库事件、个人份额和分币尾差。跨月发货必须先按月分人，再按订单合并。 */
+    public function orderCommissions(array $orderIds): array
+    {
+        if (!$orderIds) return [];
+        $this->load();
+        $wanted = array_fill_keys($orderIds, true);
+        $totals = [];
+        foreach ($this->units() as $unit) {
+            $months = [];
+            foreach ($this->events($unit) as $event) {
+                $id = $this->lines[$event['line_id']]['order_id'] ?? null;
+                if (isset($wanted[$id]) && !empty($event['date'])) $months[substr($event['date'], 0, 7)][] = $event;
+            }
+            foreach ($months as $events) {
+                foreach ($unit['ops'] as $opId => $op) {
+                    foreach ($this->commissionPools($unit, $opId, $op, $events) as $id => $pool) {
+                        // 同一提成池跨多行，只有订单总额有账本依据，不自行拆分员工结算尾差。
+                        $line = count($pool['lines']) === 1 ? array_key_first($pool['lines']) : 0;
+                        foreach ($pool['allocated'] as $amount) {
+                            $totals[$id][$line] = bcadd($totals[$id][$line] ?? '0', $amount, 2);
+                        }
+                    }
+                }
+            }
+        }
+        return $totals;
+    }
+
     // ---------- 内部 ----------
+
+    /** 同一批产品可能卖进不同订单、不同整机位置，提成池必须按订单分开。 */
+    private function commissionPools(array $unit, int $opId, array $op, array $events): array
+    {
+        $pools = [];
+        foreach ($events as $event) {
+            if ($unit['kind'] === 'work_order') {
+                $event['rf'] = $this->opRateFor((int) $unit['wo']->id, $op['operation'], $event);
+            }
+            $line = $this->lines[$event['line_id']] ?? null;
+            $amount = $line['amount'] ?? null;
+            $factor = $op['rate'] === 'event' ? ($event['rf'] ?? null) : $op['rate'];
+            if ($amount === null || $factor === null || bccomp($factor, '0', 12) <= 0) continue;
+            $id = $line['order_id'];
+            $pools[$id]['lines'][$event['line_id']] = true;
+            $pools[$id]['amount'] = bcadd($pools[$id]['amount'] ?? '0', bcmul(bcmul($amount, $event['lf'], 12), $factor, 12), 12);
+        }
+        foreach ($pools as $id => $pool) {
+            $pools[$id]['allocated'] = $this->calc->splitCommission($pool['amount'], $this->sharesFor($unit['key'], $opId, $id));
+        }
+        return $pools;
+    }
 
     private function units(): array
     {

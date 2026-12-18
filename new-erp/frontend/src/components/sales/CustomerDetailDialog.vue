@@ -5,6 +5,7 @@
         <b>{{ customer.customer_name }}</b>
         <span class="muted">{{ customer.customer_code }} · {{ customer.customer_kind === 'enterprise' ? '企业' : '个人' }}{{ customer.customer_grade ? ' · ' + customer.customer_grade : '' }} · 负责销售 {{ customer.owner_name || '暂无' }}{{ customer.owner_department_name ? ' / ' + customer.owner_department_name : '' }}</span>
         <span class="title-actions">
+          <el-button v-if="canOpenAi" class="ai-assist" size="small" icon="el-icon-magic-stick" :disabled="loading || submitting" @click="openAi">AI 话术与跟进</el-button>
           <el-button v-if="can('transfer')" size="small" icon="el-icon-sort" @click="openTransfer">转交</el-button>
           <el-button v-if="can('edit')" size="small" icon="el-icon-edit" @click="$emit('edit', customer)">编辑客户</el-button>
         </span>
@@ -370,6 +371,7 @@ export default {
     identity: { visible: false, row: null, platform: null, buyer: '', note: '' }
   }),
   computed: {
+    canOpenAi() { return this.customer && this.customer.id && this.$can('ai.workspace.use') },
     customerOverview() { return (this.customer && this.customer.overview) || {} },
     overviewAbilities() { return this.customerOverview.abilities || {} },
     opportunitySummary() { return this.customerOverview.opportunity_summary || null },
@@ -405,6 +407,12 @@ export default {
     }
   },
   methods: {
+    openAi() {
+      if (!this.canOpenAi || this.loading || this.submitting || !this.visible) return
+      const { id, customer_name: name, customer_code: code } = this.customer
+      this.visible = false
+      this.$router.push({ path: '/ai/chat', query: { agent: 'crm_reply', context_type: 'customer', context_id: String(id), context_label: name || code || String(id) } })
+    },
     openEntity(type, id, onChanged) { this.$emit('open-entity', { type, args: [id], onChanged }) },
     async open(id, tab = 'overview') {
       this.openSession += 1
@@ -884,7 +892,31 @@ export default {
 }
 .detail-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-right: 30px; min-width: 0; }
 .detail-title b { font-size: 18px; color: #1e293b; }
-.title-actions { margin-left: auto; display: flex; gap: 8px; }
+.detail-title > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.title-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+.title-actions .el-button + .el-button {
+  margin-left: 0;
+}
+.title-actions .ai-assist {
+  border-radius: 6px;
+  border-color: #bbf7d0;
+  color: #00763f;
+  background: #f0fdf4;
+}
+.title-actions .ai-assist:not(.is-disabled):hover,
+.title-actions .ai-assist:not(.is-disabled):focus {
+  border-color: #008b4b;
+  background: #dcfce7;
+  color: #006334;
+}
 .muted { color: #94a3b8; }
 .hint { color: #64748b; font-size: 12px; margin: 4px 0 0; }
 .detail-body { min-height: 360px; box-sizing: border-box; }

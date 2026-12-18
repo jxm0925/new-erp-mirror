@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Erp;
 
+use App\Services\Erp\Ai\AiVisionProbeService;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\DB;
@@ -73,8 +74,10 @@ final class CrmAnalysisProvider
 
     private readonly ThirdPartySecretVaultService $vault;
 
-    public function __construct(?ThirdPartySecretVaultService $vault = null)
-    {
+    public function __construct(
+        ?ThirdPartySecretVaultService $vault = null,
+        private readonly AiVisionProbeService $visionProbe = new AiVisionProbeService(),
+    ) {
         $this->vault = $vault ?? new ThirdPartySecretVaultService();
     }
 
@@ -196,9 +199,7 @@ final class CrmAnalysisProvider
             ? $this->normalizeCatalogModels($data['available_models'])
             : null;
 
-        $savedCode = '';
-
-        DB::transaction(function () use ($actor, $data, $providerCode, $vendorName, $base, $primaryModel, $selectedModels, $incomingAvailable, &$savedCode): void {
+        $saved = DB::transaction(function () use ($actor, $data, $providerCode, $vendorName, $base, $primaryModel, $selectedModels, $incomingAvailable): array {
             $now = now();
             $requestedCode = trim((string) ($data['service_code'] ?? ''));
             $isNew = $requestedCode === '';
@@ -270,7 +271,8 @@ final class CrmAnalysisProvider
                 }
             }
 
-            $configJson = [
+            // 只继承同一端点锁内最新的实测结果，旧表单回传的标记不能覆盖聊天或其他管理员刚完成的检测。
+            $configJson = array_replace($this->mergeVisionProbeResult($sameEndpoint ? $existingCfg : [], $selectedModels, []), [
                 'provider' => $providerCode,
                 'vendor_name' => $vendorName,
                 'base_url' => $base,
@@ -278,7 +280,7 @@ final class CrmAnalysisProvider
                 'models' => $selectedModels,
                 'available_models' => $availableModels,
                 'is_default' => $wantsDefault,
-            ];
+            ]);
 
             $actorId = (int) ($actor->legacy_id ?? $actor->id ?? 0) ?: null;
             $actorName = (string) ($actor->nickname ?: $actor->username ?: '系统管理员');
@@ -298,7 +300,7 @@ final class CrmAnalysisProvider
                         'updated_at' => $now,
                     ]);
             } else {
-                DB::table('erp_third_party_services')->insert([
+                $id = DB::table('erp_third_party_services')->insertGetId([
                     'service_code' => $serviceCode,
                     'category' => self::CATEGORY,
                     'provider_name' => $vendorName,
@@ -314,11 +316,23 @@ final class CrmAnalysisProvider
                 ]);
             }
 
-            $savedCode = $serviceCode;
+            return [
+                'service_code' => $serviceCode, 'id' => (int) ($row->id ?? $id),
+                'version' => (int) ($row->business_version ?? 0) + 1,
+                'key' => $trimmedKey ?? trim((string) ($unpacked['runtime']['api_key'] ?? '')),
+                'pending' => array_diff($selectedModels, $configJson['vision_checked_models']),
+            ];
         }, 3);
 
+        // 网络请求放在提交之后，既不长时间持有行锁，也不会随事务重试而重复计费。
+        $probe = ['supported' => [], 'unsupported' => [], 'unknown' => []];
+        if ($data['enabled'] && $saved['key'] !== '' && $saved['pending']) {
+            $probe = $this->visionProbe->probeModels($base, $saved['key'], $saved['pending']);
+            $this->persistVisionProbe($saved['id'], $saved['version'], $probe);
+        }
         $settings = $this->settings();
-        $settings['saved_service_code'] = $savedCode;
+        $settings['saved_service_code'] = $saved['service_code'];
+        $settings['vision_probe'] = $probe;
 
         return $settings;
     }
@@ -431,7 +445,7 @@ final class CrmAnalysisProvider
             abort(502, '模型服务无法连接，请检查地址、网络和 HTTPS 证书。');
         }
         if ($config['provider'] !== 'deepseek' && in_array($response->status(), [404, 405, 501], true)) {
-            return ['models' => [], 'listing_supported' => false];
+            return $this->modelListing($config, null);
         }
         abort_if(in_array($response->status(), [401, 403], true), 502, '服务商拒绝查询模型，请检查 API Key 和权限。');
         abort_unless($response->successful(), 502, '查询模型失败，服务商返回 HTTP '.$response->status().'。');
@@ -452,58 +466,69 @@ final class CrmAnalysisProvider
         }
         $list = array_values($models);
 
-        // 若该厂商记录已存在且接口地址一致，自动持久化缓存厂商返回的模型目录，刷新页面也能回显
-        if (! empty($config['service_code'])) {
-            $existing = $this->recordByCode($config['service_code'])->first();
-            if ($existing) {
-                $existingCfg = json_decode((string) $existing->config_json, true) ?: [];
-                $same = (string) ($existingCfg['provider'] ?? '') === $config['provider']
-                    && rtrim((string) ($existingCfg['base_url'] ?? ''), '/') === $config['base_url'];
-                if ($same) {
-                    $existingCfg['available_models'] = $list;
-                    DB::table('erp_third_party_services')
-                        ->where('id', $existing->id)
-                        ->update(['config_json' => json_encode($existingCfg, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)]);
-                }
-            }
-        }
-
-        return ['models' => $list, 'listing_supported' => true];
+        return $this->modelListing($config, $list);
     }
 
-    public function check(array $input): void
+    private function modelListing(array $config, ?array $catalog): array
+    {
+        $saved = $config['saved_config'];
+        // 显式空数组代表刚移除了全部选择。目录只供展示，不能拿来推断本次要调用的模型。
+        $selected = isset($config['models']) ? $this->normalizeModelIds($config['models']) : $this->selectedModels($saved);
+        $pending = array_diff($selected, $this->normalizeModelIds($saved['vision_checked_models'] ?? []));
+        $probe = $this->visionProbe->probeModels($config['base_url'], $config['api_key'], $pending);
+        $latest = $this->persistVisionProbe($config['saved_id'], $config['saved_version'], $probe, $catalog);
+        // 未保存的新型号仅在本次表单回显，写库时使用锁内已保存的模型范围。
+        $cfg = $this->mergePendingVision($latest ?? $saved, $selected, $probe);
+
+        return [
+            'models' => $catalog ?? [], 'listing_supported' => $catalog !== null,
+            'vision_models' => $cfg['vision_models'], 'vision_checked_models' => $cfg['vision_checked_models'],
+            'vision_probe' => $probe,
+        ];
+    }
+
+    public function check(array $input): array
     {
         $instructions = '仅返回 JSON {"ok":true}。';
-        $testedModel = null;
-        $serviceCode = null;
         if ($input === []) {
-            $generated = $this->generate($instructions, ['check' => true]);
-            $result = $generated['output'];
-            $testedModel = $generated['model'] ?? null;
-            $serviceCode = $generated['service_code'] ?? null;
+            [$row, $config] = $this->generationTarget(null, null);
+            $config['saved_id'] = (int) $row->id;
+            $config['saved_version'] = (int) $row->business_version;
+            $config['api_key'] = $this->extractRuntimeApiKey($row->encrypted_credentials);
         } else {
             $config = $this->probeConfig($input, true);
-            $testedModel = $config['model'] ?? null;
-            $serviceCode = $config['service_code'] ?? null;
-            $result = $this->completion($config, $config['api_key'], $instructions, ['check' => true]);
         }
+        $result = $this->completion($config, $config['api_key'], $instructions, ['check' => true]);
         abort_unless(($result['ok'] ?? null) === true, 502, '模型未返回预期的 JSON 检测结果。');
 
-        if ($serviceCode) {
-            $row = $this->recordByCode($serviceCode)->first();
-            if ($row) {
-                DB::table('erp_third_party_services')
-                    ->where('id', $row->id)
-                    ->update([
-                        'last_check_status' => 'ok',
-                        'last_check_message' => mb_substr(($testedModel ? "模型 {$testedModel} " : '').'已通过 JSON 对话测试。', 0, 500),
-                        'last_checked_at' => now(),
-                    ]);
-            }
-        }
+        $testedModel = $config['model'];
+        $support = $this->visionProbe->probeModel($config['base_url'], $config['api_key'], $testedModel);
+        $detail = match ($support) {
+            'supported' => '支持识图',
+            'unsupported' => '仅支持文本',
+            default => '识图能力暂未确认',
+        };
+        $this->persistVisionProbe($config['saved_id'], $config['saved_version'], [$support => [$testedModel]],
+            checkMessage: "模型 {$testedModel} 已通过连接测试（{$detail}）。");
+
+        return ['vision_support' => $support];
     }
 
     public function generate(string $instructions, array $facts, ?string $serviceCode = null, ?string $modelOverride = null): array
+    {
+        [$row, $config] = $this->generationTarget($serviceCode, $modelOverride);
+        $result = $this->completion($config, $this->extractRuntimeApiKey($row->encrypted_credentials), $instructions, $facts);
+
+        return [
+            'service_code' => $row->service_code,
+            'model' => $config['model'],
+            'provider' => $row->provider_name,
+            'at' => now()->toDateTimeString(),
+            'output' => $result,
+        ];
+    }
+
+    private function generationTarget(?string $serviceCode, ?string $modelOverride): array
     {
         $row = null;
         if ($serviceCode) {
@@ -532,15 +557,7 @@ final class CrmAnalysisProvider
         }
         abort_if(empty($config['model']), 422, '当前 AI 厂商尚未设置默认模型。');
 
-        $result = $this->completion($config, $this->extractRuntimeApiKey($row->encrypted_credentials), $instructions, $facts);
-
-        return [
-            'service_code' => $row->service_code,
-            'model' => $config['model'],
-            'provider' => $row->provider_name,
-            'at' => now()->toDateTimeString(),
-            'output' => $result,
-        ];
+        return [$row, $config];
     }
 
     private function formatRow(object $row): array
@@ -553,10 +570,8 @@ final class CrmAnalysisProvider
         $hasSecretPassword = (bool) ($unpacked['has_password'] ?? false);
 
         $model = trim((string) ($cfg['model'] ?? ''));
-        $selectedModels = $this->normalizeModelIds($cfg['models'] ?? []);
-        if ($model !== '' && ! in_array($model, $selectedModels, true)) {
-            array_unshift($selectedModels, $model);
-        }
+        $selectedModels = $this->selectedModels($cfg);
+        $cfg = $this->mergeVisionProbeResult($cfg, $selectedModels, []);
 
         return [
             'service_code' => (string) $row->service_code,
@@ -565,6 +580,8 @@ final class CrmAnalysisProvider
             'base_url' => (string) ($cfg['base_url'] ?? ($preset['base_url'] ?? '')),
             'model' => $model,
             'models' => $selectedModels,
+            'vision_models' => $cfg['vision_models'],
+            'vision_checked_models' => $cfg['vision_checked_models'],
             'available_models' => $this->normalizeCatalogModels($cfg['available_models'] ?? []),
             'is_default' => (bool) ($cfg['is_default'] ?? false),
             'configured' => true,
@@ -613,6 +630,8 @@ final class CrmAnalysisProvider
             'base_url' => 'required|url:https|max:400',
             'api_key' => 'nullable|string|max:4096',
             'model' => ($needsModel ? 'required' : 'nullable').'|string|max:120',
+            'models' => 'sometimes|array|max:100',
+            'models.*' => 'string|max:120',
             'version' => 'sometimes|integer|min:0',
         ])->validate();
 
@@ -624,14 +643,14 @@ final class CrmAnalysisProvider
         $data['service_code'] = $serviceCode;
         $data['base_url'] = $this->baseUrl((string) $data['provider'], (string) $data['base_url']);
 
+        $saved = json_decode((string) ($row->config_json ?? ''), true) ?: [];
+        $same = ($saved['provider'] ?? '') === $data['provider']
+            && rtrim((string) ($saved['base_url'] ?? ''), '/') === $data['base_url'];
+        $data['saved_id'] = $same ? (int) $row->id : 0;
+        $data['saved_version'] = $same ? (int) $row->business_version : 0;
+        $data['saved_config'] = $same ? $saved : [];
         if (blank($data['api_key'] ?? null)) {
-            $secret = null;
-            if ($row && ! empty($row->encrypted_credentials)) {
-                $saved = json_decode((string) $row->config_json, true) ?: [];
-                if ((string) ($saved['provider'] ?? '') === $data['provider'] && rtrim((string) ($saved['base_url'] ?? ''), '/') === $data['base_url']) {
-                    $secret = (string) $row->encrypted_credentials;
-                }
-            }
+            $secret = $same ? $row->encrypted_credentials : null;
             abort_unless($secret, 422, '请填写当前厂商的 API Key。');
             $data['api_key'] = $this->extractRuntimeApiKey($secret);
         }
@@ -691,6 +710,73 @@ final class CrmAnalysisProvider
         return $result;
     }
 
+    private function selectedModels(array $cfg): array
+    {
+        $models = $this->normalizeModelIds($cfg['models'] ?? []);
+        $primary = trim((string) ($cfg['model'] ?? ''));
+        if ($primary !== '' && !in_array($primary, $models, true)) {
+            array_unshift($models, $primary);
+        }
+        return $models;
+    }
+
+    private function mergeVisionProbeResult(array $cfg, array $selectedModels, array $probeResult): array
+    {
+        $supported = $probeResult['supported'] ?? [];
+        $unsupported = $probeResult['unsupported'] ?? [];
+        $vision = array_merge($this->normalizeModelIds($cfg['vision_models'] ?? []), $supported);
+        $checked = array_merge($this->normalizeModelIds($cfg['vision_checked_models'] ?? []), $supported, $unsupported);
+
+        // unknown 不改变已有结论。保留原接力顺序，并清除已从该厂商移除的型号。
+        $cfg['vision_models'] = array_values(array_unique(array_intersect(array_diff($vision, $unsupported), $selectedModels)));
+        $cfg['vision_checked_models'] = array_values(array_unique(array_intersect($checked, $selectedModels)));
+        return $cfg;
+    }
+
+    private function mergePendingVision(array $cfg, array $selectedModels, array $probeResult): array
+    {
+        // 自动补测期间管理员可能刚手动执行过「测试模型」。同一配置版本内也要保护已写回的明确结论。
+        $checked = $this->normalizeModelIds($cfg['vision_checked_models'] ?? []);
+        foreach (['supported', 'unsupported'] as $status) {
+            $probeResult[$status] = array_diff($probeResult[$status] ?? [], $checked);
+        }
+        return $this->mergeVisionProbeResult($cfg, $selectedModels, $probeResult);
+    }
+
+    /** 仅同一已保存端点传入有效 ID。更换端点、凭据或选中型号的保存会递增版本，丢弃在途的旧结论。 */
+    public function persistVisionProbe(
+        int $id, int $version, array $probeResult, ?array $catalog = null, ?string $checkMessage = null
+    ): ?array {
+        $conclusive = array_merge($probeResult['supported'] ?? [], $probeResult['unsupported'] ?? []);
+        if (!$id || (!$conclusive && $catalog === null && $checkMessage === null)) return null;
+
+        return DB::transaction(function () use ($id, $version, $probeResult, $catalog, $checkMessage, $conclusive): ?array {
+            $row = $this->aiQuery()->where('id', $id)->where('business_version', $version)->lockForUpdate()->first();
+            if (!$row) return null;
+            $cfg = json_decode((string) $row->config_json, true, flags: JSON_THROW_ON_ERROR);
+            $changes = [];
+            $selected = $this->selectedModels($cfg);
+            if (array_intersect($selected, $conclusive)) {
+                $merged = $checkMessage === null
+                    ? $this->mergePendingVision($cfg, $selected, $probeResult)
+                    : $this->mergeVisionProbeResult($cfg, $selected, $probeResult);
+                // 只更新 JSON 子路径。懒检测不能顺带重写凭据、默认厂商、版本或管理员维护的其他配置。
+                foreach (['vision_models', 'vision_checked_models'] as $field) {
+                    if (($cfg[$field] ?? null) !== $merged[$field]) $changes['config_json->'.$field] = $merged[$field];
+                }
+                $cfg = $merged;
+            }
+            if ($catalog !== null) $changes['config_json->available_models'] = $catalog;
+            if ($checkMessage !== null) {
+                $changes['last_check_status'] = 'ok';
+                $changes['last_check_message'] = $checkMessage;
+                $changes['last_checked_at'] = now();
+            }
+            if ($changes) $this->aiQuery()->where('id', $id)->update($changes);
+            return $cfg;
+        }, 3);
+    }
+
     /**
      * @param  mixed  $items
      * @return array<int, string>
@@ -702,7 +788,8 @@ final class CrmAnalysisProvider
         }
         $out = [];
         foreach ($items as $item) {
-            $id = trim((string) $item);
+            if (!is_string($item)) continue;
+            $id = trim($item);
             if ($id !== '' && mb_strlen($id) <= 120 && ! in_array($id, $out, true)) {
                 $out[] = $id;
             }

@@ -14,7 +14,6 @@ use Throwable;
 final class AiPersonalKnowledgeService
 {
     private const MAX_DOCS = 200;
-    private const MAX_BYTES = 2147483648;
     private const FILTERS = [
         'keyword' => 'nullable|string|max:200', 'category' => 'nullable|string|max:40',
         'media_type' => 'nullable|string|in:doc,image,video', 'page' => 'sometimes|integer|between:1,1000',
@@ -26,7 +25,7 @@ final class AiPersonalKnowledgeService
         'content_text' => 'nullable|string|max:50000', 'status' => 'required|string|in:enabled,disabled',
         'media_json' => 'nullable|array|list|max:10', 'media_json.*' => 'required|array',
         'media_json.*.id' => 'required|string|max:64|distinct:strict',
-        'media_json.*.type' => 'required|string|in:image,video',
+        'media_json.*.type' => 'required|string|in:image,video,document',
         'media_json.*.name' => 'required|string|max:255',
         'media_json.*.oss_key' => 'required|string|max:1023|distinct:strict',
         'media_json.*.mime_type' => 'required|string|max:80',
@@ -39,6 +38,7 @@ final class AiPersonalKnowledgeService
         private readonly AiAgentService $agents,
         private readonly AiAttachmentService $attachments,
         private readonly AiPersonalMediaService $media,
+        private readonly AiStorageQuotaService $storage,
         private readonly AiOssMediaSigner $signer,
         private readonly AiToolOutput $output,
         private readonly AiToolAudit $audit,
@@ -57,14 +57,6 @@ final class AiPersonalKnowledgeService
         return AiPersonalDoc::query()->where('user_legacy_id', $uid);
     }
 
-    private function lockOwner(int $uid): void
-    {
-        // 第一篇文档还不存在时无法锁住文档行。锁同一员工的稳定行，串行核算条数和空间。
-        $employee = DB::table('erp_legacy_admin_users')->where('legacy_id', $uid)->whereNull('deleted_at')
-            ->whereIn('status', ['normal', 'active'])->lockForUpdate()->first(['legacy_id']);
-        abort_unless($employee, 401, '员工账号已停用。');
-    }
-
     public function summary(object $actor): array
     {
         return $this->quota($this->owner($actor));
@@ -72,10 +64,13 @@ final class AiPersonalKnowledgeService
 
     private function quota(int $uid): array
     {
-        $row = $this->docs($uid)->selectRaw("COUNT(*) AS total, SUM(status = 'enabled') AS enabled, SUM(media_bytes) AS used_bytes")->first();
+        $row = $this->docs($uid)->selectRaw("COUNT(*) AS total, SUM(status = 'enabled') AS enabled")->first();
+        $space = $this->storage->summaryForUser($uid);
         return [
             'total_count' => (int) $row->total, 'enabled_count' => (int) $row->enabled,
-            'max_docs' => self::MAX_DOCS, 'media_bytes' => (int) $row->used_bytes, 'max_media_bytes' => self::MAX_BYTES,
+            'max_docs' => self::MAX_DOCS, 'media_bytes' => $space['used_bytes'], 'max_media_bytes' => $space['max_bytes'],
+            'personal_kb_bytes' => $space['personal_kb_bytes'], 'chat_attachment_bytes' => $space['chat_attachment_bytes'],
+            'total_used_bytes' => $space['used_bytes'], 'is_custom_quota' => $space['is_custom_quota'],
         ];
     }
 
@@ -88,7 +83,8 @@ final class AiPersonalKnowledgeService
         $query = $this->filtered($uid, $filters)->select([
             'id', 'title', 'category', 'tags_json', 'source_type', 'source_file_name', 'char_count',
             'image_count', 'video_count', 'media_bytes', 'status', 'business_version', 'created_at', 'updated_at',
-        ])->selectRaw('LEFT(content_text, 180) AS content_preview, (image_count + video_count) AS media_preview_count');
+        ])->selectRaw('LEFT(content_text, 180) AS content_preview, COALESCE(JSON_LENGTH(media_json), 0) AS media_preview_count')
+            ->selectRaw("COALESCE(JSON_LENGTH(JSON_SEARCH(media_json, 'all', 'document', NULL, '$[*].type')), 0) AS doc_file_count");
         $page = $query->paginate((int) ($filters['per_page'] ?? 10), ['*'], 'page', (int) ($filters['page'] ?? 1));
         return [
             'items' => $page->items(), 'total' => $page->total(), 'page' => $page->currentPage(),
@@ -103,10 +99,14 @@ final class AiPersonalKnowledgeService
         if (!empty($filters['status'])) $query->where('status', $filters['status']);
         $category = trim($filters['category'] ?? '');
         if ($category !== '') $query->where('category', $category);
-        $column = match ($filters['media_type'] ?? null) {
-            'doc' => 'char_count', 'image' => 'image_count', 'video' => 'video_count', default => null,
-        };
-        if ($column) $query->where($column, '>', 0);
+        $type = $filters['media_type'] ?? null;
+        if ($type === 'doc') {
+            // OR 必须在员工、启用状态等限制之内，避免把其他员工的文档原件纳入命中。
+            $query->where(fn (Builder $doc) => $doc->where('char_count', '>', 0)
+                ->orWhereJsonContains('media_json', ['type' => 'document']));
+        } elseif (in_array($type, ['image', 'video'], true)) {
+            $query->where($type.'_count', '>', 0);
+        }
 
         $terms = array_unique(preg_split('/[\s,，;；、。]+/u', $filters['keyword'] ?? '', -1, PREG_SPLIT_NO_EMPTY));
         if ($terms) {
@@ -144,7 +144,14 @@ final class AiPersonalKnowledgeService
     public function uploadMedia(UploadedFile $file, object $actor): array
     {
         $uid = $this->owner($actor);
-        return $this->media->upload($file, $uid, self::MAX_BYTES - $this->quota($uid)['media_bytes']);
+        // 暂存不占用正式额度。先在员工锁内检查实测大小，释放锁后再上传大文件，
+        // 保存时重新锁定同一员工，以当前占用复核整篇文档。
+        abort_unless($file->isValid(), 422, '请选择有效的附件。');
+        DB::transaction(function () use ($uid, $file) {
+            $this->storage->lockOwner($uid);
+            $this->storage->assertCapacity($uid, (int) $file->getSize());
+        });
+        return $this->media->upload($file, $uid);
     }
 
     public function create(array $input, object $actor): array
@@ -152,10 +159,9 @@ final class AiPersonalKnowledgeService
         $uid = $this->owner($actor);
         $data = $this->attributes($input + ['category' => '工作笔记', 'source_type' => 'manual', 'status' => 'enabled'], $uid);
         $doc = DB::transaction(function () use ($actor, $uid, $data) {
-            $this->lockOwner($uid);
-            $quota = $this->quota($uid);
-            abort_if($quota['total_count'] >= self::MAX_DOCS, 422, '每人最多保存 200 条个人知识。');
-            abort_if($quota['media_bytes'] + $data['media_bytes'] > self::MAX_BYTES, 422, '个人知识库媒体总量不得超过 2 GB。');
+            $this->storage->lockOwner($uid);
+            abort_if($this->docs($uid)->count() >= self::MAX_DOCS, 422, '每人最多保存 200 条个人知识。');
+            $this->storage->assertCapacity($uid, $data['media_bytes']);
             $this->media->checkNewObjects($data['media_json'], [], $uid);
             $doc = $this->docs($uid)->create(['user_legacy_id' => $uid, 'business_version' => 1] + $data);
             $this->audit->change('create', $doc, $actor);
@@ -173,13 +179,13 @@ final class AiPersonalKnowledgeService
         $data['content_text'] = trim($data['content_text'] ?? '');
         $data['char_count'] = mb_strlen($data['content_text']);
         $items = array_map(fn ($item) => $this->media->normalize($item, $uid), $data['media_json'] ?? []);
-        abort_if(!$items && $data['content_text'] === '', 422, '请填写正文或添加图片、视频。');
+        abort_if(!$items && $data['content_text'] === '', 422, '请填写正文说明或添加原件、图片、视频附件。');
         // 若解绑附件却保留可签名的正文占位符，空间会被归零但文件仍占用 OSS，且可绕过单条 10 件上限。
         $inline = $this->signer->referencedKeys($data['content_text'], $this->media->prefix($uid));
         abort_if(array_diff($inline, array_column($items, 'oss_key')), 422, '正文引用的个人媒体须同时保留在附件中。');
         $data['media_json'] = $items;
         $data['image_count'] = count(array_filter($items, fn ($item) => $item['type'] === 'image'));
-        $data['video_count'] = count($items) - $data['image_count'];
+        $data['video_count'] = count(array_filter($items, fn ($item) => $item['type'] === 'video'));
         $data['media_bytes'] = array_sum(array_column($items, 'size_bytes'));
         return $data;
     }
@@ -206,14 +212,13 @@ final class AiPersonalKnowledgeService
     private function change(int $id, int $version, object $actor, int $uid, string $action, array $input): array
     {
         $doc = DB::transaction(function () use ($id, $version, $actor, $uid, $action, $input) {
-            $this->lockOwner($uid);
+            $this->storage->lockOwner($uid);
             $doc = $this->docs($uid)->withTrashed()->lockForUpdate()->findOrFail($id);
             abort_if($doc->trashed() || $doc->business_version !== $version, 409, '记录已变更或删除，请刷新后重试。');
             $before = array_column($doc->media_json ?? [], 'oss_key');
             if ($action === 'update') {
                 $data = $this->attributes($input + $doc->toArray(), $uid);
-                $used = $this->quota($uid)['media_bytes'] - $doc->media_bytes;
-                abort_if($used + $data['media_bytes'] > self::MAX_BYTES, 422, '个人知识库媒体总量不得超过 2 GB。');
+                $this->storage->assertCapacity($uid, $data['media_bytes'] - $doc->media_bytes);
                 $this->media->checkNewObjects($data['media_json'], $before, $uid);
                 $doc->fill($data);
             } elseif ($action === 'status') {
@@ -247,7 +252,7 @@ final class AiPersonalKnowledgeService
         // 并与保存使用同一把锁，避免两篇共享附件的笔记相互误删。
         try {
             DB::transaction(function () use ($keys, $uid, $staging) {
-                $this->lockOwner($uid);
+                $this->storage->lockOwner($uid);
                 foreach ($keys as $key) {
                     // 保存时已保证每一个正文引用也存在于 media_json，按 JSON 对象精确比较，避免同名误判。
                     if ($this->docs($uid)->whereJsonContains('media_json', ['oss_key' => $key])->exists()) {
@@ -299,17 +304,22 @@ final class AiPersonalKnowledgeService
         }
         $content = $this->output->sanitizeSecretsOnly($content);
         $signed = $this->signer->signInText($content, $this->media->prefix($uid), AiPersonalMediaService::TTL, 60000);
-        $links = [];
+        $links = $documents = [];
         foreach ($doc->media_json ?? [] as $item) {
             $preview = $this->media->preview($item, $uid);
-            $links[] = [
-                'type' => $item['type'], 'name' => $item['name'], 'caption' => $item['caption'],
+            $link = [
+                'type' => $item['type'], 'kind' => $item['type'], 'name' => $item['name'], 'caption' => $item['caption'] ?? '',
+                'size_bytes' => (int) $item['size_bytes'],
                 'url' => $preview['preview_url'], 'expires_in' => AiPersonalMediaService::TTL,
             ];
+            $links[] = $link;
+            // 工具预算不足时先裁剪通用媒体列表与正文，独立保留原件的完整签名链接。
+            if ($item['type'] === 'document') $documents[] = $link;
         }
         $result = [
             'id' => $doc->id, 'title' => $doc->title, 'category' => $doc->category, 'tags' => $doc->tags_json ?? [],
-            'content' => $signed['content'], 'media_links' => $links, 'updated_at' => $doc->updated_at?->toDateTimeString(),
+            'content' => $signed['content'], 'media_links' => $links, 'document_links' => $documents,
+            'updated_at' => $doc->updated_at?->toDateTimeString(),
         ];
         if ($signed['warning'] || in_array(null, array_column($links, 'url'), true)) {
             $result['oss_warning'] = '部分媒体暂时无法签名，请稍后重试。';

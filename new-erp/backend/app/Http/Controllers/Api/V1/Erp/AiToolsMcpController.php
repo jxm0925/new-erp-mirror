@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api\V1\Erp;
 
 use App\Http\Controllers\Controller;
 use App\Services\Erp\Ai\{AiAccessTokenService, AiConnectorService, AiDataSourceService, AiToolManagementService};
+use App\Services\Erp\Ai\{AiChatAttachmentAdminService, AiStorageQuotaService, AiToolAccess};
 use App\Services\Erp\AuthContextService;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -22,6 +23,9 @@ final class AiToolsMcpController extends Controller
         private readonly AiDataSourceService $sources,
         private readonly AiAccessTokenService $tokens,
         private readonly AiConnectorService $connectors,
+        private readonly AiToolAccess $access,
+        private readonly AiStorageQuotaService $quota,
+        private readonly AiChatAttachmentAdminService $attachments,
     ) {}
 
     private function respond(Request $request, callable $action, int $status = 200): JsonResponse
@@ -57,7 +61,63 @@ final class AiToolsMcpController extends Controller
 
     public function meta(Request $request): JsonResponse
     {
-        return $this->respond($request, fn ($actor) => $this->tools->meta($actor));
+        return $this->respond($request, function ($actor) {
+            $scope = $this->access->storageScope($actor);
+            // 仅有空间权限时，不读取工具模板、角色、数据源和连接器信息。
+            $meta = $this->access->canManageTools($actor) ? $this->tools->meta($actor) : null;
+            abort_unless($meta || $scope, 403, '没有 AI 管理权限。');
+            $meta ??= ['permissions' => ['tools_manage' => false, 'token_manage' => false, 'data_sources_manage' => false]];
+            $meta['permissions'] += ['storage_manage' => $scope !== null, 'storage_scope' => $scope];
+            $meta['permissions']['cost_analyze'] ??= $this->access->canAnalyzeCost($actor);
+            return $meta;
+        });
+    }
+
+    private function storage(Request $request, array $rules, callable $action): JsonResponse
+    {
+        return $this->respond($request, function ($actor) use ($request, $rules, $action) {
+            abort_unless($this->access->canManageStorage($actor), 403, '没有员工文件空间管理权限。');
+            return $action($actor, $request->validate($rules));
+        });
+    }
+
+    private const STORAGE_PAGE = [
+        'keyword' => 'nullable|string|max:255', 'page' => 'sometimes|integer|min:1',
+        'per_page' => 'sometimes|integer|between:1,100',
+    ];
+
+    public function storageUsers(Request $request): JsonResponse
+    {
+        return $this->storage($request, self::STORAGE_PAGE + ['filter' => 'nullable|in:has_chat,over_80,custom'],
+            fn ($actor, $data) => $this->quota->users($actor, $data));
+    }
+
+    public function storageQuota(Request $request, int $userLegacyId): JsonResponse
+    {
+        return $this->storage($request, ['quota_mb' => 'present|nullable|integer'],
+            fn ($actor, $data) => $this->quota->updateQuota($actor, $userLegacyId,
+                isset($data['quota_mb']) ? (int) $data['quota_mb'] : null));
+    }
+
+    public function chatAttachments(Request $request, int $userLegacyId): JsonResponse
+    {
+        return $this->storage($request, self::STORAGE_PAGE + [
+            'kind' => 'nullable|in:image,document,archive', 'older_than_days' => 'nullable|integer|in:30,90',
+        ], fn ($actor, $data) => $this->attachments->listing($actor, $userLegacyId, $data));
+    }
+
+    public function deleteChatAttachment(Request $request): JsonResponse
+    {
+        return $this->storage($request, [
+            'message_id' => 'required|integer|min:1', 'attachment_index' => 'required|integer|min:0',
+        ], fn ($actor, $data) => $this->attachments->deleteItem($actor, (int) $data['message_id'], (int) $data['attachment_index']));
+    }
+
+    public function purgeChatAttachments(Request $request, int $userLegacyId): JsonResponse
+    {
+        return $this->storage($request, ['older_than_days' => 'nullable|integer|in:30,90'],
+            fn ($actor, $data) => $this->attachments->purge($actor, $userLegacyId,
+                isset($data['older_than_days']) ? (int) $data['older_than_days'] : null));
     }
 
     public function toolPermissions(Request $request): JsonResponse

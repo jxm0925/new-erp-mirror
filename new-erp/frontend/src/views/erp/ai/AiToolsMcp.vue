@@ -1,25 +1,52 @@
 <template>
   <section class="mcp-page">
     <section class="page-header" :inert="dialog ? '' : null">
-      <h1>AI 工具管理与 MCP 桥接中心</h1>
+      <div class="header-title">
+        <i class="brand-icon" :class="storageOnly ? 'el-icon-folder-opened' : 'el-icon-connection'" aria-hidden="true"></i>
+        <div>
+          <h1>{{ storageOnly ? '空间与额度管理' : 'AI 工具管理与 MCP 桥接中心' }}</h1>
+          <div class="header-sub">
+            <template v-if="tab === 'storage' && canManageStorage">
+              <span class="scope-label">{{ companyScope ? '全公司治理' : '本部门治理' }}</span>
+              管理员工文件占用与共享额度
+            </template>
+            <template v-else-if="canManageTools">管理工具权限、MCP 接入与外部连接</template>
+          </div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button v-if="canManageTools" class="endpoint-pill" :class="{ copied: endpointCopied }"
+          :title="endpoint" aria-label="复制 MCP 端点" @click="copyEndpoint">
+          <code>{{ endpoint }}</code>
+          <span class="copy-state" aria-live="polite">
+            <span :aria-hidden="endpointCopied"><i class="el-icon-document-copy" aria-hidden="true"></i>复制 MCP 端点</span>
+            <span :aria-hidden="!endpointCopied"><i class="el-icon-check" aria-hidden="true"></i>已复制</span>
+          </span>
+        </button>
+        <button v-if="canUseChat" class="btn" @click="$router.push('/ai/chat')">
+          <i class="el-icon-chat-dot-round" aria-hidden="true"></i>返回 AI 工作台
+        </button>
+      </div>
     </section>
 
     <div v-if="!canManage" class="panel-card empty" role="status">
       <span v-if="booting">正在获取管理权限…</span>
       <template v-else>
-        <strong>{{ accessError || '当前账号没有工具管理权限。' }}</strong>
+        <strong>{{ accessError || '当前账号没有工具或员工文件空间管理权限。' }}</strong>
         <button class="btn" @click="init">重新加载</button>
       </template>
     </div>
     <template v-else>
-      <section class="kpi-grid" aria-label="工具与连接概览" :inert="dialog ? '' : null">
-        <button v-for="card in kpiCards" :key="card.id" type="button" class="kpi-card"
-          :class="{ accent: tab === card.tab }" :aria-pressed="tab === card.tab"
-          :disabled="!tabs.includes(card.tab)" @click="tab = card.tab">
+      <section class="kpi-grid" :aria-label="tab === 'storage' ? '员工文件空间概览' : '工具与连接概览'" :inert="dialog ? '' : null">
+        <component :is="card.tab ? 'button' : 'article'" v-for="card in (tab === 'storage' ? storageCards : kpiCards)"
+          :key="card.id" class="kpi-card" :class="{ accent: card.tab !== 'storage' && tab === card.tab }"
+          :title="card.hint" :disabled="card.tab && (!tabs.includes(card.tab) || waitingForScope)" @click="activateCard(card)">
           <span class="kpi-label">{{ card.label }}</span>
-          <strong class="kpi-value">{{ count(card.value == null ? null : kpiValues[card.id]) }}</strong>
+          <span v-if="card.warning" class="kpi-icon badge amber">{{ card.warning }}</span>
+          <i v-else class="kpi-icon" :class="card.icon" aria-hidden="true"></i>
+          <strong class="kpi-value">{{ tab === 'storage' ? card.value : count(card.value == null ? null : kpiValues[card.id]) }}</strong>
           <span class="kpi-sub">{{ card.sub }}</span>
-        </button>
+        </component>
       </section>
 
       <!-- 权限改变时立即卸载原面板，避免失权内容留在离场动画里。 -->
@@ -28,17 +55,10 @@
           <div ref="tabs" class="tabs">
             <button v-for="key in tabs" :key="key" class="tab-btn" :class="{ active: tab === key }"
               :aria-pressed="tab === key" @click="tab = key">
-              {{ sections[key].name }} <span class="tab-count">{{ count(lists[key].total) }}</span>
+              {{ sections[key].name }} <span class="tab-count">{{ count(key === 'storage' ? lists.storage.scopeTotal : lists[key].total) }}</span>
             </button>
             <span v-if="inkStyle" class="tab-ink" :style="inkStyle" aria-hidden="true"></span>
           </div>
-          <button class="endpoint-pill" :class="{ copied: endpointCopied }" :title="endpoint" @click="copyEndpoint">
-            复制 MCP 端点
-            <span class="copy-state" aria-live="polite">
-              <i class="el-icon-document-copy" aria-hidden="true"></i>
-              <span :aria-hidden="!endpointCopied">✓ 已复制</span>
-            </span>
-          </button>
         </div>
         <transition name="pane-fade" mode="out-in" :css="!reducedMotion" @before-leave="disableLeavingPane">
           <div :key="tab" class="tab-pane">
@@ -46,23 +66,30 @@
               <strong><i class="el-icon-lock"></i> 内置受保护</strong>
               <span v-for="item in builtins" :key="item.code" class="badge slate">{{ item.name }}</span>
             </div>
-            <div v-if="catalogError" class="inline error-text" role="alert">
+            <div v-if="catalogError && tab !== 'storage'" class="inline error-text" role="alert">
               {{ catalogError }} <button class="link-btn" @click="refreshCatalog">重新加载数据源</button>
             </div>
 
-            <div class="filters" :class="{ 'tool-filters': tab === 'tools' }">
-              <div class="filter-left">
-                <input v-model="list.query.keyword" type="search" class="input search-input" autocomplete="off"
-                  :placeholder="section.search" :aria-label="section.search" :maxlength="tab === 'connectors' ? 100 : 160"
-                  @input="scheduleSearch" @keyup.enter="load(tab, 1)">
-                <div v-for="(options, filter) in section.filters" :key="filter" class="segmented" :class="{ 'source-filter': filter === 'source_type' }"
+            <div class="filters mcp-controls" :class="{ 'tool-filters': tab === 'tools' }">
+              <div class="filter-left" :inert="waitingForScope ? '' : null">
+                <div class="search-box">
+                  <i class="el-icon-search" aria-hidden="true"></i>
+                  <input v-model="list.query.keyword" type="search" autocomplete="off"
+                    :placeholder="section.search" :aria-label="section.search" :maxlength="tab === 'connectors' ? 100 : 160"
+                    @input="scheduleSearch" @keyup.enter="load(tab, 1)">
+                  <button v-if="list.query.keyword" aria-label="清空搜索" @click="list.query.keyword = ''; load(tab, 1)">×</button>
+                </div>
+                <div v-for="(options, filter) in sectionFilters" :key="filter" class="segmented" :class="{ 'source-filter': filter === 'source_type' }"
                   role="group" :aria-label="options['']">
                   <button v-for="(label, key) in options" :key="key" :aria-pressed="list.query[filter] === key"
                     :class="{ active: list.query[filter] === key }" @click="filterBy(filter, key)">{{ label }}</button>
                 </div>
               </div>
-              <button class="btn btn-primary" :disabled="tab === 'tools' && toolEditorDisabled"
-                @click="open(section.dialog)">{{ section.add }}</button>
+              <button v-if="tab === 'storage'" class="btn" :disabled="list.loading" @click="load('storage')">
+                <i class="el-icon-refresh" :class="{ spinning: list.loading }" aria-hidden="true"></i>刷新统计
+              </button>
+              <button v-else class="btn btn-primary" :disabled="tab === 'tools' && toolEditorDisabled"
+                @click="open(section.dialog)"><i :class="tab === 'tokens' ? 'el-icon-key' : 'el-icon-plus'" aria-hidden="true"></i>{{ section.add }}</button>
             </div>
 
             <div v-if="list.error" class="empty">
@@ -90,6 +117,69 @@
                       <button v-if="filtered" class="link-btn" @click="reset(tab)">清空筛选</button>
                     </td></tr>
                   </tbody>
+                  <tbody v-else-if="tab === 'storage' && canManageStorage">
+                    <tr v-for="row in list.items" :key="row.user_legacy_id">
+                      <td>
+                        <div class="employee">
+                          <span class="avatar" aria-hidden="true">{{ row.user_name.slice(0, 1) }}</span>
+                          <div>
+                            <div class="employee-name">
+                              <strong>{{ row.user_name }}</strong>
+                              <span class="id-tag">#{{ row.user_legacy_id }}</span>
+                              <span class="username">{{ row.username }}</span>
+                            </div>
+                            <div v-if="row.department_names.length" class="departments" :title="row.department_names.join('、')">
+                              <span v-for="(name, index) in row.department_names.slice(0, 2)" :key="index">{{ name }}</span>
+                              <span v-if="row.department_names.length > 2">+{{ row.department_names.length - 2 }}</span>
+                            </div>
+                            <span v-else class="sub-text muted">未分配部门</span>
+                          </div>
+                        </div>
+                      </td>
+                      <td data-label="知识库">
+                        <strong class="bytes" :class="{ muted: !row.personal_kb_bytes }">{{ formatStorageBytes(row.personal_kb_bytes) }}</strong>
+                      </td>
+                      <td data-label="对话附件">
+                        <strong class="bytes" :class="{ muted: !row.chat_file_count }">{{ formatStorageBytes(row.chat_attachment_bytes) }}</strong>
+                        <div v-if="row.chat_file_count" class="file-count" :title="'共 ' + row.chat_file_count + ' 份原件'">
+                          图 {{ row.image_count }} · 文 {{ row.doc_count }} · 包 {{ row.archive_count }}
+                        </div>
+                        <span v-else class="sub-text muted">暂无附件</span>
+                      </td>
+                      <td data-label="总占用 / 额度">
+                        <div class="usage-head">
+                          <span :title="row.quota_mb + ' MB'">
+                            <strong class="bytes">{{ formatStorageBytes(row.total_used_bytes) }}</strong> / {{ formatStorageQuota(row.quota_bytes) }}
+                          </span>
+                          <span class="usage-status">
+                            {{ row.usage_percent }}%
+                            <span v-if="row.is_custom_quota" class="badge green">自定义</span>
+                            <span v-if="row.total_used_bytes > row.quota_bytes" class="badge red">超额</span>
+                          </span>
+                        </div>
+                        <div class="storage-meter storage-track" :class="{ near: row.total_used_bytes * 5 >= row.quota_bytes * 4, over: row.total_used_bytes > row.quota_bytes }"
+                          :style="{ '--kb': row.personal_kb_bytes, '--chat': row.chat_attachment_bytes, '--quota': row.quota_bytes }"
+                          :title="'个人知识库 ' + row.personal_kb_bytes + ' B · 对话附件 ' + row.chat_attachment_bytes + ' B'"></div>
+                      </td>
+                      <td data-label="最近上传">
+                        <span v-if="row.last_uploaded_at" class="timestamp">{{ localTime(row.last_uploaded_at) }}</span>
+                        <span v-else class="muted">—</span>
+                      </td>
+                      <td>
+                        <div class="action-row">
+                          <button class="link-btn" title="调整文件空间额度" :disabled="list.loading" @click="open('quota', row)">
+                            <i class="el-icon-setting" aria-hidden="true"></i>调额
+                          </button>
+                          <button class="link-btn" title="查看对话附件明细" :disabled="list.loading" @click="open('attachments', row)">
+                            <i class="el-icon-document" aria-hidden="true"></i>明细
+                          </button>
+                          <button class="link-btn danger" title="清空该员工全部对话附件" :disabled="list.loading" @click="open('confirm', row)">
+                            <i class="el-icon-delete" aria-hidden="true"></i>清空
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
                   <tbody v-else-if="tab === 'tools'">
                     <tr v-for="row in list.items" :key="row.code">
                       <td><strong>{{ row.name }}</strong><span class="sub-text"><span class="code-pill" :class="{ 'builtin-code': row.source_type === 'builtin' }">{{ row.code }}</span></span>
@@ -98,7 +188,8 @@
                       <td><span class="badge" :class="sourceColors[row.source_type]">{{ sources[row.source_type] }}</span></td>
                       <td>{{ row.description || '—' }}</td>
                       <td>
-                        <span class="badge green">{{ row.security_level }}</span>
+                        <span v-if="row.security_level === 'L3'" class="badge amber"><i class="el-icon-lock" aria-hidden="true"></i>L3 机密</span>
+                        <span v-else class="badge green">{{ row.security_level }}</span>
                         <span v-if="row.source_type === 'erp_view'" class="sub-text">{{ entityName(row) }} · {{ row.config.fields.length }} 个字段</span>
                         <details v-if="row.allowed_roles.length > 2" class="sub-text">
                           <summary>{{ roleName(row.allowed_roles[0]) }}等 {{ row.allowed_roles.length }} 个角色</summary>
@@ -115,12 +206,13 @@
                       <td v-for="(label, field) in toggles" :key="field" :data-label="label">
                         <label class="switch" :title="switchHint(row, field)" :class="{ saving: savingTools[row.code] === field }"
                           :aria-busy="savingTools[row.code] === field">
-                          <input type="checkbox" :aria-label="row.name + ' ' + label" :checked="row[field]"
-                            :disabled="row.source_type === 'mcp_remote' || !!savingTools[row.code] || list.loading"
+                          <input type="checkbox" :aria-label="row.name + ' ' + label" :checked="!isL3External(row, field) && row[field]"
+                            :disabled="switchDisabled(row, field)"
                             @change="toggle(row, field)">
                           <span class="slider"></span>
                         </label>
-                        <span v-if="row.source_type === 'mcp_remote'" class="sub-text">{{ field === 'enabled' ? '连接器管理' : '禁止转发' }}</span>
+                        <span v-if="isL3External(row, field)" class="sub-text external-lock">L3 禁止外放</span>
+                        <span v-else-if="row.source_type === 'mcp_remote'" class="sub-text">{{ field === 'enabled' ? '连接器管理' : '禁止转发' }}</span>
                       </td>
                       <td>
                         <div class="action-row">
@@ -227,6 +319,10 @@
       </section>
     </template>
 
+    <ai-storage-quota-dialog v-if="canManageStorage && dialog === 'quota'" :row="current" :max-mb="lists.storage.kpi.max_quota_mb"
+      @saved="quotaSaved" @stale="storageStale" @close="close" />
+    <ai-chat-attachments-dialog v-if="canManageStorage && dialog === 'attachments'" :row="current"
+      @changed="load('storage')" @stale="storageStale" @close="close" />
     <ai-tool-editor v-if="dialog === 'tool'" :row="current" :meta="meta" @saved="toolSaved" @stale="refreshCatalog"
       @forbidden="loseAccess('tools')" @toast="notify" @close="close" />
     <ai-data-source-dialog v-if="canManageSources && dialog === 'source'" :row="current"
@@ -239,12 +335,13 @@
 
     <el-dialog v-if="dialog === 'confirm'" class="mcp-dialog" append-to-body top="0" width="480px" :visible="true"
       :title="sections[confirmTab].action" :close-on-click-modal="false" :close-on-press-escape="!confirming" :show-close="!confirming" @close="close">
-      <strong>确认{{ sections[confirmTab].action }}「{{ current.name }}」？</strong>
+      <strong v-if="confirmTab === 'storage'">确认清空 {{ current.user_name }}（编号 {{ current.user_legacy_id }}）的全部对话附件？</strong>
+      <strong v-else>确认{{ sections[confirmTab].action }}「{{ current.name }}」？</strong>
       <div class="warn-box">{{ sections[confirmTab].warning }}</div>
       <div slot="footer" class="dialog-foot">
         <span v-if="confirmError" class="error-text" role="alert">{{ confirmError }}</span>
         <button class="btn" :disabled="confirming" @click="close">取消</button>
-        <button class="btn btn-danger-outline" :disabled="confirming || !!confirmError" @click="confirm">{{ confirming ? '处理中…' : confirmTab === 'tokens' ? '吊销' : '删除' }}</button>
+        <button class="btn btn-danger-outline" :disabled="confirming || !!confirmError" @click="confirm">{{ confirming ? '处理中…' : confirmTab === 'tokens' ? '吊销' : confirmTab === 'storage' ? '确认清空' : '删除' }}</button>
       </div>
     </el-dialog>
 
@@ -261,6 +358,10 @@
 import { listAiTools, getAiToolsMeta, updateBuiltinAiTool, updateCustomAiTool, deleteCustomAiTool } from '../../../api/erp/ai'
 import { listAiConnectors, deleteAiConnector, syncAiConnector, listAiTokens, revokeAiToken } from '../../../api/erp/ai'
 import { listAiDataSources, updateAiDataSource, deleteAiDataSource } from '../../../api/erp/ai'
+import { listAiStorageUsers, purgeAiUserChatAttachments } from '../../../api/erp/ai'
+import AiChatAttachmentsDialog from './AiChatAttachmentsDialog.vue'
+import AiStorageQuotaDialog from './AiStorageQuotaDialog.vue'
+import { formatStorageBytes, formatStorageQuota } from './aiStorageFormat'
 import AiDataSourceDialog from './AiDataSourceDialog.vue'
 import AiToolEditor from './AiToolEditor.vue'
 import AiToolTrial from './AiToolTrial.vue'
@@ -268,6 +369,7 @@ import AiTokenDialog from './AiTokenDialog.vue'
 import AiConnectorDialog from './AiConnectorDialog.vue'
 import AiMcpPager from './AiMcpPager.vue'
 import { copyText, errorText, resolveAiMcpEndpoint } from './aiMcpUtils'
+import { canAccessRoute, sessionAccess } from '../../../utils/routeAccess'
 
 const sources = {
   builtin: 'ERP 内置', erp_view: '业务视图', dify_kb: 'Dify 知识库', http_readonly: '外部 HTTP', mcp_remote: '远端 MCP'
@@ -275,7 +377,7 @@ const sources = {
 const sections = {
   tools: {
     name: '工具管理', search: '工具编码、名称或描述', empty: '暂无工具',
-    dialog: 'tool', add: '+ 新增工具',
+    dialog: 'tool', add: '新增工具',
     filters: {
       source_type: { '': '全部来源', ...sources },
       security_level: { '': '全部密级', L1: 'L1 一般', L2: 'L2 运营' }
@@ -286,7 +388,7 @@ const sections = {
   },
   tokens: {
     name: '入向连接密钥', search: '密钥名称、前缀或员工姓名', empty: '暂无密钥',
-    dialog: 'token', add: '🔑 颁发新密钥',
+    dialog: 'token', add: '颁发新密钥',
     filters: { status: { '': '全部状态', active: '生效中', expired: '已过期', revoked: '已吊销' } },
     columns: ['密钥名称 / 前缀', '绑定员工', '授权工具', '密级 / 限流', '有效期 / 最近使用', '状态', '操作'],
     list: listAiTokens, remove: revokeAiToken, action: '吊销密钥',
@@ -294,7 +396,7 @@ const sections = {
   },
   connectors: {
     name: '出向 MCP 连接器', search: '连接器名称或编码', empty: '暂无连接器',
-    dialog: 'connector', add: '+ 新增外部 MCP 连接器',
+    dialog: 'connector', add: '新增外部 MCP 连接器',
     filters: { status: { '': '全部状态', enabled: '已启用', disabled: '未启用' } },
     columns: ['连接器名称 / 编码', '协议与地址', '同步 / 启用', '最近检测', '状态', '操作'],
     list: listAiConnectors, remove: deleteAiConnector, action: '删除连接器',
@@ -302,26 +404,33 @@ const sections = {
   },
   dataSources: {
     name: '数据源白名单', search: '编码、名称或数据表', empty: '暂无自定义白名单表',
-    dialog: 'source', add: '+ 新增白名单表',
+    dialog: 'source', add: '新增白名单表',
     filters: { enabled: { '': '全部状态', enabled: '已启用', disabled: '已停用' } },
     columns: ['名称 / 编码', '数据表', '字段', '所需权限', '本人过滤', '启用', '操作'],
     list: listAiDataSources, remove: deleteAiDataSource, action: '删除白名单表',
     warning: '删除后，原编码不可复用，业务表数据保留。'
+  },
+  storage: {
+    name: '员工文件空间', search: '员工姓名、用户名、编号或部门', empty: '当前管辖范围内暂无员工',
+    filters: { filter: { '': '全部员工', has_chat: '有对话附件', over_80: '占用超 80%', custom: '已调额度' } },
+    columns: ['员工与部门', '知识库占用', '对话附件占用', '总占用 / 当前额度', '最近上传', '操作'],
+    list: listAiStorageUsers, action: '清空对话附件',
+    warning: '将永久删除该员工所有对话中的附件和对话附件目录下的残留文件。文字聊天记录和个人知识库保留。'
   }
 }
 
 function listState(key) {
   const query = { keyword: '' }
   for (const filter of Object.keys(sections[key].filters)) query[filter] = ''
-  return { query, page: 1, size: 10, total: null, items: [], kpi: {}, loading: false, error: '', seq: 0 }
+  return { query, page: 1, size: 10, total: null, scopeTotal: null, items: [], kpi: {}, loading: false, error: '', seq: 0 }
 }
 
 export default {
   name: 'AiToolsMcp',
-  components: { AiToolEditor, AiToolTrial, AiTokenDialog, AiConnectorDialog, AiDataSourceDialog, AiMcpPager },
+  components: { AiToolEditor, AiToolTrial, AiTokenDialog, AiConnectorDialog, AiDataSourceDialog, AiMcpPager, AiStorageQuotaDialog, AiChatAttachmentsDialog },
   data: () => ({
     sections, sources, tab: 'tools', meta: {}, booting: false, accessError: '',
-    lists: { tools: listState('tools'), tokens: listState('tokens'), connectors: listState('connectors'), dataSources: listState('dataSources') },
+    lists: Object.fromEntries(Object.keys(sections).map(key => [key, listState(key)])),
     builtins: [], savingSources: {}, catalogBusy: false, catalogError: '', catalogSeq: 0, enabledConnectors: null,
     sourceColors: { builtin: 'slate', erp_view: 'green', dify_kb: 'dify', http_readonly: 'amber', mcp_remote: 'slate' },
     tokenColors: { active: 'green', revoked: 'red', expired: 'amber' },
@@ -333,7 +442,16 @@ export default {
     endpoint: resolveAiMcpEndpoint()
   }),
   computed: {
-    canManage() { return !!(this.meta.permissions?.tools_manage || this.canIssue) },
+    canManage() { return this.canManageTools || this.canManageStorage },
+    canManageTools() { return !!(this.meta.permissions?.tools_manage || this.canIssue) },
+    canAnalyzeCost() { return this.meta.permissions?.cost_analyze === true },
+    canManageStorage() { return this.meta.permissions?.storage_manage === true },
+    storageOnly() { return this.canManageStorage && !this.canManageTools },
+    canUseChat() { return canAccessRoute(this.$router.resolve('/ai/chat').route, sessionAccess()) },
+    storageKpi() { return this.lists.storage.kpi },
+    // 首次未筛选请求负责提供管辖人数，完成前不让筛选覆盖它。加载失败可直接刷新。
+    waitingForScope() { return this.tab === 'storage' && this.lists.storage.scopeTotal === null },
+    companyScope() { return (this.storageKpi.scope || this.meta.permissions?.storage_scope) === 'all' },
     canIssue() { return !!this.meta.permissions?.token_manage },
     canManageSources() { return this.meta.permissions?.data_sources_manage === true },
     roleNames() { return new Map((this.meta.roles || []).map(role => [role.code, role.name])) },
@@ -341,34 +459,73 @@ export default {
       return this.catalogBusy || !!this.catalogError || Object.keys(this.savingSources).length > 0
     },
     tabs() {
-      const keys = this.canIssue ? ['tools', 'tokens', 'connectors'] : ['tools', 'connectors']
-      if (this.canManageSources) keys.push('dataSources')
+      const keys = []
+      if (this.canManageTools) {
+        keys.push('tools')
+        if (this.canIssue) keys.push('tokens')
+        keys.push('connectors')
+        if (this.canManageSources) keys.push('dataSources')
+      }
+      if (this.canManageStorage) keys.push('storage')
       return keys
     },
     section() { return sections[this.tab] },
+    sectionFilters() {
+      const filters = this.section.filters
+      if (this.tab !== 'tools' || !this.canAnalyzeCost) return filters
+      return { ...filters, security_level: { ...filters.security_level, L3: 'L3 机密' } }
+    },
     list() { return this.lists[this.tab] },
     filtered() { return Object.values(this.list.query).some(Boolean) },
     toolStats() { return this.lists.tools.kpi },
     tokenStats() { return this.canIssue ? this.lists.tokens.kpi : {} },
     showSkeleton() { return this.list.loading && (!this.list.items.length || this.switchedWhileLoading) },
+    storageCards() {
+      const kpi = this.storageKpi
+      const scope = this.companyScope ? '全公司' : '本部门含子部门'
+      const over = '超额 ' + this.count(kpi.over_limit_users) + ' 人'
+      return [
+        {
+          id: 'usage', tab: 'storage', filter: '', hint: '查看全部员工', icon: 'el-icon-folder-opened',
+          label: '管辖总占用', value: formatStorageBytes(kpi.total_used_bytes),
+          sub: scope + ' 共 ' + this.count(this.lists.storage.scopeTotal) + ' 人 · ' +
+            (this.companyScope ? '已产生占用 ' : '已使用 ') + this.count(kpi.active_users) + ' 人'
+        },
+        {
+          id: 'knowledge', label: '个人知识库占用', icon: 'el-icon-collection',
+          value: formatStorageBytes(kpi.personal_kb_bytes), sub: '私有目录 ai-personal-kb/'
+        },
+        {
+          id: 'attachments', tab: 'storage', filter: 'has_chat', hint: '查看有对话附件的员工', icon: 'el-icon-paperclip',
+          label: '对话附件占用', value: formatStorageBytes(kpi.chat_attachment_bytes),
+          sub: '共 ' + this.count(kpi.total_chat_files) + ' 份原件 · 删对话同步清理'
+        },
+        {
+          id: 'quota', tab: 'storage', filter: 'over_80', hint: '查看占用超 80% 的员工', icon: 'el-icon-odometer',
+          label: '默认额度与超额预警', warning: kpi.over_limit_users > 0 ? over : '',
+          value: kpi.default_quota_mb == null ? '—' : formatStorageQuota(kpi.default_quota_mb * 1048576),
+          sub: over + ' · 知识库与对话共用'
+        }
+      ]
+    },
     kpiCards() {
       const tools = this.toolStats
       const tokens = this.tokenStats
       return [
         {
-          id: 'tools', tab: 'tools', label: '已启用工具', value: tools.enabled_count,
+          id: 'tools', tab: 'tools', label: '已启用工具', icon: 'el-icon-set-up', value: tools.enabled_count,
           sub: '全部工具 · 内置 ' + this.count(tools.builtin_count) + ' · 自定义 ' + this.count(tools.custom_count)
         },
         {
-          id: 'tokens', tab: 'tokens', label: '生效密钥', value: tokens.active_count,
+          id: 'tokens', tab: 'tokens', label: '生效密钥', icon: 'el-icon-key', value: tokens.active_count,
           sub: this.canIssue ? '对外工具 ' + this.count(tools.external_count) : '无查看权限'
         },
         {
-          id: 'connectors', tab: 'connectors', label: '外部 MCP 连接器', value: this.connectorCount,
+          id: 'connectors', tab: 'connectors', label: '外部 MCP 连接器', icon: 'el-icon-connection', value: this.connectorCount,
           sub: '启用 ' + this.count(this.enabledConnectors)
         },
         {
-          id: 'calls', tab: 'tokens', label: '近 7 天 MCP / OpenAPI 调用', value: tokens.calls_7d,
+          id: 'calls', tab: 'tokens', label: '近 7 天 MCP / OpenAPI 调用', icon: 'el-icon-data-analysis', value: tokens.calls_7d,
           sub: this.canIssue ? '拦截 ' + this.count(tokens.denied_7d) + ' 次' : '无查看权限'
         }
       ]
@@ -376,7 +533,12 @@ export default {
   },
   watch: {
     tabs() { this.$nextTick(this.observeTabs) },
+    '$route.query.tab'(key) {
+      if (key === 'storage' && this.canManageStorage && !this.dialog) this.tab = key
+    },
     tab() {
+      const storage = this.lists.storage
+      if (this.tab === 'storage' && storage.total === null && !storage.loading) this.load('storage')
       this.switchedWhileLoading = this.list.loading
       this.$nextTick(this.alignInk)
     },
@@ -411,6 +573,19 @@ export default {
     clearTimeout(this._toastTimer)
   },
   methods: {
+    formatStorageBytes,
+    formatStorageQuota,
+    quotaSaved() {
+      this.close()
+      this.notify('文件空间额度已更新')
+      this.load('storage')
+    },
+    storageStale() {
+      // 单个员工调离管辖部门时只收回该员工详情，由员工列表重新判断全页权限。
+      this.close()
+      this.notify('员工状态或管辖范围已变化，正在刷新统计。', true)
+      this.load('storage')
+    },
     disableLeavingPane(el) {
       // 离场期间 tab 已指向新列表，旧面板不能再触发按钮或搜索事件。
       el.setAttribute('inert', '')
@@ -507,7 +682,10 @@ export default {
         const { data } = await getAiToolsMeta()
         if (this._isDestroyed) return
         this.meta = data.data
-        if (this.canManage) this.tabs.forEach(key => this.load(key))
+        if (this.canManage) {
+          this.tab = this.canManageStorage && this.$route.query.tab === 'storage' ? 'storage' : this.tabs[0]
+          this.tabs.forEach(key => this.load(key))
+        }
       } catch (err) {
         this.accessError = errorText(err)
       } finally {
@@ -516,6 +694,17 @@ export default {
     },
     loseAccess(key) {
       if (!this.canManage) return
+      if (key === 'storage') {
+        clearTimeout(this._timers.storage)
+        this.meta.permissions.storage_manage = false
+        this.lists.storage = listState('storage')
+        if (this.tab === key) {
+          this.close()
+          this.tab = 'tools'
+        }
+        this.notify('当前账号已无员工文件空间管理权限', true)
+        return
+      }
       if (key === 'dataSources') {
         clearTimeout(this._timers.dataSources)
         this.meta.permissions.data_sources_manage = false
@@ -544,16 +733,18 @@ export default {
         this.notify('当前账号已无密钥管理权限')
         return
       }
+      const keepStorage = this.canManageStorage
       this.close()
       this.catalogSeq++
       this.catalogBusy = false
       this.catalogError = ''
       this.builtins = []
       this.enabledConnectors = null
-      this.meta = {}
+      this.meta = keepStorage ? { permissions: { storage_manage: true, storage_scope: this.meta.permissions.storage_scope } } : {}
       this.accessError = '当前账号没有工具及连接器管理权限。'
-      this.tab = 'tools'
+      this.tab = keepStorage ? 'storage' : 'tools'
       for (const section of Object.keys(sections)) this.lists[section] = listState(section)
+      if (keepStorage) this.load('storage')
       this.connectorCount = null
     },
     scheduleSearch(event) {
@@ -568,6 +759,15 @@ export default {
       this.list.seq++
       this.list.loading = true
       this._timers[key] = setTimeout(() => this.load(key, 1), 300)
+    },
+    activateCard(card) {
+      if (!card.tab || !this.tabs.includes(card.tab)) return
+      if (card.tab !== 'storage') {
+        this.tab = card.tab
+        return
+      }
+      this.lists.storage.query.keyword = ''
+      this.filterBy('filter', card.filter)
     },
     filterBy(filter, value) {
       this.list.query[filter] = value
@@ -599,6 +799,8 @@ export default {
         const last = Math.max(1, Math.ceil(total / state.size))
         if (page > last) return this.load(key, last)
         Object.assign(state, { items, total, page, kpi: kpi || {} })
+        // 接口的 total 会随过滤条件变化，页签与管辖总占用只使用未筛选人数。
+        if (key === 'storage' && !params.keyword.trim() && !params.filter) state.scopeTotal = total
         if (key === 'dataSources') this.builtins = data.data.builtins
         if (key === 'connectors') {
           const unfiltered = !params.keyword.trim() && !params.status
@@ -643,7 +845,15 @@ export default {
       this.dialog = ''
       this.current = null
     },
+    isL3External(row, field) {
+      return row.security_level === 'L3' && field === 'allow_external_mcp'
+    },
+    switchDisabled(row, field) {
+      return this.isL3External(row, field) || row.source_type === 'mcp_remote' ||
+        !!this.savingTools[row.code] || this.lists.tools.loading
+    },
     switchHint(row, field) {
+      if (this.isL3External(row, field)) return 'L3 核心机密成本工具禁止对外 MCP 调用'
       if (row.source_type !== 'mcp_remote') return this.toggles[field]
       return field === 'enabled' ? '请在出向连接器中勾选或停用' : '禁止将远端工具转发给外部客户端'
     },
@@ -654,7 +864,7 @@ export default {
       this.load('connectors', 1)
     },
     async toggle(row, field) {
-      if (row.source_type === 'mcp_remote' || this.savingTools[row.code]) return
+      if (this.switchDisabled(row, field)) return
       const previous = row[field]
       const payload = { [field]: !previous, business_version: row.business_version }
       this.$set(this.savingTools, row.code, field)
@@ -673,13 +883,14 @@ export default {
         this.$set(this.rowErrors, row.code, reason)
         this.notify(reason, true)
         if (err.response?.status === 403) this.loseAccess('tools')
+        else if (row.security_level === 'L3' && err.response?.status === 404) await this.refreshCatalog()
         else if ([404, 409].includes(err.response?.status) || !err.response) await this.load('tools')
       } finally {
         this.$delete(this.savingTools, row.code)
       }
     },
     async refreshCatalog() {
-      if (!this.canManage || this._isDestroyed) return
+      if (!this.canManageTools || this._isDestroyed) return
       const seq = ++this.catalogSeq
       this.catalogBusy = true
       this.catalogError = ''
@@ -690,7 +901,17 @@ export default {
         if (this._isDestroyed || seq !== this.catalogSeq) return
         if (this.canManageSources && !data.data.permissions.data_sources_manage) this.loseAccess('dataSources')
         if (this.canIssue && !data.data.permissions.token_manage) this.loseAccess('tokens')
+        if (this.canManageStorage && !data.data.permissions.storage_manage) this.loseAccess('storage')
+        const costRevoked = this.canAnalyzeCost && !data.data.permissions.cost_analyze
         this.meta = data.data
+        if (!this.canManageTools && this.canManageStorage) this.loseAccess('tools')
+        else if (costRevoked && this.canManageTools) {
+          // 权限收回后清除旧目录和已隐藏的密级筛选，避免继续用上一次授权的数据编辑或试跑。
+          if (this.current?.security_level === 'L3') this.close()
+          this.lists.tools.items = []
+          if (this.lists.tools.query.security_level === 'L3') this.lists.tools.query.security_level = ''
+          this.load('tools', 1)
+        }
       } catch (err) {
         if (this._isDestroyed || seq !== this.catalogSeq) return
         if (err.response?.status === 403) this.loseAccess('tools')
@@ -792,6 +1013,13 @@ export default {
       this.confirming = true
       this.confirmError = ''
       try {
+        if (key === 'storage') {
+          const { data } = await purgeAiUserChatAttachments(this.current.user_legacy_id)
+          this.close()
+          this.notify(`已清理 ${data.data.deleted_files} 个对话附件，释放 ${formatStorageBytes(data.data.freed_bytes)}`)
+          this.load('storage')
+          return
+        }
         await sections[key].remove(id, business_version)
         this.close()
         this.notify(sections[key].action + '成功')
@@ -804,6 +1032,7 @@ export default {
         else this.load(key)
       } catch (err) {
         this.confirmError = errorText(err)
+        if (key === 'storage' && [403, 404].includes(err.response?.status)) return this.storageStale()
         if (err.response?.status === 403) this.loseAccess(key)
         else if (key === 'dataSources') this.refreshSources()
         else this.load(key)
@@ -829,27 +1058,84 @@ export default {
   min-width: 0;
 }
 
-/* Page Header */
-.page-header {
+.page-header,
+.kpi-card,
+.panel-card {
   background: #fff;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 16px 20px;
+  border: 1px solid #e6ece9;
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 4px 14px rgba(15, 23, 42, .025);
+}
+
+.page-header,
+.header-title,
+.header-actions,
+.header-sub {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 14px;
   flex-wrap: wrap;
+}
+
+.page-header {
+  justify-content: space-between;
+  padding: 16px 20px;
+  gap: 14px;
+}
+
+.header-title {
+  flex-wrap: nowrap;
+  gap: 12px;
+}
+
+.brand-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #008b4b 0%, #059669 100%);
+  box-shadow: 0 4px 12px rgba(0, 139, 75, .2);
+  color: #fff;
+  font-size: 21px;
 }
 
 .page-header h1 {
   margin: 0;
-  font-size: 18px;
+  font-size: 20px;
+  line-height: 1.35;
   font-weight: 700;
-  color: var(--text);
+  color: #0f172a;
 }
 
-/* KPI Strip */
+.header-sub {
+  gap: 8px;
+  margin-top: 3px;
+  font-size: 12.5px;
+  line-height: 20px;
+  min-height: 20px;
+  color: #64748b;
+}
+
+.scope-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--green-hover);
+  background: #e8f7ef;
+  padding: 0 7px;
+  border-radius: 10px;
+}
+
+.header-actions {
+  gap: 12px;
+  max-width: 100%;
+}
+
+.header-actions .btn i,
+.filters .btn i {
+  font-size: 15px;
+}
+
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -858,99 +1144,106 @@ export default {
 
 .kpi-card {
   position: relative;
-  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 20px 32px minmax(18px, auto);
+  gap: 5px 6px;
+  padding: 15px 17px;
   text-align: left;
   font: inherit;
-  background: #fff;
   transition: var(--mcp-control);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  animation: kpi-in .22s var(--mcp-ease);
 }
 
-.kpi-card::before {
-  content: "";
-  position: absolute;
-  inset: 0 10% auto;
-  height: 2px;
-  background: linear-gradient(90deg, transparent, var(--green), transparent);
-  opacity: 0;
-  transform: scaleX(.55);
-  transition: opacity .18s, transform .24s var(--mcp-ease);
+@keyframes kpi-in {
+  from {
+    opacity: .35;
+    transform: translateY(3px);
+  }
 }
 
 .kpi-card:enabled:hover {
   transform: translateY(-2px);
-  box-shadow: 0 6px 16px rgba(0, 105, 55, .09);
-  border-color: #addfc4;
+  box-shadow: 0 5px 14px rgba(0, 105, 55, .08);
+  border-color: #b6dfcb;
 }
 
 .kpi-card:enabled:active {
-  transform: scale(.985);
+  transform: scale(.99);
   transition-duration: .08s;
 }
 
-.kpi-card.accent::before {
-  opacity: 1;
-  transform: scaleX(1);
-}
-
 .kpi-label {
-  font-size: 12px;
-  color: var(--text-sub);
+  font-size: 13px;
+  line-height: 20px;
+  color: #475569;
 }
 
-.kpi-value {
-  font-size: 22px;
-  font-weight: 700;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
+.kpi-icon {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  align-self: start;
+  justify-self: end;
 }
 
-.kpi-sub {
-  font-size: 11px;
-  color: var(--text-sub);
-}
-
-.kpi-card.accent {
-  border-color: #a6dfbf;
-  background-color: #f8fefb;
-  box-shadow: 0 2px 6px rgba(0, 139, 75, .06);
-}
-
-.kpi-card.accent .kpi-value {
+i.kpi-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  font-size: 18px;
+  background: #ecf9f1;
   color: var(--green);
 }
 
-/* Tabs & Card */
+.kpi-card:nth-child(2) i {
+  color: #0e8076;
+  background: #eaf9f6;
+}
+
+.kpi-card:nth-child(4) i {
+  color: #52637b;
+  background: #f1f5f9;
+}
+
+.kpi-value {
+  grid-column: 1;
+  font: 700 24px/32px Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: #0f172a;
+}
+
+.kpi-sub {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-sub);
+}
+
+.kpi-card.accent .kpi-value,
+.kpi-card:first-child .kpi-value {
+  color: var(--green-hover);
+}
+
 .panel-card {
-  background: #fff;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  overflow: hidden;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   min-width: 0;
 }
 
 .tab-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
   padding: 0 20px;
-  border-bottom: 1px solid var(--border);
-  background: #fafdfb;
+  border-bottom: 1px solid #ebf0ed;
+  background: #fff;
 }
 
 .tabs {
   position: relative;
   display: flex;
-  gap: 4px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -974,7 +1267,7 @@ export default {
   background: transparent;
   color: var(--text-sub);
   font: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
@@ -993,66 +1286,75 @@ export default {
   font-weight: 600;
   padding: 0 7px;
   border-radius: 10px;
-  background: #e9f2ec;
-  color: var(--green-text);
-  line-height: 18px;
+  background: #f1f5f9;
+  color: var(--text-sub);
+  line-height: 20px;
+  min-width: 25px;
+  font-variant-numeric: tabular-nums;
 }
 
 .tab-btn.active .tab-count {
-  background: var(--green);
-  color: #fff;
+  background: #e8f7ef;
+  color: #00763f;
 }
 
 .endpoint-pill {
   display: inline-flex;
-  margin: 8px 0;
-  transition: var(--mcp-control);
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border: 1px solid var(--green-border);
-  border-radius: 16px;
-  background: var(--green-soft);
-  color: var(--green-text);
-  font-size: 11px;
-  font-family: Consolas, monospace;
+  max-width: 100%;
+  gap: 10px;
+  min-height: 34px;
+  padding: 5px 12px;
+  background: #f8faf9;
+  border: 1px solid #e6ece9;
+  border-radius: 18px;
+  transition: var(--mcp-control);
 }
 
-.endpoint-pill:hover {
-  border-color: var(--green);
+.endpoint-pill code {
+  font: 12px/18px Consolas, monospace;
+  color: #475569;
+  text-align: left;
+}
+
+.endpoint-pill:hover,
+.endpoint-pill.copied {
+  background: var(--green-soft);
+  border-color: #b6dfcb;
 }
 
 .endpoint-pill:active {
-  transform: scale(.97);
+  transform: scale(.99);
 }
 
-.endpoint-pill.copied {
-  color: #fff;
-  background-color: var(--green);
-  border-color: var(--green);
-  box-shadow: 0 0 0 3px rgba(0, 139, 75, .09);
-}
-
-/* 两种反馈占据同一格，复制成功时不把页签挤到下一行。 */
+/* 两种反馈占据同一格，避免改变页头宽度。 */
 .copy-state {
   display: grid;
+  flex: none;
   place-items: center;
   white-space: nowrap;
+  border-left: 1px solid #dae5df;
+  padding-left: 10px;
+  color: var(--green-hover);
+  font-size: 12px;
+  font-weight: 600;
 }
 
-.copy-state > * {
+.copy-state span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   grid-area: 1 / 1;
   transition: opacity .14s, transform .18s var(--mcp-ease);
 }
 
 .copy-state i {
-  font-size: 13px;
+  font-size: 14px;
 }
 
-.endpoint-pill:not(.copied) .copy-state span,
-.endpoint-pill.copied .copy-state i {
+.copy-state span[aria-hidden="true"] {
   opacity: 0;
-  transform: scale(.85);
+  transform: translateY(3px);
 }
 
 .pane-fade-enter-active {
@@ -1093,7 +1395,7 @@ export default {
 .filter-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
   flex: 1;
   min-width: 0;
@@ -1110,9 +1412,26 @@ export default {
   font-weight: 500;
 }
 
-.search-input {
-  width: 250px;
+.filters .search-box {
+  flex: 0 1 260px;
   max-width: 100%;
+}
+
+@media (min-width: 1240px) {
+  .tool-filters .search-box {
+    flex: 1 1 184px;
+    max-width: 260px;
+  }
+}
+
+.filters .spinning {
+  animation: refresh-spin 1s linear infinite;
+}
+
+@keyframes refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .empty, .empty-cell {
@@ -1134,20 +1453,20 @@ summary {
 /* Table */
 .table-wrap {
   width: 100%;
-  overflow-x: auto;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid #edf2ef;
+  border-radius: 10px;
 }
 
 table {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 th, td {
-  padding: 11px 12px;
+  padding: 13px 14px;
   border-bottom: 1px solid #f1f5f9;
   text-align: left;
   vertical-align: middle;
@@ -1155,7 +1474,8 @@ th, td {
 
 th {
   background: #f8faf9;
-  color: #475569;
+  color: #64748b;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -1226,22 +1546,25 @@ tbody:not(.placeholder-rows) tr:hover td:first-child::after {
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
-  gap: 2px;
+  gap: 4px;
   margin-inline: -4px;
   white-space: nowrap;
 }
 
 .action-row .link-btn {
   flex: none;
-  padding: 3px 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px;
+}
+
+.action-row i {
+  font-size: 14px;
 }
 
 .table-tools th:first-child {
   width: max(242px, 21%);
-}
-
-.table-tools .builtin-code {
-  white-space: nowrap;
 }
 
 .table-tools .badge.dify {
@@ -1259,7 +1582,12 @@ tbody:not(.placeholder-rows) tr:hover td:first-child::after {
 }
 
 .table-tools th:nth-child(5) {
-  width: 88px;
+  width: 96px;
+}
+
+.table-tools .external-lock {
+  color: var(--amber-text);
+  white-space: nowrap;
 }
 
 .table-tools th:nth-child(6),
@@ -1304,7 +1632,7 @@ tbody:not(.placeholder-rows) tr:hover td:first-child::after {
 }
 
 .table-tokens th:last-child {
-  width: 176px;
+  width: 174px;
 }
 
 .table-connectors th:nth-child(2) {
@@ -1316,7 +1644,119 @@ tbody:not(.placeholder-rows) tr:hover td:first-child::after {
 }
 
 .table-connectors th:last-child {
-  width: 246px;
+  width: 254px;
+}
+
+.table-storage {
+  font-variant-numeric: tabular-nums;
+}
+
+.table-storage th:first-child {
+  width: 24%;
+}
+
+.table-storage th:nth-child(2) {
+  width: 11%;
+}
+
+.table-storage th:nth-child(3) {
+  width: 16%;
+}
+
+.table-storage th:nth-child(5) {
+  width: 120px;
+}
+
+.table-storage th:last-child {
+  width: 190px;
+}
+
+.employee,
+.employee-name,
+.departments,
+.usage-head,
+.usage-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.employee {
+  gap: 10px;
+  flex-wrap: nowrap;
+}
+
+.employee-name strong,
+.bytes {
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.username,
+.usage-head {
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.id-tag,
+.departments span,
+.file-count {
+  border-radius: 10px;
+  font-size: 11px;
+  padding: 1px 7px;
+  color: #64748b;
+  background: #f1f5f9;
+}
+
+.id-tag {
+  font: 11px/16px Consolas, monospace;
+  color: #00763f;
+  background: #ecf9f1;
+}
+
+.departments,
+.file-count {
+  margin-top: 4px;
+}
+
+.file-count {
+  width: fit-content;
+  color: #00763f;
+  background: #effaf5;
+}
+
+.bytes,
+.timestamp,
+.usage-status {
+  font-family: Consolas, monospace;
+}
+
+.timestamp {
+  font-size: 12px;
+  color: #475569;
+}
+
+.muted {
+  font-weight: 400;
+  color: #94a3b8;
+}
+
+.usage-head {
+  justify-content: space-between;
+  margin-bottom: 7px;
+}
+
+.usage-head .bytes {
+  font-size: 13px;
+}
+
+.usage-status .badge {
+  padding: 0 6px;
+}
+
+.table-storage .link-btn {
+  font-size: 13px;
 }
 
 .dialog-foot .error-text {
@@ -1400,21 +1840,35 @@ tbody:not(.placeholder-rows) tr:hover td:first-child::after {
   .filter-left .segmented button {
     padding-inline: 8px;
   }
-  .search-input {
-    width: 215px;
-  }
-  th,
-  td {
-    padding: 10px 8px;
-  }
   .tab-btn {
     padding-inline: 10px;
   }
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1320px) {
+  th,
+  td {
+    padding-inline: 9px;
+  }
+  .kpi-card {
+    padding-inline: 12px;
+  }
+  .filter-left .segmented button {
+    padding-inline: 6px;
+  }
+}
+
+@media (max-width: 1239px) {
+  .page-header {
+    padding: 14px 16px;
+  }
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .kpi-card {
+    padding: 11px 14px;
+    row-gap: 2px;
   }
   .tab-bar {
     gap: 0;
@@ -1424,19 +1878,29 @@ tbody:not(.placeholder-rows) tr:hover td:first-child::after {
     gap: 0;
   }
   .tab-btn {
-    padding: 11px 7px;
-    font-size: 12px;
+    padding: 12px 6px;
+    gap: 5px;
   }
   .filters {
     align-items: flex-start;
   }
   .filter-left {
-    flex-basis: 420px;
+    flex-basis: 400px;
+  }
+  .filters .search-box {
+    flex-grow: 1;
   }
   .tool-filters .source-filter {
     order: 1;
-    max-width: 100%;
   }
+  .filter-left .segmented {
+    height: auto;
+    min-height: 34px;
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 1180px) {
   table,
   tbody {
     display: block;
@@ -1483,6 +1947,34 @@ tbody:not(.placeholder-rows) tr:hover td:first-child::after {
   .table-dataSources td:nth-child(4) details {
     display: inline;
   }
+  .table-storage tbody:not(.placeholder-rows) tr {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, .8fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 14px;
+    padding: 16px;
+  }
+  .table-storage tbody:not(.placeholder-rows) td:first-child {
+    grid-column: auto;
+  }
+  .table-storage tbody:not(.placeholder-rows) td:first-child::after {
+    left: -16px;
+  }
+  .table-storage td[data-label]::before {
+    display: block;
+    margin: 0 0 3px;
+    font-size: 12px;
+  }
+  .table-storage td:nth-child(4) {
+    grid-column: 1 / 3;
+  }
+  .table-storage .action-row {
+    border-top: 1px solid #f1f5f9;
+    padding-top: 10px;
+  }
+  .table-storage .file-count {
+    display: inline-block;
+    margin: 0 0 0 4px;
+  }
 }
 
 @media (max-width: 780px) {
@@ -1492,22 +1984,46 @@ tbody:not(.placeholder-rows) tr:hover td:first-child::after {
   .page-header {
     padding: 14px;
   }
-  .kpi-grid,
+  .table-storage tbody:not(.placeholder-rows) tr,
   tbody tr {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .table-storage td:nth-child(4) {
+    grid-column: auto;
   }
   td:first-child {
     grid-column: auto;
   }
-  .table-tools .builtin-code {
-    white-space: normal;
+  .filter-left,
+  .filters .search-box {
+    flex-basis: 100%;
   }
   td.empty-cell {
     grid-column: 1 / -1;
   }
   .action-row {
-    gap: 6px;
+    gap: 2px;
     flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 600px) {
+  .kpi-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kpi-card {
+    grid-template-rows: minmax(20px, auto) auto auto;
+  }
+  .page-header h1 {
+    font-size: 18px;
+  }
+  .endpoint-pill {
+    flex-wrap: wrap;
+    border-radius: 10px;
+  }
+  .copy-state {
+    padding-left: 0;
+    border: 0;
   }
 }
 </style>

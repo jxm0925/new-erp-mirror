@@ -4,17 +4,18 @@ declare(strict_types=1);
 
 namespace App\Services\Erp\Ai;
 
-use App\Models\Erp\{AiAgent, AiAgentVersion, AiTool};
+use App\Models\Erp\{AiAgent, AiAgentVersion};
 use App\Services\Erp\AuthContextService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Throwable;
 
 final class AiAgentService
 {
+    public const COST_ADVISOR = 'cost_advisor';
+
     public function __construct(private readonly AuthContextService $auth, private readonly AiToolRegistry $tools) {}
 
     public function assertWorkspace(object $actor, array $permCodes): void
@@ -31,18 +32,20 @@ final class AiAgentService
 
     public function ensureBuiltinAgents(): void
     {
+        $generalTools = array_filter($this->tools->builtins(),
+            static fn (array $tool): bool => in_array($tool['security_level'], ['L1', 'L2'], true));
         $builtins = [
-            // 初始版本只保存内置工具，通用助手在读取时补齐公司知识库。
-            ['general', '简谈 AI · 通用助手', 'general', 'L2', array_keys($this->tools->builtins()),
+            // 公司知识库随员工授权和密级变化，初始版本只保存内置工具。
+            ['general', '简谈 AI · 通用助手', 'general', 'L2', array_keys($generalTools),
                 '像自然的中文聊天助手一样交流。用户问 ERP 业务时主动调用可用只读工具，说明查询范围和时间；无数据、无权限或工具失败时如实说明。',
                 '串联销售、客户、采购与生产记录，帮你快速查单据、看进展、理清今天的业务重点。',
                 ['列出本周待交付的销售订单，标明交期与当前进度', '帮我查看近期商机的跟进记录和待确认事项', '查看双滤高配智能款的现有 SKU 与默认 BOM']],
             ['water_config', '水质配置单助手', 'sales', 'L2', ['erp.master.products_skus_boms'],
-                '根据客户水质参数和化验单文字匹配真实商品与 SKU，输出建议配置单。先追问缺失的产水量、用途、原水指标和 380V/220V 电源条件。仅使用查询到的型号与规格，不编造去除能力、认证或配件，不触碰采购价、成本和毛利。',
+                '根据水质参数、化验单图片和可用公司知识库匹配真实商品与 SKU，输出建议配置单。先追问缺失或看不清的产水量、用途、原水指标和 380V/220V 电源条件。仅使用查询到的型号与规格，不编造去除能力、认证或配件，不触碰采购价、成本和毛利。按用户要求生成销售订单预填建议卡，由销售确认后填表，绝不保存或提交。',
                 '读懂水质资料，结合真实商品与 BOM 整理配置建议，逐项列明还需客户确认的参数。',
                 ['整理一份选型前需向客户确认的水质、产水量和电源参数清单', '查询双滤高配智能款的现有配置，列出关键部件', '对比现有净水设备 SKU，说明用途与配置差异']],
             ['crm_reply', '客户回复与话术', 'crm', 'L2', ['erp.crm.customers_and_followups', 'erp.master.products_skus_boms'],
-                '结合当前可见客户、商机与真实产品，梳理客户异议和风险，给出两到三套可直接复制的微信回复。明确哪些承诺需要人工确认，不替公司承诺未核实的价格、交期或技术指标。',
+                '结合聊天截图、可见客户、商机与可用公司知识库，区分客户原话和我方回复，梳理客户异议和风险，给出两到三套可直接复制的微信回复。不替公司承诺未核实的价格、交期或技术指标。按用户要求生成 CRM 跟进预填建议卡，由销售确认后填表，绝不保存或提交。',
                 '结合客户跟进和产品配置拆解顾虑，起草可直接发给客户的微信回复与跟进话术。',
                 ['客户说双滤高配智能款报价偏高，帮我起草一段解释配置价值的微信回复', '客户催问交期，帮我写一段不擅自承诺日期的回复', '整理近期商机的客户顾虑，并建议下一次跟进怎么问']],
             ['daily_report', '日报分析官', 'crm', 'L2', ['erp.crm.daily_reports', 'erp.crm.customers_and_followups'],
@@ -53,6 +56,13 @@ final class AiAgentService
                 '分析工单交期风险、子件未开子工单卡点、返工热点和工时偏差。需要详情时继续查询主子工单树和缺件提醒。只使用生产数量、工序、人员、时间，不输出价格、计酬金额、成本或毛利。',
                 '聚焦工单进度、子件卡点、返工与实际工时，帮车间及时发现交期风险和待协调事项。',
                 ['查看本周待完工工单，按交期列出当前工序与风险', '哪些工单有缺件提醒或子件尚未开工？', '汇总本周焊接、打磨和总装的返工及实际工时']],
+            [self::COST_ADVISOR, '成本核算参谋', 'finance', 'L3', AiToolRegistry::COST_TOOLS,
+                '围绕水处理设备的订单毛利、BOM 报价和制造成本提供只读分析。先核对订单号或规格，再引用工具核算结果，逐项指出成本来源与未结清原因。',
+                '按订单拆解五项实际成本，按默认 BOM 估算报价，追踪采购涨跌和低毛利订单。',
+                ['拆解最近发货的净水设备订单，分别列出材料、包装、承运费、提成和售后损耗',
+                    '双滤高配智能款做 3 台，按默认 BOM 测算成本，标出缺价物料和采购涨跌超过 10% 的物料',
+                    '查看近 30 天各产品的毛利和亏损订单，区分已结清与含在制的订单',
+                    '双滤高配智能款每台拟报价 8000 元，比较原价、95 折、9 折和 85 折的预计毛利']],
         ];
         foreach ($builtins as [$code, $name, $category, $level, $toolCodes, $prompt, $description, $quickPrompts]) {
             if (AiAgent::withTrashed()->where('code', $code)->exists()) continue;
@@ -70,30 +80,37 @@ final class AiAgentService
         }
     }
 
-    private function includeGeneralTools(AiAgent $agent): void
+    private function includeGeneralTools(AiAgent $agent, array $catalog): void
     {
-        // 对已有通用助手只补运行时默认能力，不重写已发布版本或恢复停用的助手。
-        // 每次对话仍与当前员工可用目录取交集，历史版本的其他工具选择保持原样。
-        if ($agent->code !== 'general' || $agent->scope_type !== 'system') return;
         $version = $agent->publishedVersion;
         if (!$version) return;
         $codes = $version->tool_codes ?? [];
-        $defaults = $agent->security_level === 'L2'
-            ? ['erp.purchase.documents', AiToolRegistry::PERSONAL_KNOWLEDGE]
-            : [AiToolRegistry::PERSONAL_KNOWLEDGE];
-        if (Schema::hasTable('erp_ai_tools')) {
-            $knowledgeCodes = AiTool::query()->where('source_type', 'dify_kb')->where('enabled', true)
-                ->whereIn('security_level', $agent->security_level === 'L2' ? ['L1', 'L2'] : ['L1'])
-                ->orderBy('sort_order')->orderBy('id')->pluck('code')->all();
-            $defaults = [...$defaults, ...$knowledgeCodes];
+        // 直接使用当前员工、当前密级的可用目录。只在内存补齐，不能将某位员工的授权固化到发布版本。
+        if ($agent->scope_type === 'system' && in_array($agent->code, ['general', 'water_config', 'crm_reply'], true)) {
+            if ($agent->code === 'general') {
+                if ($agent->security_level === 'L2') $codes[] = 'erp.purchase.documents';
+                $codes[] = AiToolRegistry::PERSONAL_KNOWLEDGE;
+            }
+            foreach ($catalog as $code => $tool) {
+                if ($tool['source_type'] === 'dify_kb') $codes[] = $code;
+            }
         }
         // 20 项限制针对人工提交的版本，不能截断运行时接入的知识库。
-        $version->tool_codes = array_values(array_unique([...$codes, ...$defaults]));
+        $version->tool_codes = array_values(array_unique(array_intersect($codes, array_keys($catalog))));
     }
 
-    private function visibleQuery(object $actor): Builder
+    private function visibleQuery(object $actor, array $permCodes): Builder
     {
-        $query = AiAgent::query()->whereIn('security_level', ['L1', 'L2']);
+        // 先限定密级，再判断工作室管理权。保留代码即使被旧数据错误标成低密级也不能作为普通智能体运行。
+        $cost = in_array('ai.cost.analyze', $permCodes, true)
+            && in_array('ai.cost.analyze', $this->auth->permissionCodes($actor), true);
+        $query = AiAgent::query()->where(function (Builder $levels) use ($cost): void {
+            $levels->whereIn('security_level', ['L1', 'L2'])->where('code', '!=', self::COST_ADVISOR);
+            if ($cost) {
+                $levels->orWhere(fn (Builder $q) => $q->where('security_level', 'L3')->where('scope_type', 'system')
+                    ->where('code', self::COST_ADVISOR)->where('allow_external_mcp', false));
+            }
+        });
         if ($this->canManage($actor)) return $query;
         $roles = DB::table('erp_rbac_user_roles as ur')->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
             ->where('ur.user_legacy_id', $actor->legacy_id)->where('r.enabled', true)->pluck('r.code')->all();
@@ -111,22 +128,18 @@ final class AiAgentService
     public function listing(object $actor, array $permCodes, array $filters = []): array
     {
         $this->assertWorkspace($actor, $permCodes);
-        $query = $this->visibleQuery($actor)->with('publishedVersion');
+        $query = $this->visibleQuery($actor, $permCodes)->with('publishedVersion');
         if (empty($filters['include_disabled'])) $query->where('status', 'published');
         elseif (!$this->canManage($actor)) $query->where(fn ($q) => $q->where('status', 'published')->orWhere('owner_legacy_id', $actor->legacy_id));
         if (!empty($filters['keyword'])) $query->where('name', 'like', '%'.addcslashes($filters['keyword'], '\\%_').'%');
-        $visibleCodes = [];
-        return $query->orderBy('sort_order')->orderBy('id')->paginate($filters['per_page'] ?? 10)->through(function (AiAgent $agent) use ($actor, $permCodes, &$visibleCodes): array {
-            $this->includeGeneralTools($agent);
-            // 列表也不能暴露无权知识库的编码，包括其他智能体手动挂载的工具。仅在本页内按密级复用目录。
-            $version = $agent->publishedVersion;
-            if ($version && $version->tool_codes) {
-                $level = $agent->security_level;
-                $visibleCodes[$level] ??= array_keys($this->tools->available($actor, $permCodes, $level));
-                $version->tool_codes = array_values(array_intersect($version->tool_codes, $visibleCodes[$level]));
-            }
+        $catalogs = [];
+        return $query->orderBy('sort_order')->orderBy('id')->paginate($filters['per_page'] ?? 10)->through(function (AiAgent $agent) use ($actor, $permCodes, &$catalogs): array {
+            $level = $agent->security_level;
+            $catalogs[$level] ??= $this->tools->available($actor, $permCodes, $level);
+            $this->includeGeneralTools($agent, $catalogs[$level]);
             return $agent->toArray() + ['is_mine' => $agent->scope_type === 'personal' && (int) $agent->owner_legacy_id === (int) $actor->legacy_id,
-                'can_manage' => $this->canManage($actor) || ($agent->scope_type === 'personal' && (int) $agent->owner_legacy_id === (int) $actor->legacy_id)];
+                'can_manage' => $level !== 'L3' && ($this->canManage($actor)
+                    || ($agent->scope_type === 'personal' && (int) $agent->owner_legacy_id === (int) $actor->legacy_id))];
         })->toArray();
     }
 
@@ -141,9 +154,9 @@ final class AiAgentService
                     .'缺少的业务能力单独列为 missing_capabilities，发布需用户点击确认，聊天本身不会自动发布。当前真实工具目录：'
                     .json_encode($catalog, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)];
         }
-        $agent = $this->visibleQuery($actor)->where('code', $code)->where('status', 'published')->with('publishedVersion')->first();
+        $agent = $this->visibleQuery($actor, $permCodes)->where('code', $code)->where('status', 'published')->with('publishedVersion')->first();
         abort_unless($agent && $agent->publishedVersion && (int) $agent->publishedVersion->agent_id === (int) $agent->id, 404, '智能体不存在、已停用或不在可见范围。');
-        $this->includeGeneralTools($agent);
+        $this->includeGeneralTools($agent, $this->tools->available($actor, $permCodes, $agent->security_level));
         return ['id' => $agent->id, 'code' => $agent->code, 'name' => $agent->name, 'security_level' => $agent->security_level]
             + $agent->publishedVersion->only(['system_prompt', 'tool_codes', 'quick_prompts', 'temperature', 'service_code', 'model_name']);
     }
@@ -230,7 +243,7 @@ final class AiAgentService
     private function assertOwner(AiAgent $agent, object $actor): void
     {
         abort_unless($this->canManage($actor) || ($agent->scope_type === 'personal' && (int) $agent->owner_legacy_id === (int) $actor->legacy_id), 403, '只能管理本人创建的个人智能体。');
-        abort_unless(in_array($agent->security_level, ['L1', 'L2'], true), 403, '本期接口不管理 L3 智能体。');
+        abort_unless(in_array($agent->security_level, ['L1', 'L2'], true) && $agent->code !== self::COST_ADVISOR, 403, '此智能体不允许通过普通接口管理。');
     }
 
     public function update(int $id, array $input, object $actor, array $permCodes): array

@@ -17,9 +17,9 @@
             条目 {{ quota.total_count }} / {{ quota.max_docs }}
             <span class="track"><i :style="{ width: percent(quota.total_count, quota.max_docs) }"></i></span>
           </div>
-          <div class="inline">
-            媒体 {{ megabytes(quota.media_bytes) }} MB / {{ quota.max_media_bytes / 1073741824 }} GB
-            <span class="track"><i :style="{ width: percent(quota.media_bytes, quota.max_media_bytes) }"></i></span>
+          <div class="inline" :title="'知识库 ' + formatStorageBytes(quota.personal_kb_bytes) + ' + 对话附件 ' + formatStorageBytes(quota.chat_attachment_bytes)">
+            知识库 + 对话附件 {{ formatStorageBytes(quota.total_used_bytes) }} / {{ formatStorageQuota(quota.max_media_bytes) }}
+            <span class="track"><i :style="{ width: percent(quota.total_used_bytes, quota.max_media_bytes) }"></i></span>
           </div>
         </div>
       </div>
@@ -27,7 +27,7 @@
       <div class="inline spread filters">
         <div class="inline filter-fields">
           <el-input v-model="filters.keyword" class="kb-search" size="small" clearable maxlength="200"
-            :disabled="writing" placeholder="搜索标题、标签、正文或媒体说明" aria-label="搜索个人知识"
+            :disabled="writing" placeholder="搜索标题、标签、正文或附件说明" aria-label="搜索个人知识"
             @input="searchSoon" @keyup.enter.native="loadList(1)" @clear="loadList(1)" />
           <div v-for="group in groups" :key="group.key" class="segmented" role="group" :aria-label="group.label">
             <button v-for="(label, value) in group.options" :key="value" :disabled="writing"
@@ -75,9 +75,10 @@
               <td :data-label="columns[1]"><span class="badge slate category">{{ row.category }}</span></td>
               <td :data-label="columns[2]">
                 <div class="inline media-badges">
+                  <span v-if="row.doc_file_count" class="badge green">原件 {{ row.doc_file_count }}</span>
                   <span v-if="row.image_count" class="badge green">🖼 {{ row.image_count }} 图</span>
                   <span v-if="row.video_count" class="badge amber">🎬 {{ row.video_count }} 视频</span>
-                  <span v-if="!row.video_count && !row.image_count" class="badge slate">📄 纯文档</span>
+                  <span v-if="!row.doc_file_count && !row.video_count && !row.image_count" class="badge slate">📄 纯文档</span>
                 </div>
                 <small class="sub-text">{{ row.char_count.toLocaleString() }} 字<span v-if="row.media_bytes"> · {{ fileSize(row.media_bytes) }}</span></small>
               </td>
@@ -131,18 +132,20 @@
 
       <div class="form-item full media-section">
         <div class="inline spread">
-          <strong>🖼 图片与视频附件（{{ draft.media_json.length }} / 10 个）</strong>
-          <span class="muted">图片 JPG/PNG/WEBP/GIF ≤15 MB · 视频 MP4/MOV/WEBM ≤100 MB</span>
+          <strong>📎 原件与媒体附件（{{ draft.media_json.length }} / 10 个）</strong>
+          <span class="muted">原件 PDF ≤30 MB · Word/Excel ≤20 MB（原样保留格式） · 图片 ≤15 MB · 视频 ≤100 MB</span>
         </div>
+        <input ref="docFiles" type="file" hidden multiple accept=".pdf,.docx,.doc,.xlsx,.xls" @change="pickMedia">
         <input ref="images" type="file" hidden multiple accept=".jpg,.jpeg,.png,.webp,.gif" @change="pickMedia">
         <input ref="videos" type="file" hidden multiple accept=".mp4,.mov,.webm" @change="pickMedia">
-        <input ref="media" type="file" hidden multiple accept=".jpg,.jpeg,.png,.webp,.gif,.mp4,.mov,.webm" @change="pickMedia">
+        <input ref="media" type="file" hidden multiple accept=".pdf,.docx,.doc,.xlsx,.xls,.jpg,.jpeg,.png,.webp,.gif,.mp4,.mov,.webm" @change="pickMedia">
         <div class="inline spread drop-area" :class="{ dragging }" @dragover.prevent="dragging = !uploadDisabled"
           @dragleave="dragging = false" @drop.prevent="dropMedia" @click="!uploadDisabled && $refs.media.click()">
-          <span><strong>拖拽图片或视频到此处</strong>，上传至私有 OSS 目录，生成临时签名预览</span>
+          <span><strong>拖拽原件、图片或视频到此处</strong>，原样保存至私有 OSS</span>
           <div class="inline">
-            <button class="btn accent" :disabled="uploadDisabled" @click.stop="$refs.images.click()">+ 添加图片</button>
-            <button class="btn accent" :disabled="uploadDisabled" @click.stop="$refs.videos.click()">+ 添加视频</button>
+            <button class="btn accent" title="PDF、DOCX、DOC、XLSX、XLS" :disabled="uploadDisabled" @click.stop="$refs.docFiles.click()">+ 添加文档原件</button>
+            <button class="btn accent" title="JPG、PNG、WEBP、GIF" :disabled="uploadDisabled" @click.stop="$refs.images.click()">+ 添加图片</button>
+            <button class="btn accent" title="MP4、MOV、WEBM" :disabled="uploadDisabled" @click.stop="$refs.videos.click()">+ 添加视频</button>
           </div>
         </div>
         <div v-if="upload" class="inline upload" role="status">
@@ -150,8 +153,9 @@
           <span class="track"><i :style="{ width: upload.percent + '%' }"></i></span>
           <span>{{ upload.percent }}%{{ upload.percent === 100 ? ' · 正在存储' : '' }}</span>
         </div>
-        <div v-for="item in draft.media_json" :key="item.id" class="media-row">
-          <span v-if="!item.preview_url" class="muted">暂无法预览</span>
+        <div v-for="item in draft.media_json" :key="item.id" class="media-row" :class="{ 'document-row': item.type === 'document' }">
+          <span v-if="item.type === 'document'" class="document-type">{{ documentType(item.name) }}</span>
+          <span v-else-if="!item.preview_url" class="muted">暂无法预览</span>
           <button v-else-if="item.type === 'image'" class="thumbnail" :aria-label="'查看大图 ' + item.name" @click="preview = item">
             <img :src="item.preview_url" :alt="item.name">
           </button>
@@ -160,28 +164,33 @@
             <div class="inline">
               <strong>{{ item.name }}</strong>
               <span class="badge slate">{{ fileSize(item.size_bytes) }}</span>
-              <span class="badge green">OSS 私有已传</span>
+              <span class="badge green">{{ item.type === 'document' ? 'OSS 原件已存' : 'OSS 私有已传' }}</span>
             </div>
             <input v-model="item.caption" class="input caption" maxlength="500" :disabled="writing"
-              :aria-label="item.name + ' 一句话说明'" placeholder="一句话说明图片或视频内容（参与 AI 检索）">
+              :aria-label="item.name + ' 一句话说明'" placeholder="一句话说明附件内容（参与 AI 检索）">
           </div>
           <div class="inline media-actions">
+            <template v-if="item.type === 'document'">
+              <a v-if="item.preview_url" class="btn accent" :href="item.preview_url" target="_blank" rel="noopener noreferrer"
+                title="签名链接 30 分钟有效，过期请重新打开条目">预览 / 下载</a>
+              <span v-else class="muted">暂无法预览或下载</span>
+            </template>
             <button class="btn" :disabled="writing || extracting || referenced(item)" @click="insertMedia(item)">
               {{ referenced(item) ? '已插入正文' : '插入正文' }}
             </button>
             <button class="link-btn danger" :disabled="writing || extracting" @click="removeMedia(item)">移除</button>
           </div>
         </div>
-        <span v-if="!draft.media_json.length && !upload" class="muted empty-media">暂无图片或视频，也可直接填写正文保存</span>
+        <span v-if="!draft.media_json.length && !upload" class="muted empty-media">暂无附件，也可直接填写正文保存</span>
       </div>
 
       <div class="form-item full">
         <div class="inline spread">
-          <label for="kb-content">文字说明 / 正文（支持 Markdown，可手写或导入文档）</label>
+          <label for="kb-content">文字说明 / 正文（支持 Markdown，参与检索）</label>
           <div class="inline">
-            <input ref="document" type="file" hidden accept=".txt,.md,.csv,.json,.docx,.xlsx,.xls" @change="importDocument">
-            <button class="btn" :disabled="writing || extracting" title="支持 TXT、MD、CSV、JSON、DOCX、XLSX、XLS，最大 5 MB"
-              @click="$refs.document.click()">{{ extracting ? '正在提取正文…' : '📄 导入 Word / Excel / MD 提取正文' }}</button>
+            <input ref="document" type="file" hidden accept=".txt,.md,.csv,.json,.docx,.xlsx,.xls,.pdf" @change="importDocument">
+            <button class="btn" :disabled="writing || extracting" title="仅提取文字，不保存原件。文字型 PDF ≤ 15 MB，TXT、MD、CSV、JSON、DOCX、XLSX、XLS ≤ 5 MB。要保留格式或保存扫描件，请在上方添加文档原件。"
+              @click="$refs.document.click()">{{ extracting ? '正在提取正文…' : '提取文字到正文（可选）' }}</button>
             <span class="muted">{{ charCount.toLocaleString() }} / 50,000 字</span>
           </div>
         </div>
@@ -221,7 +230,7 @@
     </el-dialog>
     <el-dialog v-if="replacement" class="mcp-dialog" append-to-body width="440px" top="0" :visible="true"
       title="导入文档" :close-on-click-modal="false" @close="replacement = null">
-      <div>已有正文，是否用《{{ replacement.name }}》的提取结果替换？原有图片和视频仍会保留。</div>
+      <div>已有正文，是否用《{{ replacement.name }}》的提取结果替换？原有附件仍会保留。</div>
       <div slot="footer" class="dialog-foot">
         <button class="btn" @click="replacement = null">取消</button>
         <button class="btn btn-primary" @click="applyDocument(replacement)">替换正文</button>
@@ -257,9 +266,15 @@
 import { listPersonalKb, getPersonalKb, createPersonalKb, updatePersonalKb, togglePersonalKbStatus, deletePersonalKb } from '../../../api/erp/ai'
 import { extractPersonalKbDocument, uploadPersonalKbMedia, deletePersonalKbMedia, createAiToken } from '../../../api/erp/ai'
 import { copyText, employeeId, errorText, resolveAiMcpEndpoint } from './aiMcpUtils'
+import { formatStorageBytes, formatStorageQuota } from './aiStorageFormat'
 import AiMcpPager from './AiMcpPager.vue'
 
 const MB = 1024 * 1024
+const mediaLimits = {
+  pdf: 30, docx: 20, doc: 20, xlsx: 20, xls: 20,
+  jpg: 15, jpeg: 15, png: 15, webp: 15, gif: 15,
+  mp4: 100, mov: 100, webm: 100
+}
 const defaults = () => ({ keyword: '', media_type: '', status: '', category: '' })
 const lengthOf = text => Array.from(text).length
 
@@ -288,12 +303,12 @@ export default {
     initialMode: { type: String, default: 'list', validator: value => ['list', 'create'].includes(value) }
   },
   data: () => ({
-    columns: ['标题与标签', '个人分类', '包含媒体 / 字数', '更新时间', 'AI 检索', '操作'],
+    columns: ['标题与标签', '个人分类', '附件 / 字数', '更新时间', 'AI 检索', '操作'],
     groups: [
-      { key: 'media_type', label: '内容类型', options: { '': '全部内容', doc: '纯文档', image: '含图片', video: '含视频' } },
+      { key: 'media_type', label: '内容类型', options: { '': '全部内容', doc: '文档', image: '含图片', video: '含视频' } },
       { key: 'status', label: '检索状态', options: { '': '全部状态', enabled: '已启用', disabled: '已停用' } }
     ],
-    docHint: '“纯文档”按正文筛选，也会返回附带图片或视频的文档。',
+    docHint: '包含正文或文档原件的条目均会显示，也包括附带图片或视频的条目。',
     presets: ['工作笔记', '客户现场', '常用话术'],
     filters: defaults(), rows: [], total: 0, page: 1, categories: [], quota: null,
     requestId: 0, loading: false, listError: '', writing: false, syncing: false, deleting: null,
@@ -342,6 +357,8 @@ export default {
     this.reset()
   },
   methods: {
+    formatStorageBytes,
+    formatStorageQuota,
     percent(value, max) {
       return Math.min(100, 100 * value / max) + '%'
     },
@@ -350,6 +367,10 @@ export default {
     },
     fileSize(bytes) {
       return bytes < MB ? Math.ceil(bytes / 1024) + ' KB' : this.megabytes(bytes) + ' MB'
+    },
+    documentType(name) {
+      if (/\.pdf$/i.test(name)) return 'PDF'
+      return /\.docx?$/i.test(name) ? 'Word' : 'Excel'
     },
     formatTime(value) {
       if (!value) return '—'
@@ -522,8 +543,12 @@ export default {
       const file = event.target.files[0]
       event.target.value = ''
       if (!file || this.extracting || this.writing) return
-      if (!/\.(txt|md|csv|json|docx|xlsx|xls)$/i.test(file.name) || !file.size || file.size > 5 * MB) {
-        return this.$message.warning('请选择不超过 5 MB 的 TXT、MD、CSV、JSON、DOCX、XLSX 或 XLS 非空文件。')
+      if (!/\.(txt|md|csv|json|docx|xlsx|xls|pdf)$/i.test(file.name) || !file.size) {
+        return this.$message.warning('请选择非空的文字型 PDF、TXT、MD、CSV、JSON、DOCX、XLSX 或 XLS 文档。')
+      }
+      const pdf = /\.pdf$/i.test(file.name)
+      if (file.size > (pdf ? 15 : 5) * MB) {
+        return this.$message.warning(pdf ? 'PDF 文件不超过 15 MB，超大 PDF 请在本地拆分后上传。' : '请选择不超过 5MB 的有效文件。')
       }
       const draft = this.draft
       this.extracting = true
@@ -560,11 +585,13 @@ export default {
     async uploadFiles(files) {
       if (!files.length || this.writing || this.upload) return
       const draft = this.draft
-      if (draft.media_json.length + files.length > 10) return this.$message.warning('每条知识最多添加 10 个图片或视频。')
+      if (draft.media_json.length + files.length > 10) return this.$message.warning('每条知识最多添加 10 个附件。')
       for (const file of files) {
-        const image = /\.(jpe?g|png|webp|gif)$/i.test(file.name)
-        if (!image && !/\.(mp4|mov|webm)$/i.test(file.name)) return this.$message.warning('仅支持 JPG、PNG、WEBP、GIF、MP4、MOV 和 WEBM。')
-        if (!file.size || file.size > (image ? 15 : 100) * MB) return this.$message.warning('请选择非空文件，单张图片不超过 15 MB，单个视频不超过 100 MB。')
+        const limit = mediaLimits[file.name.split('.').pop().toLowerCase()]
+        if (!Number.isFinite(limit) || !file.name.includes('.')) {
+          return this.$message.warning('仅支持 PDF、DOCX、DOC、XLSX、XLS、JPG、PNG、WEBP、GIF、MP4、MOV 和 WEBM。')
+        }
+        if (!file.size || file.size > limit * MB) return this.$message.warning(`请检查「${file.name}」，文件不能为空或超过 ${limit} MB。`)
       }
       // 串行上传避免并行大视频占满连接。取消时停止后续队列，仍接收在途回执以便回收 OSS。
       for (const [index, file] of files.entries()) {
@@ -626,7 +653,7 @@ export default {
       }
       if (!draft.content_text.trim() && !draft.media_json.length) {
         this.$refs.content.focus()
-        this.saveError = '请填写正文或添加图片、视频。'
+        this.saveError = '请填写正文说明或添加原件、图片、视频附件。'
         return
       }
       if (!this.commitTags()) return
@@ -1029,6 +1056,33 @@ td strong,
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 8px 10px;
+}
+.document-row {
+  border-color: #ccebd7;
+}
+.document-type {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 52px;
+  color: var(--green-text);
+  background: var(--green-soft);
+  border: 1px solid var(--green-border);
+  border-radius: 6px;
+  font-weight: 700;
+}
+.document-row .badge,
+.media-actions > * {
+  flex: none;
+}
+.media-actions a {
+  text-decoration: none;
+}
+.media-actions a:hover,
+.media-actions a:focus-visible {
+  color: var(--green-hover);
+  border-color: var(--green);
+  outline-color: var(--green);
 }
 .thumbnail {
   width: 64px;

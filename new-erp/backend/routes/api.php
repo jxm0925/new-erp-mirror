@@ -1040,6 +1040,12 @@ Route::prefix('v1/erp/ai')->group(function () {
     });
 
     Route::controller(AiToolsMcpController::class)->group(function () {
+        Route::get('storage/users', 'storageUsers');
+        Route::patch('storage/users/{userLegacyId}/quota', 'storageQuota')->whereNumber('userLegacyId');
+        Route::get('storage/users/{userLegacyId}/chat-attachments', 'chatAttachments')->whereNumber('userLegacyId');
+        Route::delete('storage/chat-attachments/items', 'deleteChatAttachment');
+        Route::post('storage/users/{userLegacyId}/chat-attachments/purge', 'purgeChatAttachments')->whereNumber('userLegacyId');
+
         Route::get('tools', 'tools');
         Route::get('tools/meta', 'meta');
         Route::get('tools/permissions', 'toolPermissions');
@@ -1082,6 +1088,7 @@ Route::prefix('v1/erp/ai')->group(function () {
     Route::post('sessions/{id}/messages/stream', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'stream'])->whereNumber('id');
     Route::post('chat/sessions/{id}/table-page', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'tablePage'])->whereNumber('id');
     Route::post('attachments/extract', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'extract']);
+    Route::delete('attachments/{id}', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'deleteAttachment'])->whereUuid('id');
     Route::get('agents', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'agents']);
     Route::post('agents/publish-from-draft', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'publish']);
     Route::patch('agents/{id}', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'updateAgent'])->whereNumber('id');

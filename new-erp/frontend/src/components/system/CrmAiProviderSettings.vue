@@ -64,6 +64,9 @@
             <span class="vendor-badge" :class="item.enabled ? 'badge-on' : 'badge-off'">
               {{ item.enabled ? '启用' : '停用' }}
             </span>
+            <span v-if="item.vision_models && item.vision_models.length" class="vendor-badge badge-on">
+              含 {{ item.vision_models.length }} 个识图
+            </span>
           </div>
         </div>
         <div class="vendor-card-bottom">
@@ -428,7 +431,7 @@
 
         <div v-if="catalogNote" class="probe-status-banner" role="status">
           <i class="el-icon-info" />
-          <span>{{ catalogNote }}</span>
+          <span>{{ catalogNote }}{{ visionSummary }}</span>
         </div>
 
         <div class="form-grid-2">
@@ -475,7 +478,7 @@
         <div class="model-block">
           <div class="model-block-head">
             <span class="model-block-title">已启用模型（{{ form.models.length }}）</span>
-            <span v-if="form.models.length > 1 && canManage" class="model-block-tip">点击标签切换默认模型</span>
+            <span v-if="form.models.length && canManage" class="model-block-tip">点击模型名称切换默认模型；查询模型、测试模型或保存配置时自动识别是否支持识图</span>
           </div>
           <div v-if="form.models.length > 0" class="selected-model-tags">
             <div
@@ -483,10 +486,10 @@
               :key="modelId"
               class="selected-model-tag"
               :class="{ 'is-primary': modelId === form.model, 'is-clickable': canManage }"
-              @click="setAsPrimaryModel(modelId)"
             >
               <span v-if="modelId === form.model" class="primary-dot">默认</span>
-              <code class="selected-model-id">{{ modelId }}</code>
+              <code class="selected-model-id" @click="setAsPrimaryModel(modelId)">{{ modelId }}</code>
+              <span v-if="form.vision_models.includes(modelId)" class="vision-badge">识图</span>
               <i
                 v-if="canManage"
                 class="el-icon-close remove-model-icon"
@@ -496,6 +499,9 @@
             </div>
           </div>
           <div v-else class="model-empty-note">暂无已选模型，请在上方选择或点击下方厂商模型。</div>
+          <div class="vision-hint">
+            <strong>自动接力</strong> · 使用纯文本模型时，系统会先由已启用的「识图」模型提取图片信息，再交回当前对话模型继续处理。
+          </div>
         </div>
 
         <!-- 厂商返回模型回显 -->
@@ -645,6 +651,18 @@ const FALLBACK_PRESETS = [
   { code: 'compatible', name: '自定义兼容服务', base_url: '', default_model: '', editable_url: true }
 ]
 
+// 测试可能只返回一个模型的结论。保留同一端点其余已知结果，未测或超时不能当作仅支持文本。
+function visionFields(models, source, previous = {}) {
+  const supported = source.vision_models || []
+  const checked = source.vision_checked_models || []
+  const priorSupported = previous.vision_models || []
+  const priorChecked = previous.vision_checked_models || []
+  return {
+    vision_models: models.filter(id => supported.includes(id) || (!checked.includes(id) && priorSupported.includes(id))),
+    vision_checked_models: models.filter(id => checked.includes(id) || priorChecked.includes(id))
+  }
+}
+
 export default {
   name: 'CrmAiProviderSettings',
   components: { SecretDecryptDialog },
@@ -680,6 +698,8 @@ export default {
         base_url: 'https://api.deepseek.com',
         model: 'deepseek-chat',
         models: ['deepseek-chat'],
+        vision_models: [],
+        vision_checked_models: [],
         api_key: '',
         encryption_password: '',
         encryption_password_confirm: ''
@@ -743,7 +763,7 @@ export default {
     sameEndpoint() {
       if (this.isNew || !this.savedRow || !this.savedRow.service_code) return false
       return this.form.provider === this.savedRow.provider &&
-        (this.form.base_url || '').replace(/\/+$/, '') === (this.savedRow.base_url || '')
+        (this.form.base_url || '').replace(/\/+$/, '') === (this.savedRow.base_url || '').replace(/\/+$/, '')
     },
     showSavedKeyCard() {
       return !!(this.savedRow.has_key && this.sameEndpoint && !this.editingKey)
@@ -753,6 +773,17 @@ export default {
     },
     canConnect() {
       return !!this.form.base_url && (!!this.form.api_key || (this.sameEndpoint && this.savedRow.has_key))
+    },
+    visionSummary() {
+      const { models, vision_models: supported, vision_checked_models: checked } = this.form
+      if (!models.length) return ''
+      const textOnly = checked.filter(id => !supported.includes(id)).length
+      const pending = models.length - supported.length - textOnly
+      const counts = []
+      if (supported.length) counts.push(`${supported.length} 个支持识图`)
+      if (textOnly) counts.push(`${textOnly} 个仅支持文本`)
+      if (pending) counts.push(`${pending} 个识图能力待确认`)
+      return `已选模型中，${counts.join('，')}。`
     },
     selectOptions() {
       const map = new Map()
@@ -850,6 +881,7 @@ export default {
         base_url: item.base_url || '',
         model: item.model || selectedModels[0] || '',
         models: selectedModels,
+        ...visionFields(selectedModels, item),
         api_key: '',
         encryption_password: '',
         encryption_password_confirm: ''
@@ -884,6 +916,8 @@ export default {
         base_url: base,
         model: defaultModel,
         models: defaultModel ? [defaultModel] : [],
+        vision_models: [],
+        vision_checked_models: [],
         api_key: '',
         encryption_password: '',
         encryption_password_confirm: ''
@@ -956,6 +990,7 @@ export default {
       this.editingName = false
     },
     changeAddress() {
+      Object.assign(this.form, visionFields(this.form.models, this.sameEndpoint ? this.savedRow : {}))
       this.form.api_key = ''
       this.form.encryption_password = ''
       this.form.encryption_password_confirm = ''
@@ -991,12 +1026,16 @@ export default {
         if (this.$refs.aiForm) this.$refs.aiForm.clearValidate()
       })
     },
-    onPrimaryModelChange(val) {
-      const modelId = String(val || '').trim()
-      this.form.model = modelId
-      if (modelId && !this.form.models.includes(modelId)) {
-        this.form.models.push(modelId)
+    includeModel(modelId) {
+      if (!modelId || this.form.models.includes(modelId)) return
+      this.form.models.push(modelId)
+      if (this.sameEndpoint) {
+        Object.assign(this.form, visionFields(this.form.models, this.form, this.savedRow))
       }
+    },
+    onPrimaryModelChange(val) {
+      this.form.model = String(val || '').trim()
+      this.includeModel(this.form.model)
       this.checkNote = ''
       this.error = ''
     },
@@ -1009,17 +1048,17 @@ export default {
       if (!this.canManage) return
       const next = this.form.models.filter(id => id !== modelId)
       this.form.models = next
+      Object.assign(this.form, visionFields(next, this.form))
       if (this.form.model === modelId) {
         this.form.model = next[0] || ''
+        this.checkNote = ''
       }
     },
     addCustomModel() {
       if (!this.canManage) return
       const id = String(this.customModelInput || '').trim()
       if (!id) return
-      if (!this.form.models.includes(id)) {
-        this.form.models.push(id)
-      }
+      this.includeModel(id)
       if (!this.form.model) {
         this.form.model = id
       }
@@ -1031,7 +1070,7 @@ export default {
       if (this.form.models.includes(id)) {
         this.removeSelectedModel(id)
       } else {
-        this.form.models.push(id)
+        this.includeModel(id)
         if (!this.form.model) {
           this.form.model = id
         }
@@ -1093,7 +1132,7 @@ export default {
         this.run(async () => {
           const { data } = await saveCrmAiConfig(payload)
           this.applySettings(data.data, data.data && data.data.saved_service_code)
-          this.$message.success('AI 厂商配置已保存')
+          this.$message.success('AI 厂商配置已保存。' + (this.form.enabled ? this.visionSummary : ''))
         }, 'saving')
       })
     },
@@ -1102,21 +1141,24 @@ export default {
         this.manualMode = false
         this.catalogNote = ''
         this.checkNote = ''
-        const { data } = await listCrmAiModels(this.connection())
+        const form = this.form
+        const { data } = await listCrmAiModels({ ...this.connection(), models: this.form.models })
+        if (this.form !== form) return
         const { models, listing_supported } = data.data
+        Object.assign(this.form, visionFields(this.form.models, data.data, this.form))
+        this.catalogModels = listing_supported && Array.isArray(models) ? models : []
+        if (this.sameEndpoint) {
+          // 草稿可能增删过模型，厂商卡片只能统计已经保存的模型。
+          const fields = visionFields(this.savedRow.models, data.data, this.savedRow)
+          if (listing_supported) fields.available_models = [...this.catalogModels]
+          Object.assign(this.savedRow, fields)
+          const provider = this.providers.find(p => p.service_code === this.savedRow.service_code)
+          if (provider) Object.assign(provider, fields)
+        }
         if (!listing_supported) {
           this.manualMode = true
-          this.catalogModels = []
           this.catalogNote = '该厂商未提供模型列表接口，请在上方下拉框或输入框手工填写模型 ID。'
           return
-        }
-        this.catalogModels = Array.isArray(models) ? models : []
-        if (!this.isNew && this.sameEndpoint) {
-          this.savedRow.available_models = [...this.catalogModels]
-          const idx = this.providers.findIndex(p => p.service_code === this.savedRow.service_code)
-          if (idx >= 0) {
-            this.$set(this.providers[idx], 'available_models', [...this.catalogModels])
-          }
         }
         // 仅在尚未选中模型时默认勾选推荐模型，不清空用户当前已选模型
         if (!this.form.model && this.catalogModels.length > 0) {
@@ -1124,9 +1166,7 @@ export default {
           const matchedPreset = presetDefault && this.catalogModels.find(m => m.id === presetDefault)
           const picked = (matchedPreset && matchedPreset.id) || this.catalogModels[0].id
           this.form.model = picked
-          if (!this.form.models.includes(picked)) {
-            this.form.models.push(picked)
-          }
+          this.includeModel(picked)
         }
         this.catalogNote = this.catalogModels.length
           ? `已获取 ${this.catalogModels.length} 个模型，点击下方卡片可勾选加入。`
@@ -1136,23 +1176,35 @@ export default {
     check() {
       return this.run(async () => {
         this.checkNote = ''
-        const { data } = await checkCrmAiModel({ ...this.connection(), model: this.form.model })
+        const form = this.form
+        const model = form.model
+        const { data } = await checkCrmAiModel({ ...this.connection(), model })
+        if (this.form !== form) return
         if (data && data.data) {
           const savedCode = this.form.service_code
           this.overviewState = data.data
           this.providers = Array.isArray(data.data.providers) ? data.data.providers : this.providers
           const refreshed = this.providers.find(p => p.service_code === savedCode)
-          if (refreshed) {
+          if (refreshed && refreshed.provider === this.savedRow.provider && refreshed.base_url === this.savedRow.base_url) {
             this.savedRow = {
               ...this.savedRow,
+              ...visionFields(this.savedRow.models, refreshed),
               last_check_status: refreshed.last_check_status,
               last_check_message: refreshed.last_check_message,
               last_checked_at: refreshed.last_checked_at
             }
+            if (this.sameEndpoint) Object.assign(this.form, visionFields(this.form.models, refreshed, this.form))
           }
           this.$emit('state', data.data)
         }
-        this.checkNote = `${this.form.model} 已通过 JSON 对话测试。`
+        // 新厂商、临时地址或尚未保存的模型不会出现在最新配置里，只在当前表单回显实测结论。
+        if (['supported', 'unsupported'].includes(data.vision_support)) {
+          Object.assign(this.form, visionFields(this.form.models, {
+            vision_models: data.vision_support === 'supported' ? [model] : [],
+            vision_checked_models: [model]
+          }, this.form))
+        }
+        this.checkNote = `${model} ${data.message || '已通过 JSON 对话测试。'}`
         this.$message.success(this.checkNote)
       }, 'checkingModel')
     },
@@ -1265,6 +1317,8 @@ export default {
 }
 
 .vendor-card {
+  min-width: 0;
+  box-sizing: border-box;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
@@ -1308,6 +1362,7 @@ export default {
 
 .vendor-card-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
@@ -1353,7 +1408,8 @@ export default {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .vendor-badge {
@@ -1743,6 +1799,7 @@ export default {
 }
 
 .model-block-tip {
+  min-width: 0;
   font-size: 12px;
   color: #64748b;
 }
@@ -1760,6 +1817,10 @@ export default {
 .selected-model-tag {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   gap: 6px;
   padding: 5px 10px;
   background: #ffffff;
@@ -1770,7 +1831,7 @@ export default {
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-.selected-model-tag.is-clickable {
+.selected-model-tag.is-clickable .selected-model-id {
   cursor: pointer;
 }
 
@@ -1794,7 +1855,30 @@ export default {
 }
 
 .selected-model-id {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.vision-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 999px;
+  line-height: 1.4;
+  background: #008b4b;
+  color: #ffffff;
+}
+
+.vision-hint {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #065f46;
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 
 .remove-model-icon {

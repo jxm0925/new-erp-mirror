@@ -14,11 +14,15 @@ export const decryptAliyunOssSecret = data => api.post(`${BASE}/aliyun-oss/decry
 
 export const getCrmAiConfig = () => api.get(`${BASE}/crm-ai`)
 
-export const saveCrmAiConfig = data => api.put(`${BASE}/crm-ai`, data)
+// 查询厂商目录和 JSON 对话分别最长 20 秒和 65 秒，预留并行识图检测的 12 秒及网络耗时。
+export const saveCrmAiConfig = data => api.put(`${BASE}/crm-ai`, data, { timeout: 90000 })
 
-export const listCrmAiModels = data => api.post(`${BASE}/crm-ai/models`, data, { timeout: 30000 })
+export const listCrmAiModels = data => api.post(`${BASE}/crm-ai/models`, data, { timeout: 45000 })
 
-export const checkCrmAiModel = data => api.post(`${BASE}/crm-ai/check`, data, { timeout: 75000 })
+export const checkCrmAiModel = data => api.post(`${BASE}/crm-ai/check`, data, { timeout: 90000 })
+
+// 保留原导出名称，识图检测随厂商目录查询完成。
+export const probeCrmAiVision = listCrmAiModels
 
 export const decryptCrmAiSecret = data => api.post(`${BASE}/crm-ai/decrypt-secret`, data)
 

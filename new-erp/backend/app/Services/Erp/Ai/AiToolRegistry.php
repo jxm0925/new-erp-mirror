@@ -17,6 +17,10 @@ use Throwable;
 final class AiToolRegistry
 {
     public const PERSONAL_KNOWLEDGE = 'erp.personal.knowledge';
+    private const ORDER_FULL_COST = 'erp.cost.order_full_cost';
+    private const PRE_QUOTE_ESTIMATE = 'erp.cost.pre_quote_estimate';
+    private const MARGIN_SUMMARY = 'erp.cost.margin_summary';
+    public const COST_TOOLS = [self::ORDER_FULL_COST, self::PRE_QUOTE_ESTIMATE, self::MARGIN_SUMMARY];
     public const ERP_DEFAULT_LIMIT = 50;
     public const ERP_MAX_LIMIT = 500;
     public const DIFY_DEFAULT_LIMIT = 10;
@@ -50,6 +54,11 @@ final class AiToolRegistry
     {
         $keyword = ['type' => 'string', 'maxLength' => 200, 'description' => '单号、名称或规格关键词'];
         $pagination = $this->paginationSchema('builtin');
+        $costPage = [
+            'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 50, 'default' => 10],
+            'page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 1000000, 'default' => 1],
+        ];
+        $dateRange = ['date_from' => ['type' => 'string', 'format' => 'date'], 'date_to' => ['type' => 'string', 'format' => 'date']];
         $rows = [
             ['erp.sales.orders', '销售订单与发货', '查询当前账号可见的销售订单、行数量与发货摘要；销售金额另行鉴权。', 'L2', ['sales_order.view'],
                 ['keyword' => $keyword]],
@@ -85,6 +94,26 @@ final class AiToolRegistry
                     'media_type' => ['type' => 'string', 'enum' => ['doc', 'image', 'video'], 'description' => '按文档、图片或视频筛选'],
                     'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 50, 'default' => 10]],
                 'allow_external_mcp' => true],
+            [self::ORDER_FULL_COST, '订单全成本与毛利拆解',
+                '按订单 ID、订单号或客户名查净收入、五项成本、工时、毛利及结算状态。默认近 90 天，指定 ID 可直接定位，日期最多 365 天。在制材料只作对照。',
+                'L3', ['ai.cost.analyze'], [
+                    'order_id' => ['type' => 'integer', 'minimum' => 1],
+                    'keyword' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 120, 'description' => '订单号或客户名'],
+                ] + $dateRange + $costPage],
+            [self::PRE_QUOTE_ESTIMATE, 'BOM 报价前预估成本',
+                '提供 sku_id、bom_id 或 keyword，按已审核默认 BOM 估算材料及标准计件成本。多项匹配先确认 SKU。拟报价可测算毛利和折扣。按页查看候选或材料，关注缺价和采购涨跌预警。',
+                'L3', ['ai.cost.analyze'], [
+                    'sku_id' => ['type' => 'integer', 'minimum' => 1],
+                    'bom_id' => ['type' => 'integer', 'minimum' => 1],
+                    'keyword' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 100, 'description' => '商品名、SKU 编码或规格'],
+                    'quantity' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 10000, 'default' => 1],
+                    'quoted_unit_price' => ['type' => 'number', 'minimum' => 0, 'description' => '拟报价单价，整数最多 12 位，小数最多 4 位'],
+                ] + $costPage],
+            [self::MARGIN_SUMMARY, '毛利汇总与异常排行',
+                '按月份、产品、客户或订单汇总净收入、五项成本及综合毛利，列出低毛利或亏损订单。默认近 30 天，日期最多 365 天。',
+                'L3', ['ai.cost.analyze'], [
+                    'group_by' => ['type' => 'string', 'enum' => ['month', 'product', 'customer', 'order'], 'default' => 'product'],
+                ] + $dateRange + $costPage],
         ];
         $result = [];
         foreach ($rows as $row) {
@@ -110,7 +139,12 @@ final class AiToolRegistry
             $entry = &$definitions[$tool->code];
             $entry = array_replace($entry, $tool->only(['id', 'name', 'description', 'allow_external_mcp', 'enabled', 'business_version']));
             // 旧覆盖行只调整名称或启停，不能将其中的空权限误解释为对全员开放。
-            if (($tool->config_json['access_custom'] ?? false) === true) {
+            if ($entry['security_level'] === 'L3') {
+                // 普通内置工具的角色与权限是并集，旧覆盖行若参与计算会使角色绕开成本专权。
+                $entry['allow_external_mcp'] = false;
+                $entry['required_permissions'] = ['ai.cost.analyze'];
+                $entry['allowed_roles'] = [];
+            } elseif (($tool->config_json['access_custom'] ?? false) === true) {
                 $entry['access_custom'] = true;
                 $entry['allowed_roles'] = array_values($tool->config_json['allowed_roles'] ?? []);
                 $entry['required_permissions'] = array_values($tool->required_permissions_json ?? []);
@@ -228,11 +262,17 @@ final class AiToolRegistry
         if (!$this->auth->isActiveUser($actor) || !empty($actor->deleted_at) || (int) ($actor->legacy_id ?? 0) <= 0) return [];
         // 传入权限只用于缩小范围，不能伪造权限数组扩大授权。
         $actual = array_intersect($permCodes, $this->auth->permissionCodes($actor));
-        $super = $this->auth->isSuperAdmin($actor);
+        // 成本上下文仅投放固定内置工具。HTTP、知识库和远程 MCP 都不能作为成本结果的下一跳。
+        if ($level === 'L3') {
+            if (!in_array('ai.cost.analyze', $actual, true)) return [];
+            return array_filter($this->builtinOverrides(), static fn ($tool) =>
+                $tool['enabled'] && $tool['security_level'] === 'L3' && in_array($tool['code'], self::COST_TOOLS, true));
+        }
         if (!in_array($level, ['L1', 'L2'], true)) return [];
+        $super = $this->auth->isSuperAdmin($actor);
         $roles = $this->auth->roleCodes($actor);
         return array_filter($this->catalog($actor, $actual, $super, $roles), static function ($tool) use ($level, $super, $roles, $actual): bool {
-            if ($level === 'L1' && $tool['sensitivity_level'] !== 'L1') return false;
+            if (!in_array($tool['security_level'], $level === 'L1' ? ['L1'] : ['L1', 'L2'], true)) return false;
             if ($super) return true;
             if ($tool['code'] === self::PERSONAL_KNOWLEDGE && !in_array('ai.workspace.use', $actual, true)) return false;
             if (!$tool['allowed_roles'] && !$tool['required_permissions']) return $tool['source_type'] !== 'dify_kb';
@@ -242,6 +282,7 @@ final class AiToolRegistry
 
     public function availableForExternalToken(object $actor, array $permCodes, array $allowedTools, string $maxLevel): array
     {
+        if (!in_array($maxLevel, ['L1', 'L2'], true)) return [];
         return array_filter($this->available($actor, $permCodes, $maxLevel), static fn ($tool) =>
             in_array($tool['code'], $allowedTools, true) && $tool['allow_external_mcp'] === true
             && in_array($tool['security_level'], ['L1', 'L2'], true) && $tool['source_type'] !== 'mcp_remote');
@@ -274,7 +315,7 @@ final class AiToolRegistry
     ): array {
         $started = microtime(true);
         $definition = null;
-        $ok = $denied = $invalid = $isKnowledge = false;
+        $ok = $denied = $invalid = $isKnowledge = $isCost = false;
         try {
             // 外部调用在真正执行时重算交集，不能沿用 tools/list 时返回的过期目录。
             $catalog = $allowedTools === null ? $this->available($actor, $permCodes, $level)
@@ -287,7 +328,15 @@ final class AiToolRegistry
                 abort_unless(!$isKnowledge && $allowedTools === null && in_array($definition['source_type'], AiPagedTableService::SOURCES, true), 403);
                 abort_unless(in_array($arguments['limit'] ?? null, AiPagedTableService::PAGE_SIZES, true), 422);
             }
-            if ($definition['source_type'] === 'dify_kb') {
+            if ($definition['security_level'] === 'L3') {
+                abort_unless($level === 'L3' && $allowedTools === null && $definition['source_type'] === 'builtin'
+                    && in_array($code, self::COST_TOOLS, true) && in_array('ai.cost.analyze', $permCodes, true), 403);
+                // 只接受各工具声明的字段。格式、金额精度和跨字段规则与直接调用共用成本服务的校验。
+                abort_if(array_diff_key($arguments, $definition['parameters']['properties']), 422);
+                // Laravel 的普通 integer 会将 true 视作 1。不能让模型误传的布尔值变成真实单据 ID。
+                foreach ($arguments as $value) abort_if(!is_scalar($value) || is_bool($value), 422);
+                $args = $arguments + ['page' => 1, 'limit' => 10];
+            } elseif ($definition['source_type'] === 'dify_kb') {
                 // 由知识库适配器按查询方式校验必填项、允许的字段和分页范围。
                 $args = $arguments;
             } elseif ($definition['source_type'] === 'mcp_remote') {
@@ -327,7 +376,12 @@ final class AiToolRegistry
                     default => abort(403),
                 };
             }
-            if ($isKnowledge) {
+            if ($definition['security_level'] === 'L3') {
+                // 汇总耗时可能较长，交付前复核撤权。金额以十进制字符串返回，不能按普通文本裁掉尾数。
+                abort_unless(in_array('ai.cost.analyze', $this->auth->permissionCodes($actor), true), 403);
+                $data = $this->output->sanitizeL3SecretsOnly(['security_level' => 'L3'] + $data);
+                $isCost = true;
+            } elseif ($isKnowledge) {
                 // 个人笔记和 Dify 一样只屏蔽凭据与 L3，文档中的“节省成本”等正常文字可读。
                 $data = $this->output->sanitizeSecretsOnly($data);
                 $data = $code === self::PERSONAL_KNOWLEDGE ? $this->compact($data, true) : $this->dify->compact($data);
@@ -337,7 +391,8 @@ final class AiToolRegistry
                 // 交互翻页最多 50 行，由表格格式器裁剪单元格。按模型预算丢弃尾行会让下一页跳过这些记录。
                 if (!$tablePage) $data = $this->compact($data);
             }
-            $summary = '已读取 '.count($data['items'] ?? []).' 项'.$definition['name'].'摘要';
+            $items = $isCost ? ($data['items'] ?? $data['materials'] ?? $data['candidates'] ?? []) : ($data['items'] ?? []);
+            $summary = '已读取 '.count($items).' 项'.$definition['name'].'摘要';
             $ok = true;
         } catch (Throwable $e) {
             $status = $e instanceof HttpExceptionInterface ? $e->getStatusCode() : ($e instanceof WorkOrderDomainException ? $e->status : null);
@@ -350,7 +405,7 @@ final class AiToolRegistry
             }
             $data = ['error' => $denied ? 'permission_denied' : ($invalid ? 'invalid_arguments' : 'tool_failed'), 'message' => $summary];
         }
-        return ['payload_for_llm' => json_encode($isKnowledge ? $data : $this->costs->redact($data), self::JSON_FLAGS),
+        return ['payload_for_llm' => json_encode($isKnowledge || $isCost ? $data : $this->costs->redact($data), self::JSON_FLAGS),
             'trace_summary' => ['tool' => $definition ? $code : 'unknown', 'name' => $definition['name'] ?? '未知工具',
                 'security_level' => $definition['security_level'] ?? null, 'invalid' => $invalid,
                 'summary' => $summary, 'ms' => (int) round((microtime(true) - $started) * 1000), 'ok' => $ok, 'denied' => $denied]];
@@ -359,6 +414,9 @@ final class AiToolRegistry
     private function runBuiltin(string $code, array $args, object $actor, bool $tablePage, bool $customAccess): array
     {
         return match ($code) {
+            self::ORDER_FULL_COST => app(OrderFullCostQueryService::class)->orderBreakdown($args, $actor),
+            self::PRE_QUOTE_ESTIMATE => app(BomPreQuoteCostQueryService::class)->estimate($args, $actor),
+            self::MARGIN_SUMMARY => app(OrderFullCostQueryService::class)->marginSummary($args, $actor),
             'erp.purchase.documents' => $this->reads->purchaseDocuments($args, $actor),
             'erp.sales.orders' => $this->reads->salesOrders($args, $actor),
             'erp.crm.customers_and_followups' => $this->reads->customersAndFollowups($args, $actor, $tablePage),

@@ -5,6 +5,10 @@
     :title="title" :close-on-click-modal="false" :show-close="!saving" :close-on-press-escape="!saving" @close="close"
   >
     <fieldset class="editor-fields" :disabled="saving">
+      <div v-if="l3Builtin" class="warn-box" role="status">
+        <i class="el-icon-lock" aria-hidden="true"></i>
+        L3 核心机密成本工具：权限固定为 ai.cost.analyze，永久禁止对外 MCP；仅可调整名称、用途说明或启停状态。
+      </div>
       <div v-if="!builtin && !remote" class="form-item">
         <label>工具类型</label>
         <div class="type-cards">
@@ -258,7 +262,7 @@
           <small v-if="bodyError" class="error-text" role="alert">{{ bodyError }}</small>
         </div>
       </div>
-      <section class="access-section" aria-label="开放范围">
+      <section v-if="!l3Builtin" class="access-section" aria-label="开放范围">
         <div class="inline section-head">
           <strong><i class="el-icon-user" aria-hidden="true"></i> 开放范围</strong>
           <span class="badge green" aria-live="polite">已选 {{ selectedRoles.length }} 个角色</span>
@@ -280,7 +284,11 @@
         <div class="form-item">
           <label>允许对外 MCP</label>
           <div class="inline">
-            <label class="switch"><input v-model="form.allow_external_mcp" type="checkbox" aria-label="允许对外 MCP"><span class="slider"></span></label>
+            <label class="switch">
+              <input v-model="form.allow_external_mcp" type="checkbox" :disabled="l3Builtin" aria-label="允许对外 MCP">
+              <span class="slider"></span>
+            </label>
+            <span v-if="l3Builtin" class="badge amber">L3 禁止外放</span>
           </div>
         </div>
         <div class="form-item">
@@ -424,7 +432,10 @@ export default {
     const filters = (config.filters || []).map(makeFilter)
     return {
       code: row.code || '', source: row.source_type || 'erp_view',
-      form: { name: row.name || '', description: row.description || '', enabled: row.enabled !== false, allow_external_mcp: !!row.allow_external_mcp },
+      form: {
+        name: row.name || '', description: row.description || '', enabled: row.enabled !== false,
+        allow_external_mcp: row.security_level !== 'L3' && !!row.allow_external_mcp
+      },
       toolTypes, searchMethods, securityLevel: row.security_level || 'L2',
       dify: makeDifyConfig(row.source_type === 'dify_kb' ? config : undefined),
       datasetScopes: { all: '全部知识库', selected: '指定知识库' },
@@ -443,6 +454,7 @@ export default {
   },
   computed: {
     builtin() { return this.source === 'builtin' },
+    l3Builtin() { return this.builtin && this.row?.security_level === 'L3' },
     remote() { return this.source === 'mcp_remote' },
     isView() { return this.source === 'erp_view' },
     isDify() { return this.source === 'dify_kb' },
@@ -684,6 +696,7 @@ export default {
       return { ...config, body_template: JSON.parse(this.bodyText) }
     },
     accessPayload() {
+      if (this.l3Builtin) return {}
       const roles = this.selectedRoles
       const permissions = this.permissions[this.source]
       if (roles.length > 50) throw new Error('最多选择 50 个角色。')
@@ -709,6 +722,7 @@ export default {
       }
       if (!this.form.name) throw new Error('请填写工具中文名称。')
       const values = { ...this.form, description: this.form.description.trim() }
+      if (this.l3Builtin) delete values.allow_external_mcp
       if (this.builtin) return { ...changedFields(values, this.row), ...access }
       values.security_level = this.securityLevel
       if (this.isView && !this.view.fields.length) throw new Error('请至少勾选一个允许返回的安全字段。')

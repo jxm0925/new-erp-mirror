@@ -35,7 +35,7 @@ final class AiToolAudit
             'user_legacy_id' => $actor->legacy_id ?? $token?->user_legacy_id ?? 0,
             'user_name' => mb_substr(($actor->nickname ?? '') ?: ($actor->username ?? $token?->user_name_snapshot ?? ''), 0, 100),
             'agent_code' => $token?->token_prefix, 'service_code' => $token ? 'pat:'.$token->id : null,
-            'security_level' => $level === 'L2' ? 'L2' : 'L1',
+            'security_level' => in_array($level, ['L2', 'L3'], true) ? $level : 'L1',
             'tool_codes_used' => $code === null ? [] : [$code],
             'latency_ms' => max(0, $latencyMs), 'status' => $status, 'error_code' => $errorCode,
             'ip_address' => $ip,

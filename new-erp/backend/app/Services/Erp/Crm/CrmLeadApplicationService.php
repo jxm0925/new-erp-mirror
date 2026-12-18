@@ -202,6 +202,19 @@ final class CrmLeadApplicationService
         return ['tabs' => $tabs, 'tab_stats' => $stats];
     }
 
+    /** 供已按 applyVisible 过滤的只读预填使用。完整按钮计算会检查销售员档案，旧环境可能触发档案回填。 */
+    public function canFollow(CrmLead $lead, object $actor): bool
+    {
+        $handles = (int) $lead->owner_legacy_id === (int) $actor->legacy_id || $this->delegated($lead, $actor);
+        return $this->followAllowed($lead, $actor, $handles);
+    }
+
+    private function followAllowed(CrmLead $lead, object $actor, bool $handles): bool
+    {
+        return $lead->status === 'active' && $this->customers->can($actor, 'crm.lead.follow')
+            && ($handles || ($lead->customer_id && $this->canFollowCustomer($lead->customer_id, $actor)));
+    }
+
     public function abilities(CrmLead $lead, object $actor, bool $lock = false): array
     {
         $own = (int) $lead->owner_legacy_id === (int) $actor->legacy_id;
@@ -225,6 +238,7 @@ final class CrmLeadApplicationService
             default => false,
         };
         $exclusive = $editable && !$draft && $this->isExclusivePotentialCustomer($lead, $lead->customer, $lock);
+        $follow = $this->followAllowed($lead, $actor, $handles);
         return [
             'edit' => $editable,
             'edit_identity' => $draft || $exclusive,
@@ -240,8 +254,8 @@ final class CrmLeadApplicationService
             'claim' => $can('claim') && $lead->status === 'public_pool' && $scope('claim', (int) $actor->legacy_id),
             'pool' => $can('pool') && in_array($lead->status, ['active', 'converted'], true) && $handles,
             'invalidate' => $can('invalidate') && in_array($lead->status, ['active', 'pending_assignment'], true) && $manages,
-            'progress' => $lead->status === 'active' && ($editable || ($can('follow') && ($handles || ($lead->customer_id && $this->canFollowCustomer($lead->customer_id, $actor))))),
-            'follow' => $can('follow') && $lead->status === 'active' && ($handles || ($lead->customer_id && $this->canFollowCustomer($lead->customer_id, $actor))),
+            'progress' => $lead->status === 'active' && ($editable || $follow),
+            'follow' => $follow,
             'convert' => $this->customers->can($actor, 'crm.opportunity.create') && app(CrmOpportunityApplicationService::class)->canConvert($lead, $actor),
         ];
     }

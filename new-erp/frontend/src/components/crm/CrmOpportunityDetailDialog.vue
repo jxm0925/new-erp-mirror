@@ -1,6 +1,13 @@
 <template>
   <el-dialog class="crm-dialog opportunity-detail-dialog" :visible.sync="visible" width="1200px" append-to-body :close-on-click-modal="false" :before-close="close" @close="$emit('close-entity')">
-    <div slot="title" class="crm-inline"><b>{{ opportunity.name || '商机详情' }}</b><span class="crm-muted">客户 {{ opportunity.customer_name }} · 负责人 {{ opportunity.owner_name || '—' }} / {{ opportunity.department_name || '—' }}</span></div>
+    <div slot="title" class="crm-inline opportunity-title">
+      <b>{{ opportunity.name || '商机详情' }}</b>
+      <span class="crm-muted">客户 {{ opportunity.customer_name }} · 负责人 {{ opportunity.owner_name || '—' }} / {{ opportunity.department_name || '—' }}</span>
+      <span v-if="canOpenAi" class="crm-actions">
+        <el-button class="ai-assist" size="mini" icon="el-icon-magic-stick" :disabled="loading || action.saving" @click="openAi('crm_reply')">AI 话术与跟进</el-button>
+        <el-button class="ai-assist" size="mini" icon="el-icon-magic-stick" :disabled="loading || action.saving" @click="openAi('water_config')">AI 水质配单</el-button>
+      </span>
+    </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <div v-loading="loading" v-if="opportunity.id" class="opportunity-detail-body">
       <div class="crm-opportunity-stages"><div v-for="(label,key) in stages" :key="key" class="crm-opportunity-stage" :class="stageClass(key)" role="button" :tabindex="allowed.stage ? 0 : -1" @click="changeToStage(key)" @keydown.enter="changeToStage(key)">{{ label }}</div><div class="crm-opportunity-stage" :class="{current: opportunity.status === 'won'}">{{ opportunity.status === 'lost' ? '已丢单' : '已成交' }}</div></div>
@@ -99,12 +106,20 @@ export default {
     stageKeys() { return Object.keys(this.stages) },
     canViewLead() { return !this.$can || this.$can('crm.lead.view') },
     canViewOrder() { return !this.$can || this.$can('sales_order.view') },
+    canOpenAi() { return this.opportunity.id && this.allowed.view && !this.error && this.$can('ai.workspace.use') },
     actionTitle() { return ({stage:'推进阶段',lose:'丢单',file:'上传业务附件',confirm:'确认当前版本',deleteFile:'删除业务附件'})[this.action.mode] || '' },
     salesFileCategories() { return Object.fromEntries(Object.entries(this.metadata.file_categories || {}).filter(([key]) => key !== 'solution')) },
     drawingRequestRefs() { return { pending_removal: [], retained_history: [], ...((this.action.file || {}).drawing_request_refs || {}) } },
   },
   beforeDestroy() { this.session += 1; this.actionSession += 1 },
   methods: {
+    openAi(agent) {
+      if (!this.canOpenAi || this.loading || this.action.saving || !this.visible) return
+      const { id, name, opportunity_no: number } = this.opportunity
+      const label = name && number ? `${name}（${number}）` : name || number || String(id)
+      this.close()
+      this.$router.push({ path: '/ai/chat', query: { agent, context_type: 'opportunity', context_id: String(id), context_label: label } })
+    },
     openEntity(type, id, onChanged) { this.$emit('open-entity', { type, args: [id], onChanged }) },
     async changeToStage(stage) {
       if (!this.allowed.stage || this.loading || this.opportunity.stage === stage) return
@@ -221,6 +236,26 @@ export default {
 </script>
 
 <style scoped>
+.opportunity-title {
+  padding-right: 30px;
+  overflow-wrap: anywhere;
+}
+.opportunity-title > * {
+  min-width: 0;
+}
+.opportunity-title .ai-assist {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border-color: #bbf7d0;
+  color: #00763f;
+  background: #f0fdf4;
+}
+.opportunity-title .ai-assist:not(.is-disabled):hover,
+.opportunity-title .ai-assist:not(.is-disabled):focus {
+  border-color: #008b4b;
+  background: #dcfce7;
+  color: #006334;
+}
 .opportunity-detail-dialog ::v-deep .el-dialog {
   height: min(86vh, 800px);
   max-height: 88vh;
