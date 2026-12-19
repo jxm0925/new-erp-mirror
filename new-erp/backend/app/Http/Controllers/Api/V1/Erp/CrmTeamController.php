@@ -4,9 +4,13 @@ namespace App\Http\Controllers\Api\V1\Erp;
 
 use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
+use App\Services\Erp\Crm\CrmStaffProfileAiService;
 use App\Services\Erp\Crm\CrmTeamApplicationService;
 use App\Services\Erp\Crm\CrmSalesDelegationService;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Throwable;
 
 final class CrmTeamController extends Controller
 {
@@ -19,6 +23,41 @@ final class CrmTeamController extends Controller
     public function grants(Request $request) { return response()->json($this->team->grants($this->actor($request), $this->filters($request))); }
     public function saveCapability(Request $request, int $userId) { return response()->json(['data' => $this->team->saveCapability($this->actor($request), $userId, $request->all())]); }
     public function saveGrant(Request $request, ?int $id = null) { return response()->json(['data' => $this->team->saveGrant($this->actor($request), $id, $request->all())]); }
+
+    public function aiSuggestions(Request $request, int $userId, CrmStaffProfileAiService $service)
+    {
+        return $this->suggestionResponse(fn () => $service->suggestions($this->actor($request), $userId));
+    }
+
+    public function refreshAiSuggestions(Request $request, int $userId, CrmStaffProfileAiService $service)
+    {
+        return $this->suggestionResponse(fn () => $service->refreshForUser($this->actor($request), $userId, $request->all()));
+    }
+
+    public function refreshTeamAiSuggestions(Request $request, CrmStaffProfileAiService $service)
+    {
+        return $this->suggestionResponse(fn () => $service->refreshTeam($this->actor($request), $request->all()));
+    }
+
+    public function dismissAiSuggestion(Request $request, int $userId, CrmStaffProfileAiService $service)
+    {
+        return $this->suggestionResponse(fn () => $service->dismiss($this->actor($request), $userId, $request->all()));
+    }
+
+    private function suggestionResponse(callable $action)
+    {
+        $headers = ['Cache-Control' => 'private, no-store'];
+        try {
+            return response()->json(['data' => $action()], 200, $headers);
+        } catch (ValidationException $e) {
+            return response()->json(['message' => $e->validator->errors()->first(), 'errors' => $e->errors()], 422, $headers);
+        } catch (HttpExceptionInterface $e) {
+            return response()->json(['message' => $e->getMessage()], $e->getStatusCode(), $headers);
+        } catch (Throwable) {
+            // 即使开发环境启用调试，也不能把含模型输入的堆栈交给主管。
+            return response()->json(['message' => '销售能力建议暂不可用，请检查私有存储和服务状态。'], 503, $headers);
+        }
+    }
 
     public function salesDelegations(Request $request, CrmSalesDelegationService $service)
     {

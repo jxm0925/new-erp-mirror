@@ -27,6 +27,19 @@ final class WarehouseWorkspaceService
         'stocktake' => ['库存盘点', 'all', 'inventory.stocktake.view'],
     ];
 
+    // 作业入口与单据阅读权限分开。仅能建调拨草稿或执行拣配时，不能顺带查看调拨、销售单据。
+    private const SHORTCUTS = [
+        'inbound' => ['inventory.post.view', 'sales_return.view'],
+        'outbound' => ['sales_order.shipment.view', 'purchase_return.view'],
+        'shipmentReview' => ['sales_order.shipment.post'],
+        'material_preparation' => ['production.material_delivery.manage'],
+        'material_return' => ['inventory.inbound.confirm', 'production.material_return.approve'],
+        'mfg_receipt' => ['inventory.inbound.confirm'],
+        'transfer' => ['inventory.transfer.view', 'inventory.transfer.create', 'inventory.inbound.confirm', 'inventory.physical.manage'],
+        'inventory' => ['inventory.balance.view'],
+        'stocktake' => ['inventory.stocktake.view'],
+    ];
+
     private array $preparationRows = [];
     private array $preparationById = [];
 
@@ -63,6 +76,7 @@ final class WarehouseWorkspaceService
     public function summary(object $user, array $permissions, bool $super): array
     {
         $this->assertAccess($permissions);
+        $shortcuts = $this->shortcuts($permissions);
         // Count posted documents, never quantities of different units. Completed receipt branches
         // retain the immutable posting date, so edits/dispatches cannot inflate today's count.
         $done = $this->query(['status_group' => 'completed'], $user, $permissions, $super)
@@ -71,6 +85,9 @@ final class WarehouseWorkspaceService
         $pending = $this->query([], $user, $permissions, $super);
         $counts = (clone $pending)->selectRaw('kind, COUNT(*) as aggregate')->groupBy('kind')->pluck('aggregate', 'kind');
         return ['today_inbound' => (int) ($done['inbound'] ?? 0), 'today_outbound' => (int) ($done['outbound'] ?? 0),
+            'shortcuts' => $shortcuts,
+            // 拣配按工位的待拣行数展示，不能与按单统计的销售出库数合计。
+            'pending_picks' => in_array('pick', $shortcuts, true) ? app(ShipmentWorkstationService::class)->pendingPickCount($user) : 0,
             'pending_counts' => (object) $counts->map(fn ($count) => (int) $count)->all(),
             'pending_preparations' => (int) ($counts['material_preparation'] ?? 0), 'pending_deliveries' => (int) ($counts['material_delivery'] ?? 0),
             'pending_returns' => (int) ($counts['material_return'] ?? 0), 'pending_stocktakes' => (int) ($counts['stocktake'] ?? 0),
@@ -82,12 +99,18 @@ final class WarehouseWorkspaceService
             'transfer_exceptions' => (clone $pending)->whereIn('kind', ['inventory_transfer', 'material_physical_transfer'])->where('has_exception', 1)->count(),
             'overdue_stocktakes' => (clone $pending)->where('kind', 'stocktake')->where('overdue', 1)->count(),
             'types' => $this->types($permissions),
-            'todos' => $this->paginate(['per_page' => 3], $user, $permissions, $super)];
+            'todos' => $this->paginate([], $user, $permissions, $super)];
+    }
+
+    private function shortcuts(array $permissions): array
+    {
+        $shortcuts = self::SHORTCUTS + ['pick' => ShipmentWorkstationService::executionPermissions('pick')];
+        return array_keys(array_filter($shortcuts, fn ($codes) => array_intersect($codes, $permissions)));
     }
 
     private function assertAccess(array $permissions): void
     {
-        if ($this->types($permissions) === [] && ! array_intersect(['inventory.balance.view', 'sales_order.shipment.post', 'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality'], $permissions))
+        if ($this->types($permissions) === [] && $this->shortcuts($permissions) === [] && ! in_array('sales_order.shipment.packing.quality', $permissions, true))
             throw new WorkOrderDomainException('warehouse_access_denied', '当前账号没有仓库业务查看权限。', 403);
     }
 
@@ -237,11 +260,13 @@ final class WarehouseWorkspaceService
             $q = DB::table('erp_inventory_stocktakes as d')->join('erp_warehouses as warehouse', 'warehouse.id', '=', 'd.warehouse_id')
                 ->leftJoin('erp_locations as location', 'location.id', '=', 'd.location_id')
                 ->whereIn('d.stocktake_status', $done ? ['completed', 'cancelled'] : ['counting']);
+            $warehouseIds = InventoryTransferService::warehouseIds($user);
+            if ($warehouseIds !== null) $q->whereIn('d.warehouse_id', $warehouseIds);
             $cutoff = now()->startOfDay()->subDays(StocktakeFreezeQuery::OVERDUE_DAYS)->format('Y-m-d H:i:s');
             $overdue = $done ? '0' : "CASE WHEN d.created_at<'$cutoff' THEN 1 ELSE 0 END";
             return [$this->row($q, $kind, $done, ['number' => 'd.stocktake_no', 'party' => 'warehouse.warehouse_name',
                 'related_number' => "COALESCE(location.location_name,'整仓')", 'status' => 'd.stocktake_status', 'stage' => "'count'",
-                'item_count' => 'd.line_count', 'urgency' => "($overdue)*2", 'overdue' => $overdue,
+                'target_warehouse_id' => 'd.warehouse_id', 'item_count' => 'd.line_count', 'urgency' => "($overdue)*2", 'overdue' => $overdue,
                 'completed_at' => 'COALESCE(d.completed_at,d.cancelled_at)', 'counts_as_posting' => '0'], $f)];
         }
         if ($kind === 'purchase_receipt') {

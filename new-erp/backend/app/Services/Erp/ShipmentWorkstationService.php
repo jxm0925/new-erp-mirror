@@ -738,6 +738,11 @@ final class ShipmentWorkstationService
                 ->distinct()->pluck('operation_id')->map('intval')->all()];
     }
 
+    public function pendingPickCount(object $actor): int
+    {
+        return $this->pickQuery($this->stationScope($actor))->count();
+    }
+
     private function pickQuery(array $scope)
     {
         return SalesShipmentLine::query()->current()->where('line_status', 'pending_outbound')
@@ -816,14 +821,15 @@ final class ShipmentWorkstationService
         $this->preloadStationNotes($lines->pluck('shipment')->filter()->unique('id'));
         $tasksByLine = app(ShipmentPickTaskService::class)->ensureForLines($lines);
         $serialIds = $lines->flatMap(fn ($l) => $l->serial_snapshot['inventory_serial_ids'] ?? [])->unique()->values()->all();
-        $serialNos = InventorySerial::query()->whereIn('id', $serialIds ?: [0])->pluck('serial_no', 'id');
+        $serialNos = InventorySerial::query()->whereIn('warehouse_id', $lines->pluck('warehouse_id')->unique())
+            ->whereIn('id', $serialIds)->get(['id', 'warehouse_id', 'serial_no'])->keyBy('id');
         $warehouseNames = DB::table('erp_warehouses')->whereIn('id', $lines->pluck('warehouse_id')->filter()->unique()->all() ?: [0])->pluck('warehouse_name', 'id');
         $locationNames = DB::table('erp_locations')->whereIn('id', $lines->pluck('location_id')->filter()->unique()->all() ?: [0])->pluck('location_name', 'id');
         $brief = app(\App\Services\Erp\Manufacturing\OrderBrief::class);
         $noteSvc = app(OperationNoteService::class);
         $pickSvc = app(ShipmentPickTaskService::class);
 
-        $paginator->setCollection($lines->map(function ($line) use ($tasksByLine, $serialNos, $warehouseNames, $locationNames, $brief, $noteSvc, $pickSvc, $actorId): array {
+        $paginator->setCollection($lines->map(function ($line) use ($tasksByLine, $serialNos, $warehouseNames, $locationNames, $brief, $noteSvc, $pickSvc, $actorId, $scope): array {
             $task = $tasksByLine->get($line->id);
             $pickProj = $task ? $pickSvc->projection($task, $actorId) : null;
             $shipment = $line->shipment;
@@ -851,10 +857,12 @@ final class ShipmentWorkstationService
                 'location_id' => (int) $line->location_id,
                 'source_location_text' => $srcLoc ?: '默认库位',
                 'batch_no' => $line->batch_no,
-                'serial_nos' => collect($line->serial_snapshot['inventory_serial_ids'] ?? [])->map(fn ($id) => $serialNos[$id] ?? null)->filter()->values()->all(),
+                'serial_nos' => collect($line->serial_snapshot['inventory_serial_ids'] ?? [])
+                    ->map(fn ($id) => $serialNos->get($id))->filter(fn ($sn) => $sn && (int) $sn->warehouse_id === (int) $line->warehouse_id)
+                    ->pluck('serial_no')->all(),
                 'labor_summary' => $this->formatLaborSummary($pickProj['participants'] ?? [], $pickProj['my']['timing'] ?? false),
                 'pick_task' => $pickProj,
-                ...app(ShipmentPickSerialService::class)->projection($line),
+                ...app(ShipmentPickSerialService::class)->projection($line, $scope['warehouse_ids']),
             ];
         }));
         return $paginator->toArray();
@@ -1116,13 +1124,13 @@ final class ShipmentWorkstationService
         $notes = $shipment ? app(OperationNoteService::class)->forShipmentStation($shipment, 'pick', array_filter([(int) $line->sales_order_line_id]), null, $task) : ['sales_note' => null, 'supervisor_note' => null];
         $pickProj = app(ShipmentPickTaskService::class)->projection($task, $actorId);
         $serialIds = $line->serial_snapshot['inventory_serial_ids'] ?? [];
-        $serialNos = $serialIds === [] ? [] : InventorySerial::query()->whereIn('id', $serialIds)->pluck('serial_no')->all();
+        $serialNos = $serialIds === [] ? [] : InventorySerial::query()->where('warehouse_id', $line->warehouse_id)
+            ->whereIn('id', $serialIds)->pluck('serial_no')->all();
         $whName = $line->warehouse_id ? DB::table('erp_warehouses')->where('id', $line->warehouse_id)->value('warehouse_name') : null;
         $locName = $line->location_id ? DB::table('erp_locations')->where('id', $line->location_id)->value('location_name') : null;
         $stagingLocations = DB::table('erp_locations as l')->join('erp_warehouses as w', 'w.id', '=', 'l.warehouse_id')
             ->where('l.location_purpose', 'shipping_staging')->whereIn('l.status', ['enabled', 'active'])->whereIn('w.status', ['enabled', 'active'])
-            ->when($scope['warehouse_ids'] !== null, fn ($query) => $query->whereIn('l.warehouse_id', $scope['warehouse_ids']))
-            ->orderByRaw('l.warehouse_id = ? DESC', [(int) $line->warehouse_id])->orderBy('l.id')
+            ->where('l.warehouse_id', $line->warehouse_id)->orderBy('l.id')
             ->limit(10)->get(['l.id', 'l.location_code', 'l.location_name', 'w.warehouse_name'])
             ->map(fn ($r) => ['id' => (int) $r->id, 'location_code' => $r->location_code, 'label' => $r->warehouse_name.' · '.$r->location_name.' ('.$r->location_code.')'])->all();
 
@@ -1144,11 +1152,13 @@ final class ShipmentWorkstationService
             'base_qty' => (string) $line->base_qty,
             'batch_no' => $line->batch_no,
             'serial_nos' => $serialNos,
+            'warehouse_id' => (int) $line->warehouse_id,
+            'warehouse_name' => $whName,
             'source_location_text' => trim(($whName ?: '').($locName ? ' · '.$locName : ''), ' ·') ?: '默认库位',
             'staging_locations' => $stagingLocations,
             'default_staging_location_id' => $stagingLocations[0]['id'] ?? null,
             'pick_task' => $pickProj,
-            ...app(ShipmentPickSerialService::class)->projection($line),
+            ...app(ShipmentPickSerialService::class)->projection($line, $scope['warehouse_ids']),
         ];
     }
 
@@ -1186,24 +1196,19 @@ final class ShipmentWorkstationService
     private function dispatchShipmentRow(SalesShipment $shipment, int $actorId, array $facts, ShipmentPackingReadContext $projectionFacts): array
     {
         $eligiblePackageIds = $this->readyDispatchPackageIds($shipment, $facts['packages'], $facts['scope']);
-        $contentsByPackage = $shipment->packingContents->groupBy('package_id');
+        $contentsByPackage = $projectionFacts->currentContents->where('shipment_id', $shipment->id)->groupBy('package_id');
         $serialNos = $projectionFacts->serials->pluck('serial_no', 'id');
         $packages = collect($this->packing->dispatchablePackages($shipment, $facts['packages'], $projectionFacts))
             ->filter(fn ($p) => in_array((int) $p['id'], $eligiblePackageIds, true))
-            ->map(fn ($p) => $p + ['serial_nos' => $contentsByPackage->get($p['id'], collect())
-                ->flatMap(fn ($content) => $content->serial_snapshot['inventory_serial_ids'] ?? [])
-                ->map(fn ($id) => $serialNos[$id] ?? null)->filter()->unique()->values()->all()])->values()->all();
+            ->map(function ($package) use ($contentsByPackage, $serialNos) {
+                // 发运按整包扣库。确认时逐行展示有效内容，不能靠拆分名称、数量拼成的摘要还原交付范围。
+                $lines = $contentsByPackage->get($package['id'], collect())
+                    ->map(fn ($content) => ['content_id' => (int) $content->id] + $this->deliveryLine($content->shipmentLine, $serialNos, $content))->values();
+                return $package + ['delivery_lines' => $lines->all(), 'serial_nos' => $lines->pluck('serial_nos')->flatten()->unique()->values()->all()];
+            })->values()->all();
         $shipment->loadMissing('lines.item');
-        $directLines = $this->directDispatchLines($shipment, $facts['sources'], $facts['scope'])->map(fn ($line) => [
-            'shipment_line_id' => (int) $line->id,
-            'item_name' => $line->orderLine?->product_name ?: $line->orderLine?->item_name,
-            'item_code' => $line->item?->item_code,
-            'batch_no' => $line->batch_no,
-            'serial_nos' => collect($line->serial_snapshot['inventory_serial_ids'] ?? [])
-                ->map(fn ($id) => $serialNos[$id] ?? null)->filter()->values()->all(),
-            'unit_name' => $line->orderLine?->item_base_unit_name_snapshot ?: ($line->orderLine?->unit_name_snapshot ?: '件'),
-            'base_qty' => (string) $line->base_qty,
-        ])->values()->all();
+        $directLines = $this->directDispatchLines($shipment, $facts['sources'], $facts['scope'])
+            ->map(fn ($line) => $this->deliveryLine($line, $serialNos))->values()->all();
 
         $loadingLabor = $this->loadingLaborProjection($shipment, array_column($packages, 'id'), $actorId);
         $laborSummary = $this->formatLaborSummary($loadingLabor['participants'] ?? [], $loadingLabor['my']['timing'] ?? false);
@@ -1232,6 +1237,21 @@ final class ShipmentWorkstationService
             'route_blockers' => $this->routeBlockers($shipment, $facts['sources'], $facts['scope']),
             'loading_labor' => $loadingLabor,
             'labor_summary' => $laborSummary,
+        ];
+    }
+
+    private function deliveryLine(SalesShipmentLine $line, Collection $serialNos, ?ShipmentPackingContent $content = null): array
+    {
+        $source = $content ?? $line;
+        return [
+            'shipment_line_id' => (int) $line->id,
+            'item_name' => $line->orderLine?->product_name ?: $line->orderLine?->item_name,
+            'item_code' => $line->item?->item_code,
+            'batch_no' => $line->batch_no,
+            'serial_nos' => collect($source->serial_snapshot['inventory_serial_ids'] ?? [])
+                ->map(fn ($id) => $serialNos[$id] ?? null)->filter(fn ($sn) => $sn !== null && $sn !== '')->values()->all(),
+            'unit_name' => $line->orderLine?->item_base_unit_name_snapshot ?: ($line->orderLine?->unit_name_snapshot ?: '件'),
+            'base_qty' => (string) $source->base_qty,
         ];
     }
 

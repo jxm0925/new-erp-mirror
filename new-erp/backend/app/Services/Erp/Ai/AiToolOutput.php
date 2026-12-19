@@ -64,6 +64,14 @@ final class AiToolOutput
         return in_array('L3', [$value['security_level'] ?? null, $value['sensitivity_level'] ?? null], true);
     }
 
+    /** 持久化前也要识别裸密钥和中文口令，不能因此放宽普通会话对 L3 标记的过滤。 */
+    public function containsSecret(string $text): bool
+    {
+        // Unicode 单词边界不能识别紧接汉字的 sk- 前缀。
+        return $this->containsCredential($text, true)
+            || preg_match('/(?<![a-z0-9])sk-[a-z0-9_-]{12,}|(?:OSSAccessKeyId|Signature|x-oss-signature)=/iu', $text) !== 0;
+    }
+
     private function containsCredential(string $text, bool $allowL3): bool
     {
         if (preg_match(self::SECRET_ONLY, $text) !== 0) return true;

@@ -1,5 +1,6 @@
 const packing = require('../../../services/packing');
 const view = require('../../../utils/warehouse-page');
+const { parseSerial } = require('../task/task-format');
 // 方法仍由原 Page 实例执行，保留事件名、状态与统一提交入口。
 module.exports = {
   passWater() {
@@ -15,10 +16,11 @@ module.exports = {
     const ids = this.actionSerials('complete'); if (ids === false) return;
     return this.execute('complete', Object.assign({ media: this.data.workMedia, completed_base_qty: ids ? ids.length : op.planned_base_qty }, ids ? { inventory_serial_ids: ids } : {}));
   },
-  scanWater() { if (this.data.busy || this.data.pending) return; this.scanCode(code => {
-    const sn = code.startsWith('ERP:SN:') ? code.slice(7) : code;
-    const row = (this.data.operation.serialResults || []).find(s => s.serial_no === sn && s.canSelect);
-    if (!row) return this.setData({ operationError: '该设备不在本次可试水范围内' });
+  scanOperationSerial() { if (this.data.busy || this.data.pending) return; this.scanCode(code => {
+    const sn = parseSerial(code);
+    const matches = (this.data.operation.serialResults || []).filter(s => sn && s.serial_no === sn);
+    if (matches.length !== 1 || !matches[0].canSelect) return wx.showToast({ title: matches.length > 1 ? '设备编号重复，请逐台选择' : '该设备不在本次可选范围', icon: 'none' });
+    const row = matches[0];
     if (!this.data.operationSerialIds.includes(row.inventory_serial_id)) this.toggleSerial({ currentTarget: { dataset: { id: row.inventory_serial_id } } });
   }); },
   toggleAllSerials() {
@@ -57,7 +59,7 @@ module.exports = {
     this.setData({ busy: true, repairReturnError: '' });
     return packing.repairReturn(op.shipment_id, serial.shipment_line_id, { expected_version: op.shipment_version,
       finished_location_id: this.data.finishedLocator.location_id, reason: String(this.data.repairReturnReason).trim() }).then(response => {
-      wx.showToast({ title: response.message || '已返回待发区，请重新试水', icon: 'none' });
+      wx.showToast({ title: response.message || '已返回待发区，请按路线重新作业', icon: 'none' });
       this.setData({ repairReturnOpen: false });
       return this.load();
     }).catch(error => this.setData({ repairReturnError: view.errorText(error) })).finally(() => this.setData({ busy: false }));
@@ -73,7 +75,21 @@ module.exports = {
     return ids.slice();
   },
   needsReturnOperation() { return (this.data.operation.serial_results || []).some(row => this.data.operationSerialIds.includes(row.inventory_serial_id) && row.requires_return_operation === true); },
-  openInspection(event) { if (!(this.data.operation.waterInspection || this.data.operation.allowed_actions.inspect) || this.data.pending || this.data.busy || this.actionSerials('inspect') === false) return; const result = event && event.currentTarget && event.currentTarget.dataset.result === 'failed' ? 'failed' : 'passed'; this.setData({ inspectionOpen: true, inspectionResult: result, inspectionReason: '', inspectionMedia: this.data.workMedia.slice(), mediaBusy: false, inspectionError: '', repairLocator: {}, returnOperation: null, inspectionNeedsReturn: this.needsReturnOperation() }); },
+  canInspect() {
+    const { station, operation: op, canQuality, pending, busy, mediaBusy, loading } = this.data;
+    if (!canQuality || pending || busy || mediaBusy || loading || !op.id) return false;
+    if (station === 'pack') return op.packInspection;
+    return station === 'water_test' && (op.waterInspection || op.allowed_actions.inspect);
+  },
+  openInspection(event) {
+    if (!this.canInspect() || this.actionSerials('inspect') === false) return;
+    const result = event.currentTarget.dataset.result === 'failed' ? 'failed' : 'passed';
+    this.setData({
+      inspectionOpen: true, inspectionResult: result, inspectionReason: '',
+      inspectionMedia: this.data.station === 'water_test' ? this.data.workMedia.slice() : [],
+      inspectionError: '', repairLocator: {}, returnOperation: null, inspectionNeedsReturn: this.needsReturnOperation(),
+    });
+  },
   inspectionMediaChanged(event) { this.setData({ inspectionMedia: event.detail.value }); },
   mediaBusy(event) { this.setData({ mediaBusy: event.detail.busy }); },
   inspectionChange(event) { this.setData({ inspectionResult: event.detail.value }); },
@@ -97,10 +113,10 @@ module.exports = {
   chooseReworkOperation(event) { const row = this.data.reworkRows.find(row => Number(row.id) === Number(event.currentTarget.dataset.id)); if (row) this.setData({ returnOperation: row, reworkOpen: false }); },
   closeReworkOperations() { this.reworkSequence = (this.reworkSequence || 0) + 1; this.setData({ reworkOpen: false }); },
   saveInspection() {
-    if (this.data.mediaBusy || this.data.busy) return;
+    if (!this.data.inspectionOpen || !this.canInspect()) return;
     const ids = this.actionSerials('inspect'); if (ids === false) return;
     const payload = { result: this.data.inspectionResult, reason: this.data.inspectionReason, media: this.data.inspectionMedia };
-    if (this.data.operation.waterInspection) payload.complete_before_inspect = true;
+    if (this.data.station === 'water_test' && this.data.operation.waterInspection) payload.complete_before_inspect = true;
     if (payload.result === 'failed' && !String(payload.reason || '').trim()) return this.setData({ inspectionError: '请填写不合格原因' });
     if (ids) payload.inventory_serial_ids = ids;
     if (ids && payload.result === 'failed') {

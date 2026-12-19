@@ -4,6 +4,7 @@ namespace App\Services\Erp\Manufacturing;
 
 use App\Models\Erp\MfgWorkOrder;
 use App\Services\Erp\BusinessStaffService;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -17,10 +18,28 @@ final class ProductionReviewers
     {
         $staff = app(BusinessStaffService::class);
         if ($wo->owner_legacy_id && $staff->isActive((int) $wo->owner_legacy_id, 'production_manager')) return [(int) $wo->owner_legacy_id];
+        return self::activeManagers()->pluck('legacy_id')->map(fn ($id) => (int) $id)->unique()->values()->all();
+    }
+
+    /** 与单据审核一致：指定的负责人失效或未指定时才回退给全体有效负责人。 */
+    public static function workOrderIds(int $actorId, bool $hasApprovePermission): Builder
+    {
+        $orders = MfgWorkOrder::query()->select('id')->toBase();
+        if ($hasApprovePermission) return $orders;
+
+        $managers = self::activeManagers()->select('legacy_id');
+        return $orders->whereExists((clone $managers)->where('legacy_id', $actorId))
+            ->where(fn ($q) => $q->where('owner_legacy_id', $actorId)->orWhereNull('owner_legacy_id')
+                ->orWhereNotIn('owner_legacy_id', $managers));
+    }
+
+    private static function activeManagers(): Builder
+    {
+        $staff = app(BusinessStaffService::class);
         $staff->ensureBackfilled();
         $users = DB::table('erp_legacy_admin_users')->whereNull('deleted_at')->whereIn(DB::raw('LOWER(TRIM(status))'), ['normal', 'active']);
         $staff->applyActive($users, 'production_manager');
-        return $users->pluck('legacy_id')->map(fn ($id) => (int) $id)->unique()->values()->all();
+        return $users;
     }
 
     /** 这个人提交的报废／不良处置要不要等审核。 */

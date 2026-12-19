@@ -14,9 +14,9 @@ class MfgSharedCuttingController extends Controller
 {
     public function demand(Request $request, SharedCuttingService $cutting)
     {
-        $this->user($request, false);
-        $data = $request->validate(['item_id' => 'nullable|integer|min:1']);
-        return response()->json(['data' => $cutting->demand($data)]);
+        [, , $canManage] = $this->user($request, false);
+        $data = $request->validate(['item_id' => 'nullable|integer|min:1', 'cutting_run_id' => 'nullable|integer|min:1']);
+        return response()->json(['data' => $cutting->demand($data) + ['can_manage' => $canManage]]);
     }
 
     public function index(Request $request, SharedCuttingService $cutting)
@@ -70,8 +70,10 @@ class MfgSharedCuttingController extends Controller
         if (! $user) throw new WorkOrderDomainException('unauthenticated', '请先登录 ERP。', 401);
         $codes = $auth->permissionCodes($user);
         $super = $auth->isSuperAdmin($user);
-        $permissions = $write ? ['production.work_order.edit', 'production.task.execute'] : ['production.work_order.view', 'production.work_order.edit', 'production.task.view', 'production.task.execute'];
-        if (! $super && ! array_intersect($permissions, $codes)) throw new WorkOrderDomainException('permission_denied', '当前账号没有集中开料权限。', 403);
-        return [$user, app(\App\Services\Erp\InventoryAmountVisibilityService::class)->canView($request)];
+        $canManage = $super || array_intersect(['production.work_order.edit', 'production.task.execute'], $codes);
+        if (! $canManage && ($write || ! array_intersect(['production.work_order.view', 'production.task.view'], $codes))) {
+            throw new WorkOrderDomainException('permission_denied', '当前账号没有集中开料权限。', 403);
+        }
+        return [$user, app(\App\Services\Erp\InventoryAmountVisibilityService::class)->canView($request), $canManage];
     }
 }

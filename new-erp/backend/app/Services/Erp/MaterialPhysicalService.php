@@ -585,7 +585,7 @@ final class MaterialPhysicalService
         }
         $length = $input['mode'] === 'length';
         $dimensions = $length ? ['length_mm' => bcmul((string) $remnant['measure_qty'], '1000', 2)]
-            : ['area_m2' => CuttingDecimal::value($remnant['measure_qty']), 'thickness_mm' => $input['dimensions']['thickness_mm']];
+            : ['area_m2' => CuttingDecimal::value($remnant['measure_qty']), 'thickness_mm' => $input['dimensions']['thickness_mm'] ?? null];
         if (isset($input['dimensions']['nominal_thickness_mm'])) $dimensions['nominal_thickness_mm'] = $input['dimensions']['nominal_thickness_mm'];
         $id = DB::table('erp_material_physicals')->insertGetId([
             'physical_no' => $this->numbers->next('material_physical', $length ? 'TUBE' : 'PLATE'), 'item_id' => $source->item_id,
@@ -724,6 +724,37 @@ final class MaterialPhysicalService
         if (! in_array($item->cuttingMode(), ['sheet', 'length'], true)) {
             throw ValidationException::withMessages(['item_id' => "实物管理物料 {$item->item_code} 必须配置为板材或管材下料模式。"]);
         }
+    }
+
+    /**
+     * 仅开料允许历史实物缺少几何资料。单件独占余额时按该余额折算，多件共用余额时每件暂按 1；
+     * 使用在库数而非可用数，以免有冻结、配料占用时将一件实物拆零扣出。调用方仍须校验可用量和身份。
+     */
+    public function cuttingInventoryQuantity(Item $item, object $physical, InventoryBalance $balance): string
+    {
+        $dimensions = $physical->dimensions ?? [];
+        if (is_string($dimensions)) $dimensions = json_decode($dimensions, true, 512, JSON_THROW_ON_ERROR);
+        if ($item->cuttingMode() === 'sheet') {
+            if ((float) ($dimensions['area_m2'] ?? 0) > 0)
+                return $this->inventoryQuantity($item, ['shape' => 'AREA_ONLY', 'dimensions' => $dimensions]);
+            if ((float) ($dimensions['length_mm'] ?? 0) > 0 && (float) ($dimensions['width_mm'] ?? 0) > 0) {
+                // 厚度不参与面积计算，缺厚度时仍按实际长宽记账。
+                if (! empty($dimensions['thickness_mm'])) return $this->inventoryQuantity($item, $physical);
+                $area = bcdiv(bcmul((string) $dimensions['length_mm'], (string) $dimensions['width_mm'], 4), '1000000', 8);
+                return $this->inventoryQuantity($item, ['shape' => 'AREA_ONLY', 'dimensions' => ['area_m2' => $area]]);
+            }
+        } elseif ((float) ($dimensions['length_mm'] ?? 0) > 0) {
+            return $this->inventoryQuantity($item, $physical);
+        }
+        $this->assertPhysicalItem($item);
+        $kind = app(StockMeasureService::class)->profile($item)['kind'] ?? null;
+        if (in_array($kind, ['sheet', 'root'], true)) return '1.00000000';
+        if ($kind !== ($item->cuttingMode() === 'sheet' ? 'm2' : 'm'))
+            throw ValidationException::withMessages(['unit_id' => '开料实物的下料方式与库存单位不符。']);
+        $shared = DB::table('erp_material_physicals as p')->join('erp_material_holdings as h', 'h.id', '=', 'p.current_holding_id')
+            ->where('h.inventory_balance_id', $balance->id)->where('h.position_type', 'WAREHOUSE')->where('h.status', 'ACTIVE')
+            ->where('p.id', '!=', $physical->id)->exists();
+        return $shared ? '1.00000000' : bcadd((string) $balance->quantity_on_hand, '0', 8);
     }
 
     /** 逐张身份与库存基本单位分开；面积库存只能使用实物真实面积。 */

@@ -3,14 +3,14 @@ const page = require('../../../utils/warehouse-page');
 const util = require('../../../utils/util');
 
 const KIND_TAGS = {
-  mfg_receipt: 'tag-red',
+  mfg_receipt: 'tag-green',
   material_preparation: 'tag-orange',
   material_delivery: 'tag-blue',
   material_return: 'tag-amber',
   stocktake: 'tag-purple',
   inventory_transfer: 'tag-blue',
   material_physical_transfer: 'tag-blue',
-  purchase_receipt: 'tag-red',
+  purchase_receipt: 'tag-green',
   sales_shipment: 'tag-blue',
   sales_return: 'tag-orange',
   purchase_return: 'tag-amber',
@@ -32,6 +32,19 @@ const OUTBOUND_KINDS = [
   'material_delivery',
 ];
 
+const SHORTCUTS = [
+  { key: 'inbound', label: '入库办理', subtitle: '采购 · 销退入库', theme: 'green', icon: 'wap-home-o', url: '/pages/warehouse/list/index?direction=inbound' },
+  { key: 'outbound', label: '出库办理', subtitle: '待发移位 · 采退出库', theme: 'green', icon: 'upgrade', url: '/pages/warehouse/list/index?direction=outbound' },
+  { key: 'pick', label: '发货拣配', theme: 'green', icon: 'scan', url: '/pages/production/shipment-packing/index?station=pick' },
+  { key: 'shipmentReview', label: '出库申请审核', subtitle: '包装用料 · 成品发货', theme: 'orange', icon: 'todo-list-o', action: 'shipmentReview' },
+  { key: 'material_preparation', label: '生产配料', subtitle: '按工单齐套拣料', theme: 'orange', icon: 'setting-o', url: '/pages/warehouse/deliveries/index' },
+  { key: 'material_return', label: '退料接收', subtitle: '车间退料核对', theme: 'amber', icon: 'revoke', url: '/pages/warehouse/list/index?direction=all&kind=material_return' },
+  { key: 'mfg_receipt', label: '入库确认', subtitle: '生产完工入库', theme: 'green', icon: 'passed', url: '/pages/warehouse/list/index?direction=inbound&kind=mfg_receipt' },
+  { key: 'transfer', label: '调拨', subtitle: '跨仓 · 库位移动', theme: 'green', icon: 'exchange', url: '/pages/warehouse/transfer/index' },
+  { key: 'inventory', label: '库存查询', subtitle: '批次 · 序列号 · 实物', theme: 'green', icon: 'search', url: '/pages/warehouse/inventory/index' },
+  { key: 'stocktake', label: '盘点', subtitle: '实盘录入 · 复核', theme: 'green', icon: 'records-o', url: '/pages/warehouse/stocktake/index' },
+];
+
 Page({
   data: {
     loading: true,
@@ -40,7 +53,7 @@ Page({
     summary: null,
     todos: [],
     freezes: [],
-    freezeTotal: 0,
+    otherFreezes: false,
     freezeOverdue: false,
     actorName: '',
     actorInitial: '仓',
@@ -78,19 +91,6 @@ Page({
       return Promise.resolve();
     }
     const user = wx.getStorageSync('erp_user') || {};
-    const can = page.permissions();
-    const shortcuts = [
-      { label: '入库办理', subtitle: '采购 · 销退入库', theme: 'red', icon: 'wap-home-o', url: '/pages/warehouse/list/index?direction=inbound', visible: can('inventory.post.view') || can('sales_return.view') },
-      { label: '出库办理', subtitle: '待发移位 · 采退出库', theme: 'blue', icon: 'upgrade', url: '/pages/warehouse/list/index?direction=outbound', visible: can('sales_order.shipment.view') || can('purchase_return.view') },
-      { label: '发货拣配', subtitle: '扫码选设备 · 移待发区', theme: 'green', icon: 'scan', url: '/pages/production/shipment-packing/index?station=pick', visible: can('sales_order.shipment.post') || can('sales_order.shipment.packing.execute') || can('inventory.outbound.execute') },
-      { label: '出库申请审核', subtitle: '包装用料 · 成品发货', theme: 'orange', icon: 'todo-list-o', action: 'shipmentReview', visible: can('sales_order.shipment.post') },
-      { label: '生产配料', subtitle: '按工单齐套拣料', theme: 'orange', icon: 'setting-o', url: '/pages/warehouse/deliveries/index', visible: can('production.material_delivery.manage') },
-      { label: '退料接收', subtitle: '车间退料核对', theme: 'amber', icon: 'revoke', url: '/pages/warehouse/list/index?direction=all&kind=material_return', visible: can('inventory.inbound.confirm') || can('production.material_return.approve') },
-      { label: '入库确认', subtitle: '生产完工入库', theme: 'green', icon: 'passed', url: '/pages/warehouse/list/index?direction=inbound&kind=mfg_receipt', visible: can('inventory.inbound.confirm') },
-      { label: '调拨', subtitle: '跨仓 · 库位移动', theme: 'purple', icon: 'exchange', url: '/pages/warehouse/transfer/index', visible: can('inventory.transfer.view') || can('inventory.transfer.create') || can('inventory.inbound.confirm') || can('inventory.physical.manage') },
-      { label: '库存查询', subtitle: '批次 · 序列号 · 实物', theme: 'blue', icon: 'search', url: '/pages/warehouse/inventory/index', visible: can('inventory.balance.view') },
-      { label: '盘点', subtitle: '实盘录入 · 复核', theme: 'red', icon: 'records-o', url: '/pages/warehouse/stocktake/index', visible: can('inventory.stocktake.view') },
-    ].filter(row => row.visible).map(row => Object.assign({ key: row.url || row.action }, row));
     const now = new Date();
     const today = [
       now.getFullYear(),
@@ -102,17 +102,24 @@ Page({
       authenticated: true,
       loading: true,
       error: '',
+      summary: null,
+      todos: [],
+      shortcuts: [],
       actorName,
       actorInitial: String(actorName || '仓').trim().slice(0, 1) || '仓',
       today,
-      shortcuts,
-      shipmentReviewOpen: this.data.shipmentReviewOpen && can('sales_order.shipment.post'),
+      shipmentReviewOpen: this.data.shipmentReviewOpen && page.permissions()('sales_order.shipment.post'),
     });
     return warehouse
       .summary()
       .then(response => {
         if (sequence !== this.sequence) return;
         const summary = response.data || response;
+        const keys = summary.shortcuts || [];
+        const shortcuts = SHORTCUTS.filter(row => keys.includes(row.key)).map(row =>
+          row.key === 'pick' ? Object.assign({}, row, { subtitle: '待拣配 ' + Number(summary.pending_picks || 0) + ' 行' }) : row
+        );
+        const types = summary.types || [];
         const freezes = summary.stocktake_freezes || {};
         const pendingCounts = summary.pending_counts || {};
         const rawTodos = (summary.todos || {}).data || [];
@@ -142,23 +149,29 @@ Page({
                 : row.kind === 'material_return'
                   ? 'revoke'
                   : 'records-o',
-            tagClass: KIND_TAGS[row.kind] || 'tag-red',
+            tagClass: KIND_TAGS[row.kind] || 'tag-green',
           })
         );
         const inboundPending = INBOUND_KINDS.reduce((sum, k) => sum + Number(pendingCounts[k] || 0), 0);
         const outboundPending = OUTBOUND_KINDS.reduce((sum, k) => sum + Number(pendingCounts[k] || 0), 0);
         this.setData({
           summary,
+          shortcuts,
           todos,
+          showScan: types.length > 0 || keys.some(key => key !== 'transfer') || page.permissions()('sales_order.shipment.packing.quality'),
+          shipmentReviewOpen: this.data.shipmentReviewOpen && keys.includes('shipmentReview'),
           loading: false,
           freezes: freezes.data || [],
-          freezeTotal: freezes.total || 0,
+          otherFreezes: !!freezes.has_other_freezes,
           freezeOverdue: !!freezes.overdue,
           heroMetrics: {
+            showInbound: types.some(row => row.direction === 'inbound'),
+            showOutbound: types.some(row => row.direction === 'outbound'),
+            showStocktake: types.some(row => row.key === 'stocktake'),
             total: Number(todosMeta.total || todos.length || 0),
             inbound: inboundPending,
             outbound: outboundPending,
-            stocktake: Number(summary.pending_stocktakes || freezes.total || 0),
+            stocktake: Number(summary.pending_stocktakes || 0),
           },
         });
       })
@@ -176,7 +189,7 @@ Page({
   openShortcut(event) {
     const { action, url } = event.currentTarget.dataset;
     if (action === 'shipmentReview') {
-      if (wx.getStorageSync('erp_token') && page.permissions()('sales_order.shipment.post')) this.setData({ shipmentReviewOpen: true });
+      if (wx.getStorageSync('erp_token') && this.data.shortcuts.some(row => row.action === action)) this.setData({ shipmentReviewOpen: true });
       return;
     }
     if (url) wx.navigateTo({ url });

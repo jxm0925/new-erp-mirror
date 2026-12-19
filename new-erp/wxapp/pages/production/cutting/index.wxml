@@ -1,4 +1,4 @@
-<view class="mt-page has-footer">
+<view class="mt-page ct-page has-footer">
   <!-- 顶部精简红底栏 -->
   <view class="wo-hero">
     <view class="wo-hero-top">
@@ -75,15 +75,25 @@
 
     <!-- 开料批次记录 -->
     <view class="mt-card">
-      <view class="mt-card-title"><text>开料批次记录</text><text class="tk-link red" bindtap="load">刷新</text></view>
-      <view wx:if="{{!batches.length}}" class="mt-muted">暂无开料批次记录</view>
+      <view class="mt-card-title"><text>开料批次记录 · {{batchTotal}} 批</text><text class="tk-link ct-link" bindtap="refreshBatches">刷新</text></view>
+      <view class="mt-tabs">
+        <view class="mt-tab {{batchStatus === 'pending' ? 'on' : ''}}" data-status="pending" bindtap="filterBatches">仅看待登记</view>
+        <view class="mt-tab {{!batchStatus ? 'on' : ''}}" data-status="all" bindtap="filterBatches">全部</view>
+      </view>
+      <view wx:if="{{loading}}" class="mt-muted">正在读取批次…</view>
+      <view wx:elif="{{!batches.length}}" class="mt-muted">{{batchStatus ? '暂无待登记批次' : '暂无开料批次记录'}}</view>
       <view wx:for="{{batches}}" wx:key="id" class="ct-row" data-id="{{item.id}}" bindtap="openBatch">
         <view class="ct-line">
           <text class="k mono" style="font-weight: 700;">{{item.batch_no}}</text>
           <text class="mt-tag {{item.status === 'settled' ? 'green' : 'amber'}}">{{item.statusText}}</text>
         </view>
         <view class="mt-muted">{{item.status === 'settled' ? '实际完工 ' + item.completed_unit_qty : '计划开料 ' + item.unit_qty}} 套 · {{item.sourceText}}</view>
-        <view class="tk-link {{item.editable ? 'red' : ''}} mt-gap">{{item.editable ? item.status === 'issued' ? '登记实际产出与余料 ›' : '核对余料并结算 ›' : '查看登记详情 ›'}}</view>
+        <view class="tk-link {{item.editable ? 'ct-link' : ''}} mt-gap">{{item.editable ? item.status === 'issued' ? '登记实际产出与余料 ›' : '核对余料并结算 ›' : '查看登记详情 ›'}}</view>
+      </view>
+      <view wx:if="{{batchLastPage > 1}}" class="mt-pager">
+        <button class="mt-btn ghost mt-btn-mini" disabled="{{loading || busy || batchPage <= 1}}" data-delta="-1" bindtap="turnBatchPage">上一页</button>
+        <text>{{batchPage}} / {{batchLastPage}}</text>
+        <button class="mt-btn ghost mt-btn-mini" disabled="{{loading || busy || batchPage >= batchLastPage}}" data-delta="1" bindtap="turnBatchPage">下一页</button>
       </view>
     </view>
     <view wx:if="{{!canIssue && remaining > 0}}" class="mt-note">当前工单未处于生产中状态，暂不可领料开料。</view>

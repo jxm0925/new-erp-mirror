@@ -50,6 +50,7 @@ Page({
   data: {
     woId: 0, opId: 0, opName: '', loading: true, busy: false, error: '', ready: false,
     requirements: [], remaining: 0, canIssue: false, version: 0, batches: [],
+    batchPage: 1, batchLastPage: 1, batchTotal: 0, batchStatus: 'pending',
     unitQty: 0, selectedUnits: [], completedUnits: [], unitPickerOpen: false, unitPickerMode: 'issue', unitPickerContext: {}, unitPickerScope: '', batchUnitText: '', sources: [], groups: [], planChecked: false, planConfirmed: false,
     panel: '', items: [], itemIndex: 0, keyword: '', rows: [], shownSources: [], showPicked: false, pageSelected: false,
     page: 1, lastPage: 1, total: 0, sourceLoading: false, autoLoading: false, sourceError: '', picked: {}, pickedCount: 0,
@@ -64,12 +65,35 @@ Page({
     this.load();
   },
   onPullDownRefresh() { this.load().finally(() => wx.stopPullDownRefresh()); },
-  onUnload() { this.sourceSequence = (this.sourceSequence || 0) + 1; this.recommendSequence = (this.recommendSequence || 0) + 1; if (this.productionChannel && this.productionChannel.off) this.productionChannel.off('productionUnits'); },
+  onUnload() {
+    this.batchSequence = (this.batchSequence || 0) + 1;
+    this.sourceSequence = (this.sourceSequence || 0) + 1;
+    this.recommendSequence = (this.recommendSequence || 0) + 1;
+    if (this.productionChannel && this.productionChannel.off) this.productionChannel.off('productionUnits');
+  },
 
-  load() {
+  refreshBatches() {
+    if (!this.data.loading && !this.data.busy) this.load();
+  },
+  filterBatches(event) {
+    const status = event.currentTarget.dataset.status === 'pending' ? 'pending' : '';
+    if (this.data.loading || this.data.busy || status === this.data.batchStatus) return;
+    this.load(1, status);
+  },
+  turnBatchPage(event) {
+    const page = this.data.batchPage + Number(event.currentTarget.dataset.delta);
+    if (this.data.loading || this.data.busy || page < 1 || page > this.data.batchLastPage) return;
+    this.load(page);
+  },
+  load(page = this.data.batchPage, status = this.data.batchStatus) {
+    const sequence = this.batchSequence = (this.batchSequence || 0) + 1;
     this.setData({ loading: true, error: '' });
-    return production.cutting(this.data.woId, { operation_id: this.data.opId, per_page: 10 }).then(response => {
+    return production.cutting(this.data.woId, { operation_id: this.data.opId, page, per_page: 10, status: status || undefined }).then(response => {
+      if (sequence !== this.batchSequence) return;
       const ctx = response.data || response;
+      const result = view.rows(ctx.batches || {});
+      // 最后一条待登记结算后页数可能缩小，回到有效末页。
+      if (page > result.lastPage) return this.load(result.lastPage, status);
       const requirements = (ctx.requirements || []).filter(row => Number(row.operation_id) === this.data.opId);
       const remaining = Number((ctx.remaining_unit_qty_by_operation || {})[this.data.opId] || 0);
       this.parts = {};
@@ -77,16 +101,19 @@ Page({
       const items = [];
       requirements.forEach(row => { if (!items.some(item => item.item_id === row.item_id)) items.push({ item_id: row.item_id, label: [row.item_code, row.item_name, row.specification].filter(Boolean).join(' / ') }); });
       if (items.length > 1) items.unshift({ item_id: 0, label: '全部所需原料' });
-      const batches = ((ctx.batches || {}).data || []).map(batch => Object.assign({}, batch, {
+      const batches = result.rows.map(batch => Object.assign({}, batch, {
         statusText: batch.status === 'settled' ? '已结算' : batch.status === 'awaiting_confirm' ? '待登记结算' : '待登记产出与余料',
         editable: batch.status === 'issued' || Boolean(batch.can_resubmit),
         sourceText: (batch.input_lines || []).map(sourceName).join('、'),
       }));
       const unitQty = this.data.selectedUnits.length;
       this.setData({ loading: false, ready: true, requirements, remaining, items, batches, workshopReference: ctx.workshop_reference || null, version: Number(ctx.business_version || 0),
+        batchPage: result.page, batchLastPage: result.lastPage, batchTotal: result.total, batchStatus: status,
         canIssue: Boolean(ctx.can_issue) && remaining > 0, unitQty });
       this.decorateRequirements();
-    }).catch(error => this.setData({ loading: false, error: view.errorText(error) }));
+    }).catch(error => {
+      if (sequence === this.batchSequence) this.setData({ loading: false, error: view.errorText(error) });
+    });
   },
   decorateRequirements() {
     const qty = this.data.unitQty;
@@ -331,13 +358,15 @@ Page({
           wx.showToast({ title: '原料已领出，完成后请登记产出', icon: 'none', duration: 2500 });
           this.setData({ selectedUnits: [], unitQty: 0, sources: [], groups: [], planChecked: false, planConfirmed: false });
           const batch = response.data;
-          return this.load().then(() => { if (batch && batch.id) this.openBatchById(batch.id); });
+          return this.load(1).then(() => { if (batch && batch.id) this.openBatchById(batch.id); });
         }).catch(error => view.modal(this, { theme: 'warn', title: '领料失败', content: view.errorText(error), showCancel: false }))
           .finally(() => this.setData({ busy: false }));
       } });
   },
 
-  openBatch(event) { this.openBatchById(Number(event.currentTarget.dataset.id)); },
+  openBatch(event) {
+    if (!this.data.loading && !this.data.busy) this.openBatchById(Number(event.currentTarget.dataset.id));
+  },
   openBatchById(id) {
     const batch = this.data.batches.find(row => Number(row.id) === Number(id));
     if (!batch) return;

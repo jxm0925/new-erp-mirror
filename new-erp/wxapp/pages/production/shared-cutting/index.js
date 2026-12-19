@@ -9,6 +9,7 @@ const num = (value, digits = 4) => {
 const keyOf = () => `wxscut-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}${Math.random().toString(36).slice(2, 8)}`;
 const measureUnit = value => value === 'm2' ? 'm²' : value === 'm' ? '米' : value || '';
 const sourceUnit = row => row.unit_kind === 'sheet' ? '张' : row.unit_kind === 'root' ? '根' : measureUnit(row.unit_kind || row.measure_unit);
+const runLabels = { running: '开料中', awaiting_confirm: '待补齐余料登记', finished: '已结束', cancelled: '已作废' };
 function sizeText(row) {
   const d = row.dimensions || {};
   if (row.mode === 'length' || row.measure_unit === 'm') return row.unit_kind === 'root' ? `每根 ${num(row.measure_qty, 5)} 米` : (d.length_mm ? `剩余 ${num(Number(d.length_mm) / 1000, 5)} 米` : '按实际长度计');
@@ -30,6 +31,7 @@ Page({
   openRemnantReceipt(event) { const id = Number(event.currentTarget.dataset.id); if (id) wx.navigateTo({ url: '/pages/warehouse/inbound/index?kind=cutting_remnant&id=' + id }); },
   data: {
     tab: 'demand', loading: true, busy: false, error: '', items: [], batches: [], openCount: 0, page: 1, lastPage: 1,
+    runStatus: '', runHint: '', canIssue: false, canManage: false,
     panel: '', current: null, keyword: '', rows: [], sourcePage: 1, sourceLastPage: 1, sourceLoading: false, sourceError: '',
     picked: {}, pickedCount: 0, pickedMeasureText: '0',
     batch: null, remnants: [], remark: '', confirmed: false, locatorOpen: false, locatorIndex: -1, locatorValue: {},
@@ -37,34 +39,54 @@ Page({
   onLoad(options) {
     this.runId = Number(options.run_id || 0) || null;
     this.autoItem = Number(options.item_id || 0) || null;
-    this.autoSource = { item_id: this.autoItem, item_name: decodeURIComponent(options.item_name || '目标原料'), measure_unit: options.measure_unit, mode: options.mode };
     if (options.tab === 'batches') this.setData({ tab: 'batches' });
   },
   onShow() {
     if (view.resumingScan(this)) return;
-    this.load().then(() => {
-      if (!this.autoItem) return;
-      const index = this.data.items.findIndex(i => Number(i.item_id) === this.autoItem);
-      const item = index >= 0 ? this.data.items[index] : this.autoSource;
-      this.autoItem = null;
-      this.openSourcesFor(item);
-    });
+    this.load();
   },
   onPullDownRefresh() { this.load().finally(() => wx.stopPullDownRefresh()); },
   stop() {},
 
   load() {
+    const sequence = this.loadSequence = (this.loadSequence || 0) + 1;
+    const filters = this.runId ? { cutting_run_id: this.runId } : {};
     this.setData({ loading: true, error: '' });
-    return Promise.all([production.sharedCuttingDemand({}), production.sharedCuttings(Object.assign({ page: this.data.page, per_page: 10 }, this.runId ? { cutting_run_id: this.runId } : {}))]).then(([demand, list]) => {
+    return Promise.all([production.sharedCuttingDemand(filters), production.sharedCuttings({ ...filters, page: this.data.page, per_page: 10 })]).then(([demand, list]) => {
+      if (sequence !== this.loadSequence) return;
+      const data = demand.data || demand;
+      const run = data.cutting_run;
+      if (this.runId && (!run || Number(run.id) !== this.runId)) throw new Error('未能核对开料批次，请刷新后重试。');
+      const canManage = Boolean(this.runId && data.can_manage);
+      const canIssue = canManage && run.status === 'running';
+      let runHint = '全厂待切需求汇总，仅供查看。请从「集中开料」选择具体批次后领用原料。';
+      if (run) {
+        const state = runLabels[run.status] || '状态异常';
+        const action = canIssue ? '仅显示本批 BOM 可用的板件需求。' : run.status === 'running' ? '当前账号仅可查看。' : '不可继续选料领用。';
+        runHint = `批次 ${run.run_no} · ${state}，${action}`;
+      }
       const opened = this.data.items.filter(i => i.open).map(i => i.item_id);
-      const items = ((demand.data || demand).items || []).map(item => Object.assign({}, item, {
+      const items = (data.items || []).map(item => Object.assign({}, item, {
         needText: num(item.need_measure), poolText: num(item.pool_measure), shortText: num(item.short_measure), short: Number(item.short_measure) > 0.0005, unitText: measureUnit(item.measure_unit || 'm2'),
         open: opened.includes(item.item_id),
         lines: (item.lines || []).map(line => Object.assign({}, line, { sizeText: partSize(line), startText: String(line.planned_start_date || '').slice(5, 10) })),
       }));
       const batches = (list.data || []).map(batchView);
-      this.setData({ items, batches, openCount: batches.filter(b => ['issued', 'awaiting_confirm'].includes(b.status)).length, lastPage: list.last_page || 1, loading: false });
-    }).catch(error => this.setData({ loading: false, error: view.errorText(error) }));
+      if (!canIssue && this.data.panel === 'sources') this.closePanel();
+      this.setData({ items, batches, runHint, runStatus: run ? run.status : '', canIssue, canManage,
+        openCount: batches.filter(b => ['issued', 'awaiting_confirm'].includes(b.status)).length, lastPage: list.last_page || 1, loading: false });
+      if (this.autoItem && canIssue) {
+        // 直达的管材或提前备料可能没有工单板件需求，只信任服务端返回的本批原料。
+        const current = items.find(i => Number(i.item_id) === this.autoItem) || run.material_items.find(i => Number(i.item_id) === this.autoItem);
+        this.autoItem = null;
+        if (current) this.openSourcesFor(current);
+        else wx.showToast({ title: '该原料不在本批可领用范围内', icon: 'none' });
+      }
+    }).catch(error => {
+      if (sequence !== this.loadSequence) return;
+      if (this.data.panel === 'sources') this.closePanel();
+      this.setData({ loading: false, error: view.errorText(error), runHint: '', canIssue: false, canManage: false, items: [], batches: [], openCount: 0 });
+    });
   },
   pickTab(event) { this.setData({ tab: event.currentTarget.dataset.tab }); },
   toggleItem(event) {
@@ -73,23 +95,14 @@ Page({
   },
   turnPage(event) {
     const page = this.data.page + Number(event.currentTarget.dataset.delta || 0);
-    if (page < 1 || page > this.data.lastPage) return;
+    if (this.data.loading || page < 1 || page > this.data.lastPage) return;
     this.setData({ page });
     this.load();
   },
 
   openSources(event) { this.openSourcesFor(this.data.items[Number(event.currentTarget.dataset.index)]); },
   openSourcesFor(current) {
-    if (!this.runId) {
-      view.modal(this, {
-        theme: 'warn',
-        title: '请先启动集中开料批次',
-        infoMain: '每次集中开料仅针对单一 BOM',
-        infoSub: '请先在「集中开料」中选择 BOM 并开始计时，再从对应批次选择实际原料或余料。',
-        confirmText: '前往开料',
-        success: res => { if (res.confirm) wx.redirectTo({ url: '/pages/production/cutting-run/index' }); } });
-      return;
-    }
+    if (!current || this.data.loading || !this.data.canIssue) return;
     this.picks = {};
     this.setData({ panel: 'sources', current: Object.assign({}, current, { unitText: measureUnit(current.measure_unit || 'm2') }), keyword: '', rows: [], sourcePage: 1, picked: {}, pickedCount: 0, pickedMeasureText: '0' });
     this.loadSources(1);
@@ -98,11 +111,18 @@ Page({
   searchSources() { this.loadSources(1); },
   moreSources() { if (this.data.sourcePage < this.data.sourceLastPage && !this.data.sourceLoading) this.loadSources(this.data.sourcePage + 1); },
   loadSources(page) {
+    if (!this.data.canIssue || this.data.panel !== 'sources') return;
+    const sequence = this.sourceSequence = (this.sourceSequence || 0) + 1;
     this.setData({ sourceLoading: true, sourceError: '' });
     return production.sharedCuttingSources({ item_id: this.data.current.item_id, cutting_run_id: this.runId, keyword: this.data.keyword, page, per_page: 10 }).then(response => {
+      if (sequence !== this.sourceSequence || this.data.panel !== 'sources') return;
       const rows = (response.data || []).map(row => Object.assign({}, row, { sizeText: sizeText(row), measureText: num(row.measure_qty), unitText: measureUnit(row.measure_unit), countUnitText: sourceUnit(row), availableText: ['m', 'm2'].includes(row.inventory_unit_kind) ? `${num(row.inventory_available_qty)} ${measureUnit(row.inventory_unit_kind)}（可领 ${num(row.available_qty)} ${sourceUnit(row)}）` : `${num(row.available_qty)} ${sourceUnit(row)}`, countable: !row.physical_material_id }));
       this.setData({ rows: page === 1 ? rows : this.data.rows.concat(rows), sourcePage: page, sourceLastPage: response.last_page || 1, sourceLoading: false });
-    }).catch(error => this.setData({ sourceLoading: false, sourceError: view.errorText(error) }));
+    }).catch(error => {
+      if (sequence !== this.sourceSequence || this.data.panel !== 'sources') return;
+      this.setData({ sourceLoading: false, sourceError: view.errorText(error) });
+      if (error.errorCode === 'cutting_run_required') this.load();
+    });
   },
   toggleSource(event) {
     const row = this.data.rows.find(item => item.source_key === event.currentTarget.dataset.key);
@@ -130,7 +150,7 @@ Page({
   },
   issue() {
     const list = Object.values(this.picks || {});
-    if (this.data.busy || !list.length) return;
+    if (this.data.busy || this.data.loading || !this.data.canIssue || !list.length) return;
     for (const row of list) {
       const qty = Number(row.qty);
       const max = row.physical_material_id ? 1 : Number(row.available_qty);
@@ -160,15 +180,18 @@ Page({
       ],
       confirmText: '确认领出',
       success: res => {
-        if (!res.confirm) return;
+        if (!res.confirm || !this.data.canIssue || this.data.loading || this.data.busy) return;
         this.setData({ busy: true });
         production.sharedCuttingIssue(payload).then(response => {
           this.commands.issue = null;
           wx.showToast({ title: '原料已领出，完成后请登记余料', icon: 'none', duration: 2500 });
-          this.setData({ panel: '', tab: 'batches' });
+          this.setData({ panel: '', tab: 'batches', page: 1 });
           const batch = response.data;
           return this.load().then(() => { if (batch && batch.id) this.openBatchById(batch.id); });
-        }).catch(error => view.modal(this, { theme: 'warn', title: '领料失败', content: view.errorText(error), showCancel: false }))
+        }).catch(error => {
+          if (error.errorCode === 'cutting_run_required') this.load();
+          view.modal(this, { theme: 'warn', title: '领料失败', content: view.errorText(error), showCancel: false });
+        })
           .finally(() => this.setData({ busy: false }));
       } });
   },
@@ -177,6 +200,7 @@ Page({
   openBatchById(id) {
     return production.sharedCutting(id).then(response => {
       const batch = batchView(response.data || response);
+      batch.editable = this.data.canManage && Number(batch.cutting_run_id) === this.runId && batch.editable;
       const saved = (batch.remnants || []).length ? batch.remnants : batch.remnant_receipt?.requested_lines || [];
       const remnants = (batch.inputs || []).map(input => Object.assign({ source_key: input.source_key, physical_no: input.physical_no || input.batch_no || input.source_key, sizeText: sizeText(input),
         input_measure: Number(input.input_measure), measure_qty: '', warehouse_id: input.warehouse_id, warehouse_name: input.warehouse_name, location_id: input.location_id, location_name: input.location_name },
@@ -209,7 +233,7 @@ Page({
   closeLocator() { this.setData({ locatorOpen: false }); },
   settle() {
     const batch = this.data.batch;
-    if (this.data.busy || !batch || !batch.editable || !this.data.confirmed) return;
+    if (this.data.busy || !this.data.canManage || !batch || !batch.editable || !this.data.confirmed) return;
     const rows = this.data.remnants;
     for (const row of rows) {
       const qty = String(row.measure_qty).trim();

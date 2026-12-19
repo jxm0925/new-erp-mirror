@@ -17,6 +17,13 @@ final class WorkOrderReadAccessService
             || in_array('production.performance.manage', $codes, true);
     }
 
+    public const SEMI_ORDER_PERMISSIONS = ['production.work_order.create', 'production.work_order.edit', 'production.task.execute'];
+
+    public static function canManageSemi(bool $super, array $codes): bool
+    {
+        return $super || in_array('production.work_order.create', $codes, true) || in_array('production.work_order.edit', $codes, true);
+    }
+
     public function canView(object $actor, bool $allowExecution = false): bool
     {
         return $this->auth->isSuperAdmin($actor) || (bool) array_intersect(

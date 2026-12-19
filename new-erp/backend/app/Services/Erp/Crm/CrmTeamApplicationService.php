@@ -21,6 +21,7 @@ final class CrmTeamApplicationService
         private readonly CrmAssignmentAccessService $access,
         private readonly CrmSalesStaffService $staff,
         private readonly AuthContextService $auth,
+        private readonly CrmStaffTagSnapshot $suggestions,
     ) {}
 
     public function metadata(object $actor): array
@@ -66,7 +67,7 @@ final class CrmTeamApplicationService
             if ($filters['accepting']) $query->where(fn ($q) => $q->whereNull('p.accepting')->orWhere('p.accepting', true));
             else $query->where('p.accepting', false);
         }
-        return $this->staffPage($query, $filters, $actor);
+        return $this->staffPage($query, $filters, $actor, includeSuggestions: true);
     }
 
     public function delegationCandidates(object $actor, array $filters)
@@ -85,7 +86,7 @@ final class CrmTeamApplicationService
             ->first(['u.legacy_id as id', 'u.nickname', 'u.username', 'u.status as account_status', 'bs.department_legacy_id', 'd.name as department_name',
                 'effective_staff.id as effective_staff_id', 'p.accepting']);
         abort_unless($row, 404, '该销售不在可管理的团队范围内。');
-        return $this->presentStaff($row, $actor);
+        return $this->presentStaff($row, $actor, includeSuggestions: true);
     }
 
     /** 线索分配候选在查询阶段过滤授权，分页总数与可选人员保持一致。 */
@@ -316,15 +317,15 @@ final class CrmTeamApplicationService
         return $query;
     }
 
-    private function staffPage(Builder $query, array $filters, object $actor)
+    private function staffPage(Builder $query, array $filters, object $actor, bool $includeSuggestions = false)
     {
         return $query->orderBy('u.legacy_id')->paginate($this->perPage($filters), ['u.legacy_id as id', 'u.nickname', 'u.username', 'u.status as account_status',
             'effective_staff.id as effective_staff_id', 'bs.department_legacy_id', 'd.name as department_name',
             'p.region', 'p.tags', 'p.tag_source', 'p.confirmed_by_legacy_id', 'p.confirmed_by_name', 'p.confirmed_at', 'p.accepting', 'p.remark', 'p.version'])
-            ->through(fn ($row) => $this->presentStaff($row, $actor));
+            ->through(fn ($row) => $this->presentStaff($row, $actor, $includeSuggestions));
     }
 
-    private function presentStaff(object $row, object $actor): array
+    private function presentStaff(object $row, object $actor, bool $includeSuggestions): array
     {
         $profile = CrmStaffProfile::query()->where('user_legacy_id', $row->id)->first();
         $pending = Schema::hasTable('erp_crm_leads') ? DB::table('erp_crm_leads')->where('pending_user_legacy_id', $row->id)->where('status', 'pending_acceptance')->count() : 0;
@@ -339,7 +340,9 @@ final class CrmTeamApplicationService
             'region' => $profile?->region ?: implode('、', $profile?->tags['regions'] ?? []), 'joined_at' => null, 'tags' => $profile?->tags ?? [], 'tag_source' => $profile?->tag_source,
             'confirmed_by_legacy_id' => $profile?->confirmed_by_legacy_id, 'confirmed_by_name' => $profile?->confirmed_by_name,
             'confirmed_at' => $profile?->confirmed_at?->toDateTimeString(), 'accepting' => $row->accepting === null || (bool) $row->accepting,
-            'remark' => $profile?->remark, 'version' => $profile?->version ?? 0, 'open_opportunities' => $openOpportunities, 'pending_leads' => $pending];
+            'remark' => $profile?->remark, 'version' => $profile?->version ?? 0, 'open_opportunities' => $openOpportunities, 'pending_leads' => $pending]
+            // 线索分配候选共用此方法，但未通过团队查看权限和管理范围校验。
+            + ($includeSuggestions ? $this->suggestions->summary((int) $row->id, $profile?->tags ?? []) : []);
     }
 
     private function presentGrant(CrmAssignGrant $grant, object $actor): array

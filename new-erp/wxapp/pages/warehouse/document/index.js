@@ -33,6 +33,10 @@ Page({
       const mainAction = actions.find(action => action !== 'purchase.allocate') || '';
       const lines = paged.rows.map(raw => {
         const row = view.line(raw, canViewAmount);
+        if (this.data.kind === 'purchase_receipt') {
+          row.physical = !!raw.physical_mode || row.physical;
+          row.physicalMode = raw.physical_mode || (raw.item || {}).cutting_mode;
+        }
         if (this.data.kind === 'sales_return' && this.data.stage === 'receive') {
           if (!this.returnLineCache) this.returnLineCache = {};
           this.returnLineCache[row.id] = row;
@@ -133,13 +137,37 @@ Page({
   },
   addAllocation() { if (this.data.busy || this.data.pendingAction) return; this.setData({ allocations: this.data.allocations.concat([{ uid: uid(), locator: {}, base_qty: '', serialText: '', physical_entries: [] }]) }); },
   removeAllocation(event) { this.setData({ allocations: this.data.allocations.filter((_, i) => i !== Number(event.currentTarget.dataset.index)) }); },
-  addPhysical(event) { const rows = clone(this.data.allocations); rows[Number(event.currentTarget.dataset.index)].physical_entries.push({ uid: uid(), dimensions: { length_mm: '', width_mm: '', thickness_mm: '' } }); this.setData({ allocations: rows }); },
+  addPhysical(event) {
+    if (this.data.busy || this.data.pendingAction) return;
+    const rows = clone(this.data.allocations);
+    const dimensions = this.data.allocationLine.physicalMode === 'length'
+      ? { length_mm: '' } : { length_mm: '', width_mm: '', thickness_mm: '' };
+    rows[Number(event.currentTarget.dataset.index)].physical_entries.push({ uid: uid(), dimensions });
+    this.setData({ allocations: rows, allocationError: '' });
+  },
   removePhysical(event) { const rows = clone(this.data.allocations); rows[Number(event.currentTarget.dataset.index)].physical_entries.splice(Number(event.currentTarget.dataset.piece), 1); this.setData({ allocations: rows }); },
   saveAllocation() {
-    if (this.data.busy) return;
-    if (!this.data.allocations.length || this.data.allocations.some(a => !a.locator.location_id || !Number(a.base_qty))) return this.setData({ allocationError: '请填写每项分配的仓库、库位和数量' });
-    const payload = { items: [{ receipt_item_id: this.data.allocationLine.id, expected_revision: this.data.allocationLine.allocation_revision, allocations: this.data.allocations.map(a => ({ warehouse_id: a.locator.warehouse_id,
-      location_id: a.locator.location_id, base_qty: a.base_qty, physical_entries: a.physical_entries.map(p => ({ dimensions: p.dimensions })), serial_nos: a.serialText.split(/[\n,，]+/).map(s => s.trim()).filter(Boolean) })) }] };
+    if (this.data.busy || this.data.pendingAction) return;
+    const line = this.data.allocationLine;
+    if (!this.data.allocations.length || this.data.allocations.some(a => !a.locator.location_id || !(Number(a.base_qty) > 0))) return this.setData({ allocationError: '请填写每项分配的仓库、库位和正数数量' });
+    const tube = line.physicalMode === 'length';
+    const positive = value => /^\d{1,10}(?:\.\d{1,2})?$/.test(String(value)) && Number(value) > 0;
+    const allocations = [];
+    for (const a of this.data.allocations) {
+      if (line.physical && !a.physical_entries.length) return this.setData({ allocationError: '请逐件填写实物尺寸' });
+      const entries = [];
+      for (const piece of a.physical_entries) {
+        const d = piece.dimensions;
+        if (!positive(d.length_mm) || (!tube && (!positive(d.width_mm) || !positive(d.thickness_mm)))) {
+          return this.setData({ allocationError: (tube ? '管材长度' : '矩形板材长、宽、厚') + '须为正数，最多两位小数' });
+        }
+        // 管材旧表单可能残留空宽厚。只送本次实际录入的维度，避免被按矩形板材校验。
+        entries.push({ dimensions: tube ? { length_mm: d.length_mm } : d });
+      }
+      allocations.push({ warehouse_id: a.locator.warehouse_id, location_id: a.locator.location_id, base_qty: a.base_qty,
+        physical_entries: entries, serial_nos: a.serialText.split(/[\n,，]+/).map(s => s.trim()).filter(Boolean) });
+    }
+    const payload = { items: [{ receipt_item_id: line.id, expected_revision: line.allocation_revision, allocations }] };
     return this.execute('purchase.allocate', payload);
   },
   submit() {

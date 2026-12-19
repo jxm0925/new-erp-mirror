@@ -13,6 +13,8 @@ use App\Services\Erp\ItemManagementScopeService;
 use App\Services\Erp\ItemCategoryApplicationService;
 use App\Services\Erp\ProductMatrixApplicationService;
 use App\Services\Erp\SkuAggregateApplicationService;
+use App\Services\Erp\ThirdPartyServiceConfigService;
+use App\Services\Erp\UploadStorage;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -589,14 +591,12 @@ class MasterDataController extends Controller
         return $this->uploadMasterImage($request, 'item-images');
     }
 
-    /** Upload a Product display image directly to OSS. */
     public function uploadProductImage(Request $request)
     {
         app(MasterDataAccessService::class)->authorize($request, 'products', 'image');
         return $this->uploadMasterImage($request, 'product-images');
     }
 
-    /** Upload a SKU sales-display image directly to OSS. */
     public function uploadSkuImage(Request $request)
     {
         app(MasterDataAccessService::class)->authorize($request, 'skus', 'image');
@@ -608,26 +608,18 @@ class MasterDataController extends Controller
         $payload = $request->validate([
             'image' => 'required|file|mimes:jpg,jpeg,png,webp,gif|max:5120',
         ]);
-        $diskConfig = config('filesystems.disks.oss', []);
-        foreach (['access_key_id', 'access_key_secret', 'bucket', 'endpoint'] as $key) {
-            abort_if(blank($diskConfig[$key] ?? null), 503, 'OSS 上传配置不完整，请联系系统管理员。');
-        }
-
+        $disk = app(ThirdPartyServiceConfigService::class)->resolveUploadDisk('oss', 'public');
         $file = $payload['image'];
         $extension = $file->extension();
         $directory = 'erp/master/'.$directoryName.'/'.date('Ymd');
         $filename = Str::uuid().'.'.$extension;
 
+        $path = UploadStorage::putFileAs($disk, $directory, $file, $filename, $disk === 'oss' ? ['visibility' => 'public'] : []);
         try {
-            $path = Storage::disk('oss')->putFileAs($directory, $file, $filename, ['visibility' => 'public']);
-            throw_unless($path, \RuntimeException::class, 'OSS 图片上传失败。');
-            $url = Storage::disk('oss')->url($path);
-        } catch (\Throwable $exception) {
-            report($exception);
-
-            return response()->json([
-                'message' => 'OSS 图片上传失败，请检查 OSS 连接与权限配置后重试。',
-            ], 502);
+            $url = $disk === 'public' ? UploadStorage::publicUrl($request, $path) : Storage::disk($disk)->url($path);
+        } catch (\Throwable) {
+            UploadStorage::discard($disk, $path);
+            abort($disk === 'oss' ? 502 : 500, '图片访问地址生成失败，请检查存储配置。');
         }
 
         return response()->json([
@@ -635,7 +627,7 @@ class MasterDataController extends Controller
             'data' => [
                 'path' => $path,
                 'url' => $url,
-                'storage' => 'oss',
+                'storage' => $disk,
             ],
         ], 201);
     }

@@ -32,7 +32,10 @@ final class AiAccessTokenService
         $active = fn ($q) => $q->whereNull('revoked_at')->where(
             fn ($expiry) => $expiry->whereNull('expires_at')->orWhere('expires_at', '>', $now)
         );
-        $query = AiAccessToken::query();
+        // 记忆专用及记忆与个人库组合令牌不向其他账号展示名称、前缀或接入信息。
+        $visible = AiAccessToken::query()->where(fn ($q) => $q->where('user_legacy_id', $actor->legacy_id)
+            ->orWhereJsonDoesntContain('allowed_tools_json', AiToolRegistry::PERSONAL_MEMORY));
+        $query = clone $visible;
         if (($filters['keyword'] ?? '') !== '') {
             $like = '%'.addcslashes($filters['keyword'], '\\%_').'%';
             $query->where(fn ($q) => $q->where('name', 'like', $like)->orWhere('token_prefix', 'like', $like)
@@ -51,7 +54,7 @@ final class AiAccessTokenService
             'items' => array_map(fn ($token) => $this->describe($token, $now), $page->items()),
             'total' => $page->total(), 'page' => $page->currentPage(), 'per_page' => $page->perPage(),
             'kpi' => [
-                'active_count' => $active(AiAccessToken::query())->count(),
+                'active_count' => $active($visible)->count(),
                 'calls_7d' => $logs->count(), 'denied_7d' => $logs->where('status', 'denied')->count(),
             ],
         ];
@@ -120,20 +123,29 @@ final class AiAccessTokenService
         return ($https ? 'https://' : 'http://').$host;
     }
 
+    private function personalScope(mixed $tools, mixed $channels, mixed $level): bool
+    {
+        if ($channels !== ['mcp'] || $level !== 'L1' || !is_array($tools) || !$tools
+            || count($tools) > count(AiToolRegistry::PERSONAL_TOOLS) || !array_is_list($tools)) return false;
+        foreach ($tools as $code) {
+            if (!in_array($code, AiToolRegistry::PERSONAL_TOOLS, true)) return false;
+        }
+        return count(array_unique($tools)) === count($tools);
+    }
+
     public function issueToken(array $input, object $actor, ?Request $request = null): array
     {
-        // 普通员工只可为本人生成个人库专用 MCP 密钥。工作台权限、工具开关和角色范围
+        // 普通员工只可为本人生成个人库、个人记忆或二者组合的 MCP 密钥。工作台权限、工具开关和角色范围
         // 仍由 attributes 通过实时目录复核，不能借此授予其他工具或管理权限。
         $manager = $this->access->canManageTokens($actor);
         if (!$manager) {
             abort_unless((int) ($actor->legacy_id ?? 0) > 0 && empty($actor->deleted_at) && $this->auth->isActiveUser($actor)
-                && ($input['allowed_tools'] ?? null) === [AiToolRegistry::PERSONAL_KNOWLEDGE]
-                && ($input['channels'] ?? null) === ['mcp'] && ($input['max_security_level'] ?? 'L1') === 'L1',
-                403, '仅可为本人签发个人知识库专用 MCP 密钥。');
+                && $this->personalScope($input['allowed_tools'] ?? null, $input['channels'] ?? null, $input['max_security_level'] ?? 'L1'),
+                403, '仅可为本人签发个人知识库或个人记忆专用的 L1 MCP 密钥。');
         }
         $data = $this->validateInput($input);
         abort_if(!$manager && (int) $data['user_legacy_id'] !== (int) $actor->legacy_id, 403, '仅可为本人签发密钥。');
-        abort_if(!$manager && (int) ($data['rate_limit_per_min'] ?? 30) > 30, 422, '个人知识库专用密钥每分钟最多调用 30 次。');
+        abort_if(!$manager && (int) ($data['rate_limit_per_min'] ?? 30) > 30, 422, '个人专用密钥每分钟最多调用 30 次。');
         $plain = 'jterp_pat_'.bin2hex(random_bytes(20));
         $token = DB::transaction(function () use ($data, $actor, $plain) {
             $user = $this->employee((int) $data['user_legacy_id'], true);
@@ -158,12 +170,12 @@ final class AiAccessTokenService
             && $this->auth->isActiveUser($actor)), 403, '无权重新生成该密钥。');
 
         return DB::transaction(function () use ($id, $businessVersion, $actor, $manager, $request): array {
-            $token = $this->lockToken($id, $businessVersion, $manager ? null : (int) $actor->legacy_id);
+            $token = $this->lockToken($id, $businessVersion, $actor, $manager);
             abort_if($token->expires_at && $token->expires_at->lte(now()), 422, '接入密钥已过期，请先延长有效期或重新签发。');
             // 轮换会返回新明文，即便是管理员也不能由此取得其他员工的私有资料。
-            abort_if(in_array(AiToolRegistry::PERSONAL_KNOWLEDGE, $token->allowed_tools_json ?? [], true)
+            abort_if(array_intersect(AiToolRegistry::PERSONAL_TOOLS, $token->allowed_tools_json ?? [])
                 && (int) $token->user_legacy_id !== (int) $actor->legacy_id,
-                403, '个人知识库密钥仅允许本人重新生成，不可代为重置。');
+                403, '个人知识库或个人记忆密钥仅允许本人重新生成，不可代为重置。');
             $user = $this->employee((int) $token->user_legacy_id, true);
             abort_unless($user, 422, '绑定员工已离职或停用，请吊销该密钥。');
 
@@ -199,7 +211,7 @@ final class AiAccessTokenService
         $this->access->assertManageTokens($actor);
         $data = $this->validateInput($input, true);
         return DB::transaction(function () use ($id, $data, $actor): array {
-            $token = $this->lockToken($id, (int) $data['business_version']);
+            $token = $this->lockToken($id, (int) $data['business_version'], $actor, true);
             // 明文一旦交给原持有人，改绑另一位员工会把其权限交给原持有人，必须重新签发。
             abort_if(isset($data['user_legacy_id']) && (int) $data['user_legacy_id'] !== (int) $token->user_legacy_id,
                 422, '更换绑定员工请吊销原密钥后重新签发。');
@@ -217,7 +229,7 @@ final class AiAccessTokenService
         abort_unless($manager || ((int) ($actor->legacy_id ?? 0) > 0 && empty($actor->deleted_at)
             && $this->auth->isActiveUser($actor)), 403, '无权吊销该密钥。');
         return DB::transaction(function () use ($id, $businessVersion, $actor, $manager): array {
-            $token = $this->lockToken($id, $businessVersion, $manager ? null : (int) $actor->legacy_id);
+            $token = $this->lockToken($id, $businessVersion, $actor, $manager);
             $name = $this->name($actor);
             $token->update([
                 'revoked_at' => now(), 'revoked_by_legacy_id' => $actor->legacy_id, 'revoked_by_name' => $name,
@@ -254,10 +266,20 @@ final class AiAccessTokenService
             || !array_is_list($token->allowed_tools_json)) {
             $deny(403, 'scope_denied', '此接入密钥的授权范围无效。');
         }
+        $allowed = $token->allowed_tools_json;
+        // 历史令牌只缩减本次请求的有效范围。不能让代签、代轮换的明文或其他通道取得个人记忆。
         if ($token->created_by_legacy_id !== $token->user_legacy_id) {
-            // 历史代签令牌保留原有工具范围，仅剔除个人库，不回写配置。
-            $token->allowed_tools_json = array_values(array_diff($token->allowed_tools_json, [AiToolRegistry::PERSONAL_KNOWLEDGE]));
+            $allowed = array_values(array_diff($allowed, AiToolRegistry::PERSONAL_TOOLS));
+        } elseif (array_intersect(AiToolRegistry::PERSONAL_TOOLS, $allowed)) {
+            if (!$this->lastRotationByOwner($token)) {
+                $allowed = array_values(array_diff($allowed, AiToolRegistry::PERSONAL_TOOLS));
+            } elseif (in_array(AiToolRegistry::PERSONAL_MEMORY, $allowed, true)
+                && !$this->personalScope($allowed, $token->channels_json, $token->max_security_level)) {
+                $allowed = array_values(array_diff($allowed, [AiToolRegistry::PERSONAL_MEMORY]));
+            }
         }
+        if (!$allowed) $deny(403, 'scope_denied', '此接入密钥无可用的授权范围。');
+        $token->allowed_tools_json = $allowed;
         if (!$this->ipAllowed($ip, $token->ip_whitelist_json)) $deny(403, 'ip_denied', '来源 IP 不在接入白名单。');
         if (!$this->withinRateLimit($token)) $deny(429, 'rate_limited', '已超过接入密钥每分钟频次限制。');
         $user = $this->employee((int) $token->user_legacy_id);
@@ -341,14 +363,19 @@ final class AiAccessTokenService
         ])->validate() + ['page' => 1, 'per_page' => 10];
     }
 
-    private function lockToken(int $id, int $version, ?int $personalOwner = null): AiAccessToken
+    private function lockToken(int $id, int $version, object $actor, bool $manager): AiAccessToken
     {
-        $query = AiAccessToken::query();
-        if ($personalOwner !== null) {
-            $query->where('user_legacy_id', $personalOwner)->where('created_by_legacy_id', $personalOwner)
-                ->whereJsonLength('allowed_tools_json', 1)->whereJsonContains('allowed_tools_json', AiToolRegistry::PERSONAL_KNOWLEDGE);
+        $query = AiAccessToken::query()->lockForUpdate();
+        // 先检查本人及完整范围，避免通过更新移除个人记忆后代轮换，或用混合令牌绕过普通员工限制。
+        if (!$manager) {
+            $token = $query->where('user_legacy_id', $actor->legacy_id)->where('created_by_legacy_id', $actor->legacy_id)->find($id);
+            abort_unless($token && $this->personalScope($token->allowed_tools_json, $token->channels_json, $token->max_security_level),
+                403, '仅可操作本人签发的个人专用密钥。');
+        } else {
+            $token = $query->findOrFail($id);
+            abort_if($token->user_legacy_id !== (int) $actor->legacy_id && in_array(AiToolRegistry::PERSONAL_MEMORY, $token->allowed_tools_json ?? [], true),
+                403, '个人记忆密钥仅允许本人操作。');
         }
-        $token = $query->lockForUpdate()->findOrFail($id);
         abort_if($token->revoked_at, 409, '接入密钥已吊销。');
         abort_if((int) $token->business_version !== $version, 409, '接入密钥配置已变化，请刷新后重试。');
         return $token;
@@ -373,23 +400,29 @@ final class AiAccessTokenService
         ])->validate();
     }
 
+    private function lastRotationByOwner(AiAccessToken $token): bool
+    {
+        // 改名也会覆盖 updated_by，只有最近一次轮换的审计能确认明文归属。
+        $rotation = DB::table('erp_operation_logs')->where('module', 'ai')->where('action', 'rotate')
+            ->where('target_type', $token->getTable())->where('target_id', $token->id)
+            ->orderByDesc('id')->first(['operator_id']);
+        return $rotation === null || (int) $rotation->operator_id === $token->user_legacy_id;
+    }
+
     private function attributes(array $data, object $actor, object $user, ?AiAccessToken $current = null): array
     {
         $level = $data['max_security_level'] ?? $current?->max_security_level ?? 'L1';
         $allowed = $data['allowed_tools'] ?? $current?->allowed_tools_json ?? [];
-        // 代签人能看见签发时的明文。不得替别人签发个人库权限，也不能给已有代签密钥追加该工具。
-        if (in_array(AiToolRegistry::PERSONAL_KNOWLEDGE, $allowed, true)) {
+        $channels = $data['channels'] ?? $current?->channels_json;
+        // 代签人能看见签发时的明文，已有代签密钥也不得追加任何个人工具。
+        if (array_intersect(AiToolRegistry::PERSONAL_TOOLS, $allowed)) {
             abort_unless((int) $actor->legacy_id === (int) $user->legacy_id
                 && (!$current || $current->created_by_legacy_id === (int) $user->legacy_id),
-                403, '个人知识库仅允许使用本人签发的密钥。');
-            if ($current && !in_array(AiToolRegistry::PERSONAL_KNOWLEDGE, $current->allowed_tools_json, true)) {
-                // 本人签发的普通密钥也可能已由他人轮换。改名会覆盖 updated_by，须按最近一次轮换确认明文归属。
-                $rotatedBy = DB::table('erp_operation_logs')->where('module', 'ai')->where('action', 'rotate')
-                    ->where('target_type', $current->getTable())->where('target_id', $current->id)
-                    ->orderByDesc('id')->value('operator_id');
-                abort_if($rotatedBy !== null && (int) $rotatedBy !== (int) $user->legacy_id,
-                    403, '请先由本人重新生成密钥，再添加个人知识库权限。');
-            }
+                403, '个人知识库与个人记忆仅允许使用本人签发的密钥。');
+            $personalOnly = !array_diff($allowed, AiToolRegistry::PERSONAL_TOOLS);
+            abort_if(($personalOnly || in_array(AiToolRegistry::PERSONAL_MEMORY, $allowed, true))
+                && !$this->personalScope($allowed, $channels, $level), 403, '个人专用密钥仅允许 L1 MCP 通道。');
+            abort_if($current && !$this->lastRotationByOwner($current), 403, '请先由本人重新生成密钥，再添加个人工具权限。');
         }
         $effective = $this->tools->availableForExternalToken($user, $this->auth->permissionCodes($user), $allowed, $level);
         abort_if(!$allowed || array_diff($allowed, array_keys($effective)), 422, '所选工具超出员工权限、密钥等级或外部开放范围。');
@@ -400,7 +433,7 @@ final class AiAccessTokenService
         }
         return [
             'name' => trim($data['name'] ?? $current->name),
-            'channels_json' => $data['channels'] ?? $current->channels_json,
+            'channels_json' => $channels,
             'max_security_level' => $level, 'allowed_tools_json' => $allowed,
             'rate_limit_per_min' => (int) ($data['rate_limit_per_min'] ?? $current?->rate_limit_per_min ?? 30),
             'ip_whitelist_json' => array_key_exists('ip_whitelist', $data) ? $data['ip_whitelist'] : $current?->ip_whitelist_json,

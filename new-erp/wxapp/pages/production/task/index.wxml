@@ -9,6 +9,12 @@
       <view class="f-between"><text class="f-title">{{task.work_order.product_name}} × {{task.plannedText}} {{task.unitShort}}</text><text class="wo-hero-link" data-id="{{task.work_order.id}}" bindtap="openWorkOrder">工单详情 ›</text></view>
       <view class="f-subtitle">{{task.work_order.specText}} · {{task.operation_name}}{{task.progress.next_operation_name ? ' → ' + task.progress.next_operation_name : ''}} · {{task.work_order.work_order_no}}</view>
     </view>
+    <view wx:if="{{task.refFilesCount}}" class="tk-drawing-shortcut" bindtap="viewTaskDrawings" data-first="{{true}}">
+      <van-icon name="description" size="36rpx" />
+      <text class="tk-drawing-title">图纸与附件 {{task.refFilesCount}} 份</text>
+      <text>打开{{task.refFilesCount > 1 ? '首份' : '图纸'}} ›</text>
+      <text wx:if="{{task.refFilesCount > 1}}" class="tk-drawing-all" catchtap="viewTaskDrawings">查看全部 ›</text>
+    </view>
     <template is="final-changes" data="{{changes: task.changes}}" />
     <template is="final-must-know" data="{{notice: task.notice, title: '生产须知'}}" />
     <view class="oi-anchor"><template is="final-order-card" data="{{info: task.order_info}}" /></view>
@@ -30,6 +36,10 @@
 
     <!-- ==================== TAB 1: 报工与单件 ==================== -->
     <block wx:if="{{workTab === 'report'}}">
+      <view wx:if="{{task.allowed && task.allowed.claim}}" class="tk-claim-bar">
+        <text>{{task.unsignedDeliveryCount ? '仓库已配送，接单后请到「本道用料」核对签收' : '接下' + (task.isRework ? '返工' : '本道工序') + '，开工时再开始计时'}}</text>
+        <button class="tk-timer-btn tk-claim-btn" disabled="{{busy || loading}}" bindtap="claim">接单</button>
+      </view>
       <!-- 下料工序：一体化开料与下料进度卡（合并原「本次下料完工套数」与「开料作业」两张重复卡片） -->
       <view wx:if="{{task.cutting}}" class="mt-card tk-cutting-card">
         <view class="mt-card-title">
@@ -66,7 +76,7 @@
           <text>本次加工的{{task.noun}}</text>
           <view class="tk-unit-tools">
             <text wx:if="{{task.selectableCount > 1}}" class="tk-tool-pill" bindtap="selectAll">{{selectedCount === task.selectableCount ? '取消全选' : '全选'}}</text>
-            <text class="tk-tool-pill red" bindtap="scan">扫码选择</text>
+            <text class="tk-tool-pill scan" bindtap="scan">扫码选择</text>
           </view>
         </view>
         <view wx:if="{{!task.units.length}}" class="mt-muted">当前工序暂无待{{task.isRework ? '返工' : '作业'}}的{{task.noun}}</view>
@@ -76,8 +86,10 @@
             <text class="mono tk-sn">{{item.serial_no || '第 ' + item.unit_no + ' ' + task.unitShort}}</text>
             <text class="tk-unit-sub">第 {{item.unit_no || (index + 1)}} {{task.unitShort}} · {{task.work_order.product_name}}</text>
             <text wx:if="{{item.production_destination === 'stock'}}" class="tk-unit-sub">继续备货 · 完工后入库</text>
+            <text wx:if="{{item.status === 'rework' && item.fail_reason}}" class="tk-unit-sub">返工原因：{{item.fail_reason}}</text>
+            <text wx:if="{{item.selectable && item.can_scrap === false && !task.cutting}}" class="tk-unit-sub tk-restricted">{{item.scrap_block_reason}}</text>
           </view>
-          <text wx:if="{{item.status === 'rework'}}" class="mt-tag red">返工{{item.fail_reason ? '：' + item.fail_reason : ''}}</text>
+          <text wx:if="{{item.status === 'rework'}}" class="mt-tag red">返工</text>
           <text wx:else class="mt-tag {{item.selectable ? 'blue' : 'gray'}}">{{item.status_label}}</text>
         </view>
         <view wx:if="{{task.prep && task.allowed.prepare}}" class="mt-muted mt-gap">随单现切：点击上方「开始计时」作业，完成后报合格；集中开料已切好：勾选{{task.noun}}后点击底部「已备料」直接交接下道工序。</view>
@@ -101,8 +113,8 @@
           <text wx:if="{{task.totalShortCount > 0}}"> · <text class="tk-num-red">缺 {{task.totalShortCount}} 项</text></text>
           <text wx:if="{{task.unsignedDeliveryCount > 0}}"> · <text class="tk-num-red">{{task.unsignedDeliveryCount}} 单待签收</text></text>
         </view>
-        <view wx:if="{{task.totalShortCount > 0}}" class="tk-mq-btn" bindtap="openShortagePreview">缺料明细 ›</view>
-        <view wx:elif="{{task.unsignedDeliveryCount > 0}}" class="tk-mq-btn" data-tab="materials" bindtap="switchWorkTab">去签收 ›</view>
+        <view wx:if="{{task.unsignedDeliveryCount > 0}}" class="tk-mq-btn" data-tab="materials" bindtap="switchWorkTab">去签收 ›</view>
+        <view wx:elif="{{task.totalShortCount > 0}}" class="tk-mq-btn" bindtap="openShortagePreview">缺料明细 ›</view>
       </view>
 
       <view wx:if="{{task.all_operation_notes.length}}" class="f-card">
@@ -173,11 +185,11 @@
     <!-- 异常与重要业务横幅提醒 -->
     <view wx:if="{{task.other_lane && task.other_lane.count}}" class="mt-note" bindtap="switchLane">本工序另有「{{task.other_lane.title}}」{{task.other_lane.count}} {{task.unitShort}}，点击切换 ›</view>
     <view wx:if="{{task.isRework}}" class="mt-note">返工任务独立计时统计，不计入计件提成。<text wx:if="{{task.rework_note}}">{{task.rework_note}}</text></view>
-    <view wx:if="{{task.shipment_repair}}" class="mt-error">发货试水不合格返修：{{task.shipment_repair.serial_no}} · {{task.shipment_repair.reason}}（{{task.shipment_repair.shipment_no}}）。完成末道返修后，接单人可在本页确认返回试水。</view>
+    <view wx:if="{{task.shipment_repair}}" class="mt-error">发货质检不合格返修：{{task.shipment_repair.serial_no}} · {{task.shipment_repair.reason}}（{{task.shipment_repair.shipment_no}}）。完成末道返修后，接单人可在本页确认返回待发区。</view>
     <view wx:for="{{task.pending_repair_returns}}" wx:key="id" class="mt-card mt-gap">
-      <view class="mt-title">返修已合格 · 待返回试水</view>
+      <view class="mt-title">返修已合格 · 待交回发货</view>
       <view class="mt-muted mt-gap">{{item.serial_no}} · {{item.shipment_no}}</view>
-      <button class="mt-btn mt-gap" data-id="{{item.id}}" disabled="{{busy}}" bindtap="openRepairReturn">返修合格，返回试水</button>
+      <button class="mt-btn mt-gap" data-id="{{item.id}}" disabled="{{busy}}" bindtap="openRepairReturn">返修合格，返回待发区</button>
     </view>
     <view wx:if="{{task.work_order.status === 'paused'}}" class="mt-error">工单已暂停{{task.work_order.pause_reason ? '：' + task.work_order.pause_reason : ''}}，暂停期间不可执行报工。</view>
     <view wx:if="{{task.drawings_updated_at}}" class="mt-error" data-tab="docs" bindtap="switchWorkTab">工艺图纸已更新（{{task.drawings_updated_at}}），点击核对最新图纸后作业 ›</view>
@@ -212,6 +224,10 @@
             <text class="tk-link green" data-id="{{item.id}}" bindtap="signDelivery">核对无误，确认签收</text>
             <text class="tk-link red" data-id="{{item.id}}" bindtap="rejectDelivery">拒收退回</text>
           </view>
+          <view wx:elif="{{item.status === 'dispatched' && task.allowed.claim}}" class="tk-claim-bar">
+            <text>请先接单，再核对实物并确认签收</text>
+            <button class="tk-timer-btn tk-claim-btn" disabled="{{busy || loading}}" bindtap="claim">接单</button>
+          </view>
         </view>
       </view>
 
@@ -228,7 +244,7 @@
             <text class="tk-mt-td col-req">需/已领</text>
             <text class="tk-mt-td col-state">状态</text>
           </view>
-          <view wx:for="{{task.semiRows}}" wx:key="component_item_id" class="tk-mt-item-wrap">
+          <view wx:for="{{task.semiRows}}" wx:key="material_id" class="tk-mt-item-wrap">
             <view class="tk-mt-tr">
               <view class="tk-mt-td col-name">
                 <text class="tk-mt-name">{{item.component_item_name}}</text>
@@ -244,12 +260,15 @@
                 <text wx:else class="tk-state-pill ok">已齐</text>
               </view>
             </view>
+            <view class="tk-semi-position">{{item.positionText}}</view>
             <view wx:if="{{task.allowed.semi_order && item.can_order}}" class="tk-mt-action-bar">
-              <text class="tk-mt-action-hint">仓库可用库存不足，可直接补开子工单</text>
-              <view class="tk-mt-order-pill" data-id="{{item.component_item_id}}" bindtap="semiOrder">+ 下达半成品子工单 ({{item.max_order_qty}})</view>
+              <text class="tk-mt-action-hint">{{item.gap_qty > 0 ? '缺口 ' + item.gapText + (item.unit_name || '') + '，可按需增补' : '已齐套，可按需增补'}}</text>
+              <view class="tk-mt-order-pill" data-id="{{item.material_id}}" bindtap="semiOrder">+ 下达半成品子工单</view>
             </view>
+            <view wx:elif="{{item.order_block_reason}}" class="tk-semi-position tk-restricted">{{item.order_block_reason}}</view>
           </view>
         </view>
+        <view wx:if="{{!task.allowed.semi_order}}" class="mt-muted mt-gap">{{task.semiOrderHint}}</view>
       </view>
 
       <!-- 本道用料与规格型号表格卡 -->
@@ -302,7 +321,7 @@
 
     <!-- ==================== TAB 3: 图纸与订单 ==================== -->
     <block wx:if="{{workTab === 'docs'}}">
-      <workshop-reference reference="{{task.workshop_reference}}" bind:activity="mediaActivity" />
+      <workshop-reference id="taskReference" reference="{{task.workshop_reference}}" bind:activity="mediaActivity" />
 
       <view wx:if="{{!task.hasReference}}" class="mt-card">
         <view class="mt-card-title"><text>生产要求与图纸</text></view>
@@ -343,4 +362,35 @@
 <include src="./reporting-panels.wxml" />
 <include src="./people-panel.wxml" />
 <include src="./return-panel.wxml" />
+<view wx:if="{{panel === 'semi'}}" class="tk-mask tk-semi-mask" catchtouchmove="stop">
+  <view class="tk-sheet tk-semi-sheet">
+    <view class="tk-sheet-head tk-sheet-title">下达半成品子工单</view>
+    <scroll-view scroll-y class="tk-sheet-body">
+      <view class="tk-semi-item">{{semiForm.row.component_item_name}}</view>
+      <view class="tk-semi-position">{{semiForm.row.positionText}}</view>
+      <view class="tk-semi-sub">{{semiForm.row.component_item_code}} {{semiForm.row.specText}}</view>
+      <view class="tk-semi-sub">需用 {{semiForm.row.requiredText}} · 可用 {{semiForm.row.availableText}} · 在制 {{semiForm.row.openText}} · 缺口 {{semiForm.row.gapText}}</view>
+      <view class="tk-semi-label">计划数量{{semiForm.row.unit_name ? '（' + semiForm.row.unit_name + '）' : ''}}</view>
+      <input class="tk-semi-field" type="digit" value="{{semiForm.qty}}" data-field="qty" bindinput="editSemiOrder" placeholder="0.0001 至 100000" disabled="{{busy}}" />
+      <view class="tk-semi-label">加工 / 焊接图纸（必传）<text class="tk-semi-count">{{semiForm.files.length}} / 10</text></view>
+      <view class="tk-semi-sub">支持图片、PDF、DWG、DXF、STEP、STP 或 ZIP，每份不超过 50 MB。</view>
+      <view class="tk-semi-choices">
+        <button class="tk-semi-btn" data-source="camera" bindtap="pickSemiDrawing" disabled="{{busy || uploading || semiForm.files.length >= 10}}">拍照 / 相册选图</button>
+        <button class="tk-semi-btn" data-source="chat" bindtap="pickSemiDrawing" disabled="{{busy || uploading || semiForm.files.length >= 10}}">选微信聊天文件（PDF/图纸）</button>
+      </view>
+      <view wx:for="{{semiForm.files}}" wx:key="path" class="tk-semi-file">
+        <text class="tk-semi-name">{{item.name}}</text>
+        <text class="tk-semi-sub">{{item.size}}</text>
+        <text wx:if="{{!busy && !uploading}}" class="tk-semi-remove" data-index="{{index}}" bindtap="removeSemiDrawing">删除</text>
+      </view>
+      <view wx:if="{{semiForm.files.length > 1}}" class="tk-semi-hint">首份图纸随单提交，后续图纸逐份补传，需要工单图纸维护权限。</view>
+      <view class="tk-semi-label">焊接 / 加工备注（选填）</view>
+      <textarea class="tk-semi-field tk-semi-remark" value="{{semiForm.remark}}" data-field="remark" bindinput="editSemiOrder" maxlength="500" placeholder="填写工艺或焊接要求，最多 500 字" disabled="{{busy}}" fixed />
+    </scroll-view>
+    <view class="tk-sheet-foot">
+      <button class="tk-semi-btn" disabled="{{busy || uploading}}" bindtap="closePanel">取消</button>
+      <button class="tk-semi-btn tk-semi-submit" disabled="{{busy || uploading || loading}}" bindtap="submitSemiOrder">{{busy ? '开单并上传中…' : '确认下达子工单'}}</button>
+    </view>
+  </view>
+</view>
 <production-dialog id="prodDialog" bind:activity="mediaActivity" />

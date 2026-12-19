@@ -47,7 +47,7 @@ label {
   width: 6rpx;
   height: 24rpx;
   border-radius: 4rpx;
-  background: #d81e06;
+  background: #008b4b;
   flex-shrink: 0;
 }
 
@@ -100,7 +100,7 @@ label {
 }
 
 .warehouse-danger {
-  color: #d81e06;
+  color: #dc2626;
   font-weight: 700;
 }
 
@@ -168,9 +168,9 @@ textarea.warehouse-input {
 }
 
 .warehouse-primary {
-  background: linear-gradient(135deg, #d81e06 0%, #ef1008 100%);
+  background: linear-gradient(135deg, #008b4b 0%, #059669 100%);
   color: #ffffff;
-  box-shadow: 0 6rpx 16rpx rgba(216, 30, 6, 0.2);
+  box-shadow: 0 6rpx 16rpx rgba(0, 139, 75, 0.2);
 }
 
 .warehouse-primary[disabled] {
@@ -180,9 +180,9 @@ textarea.warehouse-input {
 }
 
 .warehouse-secondary {
-  background: #fff5f5;
-  color: #d81e06;
-  border: 1rpx solid #ffccc7;
+  background: #f0fdf4;
+  color: #008b4b;
+  border: 1rpx solid #bbf7d0;
 }
 
 .warehouse-secondary[disabled] {
@@ -229,7 +229,7 @@ textarea.warehouse-input {
   margin: 0;
   padding: 0 28rpx;
   border-radius: 999rpx;
-  background: linear-gradient(135deg, #d81e06 0%, #ef1008 100%);
+  background: linear-gradient(135deg, #008b4b 0%, #059669 100%);
   color: #ffffff;
   font-size: 25rpx;
   font-weight: 700;
@@ -351,7 +351,7 @@ textarea.warehouse-input {
   content: '';
   display: block;
   height: 8rpx;
-  background: linear-gradient(90deg, #d81e06 0%, #ff4d3a 100%);
+  background: linear-gradient(90deg, #008b4b 0%, #059669 100%);
   flex-shrink: 0;
 }
 
@@ -441,7 +441,7 @@ textarea.warehouse-input {
 
 /* 通用业务阶段样式（Phase 系列） */
 .phase-user {
-  background: linear-gradient(135deg, #d81e06 0%, #ef1008 60%, #ff4d3a 100%);
+  background: linear-gradient(135deg, #008b4b 0%, #059669 100%);
   color: #ffffff;
   display: flex;
   justify-content: space-between;
@@ -476,7 +476,7 @@ textarea.warehouse-input {
 
 .phase-tabs > .active {
   background: #ffffff;
-  color: #d81e06;
+  color: #008b4b;
   font-weight: 800;
   box-shadow: 0 4rpx 12rpx rgba(15, 23, 42, 0.06);
 }
@@ -504,15 +504,15 @@ textarea.warehouse-input {
   width: 7rpx;
   height: 26rpx;
   border-radius: 4rpx;
-  background: #d81e06;
+  background: #008b4b;
 }
 
 .phase-tag {
   flex-shrink: 0;
   padding: 6rpx 16rpx;
   border-radius: 999rpx;
-  background: #fff1f0;
-  color: #d81e06;
+  background: #f0fdf4;
+  color: #008b4b;
   font-size: 22rpx;
   font-weight: 700;
 }
@@ -578,7 +578,7 @@ textarea.warehouse-input {
 }
 
 .phase-line-title > text:last-child {
-  color: #d81e06;
+  color: #008b4b;
   font-weight: 800;
   flex-shrink: 0;
 }
@@ -617,7 +617,7 @@ textarea.warehouse-input {
 }
 
 .phase-entry .chosen {
-  background: linear-gradient(135deg, #d81e06 0%, #ef1008 100%) !important;
+  background: linear-gradient(135deg, #008b4b 0%, #059669 100%) !important;
   color: #ffffff !important;
   border-color: transparent !important;
 }
@@ -661,7 +661,7 @@ textarea.warehouse-input {
 
 .phase-progress > view {
   height: 100%;
-  background: linear-gradient(90deg, #d81e06 0%, #ff4d3a 100%);
+  background: linear-gradient(90deg, #008b4b 0%, #059669 100%);
   border-radius: 999rpx;
 }
 
@@ -673,7 +673,7 @@ textarea.warehouse-input {
   border-top: 1rpx solid #f1f5f9;
   padding-top: 18rpx;
   margin-top: 16rpx;
-  color: #d81e06;
+  color: #008b4b;
   font-size: 25rpx;
   font-weight: 700;
 }

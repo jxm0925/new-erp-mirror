@@ -559,8 +559,19 @@ class ProductionMasterDataService
         $lines = new \Illuminate\Database\Eloquent\Collection($lines->all());
         if ($lines->isEmpty()) return [];
         $lines->loadMissing(['item', 'orderLine']);
+        return $this->batchDefaultRoutingMatches($lines, true);
+    }
+
+    /** 半成品选择器只查询当前页。与工单规划一致，BOM 上仍适用的生效生产路线优先。 */
+    public function defaultRoutingMatchesForItems(\Illuminate\Support\Collection $items, array $bomRoutingIds = []): array
+    {
+        return $items->isEmpty() ? [] : $this->batchDefaultRoutingMatches($items, false, $bomRoutingIds);
+    }
+
+    private function batchDefaultRoutingMatches(\Illuminate\Support\Collection $lines, bool $shipment, array $bomRoutingIds = []): array
+    {
         $parents = [];
-        $pending = $lines->pluck('item.category_id')->filter()->unique()->all();
+        $pending = $lines->pluck($shipment ? 'item.category_id' : 'category_id')->filter()->unique()->all();
         for ($depth = 0; $pending !== [] && $depth < 20; $depth++) {
             $rows = DB::table('erp_item_categories')->whereIn('id', $pending)->pluck('parent_id', 'id');
             foreach ($pending as $id) $parents[(int) $id] = (int) ($rows[$id] ?? 0);
@@ -568,26 +579,34 @@ class ProductionMasterDataService
         }
         $chains = [];
         foreach ($lines as $line) {
-            $chain = []; $id = (int) $line->item?->category_id;
+            $chain = []; $id = (int) ($shipment ? $line->item?->category_id : $line->category_id);
             while ($id > 0 && ! in_array($id, $chain, true) && count($chain) < 20) {
                 $chain[] = $id; $id = $parents[$id] ?? 0;
             }
             $chains[$line->id] = $chain;
         }
         $routes = ProductionRouting::query()->where('status', 'active')
-            ->whereHas('applicabilities', fn ($q) => $q->whereIn('item_id', $lines->pluck('item_id'))
+            ->whereHas('applicabilities', fn ($q) => $q->whereIn('item_id', $lines->pluck($shipment ? 'item_id' : 'id'))
                 ->orWhereIn('item_category_id', collect($chains)->flatten()->unique()->all() ?: [0]))
-            ->with(['product', 'sku', 'applicabilities', 'operations.operation', 'operations.materialSupplyRules', 'operations.stage', 'operations.packagingScheme'])
+            ->with($shipment
+                ? ['product', 'sku', 'applicabilities', 'operations.operation', 'operations.materialSupplyRules', 'operations.stage', 'operations.packagingScheme']
+                : ['applicabilities', 'operations:id,routing_id,execution_context'])
             ->orderBy('id')->get();
         $matches = [];
         foreach ($lines as $line) {
-            $itemId = (int) $line->item_id; $categories = $chains[$line->id];
-            $allowShipmentOnly = $line->item && app(ShipmentDirectSourcePolicy::class)->allowsShipmentOnlyRouting($line->item);
-            $candidates = $routes->filter(fn ($route) => ($route->sku_id === null || ($line->orderLine?->sku_id && (int) $route->sku_id === (int) $line->orderLine->sku_id))
-                && ($route->product_id === null || ($line->orderLine?->product_id && (int) $route->product_id === (int) $line->orderLine->product_id))
-                && ($allowShipmentOnly || $route->operations->contains(fn ($op) => $op->execution_context === null || $op->execution_context === 'production'))
+            $itemId = (int) ($shipment ? $line->item_id : $line->id);
+            $categories = $chains[$line->id];
+            $orderLine = $shipment ? $line->orderLine : null;
+            $allowShipmentOnly = $shipment && $line->item && app(ShipmentDirectSourcePolicy::class)->allowsShipmentOnlyRouting($line->item);
+            $candidates = $routes->filter(fn ($route) => ($allowShipmentOnly || $route->operations->contains(fn ($op) => $op->execution_context === null || $op->execution_context === 'production'))
                 && $route->applicabilities->contains(fn ($a) => (int) $a->item_id === $itemId
                     || ($a->item_category_id !== null && in_array((int) $a->item_category_id, $categories ?: [0], true))));
+            if (! empty($bomRoutingIds[$itemId]) && $candidates->contains('id', $bomRoutingIds[$itemId])) {
+                $matches[$line->id] = $candidates->where('id', $bomRoutingIds[$itemId])->values();
+                continue;
+            }
+            $candidates = $candidates->filter(fn ($route) => ($route->sku_id === null || ($orderLine?->sku_id && (int) $route->sku_id === (int) $orderLine->sku_id))
+                && ($route->product_id === null || ($orderLine?->product_id && (int) $route->product_id === (int) $orderLine->product_id)));
             $matches[$line->id] = $this->rankDefaultRoutings($candidates, $itemId, $categories);
         }
         return $matches;

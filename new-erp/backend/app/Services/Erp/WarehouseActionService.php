@@ -9,6 +9,7 @@ use App\Models\Erp\{InventoryStocktake, MfgMaterialDelivery, MfgMaterialReturn, 
 use App\Services\Erp\Inventory\InventoryStocktakeService;
 use App\Services\Erp\Manufacturing\{MaterialDeliveryService, MaterialReturnService, ProductionReviewers, ReceiptService, TaskService};
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 use App\Models\Erp\{InventoryTransfer, MfgCuttingBatch, MfgCuttingRun, MfgCuttingRemnantReceipt};
 use App\Services\Erp\Inventory\InventoryTransferService;
 use App\Services\Erp\Manufacturing\{CuttingService, SharedCuttingService, CuttingRunService, CuttingRemnantReceiptService};
@@ -132,7 +133,7 @@ final class WarehouseActionService
         $this->fail('warehouse_action_invalid', '不支持的仓库操作。', 422);
     }
 
-    public function validate(string $action, array $payload): array
+    public function validate(string $action, array $payload, ?int $aggregateId = null): array
     {
         $confirmationRemark = in_array($action, ['mfg_receipt.confirm', 'cutting_remnant.confirm', 'inventory_transfer.confirm', 'material_physical_transfer.confirm'], true)
             ? ['remark' => 'nullable|string|max:500'] : [];
@@ -166,7 +167,7 @@ final class WarehouseActionService
                 'items.*.allocations.*.location_id' => 'required|integer|min:1', 'items.*.allocations.*.base_qty' => 'required|numeric|gt:0',
                 'items.*.allocations.*.serial_nos' => 'nullable|array|max:1000', 'items.*.allocations.*.serial_nos.*' => 'string|max:100',
                 'items.*.allocations.*.physical_entries' => 'nullable|array|max:500',
-                'items.*.allocations.*.physical_entries.*.dimensions' => 'required|array',
+                'items.*.allocations.*.physical_entries.*.dimensions' => 'required|array:length_mm,width_mm,thickness_mm,nominal_thickness_mm',
                 'items.*.allocations.*.physical_entries.*.dimensions.length_mm' => 'required|numeric|gt:0',
                 'items.*.allocations.*.physical_entries.*.dimensions.width_mm' => 'nullable|numeric|gt:0',
                 'items.*.allocations.*.physical_entries.*.dimensions.thickness_mm' => 'nullable|numeric|gt:0',
@@ -203,8 +204,9 @@ final class WarehouseActionService
                 'serial_nos' => 'present|array|max:1000', 'serial_nos.*' => 'required|string|max:120|distinct', 'remark' => 'nullable|string|max:500'],
             'material_return.reject' => ['expected_version' => 'required|integer|min:1', 'remark' => 'required|string|max:500'],
             'material_return.cancel' => ['expected_version' => 'required|integer|min:1'],
-            'material_return.dispose' => ['expected_version' => 'required|integer|min:1', 'lines' => 'required|array|min:1|max:200', 'lines.*.line_id' => 'required|integer|min:1',
-                'lines.*.action' => 'required|in:release,scrap,supplier_return', 'lines.*.qty' => 'nullable|numeric|min:0|max:1000000',
+            'material_return.dispose' => ['expected_version' => 'required|integer|min:1', 'lines' => 'required|array|min:1|max:200', 'lines.*.line_id' => 'required|integer|min:1|distinct',
+                'lines.*.action' => 'required|in:release,rework,scrap,supplier_return', 'lines.*.qty' => 'required|numeric|gt:0|max:1000000|decimal:0,4',
+                'lines.*.start_sequence' => 'required_if:lines.*.action,rework|integer|min:1',
                 'remark' => 'nullable|string|max:500'],
             'stocktake.create' => InventoryStocktakeService::CREATE_RULES,
             'stocktake.counts' => InventoryStocktakeService::COUNT_RULES,
@@ -212,7 +214,39 @@ final class WarehouseActionService
             'stocktake.complete' => InventoryStocktakeService::VERSION_RULES,
             default => throw new WorkOrderDomainException('warehouse_action_invalid', '不支持的仓库操作。', 422),
         };
-        return Validator::make($payload, $rules + $confirmationRemark)->validate();
+        $validated = Validator::make($payload, $rules + $confirmationRemark)->validate();
+        if ($action === 'purchase.allocate') $this->validateAllocationDimensions($aggregateId, $validated['items']);
+        return $validated;
+    }
+
+    private function validateAllocationDimensions(?int $receiptId, array $items): void
+    {
+        // inventory.post.repair 的实物维度取自本单物料，不能信任客户端传入的模式。
+        // 这里不改写命令原文，锁内仍由实物服务核对库存单位、尺寸精度和分配总量。
+        $lines = \App\Models\Erp\PurchaseReceiptItem::query()->with('item')
+            ->when($receiptId !== null, fn ($query) => $query->where('receipt_id', $receiptId))
+            ->whereKey(array_column($items, 'receipt_item_id'))->get()->keyBy('id');
+        foreach ($items as $index => $row) {
+            $item = $lines->get($row['receipt_item_id'])?->item;
+            if (!$item) throw ValidationException::withMessages(["items.$index.receipt_item_id" => '入库分配明细不属于当前收货单。']);
+            foreach ($row['allocations'] as $position => $allocation) {
+                $entries = $allocation['physical_entries'] ?? [];
+                $key = "items.$index.allocations.$position.physical_entries";
+                if ($item->materialManagementMode() !== 'physical') {
+                    if ($entries) throw ValidationException::withMessages([$key => '非实物管理物料不能填写实物尺寸。']);
+                    continue;
+                }
+                if (!$entries) throw ValidationException::withMessages([$key => '请逐件填写实物尺寸。']);
+                foreach ($entries as $piece => $entry) {
+                    $dimensions = array_filter($entry['dimensions'], fn ($value) => $value !== null && $value !== '');
+                    if ($item->cuttingMode() === 'length') {
+                        if (isset($dimensions['width_mm'])) throw ValidationException::withMessages(["$key.$piece.dimensions" => '管材仅需填写实际长度。']);
+                    } elseif ($item->cuttingMode() !== 'sheet' || !isset($dimensions['width_mm'], $dimensions['thickness_mm'])) {
+                        throw ValidationException::withMessages(["$key.$piece.dimensions" => '矩形板材必须填写实际长、宽、厚。']);
+                    }
+                }
+            }
+        }
     }
 
     public function execute(string $action, int $id, array $payload, string $commandId, object $user, array $permissions, bool $super): mixed

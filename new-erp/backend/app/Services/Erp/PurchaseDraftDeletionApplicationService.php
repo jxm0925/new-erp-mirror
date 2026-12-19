@@ -11,7 +11,6 @@ use App\Models\Erp\PurchasePlanItem;
 use App\Models\Erp\PurchasePlanSupplierSplit;
 use App\Models\Erp\PurchaseReceipt;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
 class PurchaseDraftDeletionApplicationService
@@ -134,12 +133,7 @@ class PurchaseDraftDeletionApplicationService
 
         DB::afterCommit(function () use ($files): void {
             foreach ($files as $file) {
-                if (!$file['path']) continue;
-                try {
-                    Storage::disk($file['disk'] ?: config('filesystems.default'))->delete($file['path']);
-                } catch (\Throwable $error) {
-                    report($error);
-                }
+                UploadStorage::discard((string) $file['disk'], (string) $file['path']);
             }
         });
     }

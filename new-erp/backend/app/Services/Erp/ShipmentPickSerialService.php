@@ -5,9 +5,12 @@ namespace App\Services\Erp;
 use App\Models\Erp\InventoryBalance;
 use App\Models\Erp\InventoryReservation;
 use App\Models\Erp\InventorySerial;
+use App\Models\Erp\Location;
 use App\Models\Erp\SalesShipment;
 use App\Models\Erp\SalesShipmentLine;
 use App\Models\Erp\ShipmentPickTask;
+use App\Services\Erp\Inventory\InventoryTransferService;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -16,12 +19,12 @@ final class ShipmentPickSerialService
 {
     public function __construct(private readonly InventoryAvailabilityService $availability, private readonly InventoryReservationService $reservations) {}
 
-    public function projection(SalesShipmentLine $line): array
+    public function projection(SalesShipmentLine $line, ?array $warehouseIds): array
     {
         $mode = $line->item?->serialTrackingMode() ?? 'none';
         $candidates = [];
         if ($mode !== 'none' && empty($line->serial_snapshot['inventory_serial_ids'])) {
-            $candidates = $this->candidateQuery($line)->orderBy('id')
+            $candidates = $this->candidateQuery($line, $warehouseIds)->orderBy('id')
                 ->get(['id', 'serial_no', 'batch_no', 'warehouse_id', 'location_id'])->toArray();
         }
         return ['serial_tracking_mode' => $mode, 'requires_serial_scan' => $mode === 'required', 'candidate_serials' => $candidates];
@@ -36,43 +39,69 @@ final class ShipmentPickSerialService
 
     public function candidates(SalesShipmentLine $line, array $filters, object $actor): \Illuminate\Contracts\Pagination\LengthAwarePaginator
     {
-        $warehouses = \App\Services\Erp\Inventory\InventoryTransferService::warehouseIds($actor);
-        abort_unless($warehouses === null || in_array((int) $line->warehouse_id, $warehouses, true), 403, '发货明细不在当前账号的仓库范围内。');
         $keyword = trim((string) ($filters['keyword'] ?? ''));
-        return $this->candidateQuery($line)
-            ->when($warehouses !== null, fn ($q) => $q->whereIn('warehouse_id', $warehouses))
+        return $this->candidateQuery($line, InventoryTransferService::warehouseIds($actor))
             ->when($keyword !== '', fn ($q) => $q->where('serial_no', 'like', '%'.$keyword.'%'))
             ->orderBy('id')->paginate((int) ($filters['per_page'] ?? 10), ['id', 'serial_no', 'batch_no', 'warehouse_id', 'location_id']);
     }
 
-    private function candidateQuery(SalesShipmentLine $line): \Illuminate\Database\Eloquent\Builder
+    private function candidateQuery(SalesShipmentLine $line, ?array $warehouseIds): \Illuminate\Database\Eloquent\Builder
     {
-        $query = InventorySerial::query()->where('item_id', $line->item_id)->where('serial_status', 'available');
+        // 拣配可以换批次、库位，不能代替调拨。全仓账号也只能在本行原仓换码。
+        $warehouseId = (int) $line->warehouse_id;
+        abort_unless($warehouseIds === null || in_array($warehouseId, $warehouseIds, true), 403, '发货明细不在当前账号的仓库范围内。');
+        $query = InventorySerial::query()->where('warehouse_id', $warehouseId)
+            ->where('item_id', $line->item_id)->where('serial_status', 'available');
         if ($line->line_status !== 'pending_outbound' || ($line->item?->serialTrackingMode() ?? 'none') === 'none'
             || ! empty($line->serial_snapshot['inventory_serial_ids'])) return $query->whereRaw('1 = 0');
         $held = $this->orderReservations($line)->get()->groupBy('inventory_balance_id');
-        $balances = $this->availability->outboundBalanceQuery([(int) $line->item_id])->get()
+        $balances = $this->availability->outboundBalanceQuery([(int) $line->item_id])
+            ->where('erp_inventory_balances.warehouse_id', $warehouseId)->where('erp_locations.warehouse_id', $warehouseId)->get()
             ->filter(fn ($balance) => (int) $balance->unit_id === (int) $line->unit_id
                 && $this->availability->availableForOutbound($balance, (float) $held->get($balance->id, collect())->sum('reserved_qty')) >= 1);
-        return $query->whereIn('inventory_balance_id', $balances->modelKeys());
+        return $query->whereIn('inventory_balance_id', $balances->modelKeys())
+            ->whereHas('balance', fn ($balance) => $balance->whereColumn('erp_inventory_balances.warehouse_id', 'erp_inventory_serials.warehouse_id')
+                ->whereColumn('erp_inventory_balances.location_id', 'erp_inventory_serials.location_id')
+                ->whereColumn('erp_inventory_balances.batch_no', 'erp_inventory_serials.batch_no'));
     }
 
     private function orderReservations(SalesShipmentLine $line)
     {
         return InventoryReservation::query()->where('source_type', InventoryReservation::SOURCE_SALES_ORDER)
             ->where('source_order_id', $line->shipment->sales_order_id)->where('source_order_line_id', $line->sales_order_line_id)
-            ->where('item_id', $line->item_id)->where('reserved_qty', '>', 0)
+            ->where('item_id', $line->item_id)->where('warehouse_id', $line->warehouse_id)->where('reserved_qty', '>', 0)
             ->where(fn ($q) => $q->where('reservation_status', 'active')
                 ->orWhere(fn ($own) => $own->whereKey($line->inventory_reservation_id)->where('reservation_status', 'converted_to_shipment')));
     }
 
-    private function serialIds(array $input): array
+    /** 先锁定现场任务和待发库位。换码会改写发货行及任务来源，等到移位时已无法核实原仓。 */
+    private function lockPickWarehouse(Collection $lines, int $locationId, object $actor): int
+    {
+        $warehouseId = (int) $lines->first()->warehouse_id;
+        InventoryTransferService::assertWarehouseScope($warehouseId, $actor);
+        $tasks = ShipmentPickTask::query()->whereIn('shipment_line_id', $lines->modelKeys())
+            ->orderBy('id')->lockForUpdate()->get()->keyBy('shipment_line_id');
+        foreach ($lines as $line) {
+            // 新增明细可能尚未生成任务，仍以锁定的发货行为准。
+            $task = $tasks->get($line->id);
+            if ((int) $line->warehouse_id !== $warehouseId || ($task && ((int) $task->warehouse_id !== $warehouseId
+                || (int) $task->shipment_id !== (int) $line->shipment_id))) {
+                $this->fail('拣配任务与发货明细必须属于同一发货单和同一来源仓，请按仓分开拣配。');
+            }
+        }
+        $target = Location::query()->whereKey($locationId)->where('warehouse_id', $warehouseId)
+            ->where('location_purpose', 'shipping_staging')->whereIn('status', ['enabled', 'active'])->lockForUpdate()->first();
+        if (! $target) throw ValidationException::withMessages(['staging_location_id' => '请选择拣配原仓内已启用的待发区库位。']);
+        return $warehouseId;
+    }
+
+    private function serialIds(array $input, int $warehouseId): array
     {
         $ids = array_map('intval', $input['picked_serial_ids'] ?? []);
         $nos = array_values(array_unique(array_map('trim', $input['picked_serial_nos'] ?? [])));
         if ($nos !== []) {
-            $found = InventorySerial::query()->whereIn('serial_no', $nos)->pluck('id', 'serial_no');
-            if ($found->count() !== count($nos)) $this->fail('扫描的设备序列号不存在，请核对后重试。');
+            $found = InventorySerial::query()->where('warehouse_id', $warehouseId)->whereIn('serial_no', $nos)->pluck('id', 'serial_no');
+            if ($found->count() !== count($nos)) $this->fail('扫描的设备序列号不在本次拣配原仓，请核对后重试。');
             $ids = array_merge($ids, $found->map(fn ($id) => (int) $id)->values()->all());
         }
         return array_values(array_unique($ids));
@@ -83,30 +112,40 @@ final class ShipmentPickSerialService
     {
         if (DB::transactionLevel() < 1) throw new \LogicException('Serial picking requires the shipment command transaction.');
         $lines = $shipment->lines()->whereIn('id', $lineIds)->orderBy('id')->lockForUpdate()->get();
-        if ($lines->count() !== count($lineIds) || $lines->contains(fn ($line) => $line->line_status !== 'pending_outbound'))
+        if ($lines->isEmpty() || $lines->count() !== count($lineIds) || $lines->contains(fn ($line) => $line->line_status !== 'pending_outbound'))
             $this->fail('待拣配明细已变化，请刷新后重试。');
+        $warehouseId = $this->lockPickWarehouse($lines, (int) ($payload['staging_location_id'] ?? 0), $actor);
         $mapped = [];
         foreach ($payload['line_serials'] ?? [] as $row) {
             $id = (int) $row['shipment_line_id'];
             if (! in_array($id, $lineIds, true) || isset($mapped[$id])) $this->fail('扫码明细必须属于本次拣配且不能重复。');
-            $mapped[$id] = $this->serialIds($row);
+            $mapped[$id] = $this->serialIds($row, $warehouseId);
         }
-        $pool = $this->serialIds($payload);
+        $pool = $this->serialIds($payload, $warehouseId);
         $allIds = array_merge($pool, ...array_values($mapped));
         if (count($allIds) !== count(array_unique($allIds))) $this->fail('同一设备不能重复分配给多个发货明细。');
 
         // 与库存移位保持预留→余额→设备锁序；先锁所有候选余额，避免跨批次反向换码。
         $reservations = InventoryReservation::query()->where('source_type', InventoryReservation::SOURCE_SALES_ORDER)
             ->where('source_order_id', $shipment->sales_order_id)->whereIn('source_order_line_id', $lines->pluck('sales_order_line_id'))
-            ->whereIn('reservation_status', ['active', 'converted_to_shipment'])->orderBy('id')->lockForUpdate()->get();
-        $balanceIds = $reservations->pluck('inventory_balance_id')->merge(InventorySerial::query()->whereIn('id', $allIds)->pluck('inventory_balance_id'))->unique()->all();
-        InventoryBalance::query()->whereIn('id', $balanceIds)->orderBy('id')->lockForUpdate()->get();
-        $serials = InventorySerial::query()->whereIn('id', $allIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
-        if ($serials->count() !== count($allIds) || $serials->contains(fn ($sn) => ! in_array((int) $sn->inventory_balance_id, array_map('intval', $balanceIds), true)))
-            $this->fail('设备库存位置已变化，请重新扫码。');
+            ->where('warehouse_id', $warehouseId)->whereIn('reservation_status', ['active', 'converted_to_shipment'])
+            ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        // 已绑码行可以不重传 SN，不能因此漏掉仓库复核。扫码和按 ID 选码走同一套锁内检查。
+        $allIds = $lines->flatMap(fn ($line) => $line->serial_snapshot['inventory_serial_ids'] ?? [])->merge($allIds)->unique()->values();
+        $devices = InventorySerial::query()->where('warehouse_id', $warehouseId)->whereIn('id', $allIds);
+        $balanceIds = $reservations->pluck('inventory_balance_id')->merge((clone $devices)->pluck('inventory_balance_id'))->unique();
+        $balances = InventoryBalance::query()->where('warehouse_id', $warehouseId)->whereIn('id', $balanceIds)
+            ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $serials = $devices->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        if ($serials->count() !== $allIds->count() || $serials->contains(fn ($sn) => ! $balances->has($sn->inventory_balance_id)))
+            $this->fail('设备或实际库存不在拣配原仓，请重新扫码。');
 
         $resultIds = [];
         foreach ($lines as $line) {
+            $original = $reservations->get($line->inventory_reservation_id);
+            if (! $original || $original->reservation_status !== 'converted_to_shipment'
+                || (int) $original->source_order_line_id !== (int) $line->sales_order_line_id || ! $balances->has($original->inventory_balance_id))
+                $this->fail('发货预留或原库存不在拣配原仓，请刷新后重新安排。');
             $mode = $line->item?->serialTrackingMode() ?? 'none';
             $bound = array_map('intval', $line->serial_snapshot['inventory_serial_ids'] ?? []);
             $ids = $mapped[$line->id] ?? [];
@@ -140,6 +179,7 @@ final class ShipmentPickSerialService
                 if ($old->reservation_status !== 'converted_to_shipment' || bccomp((string) $old->reserved_qty, (string) $piece->base_qty, 8) !== 0)
                     $this->fail('本次发货预留已失效，请刷新后重新安排。');
                 $balance = $this->availability->outboundBalanceQuery([(int) $piece->item_id])
+                    ->where('erp_inventory_balances.warehouse_id', $warehouseId)->where('erp_locations.warehouse_id', $warehouseId)
                     ->where('erp_inventory_balances.id', $serial->inventory_balance_id)->lockForUpdate()->first();
                 $held = $this->orderReservations($piece)->where('inventory_balance_id', $serial->inventory_balance_id)->orderBy('id')->lockForUpdate()->get()->sum('reserved_qty');
                 if (! $balance || (int) $balance->unit_id !== (int) $piece->unit_id || $this->availability->availableForOutbound($balance, (float) $held) < 1)

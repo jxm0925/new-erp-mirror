@@ -13,10 +13,12 @@ final class BomExplosionEngine
 {
     public function __construct(private readonly LengthCutRequirementService $lengthCut) {}
 
-    public function eligibleQuery(?string $businessDate = null): Builder
+    public function eligibleQuery(?string $businessDate = null, bool $includeTemporary = false): Builder
     {
         $date = $businessDate ?? now()->toDateString();
-        return Bom::query()->where('audit_status', 'approved')->where('status', 'active')
+        // 自动匹配在只有一个候选时也会选中非默认版本，不能只靠临时 BOM 的 is_default=false 隔离。
+        return Bom::query()->where('status', 'active')
+            ->when(! $includeTemporary, fn ($q) => $q->where('bom_type', '<>', 'temporary'))
             ->where(fn ($q) => $q->whereNull('effective_date')->orWhere('effective_date', '<=', $date))
             ->where(fn ($q) => $q->whereNull('expire_date')->orWhere('expire_date', '>=', $date));
     }
@@ -24,7 +26,7 @@ final class BomExplosionEngine
     /** 顶层沿用销售/工单的适用范围和唯一默认规则；子行显式版本只校验指定产出，不跨版回退。 */
     public function select(?int $productId, ?int $skuId, int $itemId, ?int $pinnedBomId = null, ?string $businessDate = null, bool $lock = false, bool $requireMaterials = false, bool $matchScope = true): array
     {
-        $query = $this->eligibleQuery($businessDate)->where('output_item_id', $itemId)
+        $query = $this->eligibleQuery($businessDate, $pinnedBomId !== null)->where('output_item_id', $itemId)
             ->when($lock, fn ($q) => $q->lockForUpdate())->withExists('items');
         if ($pinnedBomId !== null) $query->whereKey($pinnedBomId);
         if ($matchScope || $pinnedBomId === null) {
@@ -38,7 +40,7 @@ final class BomExplosionEngine
         $matches = $query->orderByDesc('is_default')->orderByDesc('id')->get();
         if ($matches->isEmpty()) return $this->selection('missing', $pinnedBomId !== null
             ? '指定的 BOM 已失效或不适用于该产出，请先修订生产资料'
-            : '未找到已审核、启用且有效的 BOM');
+            : '未找到已启用且在有效期内的 BOM');
         if ($requireMaterials) {
             $first = $matches->first();
             $matches = $matches->where('items_exists', true)->values();
@@ -72,8 +74,9 @@ final class BomExplosionEngine
     {
         if ($childBomId === null) return;
         $child = Bom::query()->whereKey($childBomId)->where('output_item_id', $itemId)
-            ->when($lock, fn ($q) => $q->lockForUpdate())->first(['id']);
+            ->when($lock, fn ($q) => $q->lockForUpdate())->first(['id', 'bom_type']);
         if (! $child) throw new WorkOrderDomainException('bom_child_invalid', '指定的子 BOM 不属于该组成物料，或已不存在。');
+        if ($child->bom_type === 'temporary') throw new WorkOrderDomainException('bom_child_invalid', '工单专属的临时 BOM 不能作为其他 BOM 的子版本。');
     }
 
     /** 只沿正式选中的版本检查；保存草稿可逐步补资料，提交/启用必须阻断无效显式子件和虚拟件。 */
@@ -131,7 +134,8 @@ final class BomExplosionEngine
     {
         $positions = collect($snapshot['items'] ?? [])->filter(fn ($line) => (int) ($line['component_item_id'] ?? 0) === $itemId);
         if ($positionPath) $positions = $positions->filter(fn ($line) => ($line['position_path'] ?? $line['position_uid'] ?? null) === $positionPath);
-        elseif ($bomItemId) $positions = $positions->where('id', $bomItemId);
+        // 一个计酬位置分给多道工序时，临时 BOM 每道工序一行；保留原路径，再用回绑的明细 ID 区分。
+        if ($bomItemId && (! $positionPath || $positions->count() > 1)) $positions = $positions->where('id', $bomItemId);
         if ($positions->count() !== 1) throw new WorkOrderDomainException('bom_position_ambiguous', '无法从父工单快照唯一确定半成品用料位置，请先核实工单资料。');
         return $positions->first();
     }

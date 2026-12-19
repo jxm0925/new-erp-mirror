@@ -361,6 +361,8 @@ class ShipmentPackingApplicationService
             } elseif ($action === 'complete') {
                 $payload = $this->completeOperation($op, $payload, $actor);
             } elseif ($action === 'inspect') {
+                if ($op->shipment_operation_type_snapshot === 'packing' && ($payload['result'] ?? '') === 'failed'
+                    && trim((string) ($payload['reason'] ?? '')) === '') $this->fail('请填写打包不合格原因。');
                 if (! empty($payload['complete_before_inspect'])) {
                     $this->assertOwner($op, $actorId);
                     if ($op->shipment_operation_type_snapshot !== 'water_test') $this->fail('仅试水工序支持检验并完工。');
@@ -536,7 +538,9 @@ class ShipmentPackingApplicationService
                 'pause' => $active && $me && $me['is_timing'],
                 'materials' => $ownerCanApply && ! $pendingMaterials && ! empty($op->packaging_materials_snapshot),
                 'complete' => $ownerCanApply && $op->status === 'IN_PROGRESS' && ! $pendingMaterials && (! $kitting || $kitting['confirmed']),
-                'inspect' => $active && ($op->status === 'WAIT_QUALITY' || collect($serialResults)->contains(fn ($row) => $row['allowed_actions']['inspect'])),
+                'inspect' => $active && $facts->quality && ($serialResults === []
+                    ? $op->status === 'WAIT_QUALITY'
+                    : collect($serialResults)->contains(fn ($row) => $row['allowed_actions']['inspect'])),
             ]];
     }
 
@@ -645,7 +649,7 @@ class ShipmentPackingApplicationService
         foreach ($this->selectedSerialLines($op, $payload) as $line) {
             $result = ShipmentSerialResult::query()->where('operation_id', $op->id)->where('shipment_line_id', $line->id)->where('round', $line->quality_round)->lockForUpdate()->firstOrFail();
             if ($result->status !== 'wait_quality') $this->fail('所选设备尚未完成本轮作业或已质检，不能重复判定。');
-            if ($payload['result'] === 'failed') app(ShipmentSerialApplicationService::class)->failSerial($line, $payload, $actor, $result, $media);
+            if ($payload['result'] === 'failed') app(ShipmentSerialApplicationService::class)->failSerial($line, $payload, $actor, $result, $media, $op->shipment_operation_type_snapshot);
             else $result->media = array_merge($result->media ?? [], $media);
             $result->update(['status' => $payload['result'] === 'passed' ? 'completed' : 'failed', 'quality_result' => $payload['result'],
                 'inspected_by_legacy_id' => (int) $actor->legacy_id, 'inspected_at' => now(), 'reason' => $payload['reason'] ?? null]);

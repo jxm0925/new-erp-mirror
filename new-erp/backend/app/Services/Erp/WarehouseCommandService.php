@@ -18,7 +18,7 @@ final class WarehouseCommandService
         // Validation failures also need a durable answer: the phone may lose that response
         // just as it can lose a successful response. Authorization remains outside the ledger.
         $validationFailure = null;
-        try { $payload = $this->actions->validate($action, $payload); }
+        try { $payload = $this->actions->validate($action, $payload, $id); }
         catch (ValidationException $exception) { $validationFailure = $exception; }
         $actor = (int) ($user->legacy_id ?? $user->id ?? 0);
         $hash = hash('sha256', json_encode($this->canonical([$action, $id, $actor, $payload]), JSON_THROW_ON_ERROR));

@@ -7,14 +7,19 @@ use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\Manufacturing\MaterialIssueService;
 use App\Services\Erp\Manufacturing\UnitComponentService;
+use App\Services\Erp\Manufacturing\WorkOrderDrawingService;
+use App\Services\Erp\Manufacturing\WorkOrderPlanBuilder;
 use App\Services\Erp\Manufacturing\WorkOrderQueryService;
 use App\Services\Erp\Manufacturing\WorkOrderReadAccessService;
 use App\Services\Erp\Manufacturing\WorkOrderService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 
 /** 新生产工单接口：列表、详情、备货新建、下达、调整、暂停/恢复、取消、序列号查询。 */
 class MfgWorkOrderController extends Controller
 {
+    use CreatesSemiWorkOrders;
+
     public function index(Request $request, WorkOrderQueryService $query)
     {
         [, $amounts] = $this->user($request, 'production.work_order.view');
@@ -50,9 +55,11 @@ class MfgWorkOrderController extends Controller
     public function options(Request $request, int $id, WorkOrderQueryService $query)
     {
         $this->user($request, 'production.work_order.view');
-        $itemId = (int) \App\Models\Erp\MfgWorkOrder::query()->whereKey($id)->value('item_id');
-        abort_unless($itemId, 404);
-        return response()->json(['data' => ['bom_options' => $query->bomOptions($itemId), 'routing_options' => $query->routingOptions($itemId)]]);
+        $wo = \App\Models\Erp\MfgWorkOrder::with('item')->findOrFail($id);
+        $allowAny = $wo->source_type === 'work_order' || ($wo->source_type === 'stock' && $wo->item
+            && app(WorkOrderPlanBuilder::class)->allowStockRouting($wo->item, $wo->product_id, $wo->sku_id));
+        return response()->json(['data' => ['bom_options' => $query->bomOptions($wo->item_id),
+            'routing_options' => $query->routingOptions($wo->item_id, $allowAny)]]);
     }
 
     public function store(Request $request, WorkOrderService $service, WorkOrderQueryService $query)
@@ -67,7 +74,7 @@ class MfgWorkOrderController extends Controller
             'bom_id' => 'nullable|integer', 'routing_id' => 'nullable|integer', 'is_urgent' => 'nullable|boolean', 'priority' => 'nullable|integer|in:1,2,3,4', 'remark' => 'nullable|string|max:500',
             'release' => 'nullable|boolean']);
         if (! empty($data['release'])) $this->user($request, 'production.work_order.publish');
-        $wo = $service->createStock($data, $user);
+        $wo = $service->createStock($data, $user, $this->orderDrawings($request));
         $message = match ($wo->status) {
             'released' => '备货工单已下达，已按设备生成序列号。',
             'planned' => '备货工单已保存为计划。',
@@ -117,15 +124,43 @@ class MfgWorkOrderController extends Controller
         return response()->json(['message' => '工单已取消。', 'data' => $query->detail($wo->id, $amounts)]);
     }
 
-    /** 总装缺半成品：给下料组开半成品工单，不填数量就按缺口开。 */
-    public function semiOrder(Request $request, int $id, WorkOrderService $service, WorkOrderQueryService $query)
+    public function semiOptions(Request $request, int $id, WorkOrderQueryService $query)
     {
-        [$user, $amounts] = $this->user($request, 'production.work_order.create');
-        $data = $request->validate(['component_item_id' => 'required|integer|min:1', 'qty' => 'nullable|numeric|min:0.0001|max:100000', 'operation_id' => 'nullable|integer|min:1', 'material_id' => 'nullable|integer|min:1']);
-        $child = $service->createForParent($id, (int) $data['component_item_id'], isset($data['qty']) ? (float) $data['qty'] : null, $user,
-            isset($data['operation_id']) ? (int) $data['operation_id'] : null, isset($data['material_id']) ? (int) $data['material_id'] : null);
-        $text = $child->status === 'released' ? '已下达给下料组' : '资料不全，停在计划：'.$child->block_reason;
-        return response()->json(['message' => "半成品工单 {$child->work_order_no} 已开，{$text}。", 'data' => $query->detail($id, $amounts), 'child_id' => $child->id]);
+        $this->user($request, WorkOrderReadAccessService::SEMI_ORDER_PERMISSIONS);
+        $filters = $request->validate([
+            'keyword' => 'nullable|string|max:120', 'category_id' => 'nullable|integer|min:1', 'component_item_id' => 'nullable|integer|min:1',
+            'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100',
+        ]);
+        return response()->json($query->semiOptions($id, $filters));
+    }
+
+    public function semiOrder(Request $request, int $id, WorkOrderQueryService $query)
+    {
+        [$user, $amounts, $canManage] = $this->user($request, WorkOrderReadAccessService::SEMI_ORDER_PERMISSIONS);
+        $child = $this->createSemiOrderFromRequest($request, $id, $user, $canManage);
+        $text = $child->status === 'released' ? '已下达车间' : '停在计划，'.$child->block_reason;
+        // 从本次创建事实读取，避免返回同一主单随后另一笔增补的结果。
+        $created = $child->logs()->where('action', 'created')->first(['payload']);
+        return response()->json(['message' => "半成品工单 {$child->work_order_no} 已开，{$text}。", 'data' => $query->detail($id, $amounts),
+            'child_id' => $child->id, 'child_work_order_no' => $child->work_order_no, 'temporary_bom' => $created?->payload['temporary_bom'] ?? null]);
+    }
+
+    public function uploadDrawings(Request $request, int $id, WorkOrderDrawingService $drawings, WorkOrderQueryService $query)
+    {
+        [$user, $amounts] = $this->user($request, ['production.work_order.create', 'production.work_order.edit', 'production.tech.manage']);
+        $data = $request->validate(['drawing_name' => 'nullable|string|max:200', 'replace_drawing_id' => 'nullable|integer|min:1']);
+        $files = array_merge(Arr::wrap($request->file('files')), Arr::wrap($request->file('file')));
+        $stored = $drawings->storeUploadedFiles($request, $files);
+        $drawings->uploadForWorkOrder($id, $stored, $data['drawing_name'] ?? null, $data['replace_drawing_id'] ?? null, $user);
+        $detail = $query->detail($id, $amounts);
+        return response()->json(['message' => '加工/焊接图纸已保存。', 'data' => $detail, 'drawings' => $detail['work_order_drawings']]);
+    }
+
+    public function deleteDrawing(Request $request, int $id, int $drawingId, WorkOrderDrawingService $drawings, WorkOrderQueryService $query)
+    {
+        [$user, $amounts] = $this->user($request, ['production.work_order.edit', 'production.tech.manage']);
+        $drawings->deleteForWorkOrder($id, $drawingId, $user);
+        return response()->json(['message' => '图纸已删除。', 'data' => $query->detail($id, $amounts)]);
     }
 
     /** 工序收料：按设备数收本道要用的料，收了才扣库存；不填设备数就收齐整张工单。 */
@@ -216,7 +251,7 @@ class MfgWorkOrderController extends Controller
         return (int) $request->validate(['expected_version' => 'required|integer|min:1'])['expected_version'];
     }
 
-    /** @return array{0: object, 1: bool} 当前用户、销售资金可见性 */
+    /** @return array{0: object, 1: bool, 2: bool} 当前用户、销售资金可见性、是否可免接单开半成品 */
     private function user(Request $request, string|array $permission): array
     {
         $auth = app(AuthContextService::class);
@@ -229,6 +264,6 @@ class MfgWorkOrderController extends Controller
         } elseif (! $super && ! array_intersect((array) $permission, $codes)) {
             throw new WorkOrderDomainException('permission_denied', '当前账号没有这项工单权限。', 403);
         }
-        return [$user, WorkOrderReadAccessService::canViewSalesAmounts($super, $codes)];
+        return [$user, WorkOrderReadAccessService::canViewSalesAmounts($super, $codes), WorkOrderReadAccessService::canManageSemi($super, $codes)];
     }
 }

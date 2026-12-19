@@ -111,6 +111,15 @@
             </div>
 
             <div class="workspace-head-actions">
+              <el-button
+                v-if="$can(['system.storage_files.view', 'system.storage_files.manage'])"
+                size="small"
+                icon="el-icon-folder-opened"
+                class="btn-refresh"
+                @click="$router.push('/system/storage-files')"
+              >
+                管理业务文件与图纸
+              </el-button>
               <div class="enable-switch-wrap">
                 <span class="enable-label">{{ form.enabled ? '已启用' : '未启用' }}</span>
                 <el-switch
@@ -1564,7 +1573,7 @@ export default {
 }
 
 .btn-refresh:hover {
-  color: #008b4b !important;
+  color: #00703c !important;
   border-color: #bbf7d0 !important;
   background: #f0fdf4 !important;
 }
@@ -1840,51 +1849,51 @@ export default {
   border: 0;
 }
 
-.advanced-config >>> .el-collapse-item__header {
+.advanced-config ::v-deep .el-collapse-item__header {
   min-height: 44px;
   height: auto;
   line-height: 1.4;
   border-bottom: 0;
 }
 
-.advanced-config >>> .el-collapse-item__wrap {
+.advanced-config ::v-deep .el-collapse-item__wrap {
   border-bottom: 0;
 }
 
-.advanced-config >>> .el-collapse-item__content {
+.advanced-config ::v-deep .el-collapse-item__content {
   padding-bottom: 0;
 }
 
-.third-party-page >>> .el-input__inner:focus,
-.third-party-page >>> .el-textarea__inner:focus,
-.third-party-page >>> .el-select .el-input.is-focus .el-input__inner {
+.third-party-page ::v-deep .el-input__inner:focus,
+.third-party-page ::v-deep .el-textarea__inner:focus,
+.third-party-page ::v-deep .el-select .el-input.is-focus .el-input__inner {
   border-color: #008b4b;
 }
 
-.third-party-page >>> .readonly-secret-input .el-input__inner {
+.third-party-page ::v-deep .readonly-secret-input .el-input__inner {
   background-color: #f1f5f9;
   color: #334155;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-.third-party-page >>> .is-readonly-view .el-input.is-disabled .el-input__inner {
+.third-party-page ::v-deep .is-readonly-view .el-input.is-disabled .el-input__inner {
   background-color: #f8fafc;
   border-color: #e2e8f0;
   color: #334155;
   cursor: default;
 }
 
-.third-party-page >>> .theme-radio-group .el-radio__input.is-checked .el-radio__inner {
+.third-party-page ::v-deep .theme-radio-group .el-radio__input.is-checked .el-radio__inner {
   border-color: #008b4b;
   background: #008b4b;
 }
 
-.third-party-page >>> .theme-radio-group .el-radio__input.is-checked + .el-radio__label {
+.third-party-page ::v-deep .theme-radio-group .el-radio__input.is-checked + .el-radio__label {
   color: #008b4b;
   font-weight: 600;
 }
 
-.third-party-page >>> .el-form-item__label {
+.third-party-page ::v-deep .el-form-item__label {
   font-weight: 600;
   color: #334155;
   padding-bottom: 4px;

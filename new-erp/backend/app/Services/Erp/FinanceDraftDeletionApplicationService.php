@@ -10,8 +10,6 @@ use App\Models\Erp\FinanceInvoice;
 use App\Models\Erp\FinanceInvoiceAllocation;
 use App\Models\Erp\FinanceOperationLog;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
 class FinanceDraftDeletionApplicationService
@@ -142,12 +140,7 @@ class FinanceDraftDeletionApplicationService
         // 附件记录恢复、实际文件却已消失。清理失败不诱导重试已提交的业务删除。
         DB::afterCommit(function () use ($files): void {
             foreach ($files as $file) {
-                if ($file['path'] === '') continue;
-                try {
-                    Storage::disk($file['disk'] ?: config('filesystems.default'))->delete($file['path']);
-                } catch (\Throwable $exception) {
-                    Log::warning('删除财务草稿后清理附件文件失败。', ['disk' => $file['disk'], 'path' => $file['path'], 'error' => $exception->getMessage()]);
-                }
+                UploadStorage::discard($file['disk'], $file['path']);
             }
         });
     }

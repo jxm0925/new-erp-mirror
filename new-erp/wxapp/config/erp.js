@@ -1,15 +1,23 @@
-const DEFAULT_ERP_API_BASE_URL = 'http://localhost:8011/api/v1/erp/';
+const DEVELOPMENT_URL = 'http://localhost:8011/api/v1/erp/';
+const PRODUCTION_URL = 'https://erp.sdjiantan.com/api/v1/erp/';
 
-function normalizeBaseUrl(value) {
-  const baseUrl = String(value || DEFAULT_ERP_API_BASE_URL).trim();
-  return baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+function isDevelop() {
+  try {
+    return wx.getAccountInfoSync().miniProgram.envVersion === 'develop';
+  } catch (_) {
+    // 无法识别运行环境时也不能把登录凭据发送到调试地址。
+    return false;
+  }
 }
 
 function getErpApiBaseUrl() {
-  return normalizeBaseUrl(wx.getStorageSync('erp_api_base_url'));
+  if (!isDevelop()) return PRODUCTION_URL;
+  const baseUrl = String(wx.getStorageSync('erp_api_base_url') || '').trim() || DEVELOPMENT_URL;
+  return baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
 }
 
 module.exports = {
-  DEFAULT_ERP_API_BASE_URL,
+  get DEFAULT_ERP_API_BASE_URL() { return isDevelop() ? DEVELOPMENT_URL : PRODUCTION_URL; },
+  isDevelop,
   getErpApiBaseUrl,
 };

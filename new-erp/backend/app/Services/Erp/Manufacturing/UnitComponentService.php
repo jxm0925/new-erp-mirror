@@ -27,6 +27,51 @@ final class UnitComponentService
     public function __construct(private readonly WorkOrderService $workOrders) {}
 
     /**
+     * 按订单补料以配料单上确切的整件分配为准，不按工单平均装配上限改派到别的台号。
+     * 已入库整机只有在原库存身份仍可核对时才能补记，退回库存也不能改动曾发运或返修的设备履历。
+     * @return array<int,MfgWorkOrderUnit> 部件库存序列号 ID 对应的目标设备
+     */
+    public function adHocSerialTargets(MfgWorkOrder $wo, array $lines, bool $lock): array
+    {
+        $targets = [];
+        foreach ($lines as $line) {
+            if (empty($line['ad_hoc'])) continue;
+            $ids = collect($line['picks'])->flatMap(fn ($pick) => $pick['serial_ids'] ?? [])->values()->all();
+            if (! $ids) continue;
+            $index = 0;
+            foreach ($line['unit_allocations'] as $part) {
+                $count = min((int) floor($part['qty']), count($ids) - $index);
+                for ($i = 0; $i < $count; $i++) {
+                    $serialId = (int) $ids[$index++];
+                    if (isset($targets[$serialId])) $this->fail('serial_duplicate', '同一部件编号不能重复配料。');
+                    $targets[$serialId] = (int) $part['unit_id'];
+                }
+            }
+            if ($index !== count($ids)) $this->fail('serial_allocation_invalid', '部件编号与按台分配不一致，请重新核对配料明细。');
+        }
+        if (! $targets) return [];
+        $numbers = InventorySerial::whereIn('id', array_keys($targets))->pluck('serial_no');
+        if (MfgUnitComponent::installed()->whereIn('component_serial_no', $numbers)->when($lock, fn ($q) => $q->lockForUpdate())->first(['id'])) {
+            $this->fail('serial_installed', '本次选中的部件编号已有装配记录，请先核对来源。', 409);
+        }
+        $units = MfgWorkOrderUnit::where('work_order_id', $wo->id)->whereIn('id', array_unique($targets))
+            ->whereNotIn('status', ['scrapped', 'cancelled'])->orderBy('id')->when($lock, fn ($q) => $q->lockForUpdate())->get()->keyBy('id');
+        if ($units->count() !== count(array_unique($targets))) $this->fail('unit_locked', '部件要装到的设备已取消、报废或不属于本工单。');
+        $stored = $units->where('status', 'stored');
+        if ($stored->isNotEmpty()) {
+            $serials = InventorySerial::whereIn('id', $stored->pluck('inventory_serial_id')->filter())
+                ->where('item_id', $wo->item_id)->whereIn('serial_status', ['available', 'shipment_reserved'])
+                ->orderBy('id')->when($lock, fn ($q) => $q->lockForUpdate())->pluck('serial_no', 'id');
+            $history = InventorySerialEvent::whereIn('inventory_serial_id', $serials->keys())->whereIn('to_status', ['shipped', 'repair'])
+                ->when($lock, fn ($q) => $q->lockForUpdate())->first(['id']);
+            if ($history || $stored->contains(fn ($unit) => $serials->get($unit->inventory_serial_id) !== $unit->serial_no)) {
+                $this->fail('unit_locked', '已发运、返修或无法核对库存编号的设备不能补装编号部件，请重新选择台号。');
+            }
+        }
+        return array_map(fn ($id) => $units->get($id), $targets);
+    }
+
+    /**
      * 工序收料后装上：收到的编号按设备号顺序登记，每台按 BOM 单台用量装满再到下一台。
      * 同一种料拆在几道工序（几行用料）时，按用料行各自的单台用量计数，焊接装的和总装装的互不挤占；
      * 同时整台合计不超过各行单台用量之和。装不下的编号留在“待登记编号”，主管可手动指定装到哪台设备。
@@ -36,9 +81,10 @@ final class UnitComponentService
     {
         $planned = (float) $wo->planned_qty;
         $reservedSerials = CancellationProductionService::reservedSerialIds((int) $wo->id);
+        $targets = $this->adHocSerialTargets($wo, (array) $issue->issue_lines, true);
         $units = MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->whereIn('id', CancellationProductionService::productionUnitIds((int) $wo->id))
             ->whereNotIn('status', ['stored', 'pending_receipt'])->orderBy('unit_no')->lockForUpdate()->get();
-        if ($units->isEmpty() || $planned <= 0) return;
+        if (($units->isEmpty() && ! $targets) || $planned <= 0) return;
         foreach ($plan as $p) {
             $m = $p['material'];
             $issuedLine = collect((array) $issue->issue_lines)->first(fn ($line) => (int) ($line['material_id'] ?? 0) === (int) $m->id);
@@ -48,11 +94,23 @@ final class UnitComponentService
             if (! $ids) continue;
             $serials = InventorySerial::query()->whereIn('id', $ids)->get()->keyBy('id');
             $spec = Item::query()->whereKey($m->component_item_id)->value('spec');
-            [$rowCap, $itemCap, $rowCounts, $itemCounts] = $this->capacity($wo, (int) $m->component_item_id);
-            $perRow = $rowCap[(int) $m->id] ?? max(1, (int) ceil((float) $m->required_qty / $planned - self::EPS));
+            if (empty($issuedLine['ad_hoc'])) {
+                [$rowCap, $itemCap, $rowCounts, $itemCounts] = $this->capacity($wo, (int) $m->component_item_id);
+                $perRow = $rowCap[(int) $m->id] ?? max(1, (int) ceil((float) $m->required_qty / $planned - self::EPS));
+            }
             $unbound = [];
             foreach ($ids as $id) {
                 $serial = $serials->get($id);
+                if (! empty($issuedLine['ad_hoc'])) {
+                    $unit = $targets[$id] ?? null;
+                    if (! $unit || ! $serial || in_array((int) $id, $reservedSerials, true)
+                        || (int) $serial->item_id !== (int) $m->component_item_id || $serial->serial_status !== 'production_consumed') {
+                        $this->fail('serial_unavailable', '部件或分配台号已变化，请重新核对后配料。', 409);
+                    }
+                    $this->install($wo, $unit, (int) $m->component_item_id, (string) $m->component_item_name, $spec, $serial, $actor,
+                        '收料单 '.$issue->issue_no.'，按订单指定设备配料', ['type' => 'mfg_material_issue', 'id' => $issue->id, 'no' => $issue->issue_no]);
+                    continue;
+                }
                 if (! $serial) continue;
                 if (in_array((int) $id, $reservedSerials, true)) { $unbound[] = $serial->serial_no; continue; }
                 $unit = $rowUnits->first(fn ($u) => ($rowCounts[$u->id][$m->id] ?? 0) < $perRow && ($itemCounts[$u->id] ?? 0) < $itemCap);

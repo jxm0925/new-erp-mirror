@@ -38,8 +38,10 @@
   <view wx:if="{{loading}}" class="mt-empty">正在读取…</view>
   <view wx:elif="{{!error && !rows.length && !reviews.length && !packs.length && !progressRows.length}}" class="mt-empty">{{tab === 'review' ? '暂无待审核申请' : '暂无记录'}}</view>
 
+  <view wx:if="{{tab === 'review' && !loading && !error && total}}" class="mt-muted">待审核共 {{total}} 条 · 第 {{page}} / {{lastPage}} 页</view>
   <view wx:for="{{reviews}}" wx:key="key" class="f-card">
     <view class="f-between"><text class="f-tag soft-red">{{item.kind === 'scrap' ? '报废审批' : '不良处置'}}</text><text class="f-muted">申请人 {{item.who}}</text></view>
+    <view wx:if="{{item.submitted_at}}" class="mt-muted">{{item.submitted_at}}</view>
     <view class="f-title">{{item.product_name || item.item_name}} · {{item.operation_name}}</view>
     <view class="f-row"><text class="f-key">设备</text><text class="f-value mono">{{item.line}}</text></view>
     <block wx:if="{{item.order_info}}">
@@ -51,7 +53,7 @@
     <production-media wx:if="{{item.media.length}}" value="{{item.media}}" readonly="{{true}}" label="" bind:activity="mediaActivity" />
     <view class="review-actions">
       <button class="mt-btn ghost mt-btn-mini" data-key="{{item.key}}" data-approve="no" bindtap="review" disabled="{{busy}}">驳回</button>
-      <button class="mt-btn mt-btn-mini" data-key="{{item.key}}" data-approve="yes" bindtap="review" disabled="{{busy}}">{{item.kind === 'scrap' ? '确认报废' : '审核通过'}}</button>
+      <button class="mt-btn mt-btn-mini review-approve" data-key="{{item.key}}" data-approve="yes" bindtap="review" disabled="{{busy}}">{{item.kind === 'scrap' ? '确认报废' : '审核通过'}}</button>
     </view>
   </view>
 
@@ -60,7 +62,7 @@
     <view class="f-muted">{{item.line}}</view>
     <view wx:if="{{item.salesOrderNo}}" class="f-row"><text class="f-key">订单号</text><text class="f-value mono">{{item.salesOrderNo}}</text></view>
     <view class="f-row"><text class="f-key">工时</text><text class="f-value">{{item.ownerName}} · 本人 {{item.myText}}</text></view>
-    <view class="f-actions"><button class="wo-action-btn" data-id="{{item.id}}" catchtap="openPack">{{tab === 'available' ? '接单开始' : '查看作业'}}</button></view>
+    <view class="f-actions"><button class="wo-action-btn {{item.canInspect ? 'review-approve' : ''}}" data-id="{{item.id}}" catchtap="openPack">{{item.canInspect ? (item.station === 'pack' ? '打包质检' : '试水检验') : tab === 'available' ? '接单开始' : '查看作业'}}</button></view>
   </view>
   <view wx:if="{{packLastPage > 1}}" class="mt-pager">
     <button class="mt-btn ghost mt-btn-mini" disabled="{{packPage <= 1 || loading}}" data-delta="-1" bindtap="turnPackPage">上一页</button>
@@ -118,8 +120,8 @@
       <template is="final-steps" data="{{steps: order.steps}}" />
     </block>
   </view>
-  <view wx:if="{{lastPage > 1}}" class="mt-pager">
-    <button class="mt-btn ghost mt-btn-mini" disabled="{{page <= 1 || loading}}" data-delta="-1" bindtap="turnPage">上一页</button><text>{{page}} / {{lastPage}}</text><button class="mt-btn ghost mt-btn-mini" disabled="{{page >= lastPage || loading}}" data-delta="1" bindtap="turnPage">下一页</button>
+  <view wx:if="{{lastPage > 1}}" class="mt-pager {{tab === 'review' ? 'review-pager' : ''}}">
+    <button class="mt-btn ghost mt-btn-mini" disabled="{{page <= 1 || loading || busy}}" data-delta="-1" bindtap="turnPage">上一页</button><text>{{page}} / {{lastPage}}</text><button class="mt-btn ghost mt-btn-mini" disabled="{{page >= lastPage || loading || busy}}" data-delta="1" bindtap="turnPage">下一页</button>
   </view>
   <production-dialog id="prodDialog" />
 </view>

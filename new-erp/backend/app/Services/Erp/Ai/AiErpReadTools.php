@@ -16,6 +16,8 @@ use Illuminate\Http\Request;
 /** 业务读取均显式投影字段；禁止调用会刷新状态、补档案或回写快照的列表服务。 */
 final class AiErpReadTools
 {
+    public const CRM_ENTITIES = ['customer', 'opportunity', 'followup'];
+    public const MFG_ENTITIES = ['rework', 'labor'];
     private const BOM_PREVIEW_LIMIT = 200;
 
     public function __construct(private readonly AuthContextService $auth, private readonly CrmDashboardScopeService $scope) {}
@@ -59,6 +61,12 @@ final class AiErpReadTools
     {
         // 个人库需通过 AiAgentService 复核工作台权限，延迟解析以免形成 Registry 构造依赖环。
         return app(AiPersonalKnowledgeService::class)->searchForActor($args, $actor);
+    }
+
+    public function personalMemory(object $actor): array
+    {
+        // 身份只能来自工作台登录人或鉴权后的令牌绑定人，工具不接受查询他人的参数。
+        return app(AiPersonalMemoryService::class)->enabledProfile($actor);
     }
 
     // 采购备注可能手填报价。检索与展示共用这一层过滤，避免通过关键词命中数反推已隐藏的备注。
@@ -166,14 +174,22 @@ final class AiErpReadTools
         return $this->pageInfo($page, $limit, $total) + ['doc_type' => $type, 'items' => $items, 'note' => $note];
     }
 
-    public function salesOrders(array $args, object $actor): array
+    public function canReadAmounts(object $actor, ?array $permCodes): bool
+    {
+        // 本次调用的授权上限与实时账号权限取交集，工具自定义开放或超管身份都不能代替金额权限。
+        $permission = 'sales_order.amount.view';
+        return ($permCodes === null || in_array($permission, $permCodes, true))
+            && in_array($permission, $this->auth->permissionCodes($actor), true);
+    }
+
+    public function salesOrders(array $args, object $actor, ?array $permCodes = null): array
     {
         [$page, $limit] = $this->pagination($args);
         $query = SalesOrder::query();
         app(SalesOrderVisibilityService::class)->apply($query, $actor, true);
         $this->keyword($query, ['sales_order_no', 'customer_name'], trim($args['keyword'] ?? ''));
         $fields = ['id', 'sales_order_no', 'customer_name', 'order_date', 'required_delivery_date', 'order_status', 'shipment_status', 'fulfillment_status'];
-        if ($this->can($actor, ['sales_order.amount.view'])) $fields = array_merge($fields, ['total_amount', 'final_receivable_amount', 'currency']);
+        if ($this->canReadAmounts($actor, $permCodes)) $fields = array_merge($fields, ['total_amount', 'final_receivable_amount', 'currency']);
         $total = (clone $query)->count();
         $rows = $query->select($fields)->withCount(['lines as line_count'])->orderByDesc('id')->forPage($page, $limit)->get();
         $items = [];
@@ -208,24 +224,35 @@ final class AiErpReadTools
         return [$offset, 0];
     }
 
-    private function categoryPage(array $items, array $totals, int $page, int $limit, bool $tablePage, int $skip): array
+    private function categoryPage(array $items, array $totals, int $page, int $limit, bool $tablePage, int $skip, ?string $entity): array
     {
+        if ($entity !== null) return $this->pageInfo($page, $limit, array_sum($totals)) + ['items' => $items];
         if (!$tablePage) return $this->pageInfo($page, $limit, $totals) + ['items' => $items];
         return $this->pageInfo($page, $limit, array_sum($totals))
             + ['totals' => $totals, 'items' => array_slice($items, $skip, $limit)];
     }
 
-    public function customersAndFollowups(array $args, object $actor, bool $tablePage = false): array
+    public function customersAndFollowups(array $args, object $actor, bool $tablePage = false, ?array $permCodes = null): array
     {
+        $entity = $args['entity'] ?? null;
+        abort_if($entity !== null && !in_array($entity, self::CRM_ENTITIES, true), 422, '客户、商机或跟进类别无效。');
         $keyword = trim($args['keyword'] ?? '');
         [$page, $limit] = $this->pagination($args);
-        $customers = $this->scope->customers($actor);
-        $opportunities = $this->scope->opportunities($actor);
+        $customers = $entity === 'opportunity' ? null : $this->scope->customers($actor);
+        $opportunities = $entity === 'customer' ? null : $this->scope->opportunities($actor);
+        $followups = $entity === null || $entity === 'followup' ? $this->scope->followups($actor) : null;
+        if ($followups) {
+            // 跟进可见不代表关联客户可见。复制各自未加关键词的可见范围，只读该条跟进关联的名称，
+            // 避免内容命中但名称被关键词过滤，也不能用历史快照绕过当前数据范围。
+            $followups->select(['id', 'subject_type', 'subject_id', 'customer_id', 'contacted_at', 'content', 'result', 'next_plan', 'operator_name']);
+            if ($customers) $followups->selectSub((clone $customers)->select('customer_name')
+                ->whereColumn('erp_sales_customers.id', 'erp_crm_followups.customer_id'), 'customer_name');
+            if ($opportunities) $followups->selectSub((clone $opportunities)->select('name')
+                ->where('erp_crm_followups.subject_type', 'opportunity')
+                ->whereColumn('erp_crm_opportunities.id', 'erp_crm_followups.subject_id'), 'opportunity_name');
+        }
         if ($customers) $this->keyword($customers, ['customer_name', 'customer_code'], $keyword);
         if ($opportunities) $this->keyword($opportunities, ['name', 'opportunity_no', 'customer_name'], $keyword);
-        $fields = ['id', 'opportunity_no', 'customer_id', 'customer_name', 'name', 'stage', 'stage_entered_at', 'status', 'owner_name', 'current_blocker', 'last_contact_at', 'next_contact_at'];
-        if ($this->can($actor, ['sales_order.amount.view'])) $fields = array_merge($fields, ['expected_amount', 'currency']);
-        $followups = $this->scope->followups($actor);
         if ($followups && $keyword !== '') {
             $followups->where(function ($q) use ($customers, $opportunities, $keyword): void {
                 $q->where('content', 'like', '%'.addcslashes($keyword, '\\%_').'%');
@@ -233,6 +260,10 @@ final class AiErpReadTools
                 if ($opportunities) $q->orWhere(fn ($p) => $p->where('subject_type', 'opportunity')->whereIn('subject_id', (clone $opportunities)->select('id')));
             });
         }
+        // 跟进页仅保留上面的关联子查询，不执行其他两类的计数和列表查询。
+        if ($entity === 'followup') $customers = $opportunities = null;
+        $fields = ['id', 'opportunity_no', 'customer_id', 'customer_name', 'name', 'stage', 'stage_entered_at', 'status', 'owner_name', 'current_blocker', 'last_contact_at', 'next_contact_at'];
+        if ($opportunities && $this->canReadAmounts($actor, $permCodes)) $fields = array_merge($fields, ['expected_amount', 'currency']);
         $totals = [
             'customers' => $customers ? (clone $customers)->count() : 0,
             'opportunities' => $opportunities ? (clone $opportunities)->count() : 0,
@@ -241,8 +272,14 @@ final class AiErpReadTools
         [$offset, $skip] = $this->categoryOffset($totals, $page, $limit, $tablePage);
         $customerRows = $customers ? $customers->orderByDesc('id')->offset($offset)->limit($limit)->get(['id', 'customer_name', 'customer_code', 'owner_name', 'status']) : collect();
         $opportunityRows = $opportunities ? $opportunities->orderByDesc('updated_at')->orderByDesc('id')->offset($offset)->limit($limit)->get($fields) : collect();
-        $followupRows = $followups ? $followups->orderByDesc('contacted_at')->orderByDesc('id')->offset($offset)->limit($limit)
-            ->get(['id', 'subject_type', 'subject_id', 'customer_id', 'contacted_at', 'content', 'result', 'next_plan', 'operator_name']) : collect();
+        $followupRows = $followups ? $followups->orderByDesc('contacted_at')->orderByDesc('id')->offset($offset)->limit($limit)->get() : collect();
+        foreach ($followupRows as $row) {
+            $row->customer_name ??= null;
+            $row->opportunity_name ??= null;
+            $row->subject_label = match ($row->subject_type) {
+                'customer' => '客户', 'opportunity' => '商机', 'lead' => '线索', default => '跟进对象',
+            };
+        }
         $items = [];
         // 交错放入三类摘要，截断上下文时仍保留最近跟进，避免客户列表挤掉全部话术依据。
         for ($index = 0; $index < $limit; $index++) {
@@ -250,8 +287,9 @@ final class AiErpReadTools
                 if (isset($rows[$index])) $items[] = ['type' => $type] + $rows[$index]->toArray();
             }
         }
-        return $this->categoryPage($items, $totals, $page, $limit, $tablePage, $skip)
-            + ['note' => ($tablePage ? '' : '每类每页最多 '.$limit.' 条。').'跟进与关联主体均按当前权限过滤。'];
+        $items = AiPagedTableService::withCrmLabels($items);
+        return $this->categoryPage($items, $totals, $page, $limit, $tablePage, $skip, $entity)
+            + ['note' => ($tablePage || $entity !== null ? '' : '每类每页最多 '.$limit.' 条。').'跟进与关联主体均按当前权限过滤。'];
     }
 
     public function dailyReports(array $args, object $actor): array
@@ -364,22 +402,24 @@ final class AiErpReadTools
     {
         // 管理员显式配置的开放范围由注册表复核，取代同一组工单入口权限，不改变报工投影。
         if (!$customAccess) app(WorkOrderReadAccessService::class)->assertView($actor, true);
+        $entity = $args['entity'] ?? null;
+        abort_if($entity !== null && !in_array($entity, self::MFG_ENTITIES, true), 422, '返工或工时类别无效。');
         [$page, $limit] = $this->pagination($args);
         $days = max(1, min(365, (int) ($args['days'] ?? 7)));
         $from = today()->subDays($days - 1);
-        $hotspots = DB::table('erp_mfg_unit_reports as r')->join('erp_mfg_work_order_operations as o', 'o.id', '=', 'r.work_order_operation_id')
+        $hotspots = $entity === 'labor' ? null : DB::table('erp_mfg_unit_reports as r')->join('erp_mfg_work_order_operations as o', 'o.id', '=', 'r.work_order_operation_id')
             ->where('r.result', 'failed')->where('r.created_at', '>=', $from)->where('r.created_at', '<=', now())
             ->groupBy('o.operation_name', 'r.reason', 'r.reason_tags')
             ->selectRaw('o.operation_name, r.reason, r.reason_tags, COUNT(*) as failed_count');
-        $orders = MfgWorkOrder::query()->whereIn('status', ['released', 'in_progress']);
+        $orders = $entity === 'rework' ? null : MfgWorkOrder::query()->whereIn('status', ['released', 'in_progress']);
         // 热点统计的是分组数，同一失败次数的不同组用组内首条报工 ID 稳定排序。
-        $totals = ['rework' => $hotspots->getCountForPagination(), 'labor' => (clone $orders)->count()];
+        $totals = ['rework' => $hotspots?->getCountForPagination() ?? 0, 'labor' => $orders ? (clone $orders)->count() : 0];
         [$offset, $skip] = $this->categoryOffset($totals, $page, $limit, $tablePage);
-        $rework = $hotspots->orderByDesc('failed_count')->orderByRaw('MIN(r.id)')->offset($offset)->limit($limit)->get()
-            ->map(fn ($r) => ['type' => 'rework', 'reason_tags' => json_decode($r->reason_tags ?? '[]', true)] + (array) $r)->all();
+        $rework = $hotspots?->orderByDesc('failed_count')->orderByRaw('MIN(r.id)')->offset($offset)->limit($limit)->get()
+            ->map(fn ($r) => ['type' => 'rework', 'reason_tags' => json_decode($r->reason_tags ?? '[]', true)] + (array) $r)->all() ?? [];
         $labor = [];
-        $orders = $orders->orderByDesc('id')->offset($offset)->limit($limit)
-            ->get(['id', 'work_order_no', 'planned_qty', 'product_name', 'item_name']);
+        $orders = $orders?->orderByDesc('id')->offset($offset)->limit($limit)
+            ->get(['id', 'work_order_no', 'planned_qty', 'product_name', 'item_name']) ?? [];
         foreach ($orders as $order) {
             $ops = MfgWorkOrderOperation::query()->where('work_order_id', $order->id)->where('execution_context', 'production')
                 ->get(['id', 'setup_standard_minutes', 'unit_standard_minutes']);
@@ -406,7 +446,7 @@ final class AiErpReadTools
             if (isset($rework[$index])) $items[] = $rework[$index];
             if (isset($labor[$index])) $items[] = $labor[$index];
         }
-        return $this->categoryPage($items, $totals, $page, $limit, $tablePage, $skip) + ['from' => $from->toDateString(),
+        return $this->categoryPage($items, $totals, $page, $limit, $tablePage, $skip, $entity) + ['from' => $from->toDateString(),
             'note' => '返工按期间统计；工时为所列在制工单累计人分钟，进行中计时按原自动停表上限估算，缺标准不当作零。'];
     }
 
@@ -425,10 +465,12 @@ final class AiErpReadTools
             if (isset($args['bom_id'])) $access->authorizeRead($request, 'items');
         }
         $keyword = trim($args['keyword'] ?? '');
+        abort_if(isset($args['bom_id'], $args['spec_keyword']), 422, 'BOM 物料明细不支持 SKU 规格筛选。');
         if (isset($args['bom_id'])) return $this->bomMaterials((int) $args['bom_id'], $keyword, $page, $limit);
 
         $query = Sku::query()->join('erp_products as p', 'p.id', '=', 'erp_skus.product_id')->where('erp_skus.status', 'enabled')->where('p.status', 'enabled');
         $this->keyword($query, ['erp_skus.sku_name', 'erp_skus.sku_code', 'erp_skus.spec_text', 'p.product_name', 'p.model'], $keyword);
+        $this->keyword($query, ['erp_skus.spec_text'], trim($args['spec_keyword'] ?? ''));
         $total = (clone $query)->count();
         $rows = $query->orderBy('erp_skus.id')->forPage($page, $limit)->get([
             'erp_skus.id', 'erp_skus.product_id', 'erp_skus.sku_code', 'erp_skus.sku_name', 'erp_skus.spec_text', 'erp_skus.sale_price', 'p.product_name', 'p.model',
@@ -466,7 +508,7 @@ final class AiErpReadTools
         // 每次翻页都重新校验原版本的有效期和默认状态，换版后不能悄悄改读另一份 BOM。
         $bom = app(BomExplosionEngine::class)->eligibleQuery()->whereKey($bomId)->where('is_default', true)
             ->first(['id', 'bom_no', 'version']);
-        abort_unless($bom, 422, '未找到已审核且有效的默认 BOM。');
+        abort_unless($bom, 422, '未找到已启用且在有效期内的默认 BOM。');
 
         $query = DB::table('erp_bom_items as bi')
             ->leftJoin('erp_items as i', 'i.id', '=', 'bi.component_item_id')

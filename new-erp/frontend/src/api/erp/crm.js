@@ -34,6 +34,11 @@ export const downloadCrmAttachment = id => api.get(`/v1/erp/crm/attachments/${id
 export const getCrmTeamMetadata = () => api.get('/v1/erp/crm/team/metadata')
 export const listCrmTeamStaff = params => api.get('/v1/erp/crm/team/staff', { params })
 export const getCrmTeamStaff = id => api.get(`/v1/erp/crm/team/staff/${id}`)
+export const getCrmStaffAiSuggestions = userId => api.get(`/v1/erp/crm/team/staff/${userId}/ai-suggestions`)
+// 网关单次提炼最长 45 秒，团队刷新串行处理最多 10 人，避免默认 20 秒超时后误触重复刷新。
+export const refreshCrmStaffAiSuggestions = (userId, data = {}) => api.post(`/v1/erp/crm/team/staff/${userId}/ai-suggestions/refresh`, data, { timeout: 75000 })
+export const refreshCrmTeamAiSuggestions = (data = {}) => api.post('/v1/erp/crm/team/staff/ai-suggestions/refresh', data, { timeout: 510000 })
+export const dismissCrmStaffAiSuggestion = (userId, data) => api.post(`/v1/erp/crm/team/staff/${userId}/ai-suggestions/dismiss`, data)
 export const saveCrmStaffCapability = (id, data) => api.put(`/v1/erp/crm/team/staff/${id}/capability`, data)
 export const listCrmGrants = params => api.get('/v1/erp/crm/team/grants', { params })
 export const saveCrmGrant = data => data.id ? api.put(`/v1/erp/crm/team/grants/${data.id}`, data) : api.post('/v1/erp/crm/team/grants', data)

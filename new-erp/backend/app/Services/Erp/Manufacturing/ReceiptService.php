@@ -219,17 +219,14 @@ final class ReceiptService
         $semi = self::allowedLocationPurposes($wo) === ['general'];
         $qty = $units->count();
         // 做完几台设备就能入库几台；材料沿实际领用批次及当时参与编号归集。
-        // 还会继续产出的设备 = 没入库、没报废、没取消的设备（含本批）。
-        $open = MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->whereNotIn('status', ['stored', 'scrapped', 'cancelled'])->lockForUpdate()->count();
-        $lastBatch = $qty >= $open;
-        // 下料人登记即结算，不再等待仓库余料确认；尾批仍须补齐实际用料记录才能收口成本。
-        if ($lastBatch && ($unsettled = MfgCuttingBatch::query()->where('work_order_id', $wo->id)->whereIn('status', ['issued', 'awaiting_confirm'])->lockForUpdate()->first(['id', 'batch_no'])))
-            $this->fail('cutting_not_settled', '这是本工单最后一批设备，请下料人先完成开料批次 '.$unsettled->batch_no.' 的实际产出和余料登记结算。');
         $actualCost = '0.0000';
         foreach (MfgMaterialIssue::query()->where('work_order_id', $wo->id)->lockForUpdate()->get() as $issue) $actualCost = bcadd($actualCost, (string) $issue->cost_amount, 4);
         // 已审核的生产退料按原单价冲回，从实际材料成本里扣除。
         foreach (MfgMaterialReturn::query()->where('work_order_id', $wo->id)->where('status', 'approved')->lockForUpdate()->get() as $return) $actualCost = bcsub($actualCost, (string) $return->cost_amount, 4);
-        foreach (MfgCuttingBatch::query()->where('work_order_id', $wo->id)->where('status', 'settled')->lockForUpdate()->get() as $batch) $actualCost = bcadd($actualCost, (string) $batch->net_cost_amount, 4);
+        // 和 unitMaterialCosts 的逐台暂估一致。未结算时只计真实领入成本，不提前扣减理论余料。
+        foreach (MfgCuttingBatch::query()->where('work_order_id', $wo->id)->whereIn('status', ['issued', 'awaiting_confirm', 'settled'])->lockForUpdate()->get() as $batch) {
+            $actualCost = bcadd($actualCost, (string) ($batch->status === 'settled' ? $batch->net_cost_amount : $batch->input_cost_amount), 4);
+        }
         // 集中开料按定额分给本单的板材成本
         $actualCost = bcadd($actualCost, (string) \App\Models\Erp\MfgCuttingAllocation::query()->where('work_order_id', $wo->id)->lockForUpdate()->sum('cost_amount'), 4);
         // 集中开料记录按件数带过来的板材／管材成本（切完结束时已从仓库扣）

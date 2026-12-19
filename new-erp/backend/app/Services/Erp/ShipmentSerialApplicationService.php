@@ -49,13 +49,14 @@ final class ShipmentSerialApplicationService
         return $page->toArray();
     }
 
-    public function failSerial(SalesShipmentLine $line, array $payload, object $actor, ShipmentSerialResult $result, array $media): void
+    public function failSerial(SalesShipmentLine $line, array $payload, object $actor, ShipmentSerialResult $result, array $media, ?string $operationType = null): void
     {
+        $stage = $operationType === 'packing' ? '打包' : '试水';
         $ids = $line->serial_snapshot['inventory_serial_ids'] ?? [];
         if (count($ids) !== 1 || bccomp((string) $line->base_qty, '1', 8) !== 0 || $line->line_status !== 'prepared') $this->fail('只有本次待发的一台设备可以转返修。');
         $this->locator((int) ($payload['repair_location_id'] ?? 0), 'repair');
         $reason = trim((string) ($payload['reason'] ?? ''));
-        if ($reason === '') $this->fail('请填写试水失败原因。');
+        if ($reason === '') $this->fail('请填写'.$stage.'不合格原因。');
         $unitIdentity = MfgWorkOrderUnit::query()->where('inventory_serial_id', $ids[0])->first();
         $unit = null; $target = null;
         if ($unitIdentity) {
@@ -65,7 +66,7 @@ final class ShipmentSerialApplicationService
                 ->whereKey((int) ($payload['return_operation_id'] ?? 0))->lockForUpdate()->first();
             if (! $target) $this->fail('请选择原设备制造路线中实际要返回的工序。');
             if (in_array((int) $target->id, \App\Services\Erp\Manufacturing\MaterialIssueService::cuttingOperationIds((int) $wo->id), true))
-                $this->fail('发货试水返修不能退回开料或下料工序，请选择原制造路线中的后续加工工序。');
+                $this->fail('发货'.$stage.'返修不能退回开料或下料工序，请选择原制造路线中的后续加工工序。');
             $unit = MfgWorkOrderUnit::query()->lockForUpdate()->findOrFail($unitIdentity->id);
             if ($unit->status !== 'stored') $this->fail('原设备已在其他制造作业中，不能重复创建发货返工。');
             $unit->update(['status' => 'rework', 'current_operation_id' => $target->id, 'rework_count' => (int) $unit->rework_count + 1]);
@@ -73,7 +74,7 @@ final class ShipmentSerialApplicationService
             // 退回的那道要重新“轮到”：同步工序状态，返修任务才会出现在可接／我的里。
             \App\Services\Erp\Manufacturing\TaskService::syncWorkStatus([(int) $wo->id]);
             app(\App\Services\Erp\Manufacturing\WorkOrderService::class)->log($wo, 'shipment_repair', $wo->status, $wo->status,
-                $unit->serial_no.' 发货试水不合格，退回'.$target->operation_name.'返修：'.$reason, $actor, ['operation_id' => $target->id], $unit->id);
+                $unit->serial_no.' 发货'.$stage.'不合格，退回'.$target->operation_name.'返修：'.$reason, $actor, ['operation_id' => $target->id], $unit->id);
         }
         $this->inventory->moveSalesShipmentLine($line, (int) $payload['repair_location_id'], 'repair', $actor);
         $line->update(['line_status' => 'repair']);
@@ -158,7 +159,7 @@ final class ShipmentSerialApplicationService
             if ($repair->unit_id) MfgWorkOrderUnit::query()->whereKey($repair->unit_id)->update(['status' => 'stored', 'warehouse_id' => $line->warehouse_id, 'location_id' => $line->location_id]);
             if ($repairWo = MfgWorkOrder::query()->find($repair->work_order_id))
                 app(\App\Services\Erp\Manufacturing\WorkOrderService::class)->log($repairWo, 'shipment_repair_return', $repairWo->status, $repairWo->status,
-                    (MfgWorkOrderUnit::query()->whereKey($repair->unit_id)->value('serial_no') ?: '').' 返修合格，已返回发货'.($active ? '，重新试水' : ''), $actor, [], (int) $repair->unit_id);
+                    (MfgWorkOrderUnit::query()->whereKey($repair->unit_id)->value('serial_no') ?: '').' 返修合格'.($active ? '，已返回待发区按发货路线重新作业' : '，已返回成品位'), $actor, [], (int) $repair->unit_id);
             $this->event($line, 'shipment_repair_return', $actor, ['rework_id' => $repair->id, 'reason' => $payload['reason']]);
             return ['shipment_id' => (int) $locked->id, 'shipment_line_id' => (int) $line->id];
         });
@@ -169,7 +170,7 @@ final class ShipmentSerialApplicationService
         return $this->command('replace_shipment_serial', $shipment, $payload, $actor, function ($locked) use ($lineId, $payload, $actor): array {
             if (! in_array($locked->shipment_status, ['prepared', 'partially_shipped'], true)) $this->fail('当前发货单不能换机。');
             $old = $locked->lines()->lockForUpdate()->findOrFail($lineId);
-            if ($old->line_status !== 'repair') $this->fail('只能为本次试水失败、已转返修的设备换机。');
+            if ($old->line_status !== 'repair') $this->fail('只能为本次发货质检不合格、已转返修的设备换机。');
             $shippingRoute = $locked->packingContents()->where('shipment_line_id', $old->id)->first()?->routing_snapshot ?? $old->packing_routing_snapshot;
             unset($shippingRoute['packing_route_selection']);
             $serial = InventorySerial::query()->whereKey((int) $payload['replacement_inventory_serial_id'])->where('item_id', $old->item_id)
@@ -180,7 +181,7 @@ final class ShipmentSerialApplicationService
             if (! $serial) $this->fail('替换设备已被其他业务使用，请重新选择。');
             $eligible = app(InventoryAvailabilityService::class)->outboundBalanceQuery([(int) $old->item_id])->where('erp_inventory_balances.id', $balance->id)->exists();
             if (! $eligible) $this->fail('替换设备所在仓库、库位或批次已失效。');
-            $this->reservations->releaseShipmentReservation((int) $old->inventory_reservation_id, '试水失败换机，原设备继续返修');
+            $this->reservations->releaseShipmentReservation((int) $old->inventory_reservation_id, '发货质检不合格换机，原设备继续返修');
             $reservation = $this->reservations->reserveReplacement($old, $balance, (string) $payload['client_command_id']);
             $new = SalesShipmentLine::create($old->only(['shipment_id', 'sales_order_line_id', 'sales_order_fulfillment_id', 'item_id', 'unit_id', 'sales_qty', 'base_qty', 'packing_routing_snapshot']) + [
                 'inventory_reservation_id' => $reservation->id, 'warehouse_id' => $balance->warehouse_id, 'location_id' => $balance->location_id,

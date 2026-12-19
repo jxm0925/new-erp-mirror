@@ -11,7 +11,13 @@
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
     <el-table v-loading="loading" :data="pageRows" border max-height="380" @row-click="toggle">
       <el-table-column label="选择" width="58" align="center"><template slot-scope="{ row }"><el-radio v-if="singleRecord" class="operation-choice" :disabled="!canSelect(row) || isRequired(row)" :value="selectedRows[0] && selectedRows[0][valueKey]" :label="row[valueKey]" :aria-label="'选择：' + displayName(row)" @click.native.stop @change="toggle(row)">&nbsp;</el-radio><el-checkbox v-else :disabled="!canSelect(row) || isRequired(row)" :value="!!selected[row[valueKey]]" @click.native.stop @change="toggle(row)" /></template></el-table-column>
-      <template v-if="columns.length"><el-table-column v-for="column in columns" :key="column.prop" :prop="column.prop" :label="column.label" :min-width="column.width || 140"><template slot-scope="{ row }">{{ columnValue(row, column) }}</template></el-table-column></template>
+      <template v-if="columns.length">
+        <el-table-column v-for="column in columns" :key="column.prop" :prop="column.prop" :label="column.label" :min-width="column.width || 140">
+          <template slot-scope="{ row }">
+            <slot :name="'cell-' + column.prop" :row="row">{{ columnValue(row, column) }}</slot>
+          </template>
+        </el-table-column>
+      </template>
       <template v-else><el-table-column :prop="recordConfig.code" :label="recordConfig.codeLabel" min-width="140" />
       <el-table-column :label="recordConfig.nameLabel" min-width="150"><template slot-scope="{ row }">{{ displayName(row) }}</template></el-table-column></template>
       <el-table-column v-if="!request && type === 'users'" label="所属部门" min-width="180"><template slot-scope="{ row }">{{ departmentNames(row) }}</template></el-table-column>
@@ -156,6 +162,8 @@ export default {
   min-width: 0;
 }
 .system-picker-shell ::v-deep .paged-record-picker {
+  box-sizing: border-box;
+  min-width: 0;
   width: min(960px, calc(100vw - 32px)) !important;
 }
 .system-picker-shell ::v-deep .el-input__inner:focus,

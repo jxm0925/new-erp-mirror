@@ -17,10 +17,44 @@ class MfgMaterialDeliveryController extends Controller
     private const MANAGE = 'production.material_delivery.manage';
     private const SIGN = ['production.task.execute', 'production.work_order.edit'];
 
+    private const PICKER_RULES = ['keyword' => 'nullable|string|max:120', 'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100'];
+
+    public function orderTargets(Request $request, MaterialDeliveryService $deliveries)
+    {
+        $this->user($request, self::MANAGE);
+        return response()->json($deliveries->orderTargets($request->validate(self::PICKER_RULES)));
+    }
+
+    public function itemOptions(Request $request, MaterialDeliveryService $deliveries)
+    {
+        $this->user($request, self::MANAGE);
+        $filters = $request->validate(self::PICKER_RULES + ['exclude_item_id' => 'nullable|integer|min:1', 'category_id' => 'nullable|integer|min:1']);
+        return response()->json($deliveries->itemOptions($filters));
+    }
+
+    public function adHocPreview(Request $request, int $id, int $operationId, MaterialDeliveryService $deliveries)
+    {
+        $this->user($request, self::MANAGE);
+        $data = $request->validate(MaterialDeliveryService::adHocRules());
+        return response()->json(['data' => $deliveries->adHocPreview($id, $operationId, $data['lines'], $data['selections'] ?? [], $data['unit_ids'] ?? null)]);
+    }
+
+    public function adHocPrepare(Request $request, int $id, int $operationId, MaterialDeliveryService $deliveries)
+    {
+        [$user] = $this->user($request, self::MANAGE);
+        $data = $request->validate(MaterialDeliveryService::adHocRules() + [
+            'remark' => 'nullable|string|max:500', 'dispatch' => 'nullable|boolean', 'expected_source_revision' => 'nullable|string|regex:/^[a-f0-9]{64}$/',
+        ]);
+        $row = $deliveries->adHocPrepare($id, $operationId, $data['lines'], $user, $data['remark'] ?? null,
+            ! empty($data['dispatch']), $data['expected_source_revision'] ?? null, $data['selections'] ?? [], $data['unit_ids'] ?? null);
+        $status = $row['status'] === 'dispatched' ? '已发出，等待车间签收' : '已生成，等待发出';
+        return response()->json(['message' => "配料单 {$row['delivery_no']} {$status}，已同步临时 BOM {$row['temporary_bom']['bom_no']}。", 'data' => $row], 201);
+    }
+
     public function pending(Request $request, MaterialDeliveryService $deliveries)
     {
         $this->user($request, self::MANAGE);
-        $filters = $request->validate(['keyword' => 'nullable|string|max:120', 'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100']);
+        $filters = $request->validate(self::PICKER_RULES);
         return response()->json($deliveries->pending($filters));
     }
 
@@ -42,7 +76,7 @@ class MfgMaterialDeliveryController extends Controller
     public function candidates(Request $request, int $id, int $operationId, MaterialDeliveryService $deliveries)
     {
         $this->user($request, self::MANAGE);
-        $filters = $request->validate(['material_id' => 'required|integer|min:1', 'item_id' => 'nullable|integer|min:1',
+        $filters = $request->validate(['material_id' => 'required_without:item_id|nullable|integer|min:1', 'item_id' => 'required_without:material_id|nullable|integer|min:1',
             'mode' => 'nullable|in:balance,serial', 'balance_id' => 'required_if:mode,serial|integer|min:1', 'serial_id' => 'nullable|integer|min:1',
             'exclude_serial_ids' => 'sometimes|array|max:5000', 'exclude_serial_ids.*' => 'integer|min:1|distinct',
             'keyword' => 'nullable|string|max:120', 'location_id' => 'nullable|integer|min:1', 'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100']);

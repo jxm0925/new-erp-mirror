@@ -411,7 +411,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
                 <div class="expand-kv"><span class="lbl">报价有效期</span><span class="val">{{ (row.configuration_snapshot && row.configuration_snapshot.valid_days) ? `${row.configuration_snapshot.valid_days} 天` : '未设定' }}</span></div>
                 <div class="expand-kv"><span class="lbl">库存余额</span><span class="val">{{ lineLockQuantities(row).requires_delivery ? `${numberText(lineLockQuantities(row).inventory_on_hand_qty)} ${row.unit_name_snapshot || ''}` : '—' }}</span></div>
                 <div class="expand-kv"><span class="lbl">行备注</span><span class="val" :class="{ 'text-muted': !row.remark }">{{ row.remark || '无' }}</span></div>
-                <div v-if="(row.configuration_snapshot && row.configuration_snapshot.special_custom_description) || row.customization_description" class="expand-kv expand-kv--full"><span class="lbl">特殊定制说明</span><span class="val">{{ (row.configuration_snapshot && row.configuration_snapshot.special_custom_description) || row.customization_description }}</span></div>
+                <div v-if="(row.configuration_snapshot && row.configuration_snapshot.special_custom_description) || row.customization_description" class="expand-kv expand-kv--full"><span class="lbl">定制说明</span><span class="val">{{ (row.configuration_snapshot && row.configuration_snapshot.special_custom_description) || row.customization_description }}</span></div>
               </div>
 
               <!-- 本行图纸与技术附件表格 -->

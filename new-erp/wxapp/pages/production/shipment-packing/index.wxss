@@ -3,6 +3,16 @@
 .station-filter {
   padding: 10rpx;
 }
+.station-quality {
+  min-width: 0;
+  padding: 16rpx;
+  text-align: center;
+  color: #008b4b;
+  background: #f0fdf4;
+  font-size: 26rpx;
+  font-weight: 600;
+  border-radius: 12rpx;
+}
 .station-tabs {
   display: flex;
   gap: 6rpx;

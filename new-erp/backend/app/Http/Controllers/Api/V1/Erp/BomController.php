@@ -29,6 +29,7 @@ class BomController extends Controller
         $forExpansion = $request->boolean('for_expansion');
         if ($forExpansion) $this->authorizeExpansion($request);
         else $this->authorizePermission($request, ['bom.manage', 'bom.manage.view']);
+        $request->validate(['bom_type' => 'nullable|in:standard,custom,trial,temporary']);
         $query = ($forExpansion ? app(BomExplosionEngine::class)->eligibleQuery() : Bom::query())
             ->with(['product', 'sku.product', 'outputItem.unit', 'approvalTask'])->latest('updated_at');
         if ($request->has('ids')) {
@@ -56,7 +57,8 @@ class BomController extends Controller
         $stats = null;
         if (! $forExpansion && $request->boolean('include_stats')) {
             $counts = (clone $query)->reorder()->toBase()->selectRaw("COUNT(*) AS total,
-                COALESCE(SUM(CASE WHEN status = 'draft' AND audit_status <> 'approved' AND submitted_at IS NULL THEN 1 ELSE 0 END), 0) AS draft,
+                COALESCE(SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END), 0) AS draft,
+                COALESCE(SUM(CASE WHEN bom_type = 'temporary' THEN 1 ELSE 0 END), 0) AS temporary,
                 COALESCE(SUM(CASE WHEN status = 'draft' AND audit_status = 'pending' AND submitted_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS pending,
                 COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) AS active")->first();
             $stats = collect((array) $counts)->map(fn ($count) => (int) $count)->all();
@@ -65,7 +67,7 @@ class BomController extends Controller
         foreach (['status', 'audit_status'] as $field) {
             if ($request->filled($field)) $query->where($field, $request->input($field));
         }
-        if ($request->input('submission_state') === 'draft') $query->where('status', 'draft')->where('audit_status', '<>', 'approved')->whereNull('submitted_at');
+        if ($request->input('submission_state') === 'draft') $query->where('status', 'draft');
         if ($request->input('submission_state') === 'pending') $query->where('status', 'draft')->where('audit_status', 'pending')->whereNotNull('submitted_at');
         $page = $query->orderByDesc('id')->paginate(isset($selected) ? count($selected['ids']) : $this->perPage($request));
         $page->through(fn ($bom) => app(\App\Services\Erp\BomApplicationService::class)->withApprovalState($bom));
@@ -170,8 +172,9 @@ class BomController extends Controller
             // 指定其他产出物料时为“复制到其他物料”：同类不同规格先复制再改尺寸，不带产品/SKU 限定。
             $targetItemId = (int) ($data['output_item_id'] ?? $source->output_item_id);
             $crossItem = $targetItemId !== (int) $source->output_item_id;
+            $keepSource = in_array($source->bom_type, ['custom', 'temporary'], true);
             if ($crossItem) {
-                abort_if($source->bom_type === 'custom', 422, '定制 BOM 不能复制到其他物料。');
+                abort_if($keepSource, 422, '定制 BOM 和临时 BOM 不能复制到其他物料。');
                 abort_if($source->items->contains(fn ($line) => (int) $line->component_item_id === $targetItemId), 422, 'BOM 组成物料不能等于产出物料。');
                 $this->assertProductionTarget(['output_item_id' => $targetItemId]);
                 $this->assertNoCycleForCandidate($targetItemId, $source->items->map(fn ($line) => ['component_item_id' => (int) $line->component_item_id,
@@ -194,9 +197,9 @@ class BomController extends Controller
                 'submitted_at' => null,
                 'effective_date' => $source->effective_date,
                 'expire_date' => null,
-                'source_product_id' => $source->bom_type === 'custom' ? $source->source_product_id : null,
-                'source_sku_id' => $source->bom_type === 'custom' ? $source->source_sku_id : null,
-                'source_standard_bom_id' => $source->bom_type === 'custom' ? $source->source_standard_bom_id : null,
+                'source_product_id' => $keepSource ? $source->source_product_id : null,
+                'source_sku_id' => $keepSource ? $source->source_sku_id : null,
+                'source_standard_bom_id' => $keepSource ? $source->source_standard_bom_id : null,
                 'custom_description' => $source->custom_description,
                 'remark' => $source->remark,
             ]);
@@ -445,7 +448,7 @@ class BomController extends Controller
             'position_performance.*.occurrence' => 'required|integer|min:1',
             'position_performance.*.performance_mode' => 'required|in:inherit,override,zero',
             'position_performance.*.performance_rate' => 'nullable|numeric|min:0|max:1',
-            'bom_type' => 'required|in:standard,custom,trial',
+            'bom_type' => 'required|in:standard,custom,trial,temporary',
             'version' => 'required|string|max:40',
             'effective_date' => 'nullable|date',
             'expire_date' => 'nullable|date|after_or_equal:effective_date',
@@ -461,11 +464,11 @@ class BomController extends Controller
             'items.*.component_item_id' => 'required|exists:erp_items,id',
             'items.*.cutting_quantity_basis' => 'nullable|in:dimensions_pieces,total_length',
             'items.*.total_length_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
-            'items.*.cut_length_mm' => 'nullable|required_with:items.*.piece_qty|numeric|min:0.01|max:9999999999.99',
+            'items.*.cut_length_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
             'items.*.cut_width_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
             'items.*.cut_thickness_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
             'items.*.allow_cut_rotation' => 'sometimes|boolean',
-            'items.*.piece_qty' => 'nullable|required_with:items.*.cut_length_mm|integer|min:1',
+            'items.*.piece_qty' => 'nullable|integer|min:1',
             'items.*.stock_dimensions' => 'nullable|array:length_mm,width_mm,thickness_mm,nominal_thickness_mm',
             'items.*.stock_dimensions.length_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
             'items.*.stock_dimensions.width_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
@@ -481,7 +484,7 @@ class BomController extends Controller
         ]);
         $data['product_id'] = $data['product_id'] ?? null;
         $data['sku_id'] = $data['sku_id'] ?? null;
-        if (($data['bom_type'] ?? null) !== 'custom') {
+        if (! in_array($data['bom_type'], ['custom', 'temporary'], true)) {
             $data['source_product_id'] = null;
             $data['source_sku_id'] = null;
             $data['source_standard_bom_id'] = null;

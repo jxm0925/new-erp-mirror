@@ -33,9 +33,10 @@ final class SalesProductionBomService
     {
         try {
             $resolved = $this->resolve($line, $baseQty);
-            return ['detail' => $this->detail($resolved['snapshot'], $baseQty), 'block_reason' => $resolved['block_reason']];
+            return ['detail' => $this->detail($resolved['snapshot'], $baseQty), 'block_reason' => $resolved['block_reason'],
+                'has_bom' => $resolved['snapshot'] !== null];
         } catch (ValidationException|WorkOrderDomainException $error) {
-            return ['detail' => null, 'block_reason' => $error->getMessage()];
+            return ['detail' => null, 'block_reason' => $error->getMessage(), 'has_bom' => false];
         }
     }
 
@@ -80,6 +81,7 @@ final class SalesProductionBomService
             'has_replacements' => (bool) $replacements,
             'has_removals' => (bool) $removals,
             'has_adjustments' => true,
+            'replacements' => array_values($replacements),
             'removed_items' => $removed->values()->all(),
         ]);
         if ($selected) $this->applyReplacements($snapshot['items'], $selected, (int) $line->item_id);
@@ -116,7 +118,7 @@ final class SalesProductionBomService
         $allocated = $line->fulfillments()->where('demand_status', 'confirmed')->get()
             ->sum(fn (SalesOrderFulfillment $row) => $row->sales_qty !== null ? (float) $row->sales_qty
                 : (float) $row->fulfillment_qty / ((float) $line->fulfillment_factor_snapshot ?: 1));
-        if (! SalesOrderFulfillmentPolicy::isPhysical($line->line_type) || (SalesOrderFulfillmentPolicy::isPurchaseLine($line) && !$line->is_special_customized)
+        if (! SalesOrderFulfillmentPolicy::isPhysical($line->line_type) || (SalesOrderFulfillmentPolicy::isPurchaseLine($line) && ! $line->is_customized && ! $line->is_special_customized)
             || $allocated >= (float) $line->order_qty - (float) $line->cancelled_qty - 0.00000001) {
             $this->invalid('此销售行没有待确认的生产数量。');
         }
@@ -167,13 +169,18 @@ final class SalesProductionBomService
             'base_unit' => $fulfillment->base_unit_name_snapshot,
             'confirmed_at' => data_get($fulfillment->match_snapshot, 'planning.confirmed_at') ?? $fulfillment->created_at?->toDateTimeString(),
             'confirmed_by' => data_get($fulfillment->match_snapshot, 'planning.confirmed_by'),
-            'bom_detail' => $this->detail($snapshot, $baseQty, true),
+            'has_bom' => $snapshot !== null, 'bom_detail' => $this->detail($snapshot, $baseQty, true),
         ];
     }
 
     private function resolve(SalesOrderLine $line, float $baseQty, bool $lock = false): array
     {
         $match = $this->matcher->match($line->product_id, $line->sku_id, $line->item_id, $line->configuration_snapshot, lock: $lock, requireMaterials: true);
+        if ($line->item && in_array($match['status'], ['missing', 'empty_materials'], true)) {
+            // 无清单也可直接排产，冻结本次锁内解析的路线，避免建单时再次自动匹配。
+            $plan = $lock ? $this->plans->build($line->item, $line->product_id, $line->sku_id, $line->configuration_snapshot, $baseQty, skipAutoMatch: true) : null;
+            return ['snapshot' => null, 'plan' => $plan, 'block_reason' => null];
+        }
         if (! $line->item || $match['status'] !== 'matched') return ['snapshot' => null, 'plan' => null, 'block_reason' => $match['block_reason']];
 
         $snapshot = $this->plans->freezeBom($match['bom_snapshot'], (int) $line->item_id, $lock);

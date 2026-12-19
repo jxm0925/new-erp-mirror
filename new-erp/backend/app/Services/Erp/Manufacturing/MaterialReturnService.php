@@ -26,6 +26,7 @@ use App\Services\Erp\DocumentNumberService;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\ProductionMediaService;
 use App\Services\Erp\Inventory\ProductionInventoryPosting;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -300,8 +301,44 @@ final class MaterialReturnService
         ];
     }
 
+    /** 只向能决定方案的库管返回本页实物原批次的返工工序。已入库单不能退回待审状态再接收一次。 */
+    public function warehouseReworkOptions(MfgMaterialReturn $return, array $rows, object $actor): array
+    {
+        $active = $this->activeRework($return);
+        $wo = $return->workOrder;
+        $canDecide = !$active && $wo && $return->inventory_transaction_id && self::receiptReady($return)
+            && (ProductionReviewers::canReview($wo, $this->actorId($actor)) || $this->hasPermission($actor, 'production.scrap.approve'));
+        $options = [];
+        foreach ($rows as &$row) {
+            $row['rework_operations'] = [];
+            $row['in_rework'] = $active && $this->reworkCoversLine($return, (int) $row['id']);
+            if (!$canDecide || $row['held_qty'] < 1 || !$row['batch_no']) continue;
+            $key = $row['component_item_id'].':'.$row['batch_no'];
+            if (!isset($options[$key])) {
+                $item = Item::find($row['component_item_id']);
+                $options[$key] = $item && $this->isMade($item)
+                    ? $this->batchReworkStarts((int) $item->id, [$row['batch_no']])['operations'] : [];
+            }
+            $row['rework_operations'] = $options[$key];
+        }
+        return $rows;
+    }
+
+    private function activeRework(MfgMaterialReturn $return): bool
+    {
+        $id = $return->disposition_plan['rework_work_order_id'] ?? null;
+        return $id && MfgWorkOrder::query()->whereKey($id)->whereIn('status', self::OPEN_WO)->exists();
+    }
+
+    private function reworkCoversLine(MfgMaterialReturn $return, int $lineId): bool
+    {
+        // 旧车间方案按整张退料单执行。仓库发起的返工只占用选中的退料行。
+        $plan = $return->disposition_plan;
+        return empty($plan['warehouse_selection']) || in_array($lineId, $plan['units'], true);
+    }
+
     /**
-     * 不良退料处置（库管）：$lines = [{line_id, action: release|scrap|supplier_return, qty}]。
+     * 不良退料处置（库管）：$lines = [{line_id, action: release|rework|scrap|supplier_return, qty}]。
      * 判定可用 = 解冻回可用库存；报废 = 解冻后按退料单价报废出库；退供应商 = 解冻后转库存质量事件，生成退供应商单（按原批次追溯采购到货）。
      * 按编号退的行一次处置 1 个。工单完工后仍可处置（只动库存，不动工单成本）。
      */
@@ -317,21 +354,36 @@ final class MaterialReturnService
             $this->assertVersion($return, $data);
             if ($return->return_type !== 'defective' || $return->status !== 'approved') $this->fail('status_invalid', '只有已入库的不良退料需要处置。');
             if (! $lines) $this->fail('disposition_empty', '请选择要处置的明细。');
-            if (($return->disposition_plan['action'] ?? null) === 'rework' && ($reworkId = $return->disposition_plan['rework_work_order_id'] ?? null)
-                && MfgWorkOrder::query()->whereKey($reworkId)->whereIn('status', self::OPEN_WO)->exists())
-                $this->fail('rework_in_progress', '这张不良退料正在返工（返工工单 '.($return->disposition_plan['rework_work_order_no'] ?? '').'），返工合格自动解冻、报废自动出库，不用在这里处置。');
+            $active = $this->activeRework($return);
             $wo = MfgWorkOrder::query()->findOrFail($return->work_order_id);
             $rows = MfgMaterialReturnLine::query()->where('return_id', $return->id)->lockForUpdate()->get()->keyBy('id');
             $texts = [];
+            $rework = collect();
+            $start = null;
             foreach ($lines as $input) {
                 $line = $rows->get((int) ($input['line_id'] ?? 0));
                 $action = (string) ($input['action'] ?? '');
                 if (! $line) $this->fail('disposition_line_invalid', '处置明细不属于这张退料单，请刷新。');
-                if (! isset(self::DISPOSITIONS[$action])) $this->fail('disposition_action_invalid', '请选择处置方式：判定可用、报废或退供应商。');
+                if ($active && ($action === 'rework' || $this->reworkCoversLine($return, (int) $line->id)))
+                    $this->fail('rework_in_progress', '返工工单 '.($return->disposition_plan['rework_work_order_no'] ?? '').' 正在处理，请勿重复处置。');
+                if ($action !== 'rework' && !isset(self::DISPOSITIONS[$action])) $this->fail('disposition_action_invalid', '请选择处置方式：判定可用、返工、报废或退供应商。');
                 $held = round((float) $line->qty - (float) MfgMaterialReturnDisposition::query()->where('return_line_id', $line->id)->sum('qty'), 4);
-                $qty = $line->inventory_serial_id ? 1.0 : round((float) ($input['qty'] ?? $held), 4);
-                if ($qty <= self::EPS || $qty > $held + self::EPS)
+                $qty = round((float) ($input['qty'] ?? 0), 4);
+                if ($qty <= self::EPS || $qty > $held + self::EPS || ($line->inventory_serial_id && $qty !== 1.0))
                     $this->fail('disposition_qty_invalid', $line->component_item_name.($line->serial_no ? ' '.$line->serial_no : '').' 待处置 '.$this->num(max(0, $held)).($line->unit_name ?: '').'，处置数量不对。');
+                if ($action === 'rework') {
+                    // 返工不能进入 disposeLine 的解冻分支。按本次件数复制明细，只在工单结算时扣冻结量。
+                    $sequence = (int) ($input['start_sequence'] ?? 0);
+                    if ($qty !== floor($qty) || !$line->batch_no || !$sequence || ($start !== null
+                        && ($sequence !== $start || $line->batch_no !== $rework->first()->batch_no))) {
+                        $this->fail('plan_invalid', '返工请按同一原批次、同一起始工序选择整件数量。');
+                    }
+                    $start = $sequence;
+                    $selected = clone $line;
+                    $selected->qty = $qty;
+                    $rework->push($selected);
+                    continue;
+                }
                 // 退供应商先解冻回可用，再由库存质量事件冻结为待退供应商。
                 $disposition = $this->disposeLine($return, $wo, $line, $action, $qty, $remark, $actor);
                 if ($action === 'supplier_return') {
@@ -348,6 +400,17 @@ final class MaterialReturnService
                 $disposition->save();
                 $texts[] = $line->component_item_name.($line->serial_no ? ' '.$line->serial_no : ' '.$this->num($qty).($line->unit_name ?: '')).' '.self::DISPOSITIONS[$action]
                     .($action === 'supplier_return' ? '（'.$disposition->document_no.'）' : '');
+            }
+            if ($rework->isNotEmpty()) {
+                if (!$return->inventory_transaction_id || !self::receiptReady($return)) $this->fail('plan_inventory_required', '请先完成不良退料审核和入库。');
+                $plan = $this->buildPlan($wo, 'defective', $rework->toArray(), ['action' => 'rework', 'start_sequence' => $start], $actor, $rework->first()->batch_no);
+                if ($plan['needs_review']) {
+                    if (!$this->hasPermission($actor, 'production.scrap.approve')) $this->fail('permission_denied', '请由本工单的生产负责人确认返工。', 403);
+                    $plan = array_replace($plan, ['review_status' => 'approved', 'reviewed_by_legacy_id' => $this->actorId($actor),
+                        'reviewed_by_name' => $this->actorName($actor), 'reviewed_at' => now()->format('Y-m-d H:i:s'), 'review_remark' => '仓库处置时确认返工']);
+                }
+                $this->startRework($return, $wo, $plan + ['warehouse_selection' => true], $rework, $actor);
+                $texts[] = '返工 '.$rework->sum('qty').' 件，工单 '.$return->disposition_plan['rework_work_order_no'];
             }
             $this->workOrders->log($wo, 'material_defect_disposed', $wo->status, $wo->status, "不良退料 {$return->return_no} 处置：".implode('、', $texts).($remark ? '；'.$remark : ''), $actor, ['return_id' => $return->id]);
             $return->update(['business_version' => (int) $return->business_version + 1]);
@@ -386,15 +449,12 @@ final class MaterialReturnService
         }, 5);
     }
 
-    /** 待我审核的不良处置（小程序）：我是审核人的工单，或我有报废确认权限。 */
-    public function pendingPlans(?int $actorId, bool $hasApprovePermission): array
+    /** 保留未写 review_status 的旧处置单，和报废申请合并后再统一分页。 */
+    public function pendingPlansQuery(): Builder
     {
-        return MfgMaterialReturn::query()->with(['lines', 'workOrder', 'operation:id,operation_name'])->where('status', 'pending')->whereNotNull('disposition_plan')
+        return MfgMaterialReturn::query()->where('status', 'pending')->whereNotNull('disposition_plan')
             ->where(fn ($q) => $q->where('disposition_plan->review_status', 'pending')
-                ->orWhere(fn ($legacy) => $legacy->whereNull('disposition_plan->review_status')->where('disposition_plan->needs_review', true)))
-            ->orderBy('id')->limit(50)->get()
-            ->filter(fn ($r) => $r->workOrder && ($hasApprovePermission || in_array((int) $actorId, ProductionReviewers::for($r->workOrder), true)))
-            ->map(fn ($r) => $this->row($r, false) + ['plan' => $r->disposition_plan, 'plan_label' => self::PLAN_ACTIONS[$r->disposition_plan['action'] ?? ''] ?? ''])->values()->all();
+                ->orWhere(fn ($legacy) => $legacy->whereNull('disposition_plan->review_status')->where('disposition_plan->needs_review', true)));
     }
 
     /**
@@ -405,11 +465,20 @@ final class MaterialReturnService
     {
         $return = MfgMaterialReturn::query()->where('disposition_plan->rework_work_order_id', (int) $reworkWo->id)->lockForUpdate()->first();
         if (! $return) return;
-        $lineId = (int) (($return->disposition_plan['units'] ?? [])[(string) $unit->id] ?? 0);
+        $plan = $return->disposition_plan;
+        $lineId = (int) ($plan['units'][$unit->id] ?? 0);
         $lines = MfgMaterialReturnLine::query()->where('return_id', $return->id)->orderBy('id')->lockForUpdate()->get();
         $held = fn ($l) => round((float) $l->qty - (float) MfgMaterialReturnDisposition::query()->where('return_line_id', $l->id)->sum('qty'), 4);
         $line = $lines->firstWhere('id', $lineId);
-        if (! $line || $held($line) < 1 - self::EPS) $line = $lines->first(fn ($l) => $held($l) >= 1 - self::EPS);
+        if (!empty($plan['warehouse_selection'])) {
+            // 无号行可能只返工部分数量，重复结算同一台也不能动用该行未选中的余量。
+            if (isset($plan['settled_units'][$unit->id])) $this->fail('rework_already_settled', '该返工件已处置，请勿重复结算。');
+            if (!$line || $held($line) < 1 - self::EPS) $this->fail('disposition_line_invalid', '返工对应的退料行或冻结数量已变化，不能改用其他行。');
+            $plan['settled_units'][$unit->id] = $mode;
+            $return->disposition_plan = $plan;
+        } elseif (!$line || $held($line) < 1 - self::EPS) {
+            $line = $lines->first(fn ($l) => $held($l) >= 1 - self::EPS);
+        }
         if (! $line) return;
         $parent = MfgWorkOrder::query()->findOrFail($return->work_order_id);
         $text = $mode === 'scrap' ? "返工工单 {$reworkWo->work_order_no} 的 {$unit->serial_no} 报废" : "返工工单 {$reworkWo->work_order_no} 的 {$unit->serial_no} 返工合格";
@@ -429,7 +498,7 @@ final class MaterialReturnService
     }
 
     /** 校验员工选的不良处置。返工只用于本厂工单做的自制半成品，起点从原半成品工单的车间工序里选（开料、下料除外）。 */
-    private function buildPlan(MfgWorkOrder $wo, string $type, array $rows, array $input, object $actor): array
+    private function buildPlan(MfgWorkOrder $wo, string $type, array $rows, array $input, object $actor, ?string $batch = null): array
     {
         if ($type !== 'defective') $this->fail('plan_invalid', '只有不良退回可以选处置方式。');
         $action = (string) ($input['action'] ?? '');
@@ -451,8 +520,8 @@ final class MaterialReturnService
         if ($materials->count() !== 1) $this->fail('plan_invalid', '返工一次只能退一种半成品，请分开提交。');
         $qty = collect($rows)->sum(fn ($r) => (float) $r['qty']);
         if (abs($qty - round($qty)) > self::EPS || $qty < 1) $this->fail('plan_invalid', '返工按件数做，退回数量要是整数。');
-        $m = MfgWorkOrderMaterial::query()->findOrFail($materials->first());
-        $starts = $this->reworkStarts($wo, $m);
+        $m = MfgWorkOrderMaterial::query()->where('work_order_id', $wo->id)->findOrFail($materials->first());
+        $starts = $batch === null ? $this->reworkStarts($wo, $m) : $this->batchReworkStarts((int) $m->component_item_id, [$batch]);
         if (! $starts['source']) $this->fail('plan_invalid', $m->component_item_name.' 不是本厂工单做的（期初或外购库存），不能返工，请选报废或判定可用。');
         $start = collect($starts['operations'])->firstWhere('sequence', (int) ($input['start_sequence'] ?? 0));
         if (! $start) $this->fail('plan_invalid', '请选从哪道工序开始返工（开料、下料不能返工）。');
@@ -472,6 +541,21 @@ final class MaterialReturnService
             $this->workOrders->log($wo, 'material_defect_disposed', $wo->status, $wo->status, "不良退料 {$return->return_no} ".self::PLAN_ACTIONS[$plan['action']].'：'
                 .$this->summary($lines->map(fn ($l) => $l->toArray())->all()).($plan['action'] === 'scrap' ? '，已报废出库，缺口出来了可以补开半成品工单' : '，已解冻回库存，请重新收料'), $actor, ['return_id' => $return->id]);
             return;
+        }
+        $this->startRework($return, $wo, $plan, $lines, $actor);
+    }
+
+    private function startRework(MfgMaterialReturn $return, MfgWorkOrder $wo, array $plan, Collection $lines, object $actor): void
+    {
+        // 分批返工时结算只查当前工单，保留前次工单的逐件映射、审核信息和原始附件。
+        if (!empty($plan['warehouse_selection']) && $return->disposition_plan) {
+            $previous = $return->disposition_plan;
+            $history = $previous['history'] ?? [];
+            unset($previous['history']);
+            $history[] = $previous;
+            $plan['history'] = $history;
+            $plan['photos'] = $previous['photos'] ?? [];
+            $plan['media'] = $previous['media'] ?? [];
         }
         [$child, $map] = $this->workOrders->createRework($wo, $return, $plan, $lines, $actor);
         $return->update(['disposition_plan' => $plan + ['rework_work_order_id' => (int) $child->id, 'rework_work_order_no' => $child->work_order_no, 'units' => $map]]);
@@ -497,7 +581,12 @@ final class MaterialReturnService
         if ($batches->isEmpty()) $batches = InventoryTransactionItem::query()->where('source_type', 'mfg_material_issue')
             ->whereIn('source_id', MfgMaterialIssue::query()->where('work_order_id', $wo->id)->select('id'))->where('source_item_id', $m->id)
             ->where('change_qty', '<', 0)->orderByDesc('id')->pluck('batch_no')->filter()->unique()->values();
-        $source = $batches->isEmpty() ? null : MfgWorkOrder::query()->where('item_id', $m->component_item_id)->whereIn('work_order_no', $batches)
+        return $this->batchReworkStarts((int) $m->component_item_id, $batches->all());
+    }
+
+    private function batchReworkStarts(int $itemId, array $batches): array
+    {
+        $source = !$batches ? null : MfgWorkOrder::query()->where('item_id', $itemId)->whereIn('work_order_no', $batches)
             ->whereNull('rework_of_work_order_id')->where('status', '!=', 'cancelled')->orderByDesc('id')->first();
         if (! $source) return ['source' => null, 'operations' => []];
         $skip = array_merge(MaterialIssueService::cuttingOperationIds((int) $source->id), MaterialIssueService::prepOperationIds((int) $source->id));

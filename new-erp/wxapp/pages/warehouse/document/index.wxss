@@ -22,7 +22,7 @@
   width: 6rpx;
   height: 24rpx;
   border-radius: 4rpx;
-  background: #d81e06;
+  background: #008b4b;
 }
 
 .document-small-button {
@@ -38,8 +38,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: 16rpx;
-  background: #fff5f5;
-  border: 1rpx solid #ffccc7;
+  background: #f0fdf4;
+  border: 1rpx solid #bbf7d0;
   border-radius: 18rpx;
   padding: 18rpx 20rpx;
   margin-top: 16rpx;
@@ -112,7 +112,7 @@
 
 .document-timeline {
   padding-left: 24rpx;
-  border-left: 4rpx solid #d81e06;
+  border-left: 4rpx solid #008b4b;
   margin: 18rpx 8rpx;
   line-height: 1.6;
   position: relative;
@@ -126,7 +126,7 @@
   width: 16rpx;
   height: 16rpx;
   border-radius: 50%;
-  background: #d81e06;
+  background: #008b4b;
 }
 
 .doc-timeline-title {

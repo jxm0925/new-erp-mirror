@@ -15,12 +15,12 @@ class PurchaseAttachmentApplicationService
 {
     public function upload(UploadedFile $file, array $attributes, ?object $user = null): PurchaseAttachment
     {
-        $disk = (string) config('erp.purchase_attachment_disk', env('ERP_PURCHASE_ATTACHMENT_DISK', 'oss'));
+        $disk = app(ThirdPartyServiceConfigService::class)->resolveUploadDisk(config('erp.purchase_attachment_disk', 'oss'), 'local');
         $directory = trim((string) config('erp.purchase_attachment_prefix', 'erp/purchase-attachment'), '/').'/'.date('Ymd');
         $extension = strtolower($file->getClientOriginalExtension() ?: $file->extension() ?: 'bin');
         $storedName = Str::uuid().'.'.$extension;
-        $path = Storage::disk($disk)->putFileAs($directory, $file, $storedName, ['visibility' => 'public']);
-        abort_if(!$path, 500, '采购附件上传失败');
+        $options = $disk === 'oss' ? ['visibility' => 'public'] : [];
+        $path = UploadStorage::putFileAs($disk, $directory, $file, $storedName, $options);
 
         try {
             return DB::transaction(fn () => PurchaseAttachment::create([
@@ -29,7 +29,7 @@ class PurchaseAttachmentApplicationService
                 'stored_name' => $storedName,
                 'storage_disk' => $disk,
                 'storage_path' => $path,
-                'url' => Storage::disk($disk)->url($path),
+                'url' => $disk === 'local' ? null : Storage::disk($disk)->url($path),
                 'mime_type' => $file->getMimeType(),
                 'file_size' => $file->getSize(),
                 'file_hash' => hash_file('sha256', $file->getRealPath()),
@@ -39,7 +39,7 @@ class PurchaseAttachmentApplicationService
                 'status' => 'active',
             ]));
         } catch (\Throwable $error) {
-            Storage::disk($disk)->delete($path);
+            UploadStorage::discard($disk, $path);
             throw $error;
         }
     }

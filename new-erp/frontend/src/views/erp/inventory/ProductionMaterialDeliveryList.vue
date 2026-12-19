@@ -15,13 +15,14 @@
       </div>
       <div class="head-actions">
         <el-button size="small" icon="el-icon-refresh" class="btn-refresh" :loading="loading" @click="load">刷新</el-button>
+        <el-button v-if="canManage" size="small" type="success" class="btn-theme-create" icon="el-icon-plus" @click="orderDeliveryOpen = true">按订单选料配料</el-button>
       </div>
     </header>
     <el-alert v-for="job in pendingRecalls" :key="job.id" title="收回结果待核对" type="warning" :closable="false"><el-button type="text" :disabled="saving" @click="recoverRecall(job)">核对上次收回结果</el-button></el-alert>
 
     <div class="erp-page-tip">
       <i class="el-icon-info" />
-      <span>业务说明：待配料工序按先入先用自动推荐拣货库位与批次；生成配料单后可在发出前核对实物，也可“配好直接发出”。点击下方状态标签可快速切换对应状态。</span>
+      <span>系统按先入先出推荐拣货库位和批次。也可按订单直接选料配发，自动生成或更新订单临时 BOM，标准 BOM 不变。</span>
     </div>
 
     <stocktake-freeze-alert />
@@ -57,6 +58,7 @@
             <div class="m-title-wrap">
               <span v-if="r.work_order_id && $can('production.work_order.view')" class="lk mono wo-link" @click="openWorkOrder(r.work_order_id)">{{ r.work_order_no }}</span>
               <span v-else class="mono wo-text">{{ r.work_order_no }}</span>
+              <span v-if="r.sales_order_no" class="mono">订单 {{ r.sales_order_no }}</span>
               <span v-if="r.priority === 1" class="chip c-r">特急</span>
               <span v-else-if="r.is_urgent" class="chip c-r">加急</span>
               <span v-else-if="r.priority === 4" class="chip">可延后</span>
@@ -87,6 +89,7 @@
               <b class="mono doc-no">{{ d.delivery_no }}</b>
               <span v-if="d.work_order_id && $can('production.work_order.view')" class="lk mono wo-link" @click="openWorkOrder(d.work_order_id)">{{ d.work_order_no }}</span>
               <span v-else class="mono wo-text">{{ d.work_order_no }}</span>
+              <span v-if="d.sales_order_no" class="mono">订单 {{ d.sales_order_no }}</span>
               <span class="op-badge">{{ d.operation_name }}</span>
               <span class="prod-name">{{ d.item_name }}</span>
               <span v-if="d.unit_qty" class="unit-tag-pill">本次配 {{ qty(d.unit_qty) }} 台用量</span>
@@ -148,6 +151,11 @@
       </div>
     </div>
 
+    <order-material-delivery-dialog
+      v-if="canManage && orderDeliveryOpen"
+      @close="orderDeliveryOpen = false"
+      @created="load"
+    />
     <el-dialog :title="prep.row ? `生产配料 · ${prep.row.work_order_no} · ${prep.row.operation_name}` : '生产配料'" :visible.sync="prep.visible" :width="dialogWidth" custom-class="master-style-dialog" :close-on-click-modal="false">
       <div v-loading="prep.loading" class="prep-dialog-body">
         <div class="units-row">
@@ -202,13 +210,14 @@ import { listPendingDeliveries, listMaterialDeliveries, previewMaterialDelivery,
 import { qty, errorText } from '../production/mfg-helpers'
 import StocktakeFreezeAlert from '@/components/common/StocktakeFreezeAlert.vue'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
+import OrderMaterialDeliveryDialog from './OrderMaterialDeliveryDialog.vue'
 import { pendingWarehouseCommands, submitWarehouseCommand, getWarehouseLocators } from '@/api/erp/warehouse'
 
 const CHIP = { prepared: 'c-o', dispatched: 'c-n', signed: 'c-g', rejected: 'c-r', recalled: 'c-n', cancelled: 'c-n' }
 
 export default {
   name: 'ProductionMaterialDeliveryList',
-  components: { StocktakeFreezeAlert, SystemRecordPicker },
+  components: { StocktakeFreezeAlert, SystemRecordPicker, OrderMaterialDeliveryDialog },
   data: () => ({
     loading: false,
     pendingRecalls: [], recallForm: { visible: false, row: null, reason: '', confirmInbound: false, warehouse_id: null, warehouse_name: '', location_id: null, location_name: '' }, recallPicker: { visible: false, mode: 'warehouse' }, recallChecked: {}, recallSerialCode: '',
@@ -218,6 +227,7 @@ export default {
     page: 1,
     summary: {},
     canManage: false,
+    orderDeliveryOpen: false,
     keyword: '',
     status: 'pending',
     tabs: [
@@ -364,7 +374,16 @@ export default {
 .title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .page-title { margin: 0; font-size: 18px; font-weight: 700; color: #0f172a; }
 .head-tag, .total-tag, .sub-total-tag { border-radius: 4px; font-weight: 500; }
-.head-actions { display: flex; gap: 10px; align-items: center; }
+.head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+}
+.head-actions .el-button + .el-button {
+  margin-left: 0;
+}
 .btn-refresh { border-color: #cbd5e1 !important; color: #475569 !important; }
 .btn-refresh:hover { border-color: #008b4b !important; color: #008b4b !important; }
 .btn-theme-create { background: #008b4b !important; border-color: #008b4b !important; color: #fff !important; }
@@ -374,7 +393,12 @@ export default {
 
 .main-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 14px 16px; }
 .tabs-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid #e5e7eb; padding-bottom: 10px; margin-bottom: 14px; }
-.tabs { display: flex; gap: 6px; overflow-x: auto; }
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
 .tabs span { padding: 7px 14px; color: #4b5563; border-radius: 6px; cursor: pointer; white-space: nowrap; font-size: 13px; transition: all .15s; }
 .tabs span:hover { color: #008b4b; background: #f0f9f4; }
 .tabs span.on { color: #008b4b; background: #e8f7ee; font-weight: 600; }

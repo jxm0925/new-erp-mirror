@@ -3,11 +3,14 @@ import { createErpApi } from './http'
 const fallbackMessage = 'AI 服务请求失败，请稍后重试'
 const api = createErpApi({ timeout: 30000, fallbackMessage })
 const base = '/v1/erp/ai'
+// 模型调用、远端检索与 MCP 握手较慢，给服务端脱敏、审计和网络往返留出余量。
+const remoteTimeout = 75000
 
 export const getAiBootstrap = () => api.get(`${base}/bootstrap`)
 export const listAiSessions = (params = {}) => api.get(`${base}/sessions`, { params: { per_page: 10, ...params } })
 export const createAiSession = payload => api.post(`${base}/sessions`, payload)
 export const getAiSession = (id, params = {}) => api.get(`${base}/sessions/${id}`, { params: { per_page: 10, ...params } })
+export const compactAiSession = (id, payload = {}) => api.post(`${base}/sessions/${id}/compact`, payload, { timeout: remoteTimeout })
 export const renameAiSession = (id, title) => api.patch(`${base}/sessions/${id}`, { title })
 export const deleteAiSession = id => api.delete(`${base}/sessions/${id}`)
 export const deleteAiAttachment = id => api.delete(`${base}/attachments/${encodeURIComponent(id)}`)
@@ -47,6 +50,15 @@ export const purgeAiUserChatAttachments = (id, olderThanDays = null) => api.post
   `${base}/storage/users/${id}/chat-attachments/purge`, { older_than_days: olderThanDays }, { timeout: 180000 }
 )
 
+const memories = `${base}/memories`
+export const listPersonalMemories = params => managementList('memories', params)
+export const createPersonalMemory = data => api.post(memories, data)
+export const extractPersonalMemory = data => api.post(`${memories}/extract`, data, { timeout: remoteTimeout })
+export const extractRecentPersonalMemories = (data = {}) => api.post(`${memories}/extract-recent`, data, { timeout: remoteTimeout })
+export const updatePersonalMemory = (id, data) => api.put(`${memories}/${id}`, data)
+export const togglePersonalMemoryStatus = (id, data) => api.patch(`${memories}/${id}/status`, data)
+export const deletePersonalMemory = (id, businessVersion) => api.delete(`${memories}/${id}`, { data: { business_version: businessVersion } })
+
 const personalKb = `${base}/personal-kb`
 
 function postPersonalKbFile(action, file, config) {
@@ -65,8 +77,6 @@ export const extractPersonalKbDocument = file => postPersonalKbFile('extract-doc
 export const uploadPersonalKbMedia = (file, onUploadProgress) => postPersonalKbFile('upload-media', file, { timeout: 180000, onUploadProgress })
 export const deletePersonalKbMedia = ossKey => api.delete(`${personalKb}/media`, { data: { oss_key: ossKey } })
 
-// 远端检索与 MCP 握手可配置到 60 秒，给服务端脱敏、审计和网络往返留出余量。
-const remoteTimeout = 75000
 export const fetchAiSessionTablePage = (sessionId, payload) => api.post(`${base}/chat/sessions/${sessionId}/table-page`, payload, { timeout: remoteTimeout })
 export const listAiTools = params => managementList('tools', params)
 export const listAiToolPermissions = params => managementList('tools/permissions', params)

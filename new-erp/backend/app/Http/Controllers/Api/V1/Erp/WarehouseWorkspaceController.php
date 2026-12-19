@@ -26,9 +26,13 @@ final class WarehouseWorkspaceController extends Controller
 
     public function summary(Request $request, WarehouseWorkspaceService $service)
     {
-        $summary = $this->project($service->summary(...$this->context($request)), $request);
-        // 盘点中提示与网页端同源，仓库人员在小程序上也能看到哪些范围暂停出入库。
-        $summary['stocktake_freezes'] = app(\App\Services\Erp\Inventory\StocktakeFreezeQuery::class)->paginate();
+        [$user, $permissions, $super] = $this->context($request);
+        $summary = $this->project($service->summary($user, $permissions, $super), $request);
+        // 其他仓库冻结也可能影响跨仓作业，仅提示有冻结，不向无权岗位下发单号、人员或数量。
+        $ids = in_array('inventory.stocktake.view', $permissions, true) ? InventoryTransferService::warehouseIds($user) : [];
+        $summary['stocktake_freezes'] = app(\App\Services\Erp\Inventory\StocktakeFreezeQuery::class)->paginate(['warehouse_ids' => $ids]);
+        $summary['stocktake_freezes']['has_other_freezes'] = $ids !== null && InventoryStocktake::query()
+            ->where('stocktake_status', 'counting')->whereNotIn('warehouse_id', $ids)->exists();
         return response()->json(['data' => $summary]);
     }
 

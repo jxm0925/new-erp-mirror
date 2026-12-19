@@ -436,6 +436,23 @@ final class CrmAnalysisProvider
         ];
     }
 
+    // Gemini 目录返回资源名，兼容接口的对话请求只接受裸 ID。其他厂商的斜杠可能是模型命名空间。
+    public static function normalizeGeminiModelId(string $baseUrl, string $id, bool $googleOwned = false): string
+    {
+        if (! str_starts_with($id, 'models/')) {
+            return $id;
+        }
+
+        $path = rtrim((string) parse_url($baseUrl, PHP_URL_PATH), '/');
+        if ($googleOwned || str_contains(strtolower($baseUrl), 'generativelanguage.googleapis.com')
+            || str_ends_with($path, '/v1beta/openai') || str_ends_with($path, '/v1/openai')) {
+            $model = substr($id, 7);
+            return trim($model) !== '' ? $model : $id;
+        }
+
+        return $id;
+    }
+
     public function models(array $input): array
     {
         $config = $this->probeConfig($input, false);
@@ -454,14 +471,18 @@ final class CrmAnalysisProvider
 
         $models = [];
         foreach ($rows as $row) {
-            $id = $row['id'] ?? null;
-            if (! is_string($id) || trim($id) === '' || mb_strlen($id) > 120) {
+            $rawId = $row['id'] ?? null;
+            if (! is_string($rawId) || trim($rawId) === '' || mb_strlen($rawId) > 120) {
                 continue;
             }
             if (isset($row['output_modalities']) && is_array($row['output_modalities']) && ! in_array('text', $row['output_modalities'], true)) {
                 continue;
             }
+            $id = self::normalizeGeminiModelId($config['base_url'], $rawId, ($row['owned_by'] ?? null) === 'google');
             $name = $row['name'] ?? null;
+            if ($name === $rawId) {
+                $name = $id;
+            }
             $models[$id] = ['id' => $id, 'name' => is_string($name) && trim($name) !== '' ? $name : $id];
         }
         $list = array_values($models);
@@ -675,7 +696,7 @@ final class CrmAnalysisProvider
     private function completion(array $config, string $key, string $instructions, array $facts): array
     {
         $payload = [
-            'model' => $config['model'],
+            'model' => self::normalizeGeminiModelId($config['base_url'], $config['model']),
             'stream' => false,
             'max_tokens' => 3500,
             'messages' => [

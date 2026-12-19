@@ -353,7 +353,7 @@
             <div class="spec-kv-row">
               <span class="kv-label">定制与配置要求</span>
               <span class="kv-val" :class="{ 'text-muted': !result.work_order.special_requirement }">
-                {{ result.work_order.special_requirement || '标准配置（无特殊定制要求）' }}
+                {{ result.work_order.special_requirement || '标准配置（无定制要求）' }}
               </span>
             </div>
             <div class="spec-kv-row">

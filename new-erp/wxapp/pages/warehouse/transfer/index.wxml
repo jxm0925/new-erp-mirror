@@ -17,7 +17,7 @@
   </view>
 
   <view class="warehouse-card">
-    <view class="warehouse-search">
+    <view wx:if="{{physicalMode ? canReadPhysical : canReadQuantity}}" class="warehouse-search">
       <van-icon name="search" color="#64748b" size="32rpx" />
       <input
         value="{{keyword}}"
@@ -28,7 +28,7 @@
       />
       <button bindtap="search">查询</button>
     </view>
-    <view class="phase-tabs">
+    <view wx:if="{{physicalMode ? canReadPhysical : canReadQuantity}}" class="phase-tabs">
       <view wx:if="{{!physicalMode}}" class="{{status === 'draft' ? 'active' : ''}}" data-status="draft" bindtap="switchStatus">待调出</view>
       <view class="{{status === 'in_transit' ? 'active' : ''}}" data-status="in_transit" bindtap="switchStatus">在途待接收</view>
       <view class="{{status === 'posted' ? 'active' : ''}}" data-status="posted" bindtap="switchStatus">已完成</view>
@@ -39,16 +39,25 @@
   </view>
 
   <view wx:for="{{pendingJobs}}" wx:key="client_command_id" class="warehouse-card">
-    <view class="warehouse-note">上次调拨操作结果待核对</view>
-    <button class="warehouse-secondary" data-index="{{index}}" bindtap="recover" disabled="{{saving}}">核对原操作结果</button>
+    <view class="warehouse-note">
+      {{item.action === 'inventory_transfer.create' ? '保存调拨草稿' : item.action === 'inventory_transfer.post' ? '调拨单调出' : '实物调出'}}结果待核对
+      <view wx:if="{{item.description}}">{{item.description}}</view>
+      <view wx:elif="{{item.action === 'inventory_transfer.create'}}">来源仓 ID {{item.aggregate_id}} · 目标仓 ID {{item.payload.target_warehouse_id}} · {{item.payload.lines.length}} 项</view>
+      <view wx:else>{{item.action === 'inventory_transfer.post' ? '调拨单' : '实物'}} ID {{item.aggregate_id}}</view>
+    </view>
+    <button class="warehouse-secondary" data-command="{{item.client_command_id}}" bindtap="recover" disabled="{{saving}}">核对原操作结果</button>
+  </view>
+  <view wx:if="{{recovered}}" class="warehouse-card">
+    <view class="warehouse-note">已恢复上一笔调拨草稿 {{recovered.number}}，请核对原单后再决定是否调出。</view>
+    <button wx:if="{{canReadQuantity}}" class="warehouse-secondary" bindtap="openRecovered" disabled="{{saving}}">查看原单</button>
   </view>
 
   <view wx:if="{{loading}}" class="warehouse-empty">
-    <van-loading color="#d81e06" size="44rpx" />
+    <van-loading color="#008b4b" size="44rpx" />
     <text class="warehouse-muted">正在加载调拨单列表...</text>
   </view>
   <view wx:elif="{{error}}" class="warehouse-error">{{error}}</view>
-  <view wx:elif="{{!rows.length}}" class="warehouse-empty">
+  <view wx:elif="{{!rows.length && (physicalMode ? canReadPhysical : canReadQuantity)}}" class="warehouse-empty">
     <van-icon name="exchange" size="84rpx" color="#cbd5e1" />
     <view class="trf-empty-title">暂无调拨单</view>
   </view>
@@ -80,7 +89,7 @@
     </view>
   </view>
 
-  <view wx:if="{{!error}}" class="warehouse-pager">
+  <view wx:if="{{!error && (physicalMode ? canReadPhysical : canReadQuantity)}}" class="warehouse-pager">
     <text>共 {{total}} 条</text>
     <button disabled="{{page <= 1 || loading}}" data-delta="-1" bindtap="turn">上一页</button>
     <text>{{page}} / {{lastPage}}</text>
@@ -109,14 +118,18 @@
         <button class="warehouse-secondary" data-side="source" bindtap="openLocator" disabled="{{saving}}">选择仓库</button>
       </view>
       <view wx:if="{{source.warehouse_id}}" class="phase-audit">{{source.warehouse_name}} / {{source.location_code}}</view>
+      <view wx:if="{{sourceBlocked}}" class="warehouse-note">有调拨操作待核对。请关闭弹窗，核对原操作结果后再新建。</view>
       <view wx:if="{{physical}}" class="warehouse-note">{{physical.physical_no}} · {{physical.item_name}} · 可调出</view>
       <button wx:if="{{physicalMode}}" class="warehouse-secondary trf-choose-bal-btn" bindtap="openPhysicalSelection" disabled="{{saving}}">手动选择物料 / 实物</button>
 
-      <block wx:if="{{!physicalMode}}">
+      <block wx:if="{{!physicalMode && !sourceBlocked}}">
         <button class="warehouse-secondary trf-choose-bal-btn" bindtap="openBalances" disabled="{{saving || !source.warehouse_id}}">手动选择物料 / 批次</button>
         <view wx:if="{{selectedBalance}}" class="phase-line">
           <view class="phase-line-title">{{selectedBalance.item_name}}</view>
           <view class="phase-audit">批次 {{selectedBalance.batch_no}} · 可用 {{selectedBalance.quantity_available}} {{selectedBalance.unit_name}}</view>
+          <view wx:if="{{selectedBalance.available_serials_count > 0 || selectedBalance.serial_tracking_mode !== 'none'}}" class="phase-audit">
+            有编号可用 {{selectedBalance.available_serials_count}} 件 · 无编号可用 {{selectedBalance.unnumbered_available}} 件
+          </view>
           <view class="warehouse-field">
             <text class="warehouse-label">调拨数量</text>
             <input
@@ -129,7 +142,7 @@
             />
           </view>
           <scan-input
-            wx:if="{{selectedBalance.serial_tracking_mode !== 'none'}}"
+            wx:if="{{selectedBalance.available_serials_count > 0}}"
             compact
             clear-after-resolve
             placeholder="逐个扫描所调序列号"
@@ -138,7 +151,7 @@
             disabled="{{saving}}"
           />
           <view wx:for="{{serials}}" wx:key="id" class="phase-audit">✓ {{item.serial_no}} · 已核对</view>
-          <button wx:if="{{selectedBalance.serial_tracking_mode !== 'none'}}" class="warehouse-secondary" bindtap="openSerialSelection" disabled="{{saving}}">手动选择序列号（已选 {{serials.length}}）</button>
+          <button wx:if="{{selectedBalance.available_serials_count > 0}}" class="warehouse-secondary" bindtap="openSerialSelection" disabled="{{saving}}">手动选择序列号（已选 {{serials.length}}）</button>
           <button class="warehouse-secondary trf-add-line-btn" bindtap="addLine" disabled="{{saving}}">＋ 添加本项</button>
         </view>
         <view wx:for="{{lines}}" wx:key="inventory_balance_id" class="phase-line">
@@ -166,14 +179,14 @@
       <view class="warehouse-error">{{formError}}</view>
     </view>
     <view class="warehouse-dialog-footer">
-      <button wx:if="{{!physicalMode}}" class="warehouse-secondary" bindtap="save" disabled="{{saving}}">保存草稿</button>
+      <button wx:if="{{!physicalMode}}" class="warehouse-secondary" bindtap="save" disabled="{{saving || sourceBlocked}}">保存草稿</button>
       <button
         wx:if="{{physicalMode || canPost}}"
         class="warehouse-primary"
         data-post="true"
         bindtap="save"
         loading="{{saving}}"
-        disabled="{{saving}}"
+        disabled="{{saving || sourceBlocked}}"
       >{{source.warehouse_id && source.warehouse_id === target.warehouse_id ? '确认移库' : '确认调出'}}</button>
     </view>
   </view>
@@ -182,6 +195,7 @@
 <warehouse-locator
   open="{{locatorOpen}}"
   value="{{locatorValue}}"
+  kind="{{locatorSide === 'source' ? (physicalMode ? 'material_physical_transfer' : 'inventory_transfer') : ''}}"
   location-purposes="{{physicalMode ? [] : ['general', 'finished']}}"
   bind:confirm="chooseLocator"
   bind:cancel="closeLocator"

@@ -1,4 +1,13 @@
 @import "../cutting/index.wxss";
+.sc-name,
+.ct-page .wo-hero-spec {
+  min-width: 0;
+  word-break: break-all;
+}
+.mt-btn.sc-issue {
+  background: #008b4b;
+  box-shadow: none;
+}
 .sc-need { display: flex; gap: 24rpx; flex-wrap: wrap; font-size: 25rpx; margin-top: 8rpx; }
 .sc-need .short { color: #c0392b; font-weight: 600; }
 .sc-need .ok { color: #1a7f37; }

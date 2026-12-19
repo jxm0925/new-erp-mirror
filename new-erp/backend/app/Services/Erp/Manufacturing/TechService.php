@@ -411,43 +411,24 @@ final class TechService
     {
         return DB::transaction(function () use ($workOrderId, $file, $drawingName, $replaceId, $actor) {
             [$wo, $tech] = $this->lock($workOrderId);
-            if (in_array($wo->status, ['completed', 'closed', 'cancelled'], true)) $this->fail('status_invalid', '工单已结束，不能再传图纸。');
-            $old = null;
-            if ($replaceId) {
-                $old = MfgDrawing::query()->where('work_order_id', $wo->id)->where('status', 'active')->lockForUpdate()->find($replaceId);
-                if (! $old) $this->fail('drawing_invalid', '要替换的图纸不存在或已被替换。');
-                $old->update(['status' => 'replaced']);
-                app(\App\Services\Erp\TechnicalDrawingSourceService::class)->deactivateFile('work_order', $wo->id, $old->id);
-            }
-            $name = trim((string) $drawingName) ?: ($old?->drawing_name ?: pathinfo($file['original_name'], PATHINFO_FILENAME));
-            $drawing = MfgDrawing::create($file + [
-                'work_order_id' => $wo->id, 'drawing_name' => mb_substr($name, 0, 200), 'version_no' => $old ? $old->version_no + 1 : 1,
-                'replaced_drawing_id' => $old?->id, 'storage_disk' => 'public', 'status' => 'active',
-                'uploaded_by_legacy_id' => $this->actorId($actor), 'uploaded_by' => $this->actorName($actor), 'uploaded_at' => now(),
-            ]);
-            $released = $tech->status === 'released';
-            $tech->update($this->ownerFields($tech, $actor) + ($released ? ['drawings_updated_at' => now()] : []));
-            $text = ($old ? "替换图纸 {$drawing->drawing_name} V{$drawing->version_no}（原 V{$old->version_no}）" : "上传图纸 {$drawing->drawing_name} V{$drawing->version_no}").($released ? '，车间会看到“图纸已更新”' : '');
-            $this->workOrders->log($wo, 'tech_drawing', null, null, $text, $actor);
-            return $drawing;
+            // 只有技术入口认领技术负责人，普通工单上传图纸不能改动归属。
+            $tech->update($this->ownerFields($tech, $actor));
+            return app(WorkOrderDrawingService::class)->attachToWorkOrder($wo, [$file], $actor, $drawingName, $replaceId)[0];
         }, 5);
     }
 
     public function deleteDrawing(int $drawingId, object $actor): void
     {
-        DB::transaction(function () use ($drawingId, $actor) {
-            $woId = MfgDrawing::query()->whereKey($drawingId)->value('work_order_id');
-            if (! $woId) $this->fail('not_found', '图纸不存在。', 404);
+        $woId = MfgDrawing::query()->whereKey($drawingId)->value('work_order_id');
+        if (! $woId) $this->fail('not_found', '图纸不存在。', 404);
+        DB::transaction(function () use ($woId, $drawingId, $actor) {
             [$wo, $tech] = $this->lock((int) $woId);
-            $drawing = MfgDrawing::query()->where('status', 'active')->lockForUpdate()->find($drawingId);
-            if (! $drawing) $this->fail('drawing_invalid', '图纸已删除或已被替换。');
-            $released = $tech->status === 'released';
-            if ($released && app(TechnicalDrawingSourceService::class)->workOrderDrawingCount($wo, $drawing->id) < 1)
+            // 定制技术入口原有下发保护同时认可客户确认版本；子单由通用服务独立核对本工单的有效图。
+            if ($wo->source_type !== 'work_order' && $tech->status === 'released'
+                && app(TechnicalDrawingSourceService::class)->workOrderDrawingCount($wo, $drawingId) < 1) {
                 $this->fail('last_drawing', '已下发车间，至少要留一张图纸；要换图请用“替换”。');
-            $drawing->update(['status' => 'deleted']);
-            app(\App\Services\Erp\TechnicalDrawingSourceService::class)->deactivateFile('work_order', $wo->id, $drawing->id);
-            if ($released) $tech->update(['drawings_updated_at' => now()]);
-            $this->workOrders->log($wo, 'tech_drawing', null, null, "删除图纸 {$drawing->drawing_name} V{$drawing->version_no}", $actor);
+            }
+            app(WorkOrderDrawingService::class)->deleteForWorkOrder((int) $woId, $drawingId, $actor);
         }, 5);
     }
 

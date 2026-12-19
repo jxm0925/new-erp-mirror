@@ -1,6 +1,6 @@
 <?php
 
-use App\Http\Controllers\Api\V1\Erp\{AiMcpServerController, AiPersonalKnowledgeController, AiToolsMcpController};
+use App\Http\Controllers\Api\V1\Erp\{AiMcpServerController, AiPersonalKnowledgeController, AiPersonalMemoryController, AiToolsMcpController};
 use App\Http\Middleware\{EnsureErpAuthenticated, FilterInventoryAmounts};
 use App\Http\Controllers\Api\V1\Erp\ImportController;
 use App\Http\Controllers\Api\V1\Erp\BomController;
@@ -495,6 +495,10 @@ Route::prefix('v1/erp/crm')->group(function () {
     Route::get('team/metadata', [\App\Http\Controllers\Api\V1\Erp\CrmTeamController::class, 'metadata']);
     Route::get('team/staff', [\App\Http\Controllers\Api\V1\Erp\CrmTeamController::class, 'staff']);
     Route::get('team/staff/{userId}', [\App\Http\Controllers\Api\V1\Erp\CrmTeamController::class, 'showStaff'])->whereNumber('userId');
+    Route::get('team/staff/{userId}/ai-suggestions', [\App\Http\Controllers\Api\V1\Erp\CrmTeamController::class, 'aiSuggestions'])->whereNumber('userId');
+    Route::post('team/staff/{userId}/ai-suggestions/refresh', [\App\Http\Controllers\Api\V1\Erp\CrmTeamController::class, 'refreshAiSuggestions'])->whereNumber('userId');
+    Route::post('team/staff/ai-suggestions/refresh', [\App\Http\Controllers\Api\V1\Erp\CrmTeamController::class, 'refreshTeamAiSuggestions']);
+    Route::post('team/staff/{userId}/ai-suggestions/dismiss', [\App\Http\Controllers\Api\V1\Erp\CrmTeamController::class, 'dismissAiSuggestion'])->whereNumber('userId');
     Route::put('team/staff/{userId}/capability', [\App\Http\Controllers\Api\V1\Erp\CrmTeamController::class, 'saveCapability'])->whereNumber('userId');
     Route::get('team/users', [\App\Http\Controllers\Api\V1\Erp\CrmTeamController::class, 'users']);
     Route::get('team/grants', [\App\Http\Controllers\Api\V1\Erp\CrmTeamController::class, 'grants']);
@@ -686,6 +690,9 @@ Route::prefix('v1/erp/production')->group(function () {
     Route::post('work-orders/{id}/resume', [MfgWorkOrderController::class, 'resume'])->whereNumber('id');
     Route::post('work-orders/{id}/cancel', [MfgWorkOrderController::class, 'cancel'])->whereNumber('id');
     Route::post('work-orders/{id}/semi-orders', [MfgWorkOrderController::class, 'semiOrder'])->whereNumber('id');
+    Route::get('work-orders/{id}/semi-options', [MfgWorkOrderController::class, 'semiOptions'])->whereNumber('id');
+    Route::post('work-orders/{id}/drawings', [MfgWorkOrderController::class, 'uploadDrawings'])->whereNumber('id');
+    Route::delete('work-orders/{id}/drawings/{drawingId}', [MfgWorkOrderController::class, 'deleteDrawing'])->whereNumber(['id', 'drawingId']);
     Route::post('work-orders/{id}/operations/{operationId}/material-receipts', [MfgWorkOrderController::class, 'receiveMaterials'])->whereNumber(['id', 'operationId']);
     Route::get('work-orders/{id}/operations/{operationId}/serial-options', [MfgWorkOrderController::class, 'serialOptions'])->whereNumber(['id', 'operationId']);
     Route::post('work-orders/{id}/unit-components/swap', [MfgWorkOrderController::class, 'swapComponents'])->whereNumber('id');
@@ -696,6 +703,10 @@ Route::prefix('v1/erp/production')->group(function () {
     Route::post('work-orders/{id}/operations/{operationId}/material-returns', [MfgMaterialReturnController::class, 'store'])->whereNumber(['id', 'operationId']);
     // 仓库配料配送：库管配料、发出，车间签收
     Route::get('material-deliveries/pending', [MfgMaterialDeliveryController::class, 'pending']);
+    Route::get('material-deliveries/order-targets', [MfgMaterialDeliveryController::class, 'orderTargets']);
+    Route::get('material-deliveries/item-options', [MfgMaterialDeliveryController::class, 'itemOptions']);
+    Route::post('work-orders/{id}/operations/{operationId}/ad-hoc-delivery-preview', [MfgMaterialDeliveryController::class, 'adHocPreview'])->whereNumber(['id', 'operationId']);
+    Route::post('work-orders/{id}/operations/{operationId}/ad-hoc-material-deliveries', [MfgMaterialDeliveryController::class, 'adHocPrepare'])->whereNumber(['id', 'operationId']);
     Route::get('material-deliveries', [MfgMaterialDeliveryController::class, 'index']);
     Route::get('work-orders/{id}/operations/{operationId}/delivery-preview', [MfgMaterialDeliveryController::class, 'preview'])->whereNumber(['id', 'operationId']);
     Route::post('work-orders/{id}/operations/{operationId}/delivery-preview', [MfgMaterialDeliveryController::class, 'preview'])->whereNumber(['id', 'operationId']);
@@ -856,6 +867,15 @@ Route::prefix('v1/erp/crm/daily-reports')->controller(\App\Http\Controllers\Api\
     Route::post('team/{dept}/analyze', 'analyzeTeam')->whereNumber('dept')->middleware('throttle:12,1');
     Route::post('team/{dept}/coordination', 'startCoordination')->whereNumber('dept');
     Route::put('team/{dept}/coordination/{id}', 'coordinate')->whereNumber(['dept','id']);
+});
+
+Route::prefix('v1/erp/system/storage-files')->controller(\App\Http\Controllers\Api\V1\Erp\SystemStorageFileController::class)->group(function () {
+    Route::get('/', 'index');
+    Route::get('detail', 'detail');
+    Route::get('preview', 'preview');
+    Route::get('download', 'download');
+    Route::post('scan-orphans', 'scanOrphans')->middleware('throttle:3,1,storage-scan');
+    Route::post('cleanup', 'cleanup')->middleware('throttle:10,1,storage-cleanup');
 });
 
 Route::prefix('v1/erp/system/third-party-services')->group(function () {
@@ -1027,6 +1047,16 @@ Route::prefix('v1/erp/ai')->group(function () {
         Route::post('tools/{toolCode}/invoke', [AiMcpServerController::class, 'invoke']);
     });
 
+    Route::prefix('memories')->controller(AiPersonalMemoryController::class)->group(function () {
+        Route::get('/', 'index');
+        Route::post('/', 'create');
+        Route::post('extract', 'extract');
+        Route::post('extract-recent', 'extractRecent');
+        Route::put('{id}', 'update')->whereNumber('id');
+        Route::patch('{id}/status', 'status')->whereNumber('id');
+        Route::delete('{id}', 'delete')->whereNumber('id');
+    });
+
     Route::prefix('personal-kb')->controller(AiPersonalKnowledgeController::class)->group(function () {
         Route::get('/', 'index');
         Route::post('/', 'create');
@@ -1086,6 +1116,7 @@ Route::prefix('v1/erp/ai')->group(function () {
     Route::patch('sessions/{id}', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'renameSession'])->whereNumber('id');
     Route::delete('sessions/{id}', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'deleteSession'])->whereNumber('id');
     Route::post('sessions/{id}/messages/stream', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'stream'])->whereNumber('id');
+    Route::post('sessions/{id}/compact', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'compactSession'])->whereNumber('id');
     Route::post('chat/sessions/{id}/table-page', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'tablePage'])->whereNumber('id');
     Route::post('attachments/extract', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'extract']);
     Route::delete('attachments/{id}', [\App\Http\Controllers\Api\V1\Erp\AiController::class, 'deleteAttachment'])->whereUuid('id');

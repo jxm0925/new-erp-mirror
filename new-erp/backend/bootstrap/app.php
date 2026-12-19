@@ -7,6 +7,10 @@ use Illuminate\Http\Middleware\HandleCors;
 use App\Exceptions\Erp\WorkOrderDomainException;
 use Illuminate\Database\QueryException;
 use Illuminate\Validation\ValidationException;
+use League\Flysystem\FilesystemException;
+use OSS\Core\OssException;
+use OSS\Http\RequestCore_Exception;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -25,6 +29,18 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->appendToGroup('api', \App\Http\Middleware\FilterInventoryAmounts::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        // OSS 的原始报文可能随 Flysystem 异常链进入日志或调试响应。下载流在控制器返回后才读取，
+        // 因此在框架 report 和 render 共用的入口替换异常，不保留含凭据的 previous。
+        $safeOssError = static fn () => new HttpException(502, 'OSS 文件访问失败，请检查网络、访问凭据与存储空间权限。');
+        $exceptions->map(OssException::class, $safeOssError);
+        $exceptions->map(RequestCore_Exception::class, $safeOssError);
+        $exceptions->map(FilesystemException::class, static function (FilesystemException $error) use ($safeOssError) {
+            for ($cause = $error->getPrevious(); $cause; $cause = $cause->getPrevious()) {
+                if ($cause instanceof OssException || $cause instanceof RequestCore_Exception) return $safeOssError();
+            }
+            return $error;
+        });
+
         // 各 Controller 的按钮权限校验统一抛出“无按钮权限：<权限码>”，这里把权限码换成权限名称，
         // 让业务人员看得懂缺的是哪项权限；原权限码仍放在 details 里便于管理员排查。
         $exceptions->render(function (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $exception, $request) {

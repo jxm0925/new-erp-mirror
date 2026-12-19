@@ -54,7 +54,8 @@ final class AiPersonalKnowledgeService
     private function docs(int $uid): Builder
     {
         // 超管、角色和部门范围均不扩大个人库。所有读写（包括软删）只能从这个查询开始。
-        return AiPersonalDoc::query()->where('user_legacy_id', $uid);
+        return AiPersonalDoc::query()->where('user_legacy_id', $uid)
+            ->where('category', '!=', AiPersonalMemoryService::MEMORY_CATEGORY);
     }
 
     public function summary(object $actor): array
@@ -175,6 +176,9 @@ final class AiPersonalKnowledgeService
         $data = Validator::make($input, self::FIELDS)->validate();
         $data['title'] = trim($data['title']);
         $data['category'] = trim($data['category']);
+        // 与 category 列使用相同的比较规则。单纯的 PHP 字符串比较会漏掉大小写、重音等同值写法。
+        abort_if(DB::scalar('SELECT CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci = ?',
+            [$data['category'], AiPersonalMemoryService::MEMORY_CATEGORY]), 422, '该分类为个人记忆保留，请换一个分类名称。');
         $data['tags_json'] = array_values(array_unique(array_map('trim', $data['tags_json'] ?? [])));
         $data['content_text'] = trim($data['content_text'] ?? '');
         $data['char_count'] = mb_strlen($data['content_text']);
@@ -274,6 +278,11 @@ final class AiPersonalKnowledgeService
     }
 
     public function searchForActor(array $args, object $actor): array
+    {
+        return $this->searchForAi($args, $actor);
+    }
+
+    public function searchForAi(array $args, object $actor): array
     {
         $uid = $this->owner($actor);
         $rules = self::FILTERS + ['limit' => 'sometimes|integer|between:1,50'];

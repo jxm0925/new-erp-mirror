@@ -1,6 +1,22 @@
 @import "../shared.wxss";
 @import "../final.wxss";
 
+.station-detail .f-hero,
+.mt-btn {
+  background: linear-gradient(135deg, #008b4b, #059669);
+  box-shadow: 0 6rpx 16rpx rgba(0, 139, 75, 0.2);
+}
+
+.station-detail .f-link {
+  color: #008b4b;
+}
+
+.mt-btn.ghost {
+  background: #f0fdf4;
+  color: #008b4b;
+  border-color: #008b4b;
+}
+
 /* 弹窗遮罩与容器 */
 .packing-overlay {
   position: fixed;
@@ -38,7 +54,7 @@
 .packing-dialog-accent {
   height: 10rpx;
   width: 100%;
-  background: linear-gradient(90deg, #d81e06 0%, #ff4d3a 100%);
+  background: linear-gradient(90deg, #008b4b 0%, #059669 100%);
   flex-shrink: 0;
 }
 
@@ -75,7 +91,7 @@
   width: 7rpx;
   height: 28rpx;
   border-radius: 4rpx;
-  background: #d81e06;
+  background: #008b4b;
 }
 
 .packing-dialog-sub {
@@ -149,7 +165,7 @@
   height: 58rpx;
   padding: 0 28rpx;
   border-radius: 999rpx;
-  background: linear-gradient(135deg, #d81e06 0%, #ef1008 100%);
+  background: linear-gradient(135deg, #008b4b 0%, #059669 100%);
   color: #ffffff;
   font-size: 25rpx;
   font-weight: 700;
@@ -157,7 +173,7 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  box-shadow: 0 4rpx 12rpx rgba(216, 30, 6, 0.22);
+  box-shadow: 0 4rpx 12rpx rgba(0, 139, 75, 0.22);
 }
 
 /* 员工选择卡片列表 */
@@ -179,8 +195,8 @@
 }
 
 .collab-person-item.active {
-  background: #fff5f5;
-  border-color: #fca5a5;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
 }
 
 .collab-person-item.is-owner {
@@ -200,8 +216,8 @@
 }
 
 .collab-checkbox.checked {
-  background: #d81e06;
-  border-color: #d81e06;
+  background: #008b4b;
+  border-color: #008b4b;
 }
 
 .collab-avatar {
@@ -219,7 +235,7 @@
 }
 
 .collab-avatar.active {
-  background: linear-gradient(135deg, #d81e06 0%, #ff4d3a 100%);
+  background: linear-gradient(135deg, #008b4b 0%, #059669 100%);
   color: #ffffff;
 }
 
@@ -269,9 +285,9 @@
   height: 56rpx;
   padding: 0 22rpx;
   border-radius: 999rpx;
-  background: #fff5f5;
-  border: 1rpx solid #fecaca;
-  color: #d81e06;
+  background: #f0fdf4;
+  border: 1rpx solid #bbf7d0;
+  color: #008b4b;
   font-size: 24rpx;
   font-weight: 700;
 }
@@ -336,9 +352,9 @@
   gap: 8rpx;
   padding: 8rpx 20rpx;
   border-radius: 999rpx;
-  background: #fff1f0;
-  border: 1rpx solid #fecaca;
-  color: #d81e06;
+  background: #f0fdf4;
+  border: 1rpx solid #bbf7d0;
+  color: #008b4b;
   font-size: 24rpx;
   font-weight: 700;
 }
@@ -362,9 +378,9 @@
   height: 52rpx;
   padding: 0 20rpx;
   border-radius: 999rpx;
-  background: #fff5f5;
-  border: 1rpx solid #fca5a5;
-  color: #d81e06;
+  background: #f0fdf4;
+  border: 1rpx solid #bbf7d0;
+  color: #008b4b;
   font-size: 23rpx;
   font-weight: 700;
 }
@@ -448,8 +464,8 @@
   justify-content: space-between;
   gap: 14rpx;
   padding: 20rpx 22rpx;
-  background: #fff5f5;
-  border: 2rpx solid #fca5a5;
+  background: #f0fdf4;
+  border: 2rpx solid #bbf7d0;
   border-radius: 18rpx;
   margin-bottom: 16rpx;
 }
@@ -471,7 +487,7 @@
 .packing-select-placeholder {
   font-size: 26rpx;
   font-weight: 700;
-  color: #d81e06;
+  color: #008b4b;
 }
 
 .packing-textarea {
@@ -547,9 +563,9 @@
   height: 56rpx;
   padding: 0 24rpx;
   border-radius: 999rpx;
-  background: #fff5f5;
-  border: 2rpx solid #d81e06;
-  color: #d81e06;
+  background: #f0fdf4;
+  border: 2rpx solid #008b4b;
+  color: #008b4b;
   font-size: 24rpx;
   font-weight: 700;
   display: flex;
@@ -606,9 +622,9 @@
 }
 
 .packing-chip-btn.active {
-  background: #fff5f5;
-  border-color: #d81e06;
-  color: #d81e06;
+  background: #f0fdf4;
+  border-color: #008b4b;
+  color: #008b4b;
 }
 
 .packing-radio-group {
@@ -658,7 +674,7 @@
 .packing-error {
   color: #b91c1c;
   background: #fef2f2;
-  border: 1rpx solid #fecaca;
+  border: 1rpx solid #bbf7d0;
   border-radius: 14rpx;
   padding: 14rpx 18rpx;
   margin-top: 14rpx;
@@ -702,9 +718,9 @@
 }
 
 .packing-btn-confirm {
-  background: linear-gradient(135deg, #d81e06 0%, #ef1008 100%);
+  background: linear-gradient(135deg, #008b4b 0%, #059669 100%);
   color: #ffffff;
-  box-shadow: 0 8rpx 20rpx rgba(216, 30, 6, 0.24);
+  box-shadow: 0 8rpx 20rpx rgba(0, 139, 75, 0.24);
 }
 
 .packing-btn-confirm.disabled {
@@ -758,12 +774,12 @@
   background: #f8fafc;
 }
 .station-clock.running {
-  background: #fff5f5;
+  background: #f0fdf4;
 }
 .station-clock-value {
   font-size: 44rpx;
   font-weight: 700;
-  color: #d81e06;
+  color: #008b4b;
   line-height: 1.3;
 }
 .station-contact {
@@ -796,6 +812,7 @@
   overflow-wrap: anywhere;
 }
 .station-input {
+  box-sizing: border-box;
   width: 100%;
   min-height: 64rpx;
   height: auto;
@@ -820,8 +837,8 @@
   border-radius: 8rpx;
 }
 .station-check.on {
-  border-color: #d81e06;
-  background: #d81e06;
+  border-color: #008b4b;
+  background: #008b4b;
 }
 .station-unit.muted {
   color: #94a3b8;
@@ -851,22 +868,73 @@
   color: #64748b;
 }
 .station-segment-item.on, .station-option.on {
-  background: #ffffff;
-  color: #d81e06;
+  background: #f0fdf4;
+  color: #008b4b;
   font-weight: 700;
 }
 .station-option {
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 8rpx 16rpx;
   border-radius: 10rpx;
   border: 1rpx solid #e2e8f0;
   font-size: 23rpx;
 }
 .station-option.on {
-  border-color: #fecaca;
+  border-color: #bbf7d0;
 }
 .station-detail .mt-btn-mini {
   margin: 0;
   flex-shrink: 0;
 }
 
-.packing-dialog .tk-link { color: #d81e06; font-size: 24rpx; }
+.packing-dialog .tk-link { color: #008b4b; font-size: 24rpx; }
+
+.station-inspection .f-link {
+  color: #008b4b;
+}
+.station-inspection .packing-dialog-accent,
+.station-inspection .packing-dialog-title::before,
+.station-delivery .packing-dialog-title::before,
+.station-inspection .packing-btn-confirm,
+.station-delivery .packing-btn-confirm,
+.mt-footer .station-primary {
+  background: #008b4b;
+  color: #ffffff;
+  box-shadow: none;
+}
+.station-inspection .packing-radio-info,
+.station-inspection .packing-check-quantity,
+.station-delivery .packing-btn-cancel,
+.station-delivery .packing-btn-confirm,
+.station-delivery .station-unit {
+  box-sizing: border-box;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.station-delivery,
+.packing-dialog.station-inspection {
+  box-sizing: border-box;
+  max-height: 85vh;
+}
+.station-delivery .packing-dialog-body,
+.station-inspection .packing-dialog-body {
+  min-width: 0;
+  min-height: 0;
+  flex-shrink: 1;
+}
+.station-delivery .station-unit.selected {
+  border-color: #008b4b;
+  background: #f0fdf4;
+}
+.station-delivery-warning {
+  flex-shrink: 0;
+  padding: 16rpx 28rpx;
+  color: #92400e;
+  background: #fffbeb;
+  font-size: 24rpx;
+  line-height: 1.5;
+}
+.station-delivery .packing-btn-confirm[disabled] {
+  opacity: 0.5;
+}

@@ -52,6 +52,31 @@ class ThirdPartyServiceConfigService
         ['region' => 'us-west-1', 'label' => '美国（硅谷）', 'endpoint' => 'oss-us-west-1.aliyuncs.com', 'internal_endpoint' => 'oss-us-west-1-internal.aliyuncs.com'],
     ];
 
+    private static function hasOssConfig(array $config): bool
+    {
+        foreach (['access_key_id', 'access_key_secret', 'bucket', 'endpoint'] as $key) {
+            if (trim((string) ($config[$key] ?? '')) === '') return false;
+        }
+
+        return true;
+    }
+
+    public function isAliyunOssAvailable(): bool
+    {
+        return self::hasOssConfig((array) config('filesystems.disks.oss'));
+    }
+
+    // 仅供新文件选盘。连接失败不能改变文件归属，已有文件必须使用记录中的磁盘。
+    public function resolveUploadDisk(?string $configuredDisk = 'oss', string $fallbackDisk = 'public'): string
+    {
+        $disk = trim((string) $configuredDisk);
+        if ($disk !== '' && $disk !== 'oss' && isset(config('filesystems.disks')[$disk]['driver'])) {
+            return $disk;
+        }
+
+        return $this->isAliyunOssAvailable() ? 'oss' : $fallbackDisk;
+    }
+
     public function getAliyunOssConfig(): array
     {
         $row = DB::table('erp_third_party_services')
@@ -59,10 +84,7 @@ class ThirdPartyServiceConfigService
             ->first();
 
         $envConfig = $this->environmentOssConfig;
-        $envFallbackConfigured = ! empty($envConfig['access_key_id'])
-            && ! empty($envConfig['access_key_secret'])
-            && ! empty($envConfig['bucket'])
-            && ! empty($envConfig['endpoint']);
+        $envFallbackConfigured = self::hasOssConfig($envConfig);
 
         $savedConfig = $row && $row->config_json
             ? (json_decode((string) $row->config_json, true) ?: [])
@@ -503,22 +525,24 @@ class ThirdPartyServiceConfigService
             ];
         } catch (OssException $e) {
             $latencyMs = (int) round((microtime(true) - $startedAt) * 1000);
-            $code = trim((string) $e->getErrorCode());
-            $detail = trim((string) ($e->getErrorMessage() ?: $e->getMessage()));
-            $msg = $code !== '' ? "{$code}: {$detail}" : $detail;
-
+            // SDK 原始报文可能含 AccessKey ID 和请求签名，不持久化或回显。
             return [
                 'ok' => false,
                 'latency_ms' => $latencyMs,
-                'message' => mb_substr($msg ?: 'OSS 认证或网络请求失败。', 0, 300),
+                'message' => match ($e->getErrorCode()) {
+                    'InvalidAccessKeyId', 'SignatureDoesNotMatch' => 'OSS 身份验证失败，请检查访问密钥与签名配置。',
+                    'AccessDenied' => 'OSS 拒绝访问，请检查存储空间权限。',
+                    'NoSuchBucket' => 'OSS 存储空间不存在，请检查 Bucket 和地域。',
+                    default => 'OSS 认证或网络请求失败，请检查连接配置。',
+                },
             ];
-        } catch (Throwable $e) {
+        } catch (Throwable) {
             $latencyMs = (int) round((microtime(true) - $startedAt) * 1000);
 
             return [
                 'ok' => false,
                 'latency_ms' => $latencyMs,
-                'message' => mb_substr($e->getMessage() ?: '连接检测异常。', 0, 300),
+                'message' => 'OSS 连接检测异常，请检查连接配置。',
             ];
         }
     }

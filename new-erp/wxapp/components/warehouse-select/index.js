@@ -85,21 +85,23 @@ Component({
     async confirm() {
       if (!this.current()) return this.setData({ error: '账号、权限或单据状态已变化，请重新打开选择窗口' });
       if (this.data.loading) return;
-      const rows = Object.values(this.selection || {});
+      let rows = Object.values(this.selection || {});
       if ((!rows.length && !(this.properties.multiple && this.properties.selected.length)) || rows.length > this.properties.maximum) return this.setData({ error: '请选择本次要办理的明细，且不得超过可选数量' });
       const sequence = this.sequence; this.setData({ loading: true, error: '' });
       try {
         if (this.properties.mode === 'serial' && rows.length) {
-          const context = this.properties.context; const eligible = new Set();
+          const context = this.properties.context; const eligible = new Map();
           // 分批核对，避免大量已选编号使 GET 地址超过服务器长度上限。
           for (let offset = 0; offset < rows.length; offset += 100) {
             const query = { warehouse_id: context.warehouse_id, for_transfer: 1 };
             rows.slice(offset, offset + 100).forEach((row, index) => { query['ids[' + index + ']'] = Number(row.id); });
             const response = await warehouse.balanceSerials(context.balance_id, query);
             if (sequence !== this.sequence || !this.current()) return;
-            ui.rows(response).rows.forEach(row => eligible.add(Number(row.id)));
+            ui.rows(response).rows.forEach(row => eligible.set(Number(row.id), row));
           }
-          if (rows.some(row => !eligible.has(Number(row.id)))) throw new Error('部分编号已不可用，请重新选择');
+          // 扫码、旧版简化对象和手选行字段不同，全部以本次服务端复核返回的库存行带回。
+          rows = rows.map(row => eligible.get(Number(row.id)));
+          if (rows.some(row => !row || Number(row.inventory_balance_id) !== Number(context.balance_id))) throw new Error('部分编号已不可用，请重新选择');
         } else if (this.properties.mode === 'local') {
           const allowed = new Set(this.properties.rows.map(row => String(row.id)));
           if (rows.some(row => !allowed.has(String(row.id)))) throw new Error('所选明细已不属于当前单据，请重新核对');

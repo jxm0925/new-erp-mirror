@@ -20,10 +20,13 @@ use App\Models\Erp\MfgWorkOrderOperation;
 use App\Models\Erp\MfgWorkOrderTech;
 use App\Models\Erp\MfgWorkOrderUnit;
 use App\Models\Erp\ProductionRouting;
+use App\Models\Erp\ProductionRoutingApplicability;
 use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderLine;
 use App\Models\Erp\Warehouse;
+use App\Services\Erp\AuthContextService;
 use App\Services\Erp\BomMatcher;
+use App\Services\Erp\ProductionMasterDataService;
 use Illuminate\Support\Facades\DB;
 use App\Services\Erp\SalesOrderFundingGateService;
 
@@ -116,9 +119,18 @@ final class WorkOrderQueryService
         $row = $this->row($wo, $amounts);
         $operations = $wo->operations->map(fn ($op) => $this->operationArray($op))->values()->all();
         $activeUnitIds = CancellationProductionService::productionUnitIds((int) $wo->id);
-        $materials = $wo->materials->map(fn ($m) => $this->materialArray($m) + (MaterialIssueService::isCutting($m)
-            ? ['cutting_covered_qty' => app(MaterialIssueService::class)->quantityForUnits($m, $wo, $activeUnitIds)] : []))->values()->all();
-        $kitting = $this->semiKitting($wo, $this->plans->kitting($materials, $operations, $wo));
+        $materials = $wo->materials->map(function ($m) use ($wo, $activeUnitIds) {
+            $row = $this->materialArray($m);
+            if (MaterialIssueService::isCutting($m)) $row['cutting_covered_qty'] = app(MaterialIssueService::class)->quantityForUnits($m, $wo, $activeUnitIds);
+            // 有效台号减少后，按台新增的需求不能再次按原计划台数折减。
+            if (count($activeUnitIds) < (float) $wo->planned_qty && ! empty($wo->bom_snapshot['delivery_extra_qty'][$m->id])) {
+                $row['required_qty'] = app(MaterialIssueService::class)->neededForUnits($m, $wo, $activeUnitIds);
+            }
+            return $row;
+        })->values()->all();
+        [$orderableOperations, $row['can_manage_drawings'], $row['can_delete_drawings']] = $this->workOrderActions($wo);
+        $row['can_create_semi_order'] = $orderableOperations !== [];
+        $kitting = $this->semiKitting($wo, $this->plans->kitting($materials, $operations, $wo), $orderableOperations);
         $row['kitting'] = $kitting;
         $row['operations'] = $operations;
         [$row['parent_work_order'], $row['child_work_orders']] = $this->links($wo);
@@ -141,19 +153,21 @@ final class WorkOrderQueryService
                 'component_item_name' => $c->component_item_name, 'component_serial_no' => $c->component_serial_no])->values()->all(),
         ])->values()->all();
         $row['operations'] = $this->operationProgress($wo, $row['operations']);
-        $row['tech'] = $this->techSummary($wo);
+        $row['work_order_drawings'] = app(WorkOrderDrawingService::class)->activeForWorkOrder($id);
+        $row['tech'] = $this->techSummary($wo, $row['work_order_drawings']);
+        $row['is_custom'] = $row['tech'] !== null || $wo->customizedLine !== null;
         $row['technical_drawings'] = app(\App\Services\Erp\TechnicalDrawingSourceService::class)->forSource('work_order', $wo->id);
-        $row['technical_drawings'] = collect([...$row['technical_drawings'], ...array_column($row['tech']['drawings'] ?? [], 'technical_drawing')])
+        $row['technical_drawings'] = collect([...$row['technical_drawings'], ...array_column($row['tech']['drawings'] ?? $row['work_order_drawings'], 'technical_drawing')])
             ->filter()->unique('revision_id')->values()->all();
         // 订单信息（销售员、客户、电话、地址、各种备注），取订单现在的内容，销售改过的标出来
         $row['order_info'] = app(OrderBrief::class)->forWorkOrder($wo);
-        $row['workshop_reference'] = app(WorkshopReferenceService::class)->forWorkOrder($wo);
+        $row['workshop_reference'] = app(WorkshopReferenceService::class)->forWorkOrder($wo, null, $row['work_order_drawings']);
         $row['shipment_repairs'] = self::shipmentRepairs($wo);
         $row['logs'] = MfgWorkOrderLog::query()->where('work_order_id', $wo->id)->orderByDesc('id')->limit(30)->get()
             ->map(fn ($log) => ['id' => $log->id, 'action' => $log->action, 'content' => $log->content, 'operator_name' => $log->operator_name,
                 'created_at' => $log->created_at?->toDateTimeString()])->values()->all();
         $row['bom'] = $wo->bom_id ? ['id' => $wo->bom_id, 'bom_no' => $wo->bom_no, 'version' => $wo->bom_version,
-            'bom_name' => data_get($wo->bom_snapshot, 'bom_name')] : null;
+            'bom_name' => data_get($wo->bom_snapshot, 'bom_name'), 'bom_type' => $row['bom_type']] : null;
         $row['routing'] = $wo->routing_id ? ['id' => $wo->routing_id, 'routing_no' => $wo->routing_no, 'routing_name' => $wo->routing_name, 'version' => $wo->routing_version] : null;
         $row['special_requirement'] = $wo->special_requirement;
         $row['remark'] = $wo->remark;
@@ -204,6 +218,9 @@ final class WorkOrderQueryService
         $allClosed = $open && $unitCounts && ! array_diff(array_keys($unitCounts), ['stored', 'scrapped', 'cancelled']);
         $workOrders = app(WorkOrderService::class);
         $row['completion_blockers'] = $open ? $workOrders->completionBlockers($wo, $unitCounts) : [];
+        $row['warnings'] = MfgCuttingBatch::query()->where('work_order_id', $wo->id)
+            ->whereIn('status', ['issued', 'awaiting_confirm'])->orderBy('id')->pluck('batch_no')
+            ->map(fn ($no) => "开料批次 {$no} 尚未结算，入库暂按实领成本计算，请补登产出和余料。")->all();
         $row['scrap_settle_allowed'] = $allClosed && $workOrders->canSettleScrap($wo, $unitCounts);
         $row['sales_order'] = $this->salesOrderSummary($wo, $amounts);
         $row['attention'] = $this->attention($row, $kitting);
@@ -267,15 +284,11 @@ final class WorkOrderQueryService
         }, $operations);
     }
 
-    private function techSummary(MfgWorkOrder $wo): ?array
+    private function techSummary(MfgWorkOrder $wo, array $rows): ?array
     {
         $tech = MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->first();
         if (! $tech) return null;
-        $drawings = MfgDrawing::query()->where('work_order_id', $wo->id)->where('status', 'active')->orderBy('id')->get();
         $drawingSources = app(\App\Services\Erp\TechnicalDrawingSourceService::class);
-        $rows = $drawings->map(fn ($d) => ['id' => $d->id, 'drawing_name' => $d->drawing_name, 'version_no' => $d->version_no, 'url' => $d->url,
-            'original_name' => $d->original_name, 'technical_drawing' => $drawingSources->forFile('work_order', $d->id),
-            'mime_type' => $d->mime_type, 'uploaded_by' => $d->uploaded_by, 'uploaded_at' => $d->uploaded_at?->toDateTimeString()])->values()->all();
         $confirmed = $drawingSources->confirmedVersionsForWorkOrder($wo);
         $represented = array_column(array_column($rows, 'technical_drawing'), 'revision_id');
         foreach (\App\Models\Erp\TechnicalDrawingRevision::query()->with('drawing')->whereIn('id', array_diff(array_keys($confirmed), $represented))->get() as $revision) {
@@ -292,7 +305,9 @@ final class WorkOrderQueryService
     {
         $item = Item::query()->with('unit')->findOrFail($data['item_id']);
         $qty = (float) ($data['planned_qty'] ?? 1);
-        $plan = $this->plans->build($item, $data['product_id'] ?? null, $data['sku_id'] ?? null, null, max($qty, 0.0001), $data['bom_id'] ?? null, $data['routing_id'] ?? null);
+        $allowAnyActiveRouting = $this->plans->allowStockRouting($item, $data['product_id'] ?? null, $data['sku_id'] ?? null);
+        $plan = $this->plans->build($item, $data['product_id'] ?? null, $data['sku_id'] ?? null, null, max($qty, 0.0001),
+            $data['bom_id'] ?? null, $data['routing_id'] ?? null, allowAnyActiveRouting: $allowAnyActiveRouting);
         $operations = array_map(fn ($op) => $this->operationArray((object) $op), $plan['operations']);
         $kitting = $this->plans->kitting($plan['materials'], $operations);
         $compIds = collect($kitting)->flatMap(fn ($op) => collect($op['materials'])->pluck('component_item_id'))->unique()->values();
@@ -311,6 +326,7 @@ final class WorkOrderQueryService
                 'is_purchase_item' => $item->isPurchaseFulfilledItem(), 'default_warehouse_id' => $item->default_warehouse_id,
                 'stock_qty' => round((float) $stock, 4)] + self::itemSpecInfo($item),
             'bom' => $plan['bom'] ? collect($plan['bom'])->except('items')->all() : null,
+            'has_bom' => $plan['bom'] !== null,
             'bom_selection_error' => $plan['bom_selection_error'],
             'routing' => $plan['routing'] ? ['id' => $plan['routing']['routing_id'], 'routing_no' => $plan['routing']['routing_no'],
                 'routing_name' => $plan['routing']['routing_name'], 'version' => $plan['routing']['version'], 'is_default' => $plan['routing']['is_default'] ?? false] : null,
@@ -318,7 +334,7 @@ final class WorkOrderQueryService
             'standard_minutes_per_unit' => round(collect($operations)->where('execution_context', 'production')->sum('unit_standard_minutes'), 1),
             'estimated_material_cost_per_unit' => app(\App\Services\Erp\InventoryAmountVisibilityService::class)->canView()
                 ? $this->plans->estimateMaterialCost($plan['materials'], max($qty, 0.0001)) : null,
-            'bom_options' => $this->bomOptions($item->id), 'routing_options' => $this->routingOptions($item->id),
+            'bom_options' => $this->bomOptions($item->id), 'routing_options' => $this->routingOptions($item->id, $allowAnyActiveRouting),
         ];
     }
 
@@ -379,11 +395,65 @@ final class WorkOrderQueryService
                 'scope' => $bom->sku_id ? 'SKU 专用' : ($bom->product_id ? '产品专用' : '通用')])->all();
     }
 
-    public function routingOptions(int $itemId): array
+    public function routingOptions(int $itemId, bool $allowAnyActiveRouting = false): array
     {
-        return ProductionRouting::query()->where('status', 'active')->applicableToItem($itemId)->orderByDesc('is_default')->orderByDesc('version')->limit(30)
-            ->get(['id', 'routing_no', 'routing_name', 'version', 'is_default'])->map(fn ($r) => ['id' => $r->id, 'routing_no' => $r->routing_no,
-                'routing_name' => $r->routing_name, 'version' => $r->version, 'is_default' => (bool) $r->is_default])->all();
+        $categories = $itemId ? ProductionRoutingApplicability::categoryChain($itemId) : [];
+        $applies = fn ($q) => $q->where('item_id', $itemId)->orWhereIn('item_category_id', $categories);
+        return ProductionRouting::query()->select(['id', 'routing_no', 'routing_name', 'version', 'is_default'])
+            ->where('status', 'active')
+            ->whereHas('operations', fn ($op) => $op->where('execution_context', 'production')->orWhereNull('execution_context'))
+            ->when(! $allowAnyActiveRouting, fn ($q) => $q->whereHas('applicabilities', $applies))
+            ->withExists(['applicabilities as applicable' => $applies])
+            ->orderByDesc('applicable')->orderByDesc('is_default')->orderByDesc('version')->orderByDesc('id')
+            ->get()->map(fn ($r) => ['id' => $r->id, 'routing_no' => $r->routing_no, 'routing_name' => $r->routing_name,
+                'version' => $r->version, 'is_default' => (bool) $r->is_default, 'applicable' => (bool) $r->applicable])->all();
+    }
+
+    /** 只对当前页物料读取库存和自动匹配依据。过滤在分页前完成，避免剔除外购件后产生空页和错误总数。 */
+    public function semiOptions(int $id, array $filters): array
+    {
+        $wo = MfgWorkOrder::query()->with('operations')->findOrFail($id);
+        $operations = $wo->operations->where('execution_context', 'production')->values();
+        $keyword = trim((string) ($filters['keyword'] ?? ''));
+        $page = Item::query()->with('unit')->where('status', 'enabled')->whereKeyNot($wo->item_id)
+            ->whereIn('item_type', ['semi_finished', 'finished_product'])
+            ->whereNotIn('manufacturing_strategy', ['purchase', 'phantom'])
+            // 与 Item::isPurchaseFulfilledItem 一致，旧物料仅在未指定策略时按采购/生产标记判定。
+            ->whereNot(fn ($q) => $q->whereIn('manufacturing_strategy', ['', 'unspecified'])
+                ->where('is_stock_item', true)->whereIn('management_scope', ['', 'factory'])
+                ->where('is_purchase_item', true)->where('is_production_item', false))
+            ->when($filters['category_id'] ?? null, fn ($q, $category) => $q->where('category_id', $category))
+            ->when($keyword !== '', fn ($q) => $q->where(fn ($s) => $s->where('item_code', 'like', "%{$keyword}%")
+                ->orWhere('item_name', 'like', "%{$keyword}%")->orWhere('spec', 'like', "%{$keyword}%")->orWhere('model', 'like', "%{$keyword}%")))
+            ->orderBy('item_code')->orderBy('id')
+            ->paginate(min(100, max(1, (int) ($filters['per_page'] ?? 10))), ['*'], 'page', max(1, (int) ($filters['page'] ?? 1)));
+        $items = $page->getCollection();
+        $ids = $items->pluck('id')->all();
+        [$available] = $this->plans->availableForKitting($ids);
+        // 自动选版只看通用且有明细的生效 BOM，唯一版本即使没勾默认也能命中；多版本歧义不代选。
+        $boms = $this->bomMatcher->eligibleQuery()->whereIn('output_item_id', $ids)->whereNull('product_id')->whereNull('sku_id')
+            ->whereHas('items')->get(['id', 'output_item_id', 'is_default', 'routing_id'])->groupBy('output_item_id')
+            ->map(function ($versions) {
+                $defaults = $versions->where('is_default', true);
+                return $versions->count() === 1 ? $versions->first() : ($defaults->count() === 1 ? $defaults->first() : null);
+            })->filter();
+        $routes = app(ProductionMasterDataService::class)->defaultRoutingMatchesForItems($items, $boms->pluck('routing_id', 'output_item_id')->all());
+        $routingItemId = (int) ($filters['component_item_id'] ?? $items->first()?->id ?? 0);
+        return $page->through(function (Item $item) use ($available, $boms, $routes) {
+            $matches = $routes[$item->id];
+            $default = $matches->count() === 1 ? $matches->first() : null;
+            return [
+                'id' => (int) $item->id, 'item_code' => $item->item_code, 'item_name' => $item->item_name,
+                'item_type' => $item->item_type, 'category_id' => $item->category_id, 'spec' => $item->spec, 'model' => $item->model,
+                'unit_id' => $item->unit_id, 'unit_name' => $item->unit?->unit_name, 'available_qty' => round((float) ($available[$item->id] ?? 0), 4),
+                'has_default_bom' => $boms->has($item->id), 'default_routing_id' => $default?->id, 'default_routing_name' => $default?->routing_name,
+            ] + self::itemSpecInfo($item);
+        })->toArray() + [
+            'operations' => $operations->map(fn ($op) => $this->operationArray($op))->all(),
+            'default_operation_id' => $operations->last()?->id,
+            'execution_qty' => $wo->units()->exists() ? count(CancellationProductionService::productionUnitIds($id)) : (float) $wo->planned_qty,
+            'routing_item_id' => $routingItemId ?: null, 'routing_options' => $this->routingOptions($routingItemId, true),
+        ];
     }
 
     /** 订单详情里的“生产进度”页签。 */
@@ -463,6 +533,8 @@ final class WorkOrderQueryService
             'required_date' => $wo->required_date?->toDateString(), 'block_reason' => $wo->block_reason, 'pause_reason' => $wo->pause_reason,
             'cancel_reason' => $wo->cancel_reason, 'stuck_reason' => $stuck, 'cost_status' => $wo->cost_status,
             'bom_id' => $wo->bom_id, 'routing_id' => $wo->routing_id, 'started' => (bool) $wo->started_at,
+            'has_bom' => $wo->bom_id !== null || WorkOrderService::isStandaloneCustomSnapshot($wo),
+            'bom_no' => $wo->bom_no, 'bom_type' => data_get($wo->bom_snapshot, 'bom_type'),
             'progress' => $production->map(fn ($op) => ['operation_name' => $op->operation_name, 'completed_qty' => (float) $op->completed_qty, 'planned_qty' => $qty])->values()->all(),
             'funding' => $funding, 'business_version' => (int) $wo->business_version,
             'overdue' => $wo->planned_finish_date && in_array($wo->status, ['planned', 'released', 'in_progress', 'paused'], true) && $wo->planned_finish_date->lt(now()->startOfDay()),
@@ -519,25 +591,38 @@ final class WorkOrderQueryService
                 .($advice !== '' ? $advice : '请核对待收物料').'。仅缺可自制子件时可先做准备，报合格前须按台收齐用料。'];
         }
         foreach ($row['completion_blockers'] ?? [] as $b) $items[] = ['type' => 'warning', 'title' => '工单还有事项待处理', 'text' => $b['text'].'。'];
-        // 做完的设备可以分批入库；只有最后一批要求开料批次都已登记，成本才能收口。
-        if ($row['completed_qty'] > $row['stored_qty'] + 0.00001) {
-            $open = MfgWorkOrderUnit::query()->where('work_order_id', $row['id'])->whereNotIn('status', ['stored', 'scrapped', 'cancelled'])->count();
-            $waiting = MfgWorkOrderUnit::query()->where('work_order_id', $row['id'])->where('status', 'completed')->count();
-            $batch = $waiting >= $open ? MfgCuttingBatch::query()->where('work_order_id', $row['id'])->whereIn('status', ['issued', 'awaiting_confirm'])->first() : null;
-            if ($batch)
-                $items[] = ['type' => 'warning', 'title' => $batch->status === 'awaiting_confirm' ? '本批设备暂不能确认入库' : '最后一批设备暂不能确认入库', 'text' => '开料批次 '.$batch->batch_no.($batch->status === 'awaiting_confirm'
-                    ? ' 请下料人补齐实际余料登记后结清材料净耗。' : ' 尚未登记产出和余料，请先返回开料页登记。')];
-        }
+        foreach ($row['warnings'] as $warning) $items[] = ['type' => 'warning', 'title' => '开料待结算', 'text' => $warning];
         if (! empty($row['unbound_components'])) $items[] = ['type' => 'info', 'title' => '有部件编号待登记', 'text' => count($row['unbound_components']).' 个已收料的部件编号还没装到设备上，请在“部件编号”处登记到具体的设备。'];
         if ($row['overdue']) $items[] = ['type' => 'danger', 'title' => '已过计划完工日', 'text' => '计划 '.$row['planned_finish_date'].' 完工，请调整计划或加急。'];
         return $items;
+    }
+
+    /** 允许开单的工序按工单工序 ID 索引。无 BOM 时也要能进入自由选料，不能从已有缺料行反推权限。 */
+    private function workOrderActions(MfgWorkOrder $wo): array
+    {
+        if (! in_array($wo->status, ['planned', 'released', 'in_progress', 'paused'], true)) return [[], false, false];
+        $auth = app(AuthContextService::class);
+        $user = request()->attributes->get('erp_user') ?? $auth->currentUser(request());
+        if (! $user) return [[], false, false];
+        $super = $auth->isSuperAdmin($user);
+        $codes = $super ? [] : $auth->permissionCodes($user);
+        $manage = WorkOrderReadAccessService::canManageSemi($super, $codes);
+        $delete = $super || (bool) array_intersect(['production.work_order.edit', 'production.tech.manage'], $codes);
+        $operations = $wo->operations->where('execution_context', 'production')->pluck('id');
+        if (! $manage) {
+            $operations = ! in_array('production.task.execute', $codes, true) ? collect()
+                : MfgTaskParticipant::query()->where('work_order_id', $wo->id)->whereIn('work_order_operation_id', $operations)
+                    ->where('employee_legacy_id', (int) ($user->legacy_id ?? $user->id ?? 0))
+                    ->where('lane', 'normal')->where('role', 'owner')->where('is_active', true)->pluck('work_order_operation_id');
+        }
+        return [$operations->flip()->all(), $manage || $delete, $delete];
     }
 
     /**
      * 齐套看板补充：缺的是自制半成品时可以给下料组开单（can_make），已开还没入库的数量（in_production_qty），
      * 建议再开多少（make_qty）；每道工序是否还有料没收（receive_pending）。
      */
-    private function semiKitting(MfgWorkOrder $wo, array $kitting): array
+    private function semiKitting(MfgWorkOrder $wo, array $kitting, array $orderableOperations): array
     {
         $ids = collect($kitting)->flatMap(fn ($op) => collect($op['materials'])->pluck('component_item_id'))->unique()->values();
         $items = Item::query()->whereIn('id', $ids)->get()->keyBy('id');
@@ -560,10 +645,6 @@ final class WorkOrderQueryService
         };
         $shortByVersion = collect($kitting)->flatMap(fn ($op) => $op['materials'])->groupBy($versionKey)->map(fn ($rows) => $rows->sum('shortage_qty'));
         $openWo = in_array($wo->status, ['planned', 'released', 'in_progress', 'paused'], true);
-        $user = request()->attributes->get('erp_user') ?? app(\App\Services\Erp\AuthContextService::class)->currentUser(request());
-        $claimedOperations = MfgTaskParticipant::query()->where('work_order_id', $wo->id)->where('employee_legacy_id', (int) ($user->legacy_id ?? $user->id ?? 0))
-            ->whereIn('work_order_operation_id', $wo->operations->where('execution_context', 'production')->pluck('id'))
-            ->where('lane', 'normal')->where('role', 'owner')->where('is_active', true)->pluck('work_order_operation_id')->flip();
         foreach ($kitting as &$op) {
             $pending = false;
             $operationId = str_starts_with((string) $op['operation_key'], 'o') ? (int) substr($op['operation_key'], 1) : 0;
@@ -572,7 +653,8 @@ final class WorkOrderQueryService
                 $item = $items->get($m['component_item_id']);
                 $m['issue_mode'] = in_array($m['cutting_mode'] ?? null, ['sheet', 'length'], true) ? 'cutting' : ($m['issue_mode'] ?? 'receive');
                 $m = array_merge($m, self::materialSpecInfo($item, $bomLines->get($m['bom_item_id'] ?? null)));
-                $m['can_make'] = $openWo && $item && WorkOrderService::isChildOrderItem($item);
+                $m['can_make'] = $openWo && $item?->status === 'enabled' && (int) $item->id !== (int) $wo->item_id
+                    && WorkOrderService::isChildOrderItem($item);
                 $version = $versionKey($m);
                 $m['in_production_qty'] = (float) ($openByBom[$version] ?? 0);
                 // 退回冻结、返工中的不良件：不算缺口，防止重复补单。
@@ -581,8 +663,10 @@ final class WorkOrderQueryService
                 $globalGap = max(0, (float) ($shortByItem[$m['component_item_id']] ?? 0) - (float) ($open[$m['component_item_id']] ?? 0) - $m['held_qty']);
                 $versionGap = max(0, (float) ($shortByVersion[$version] ?? 0) - $m['in_production_qty']);
                 $m['make_qty'] = $m['can_make'] ? max(0, ceil(round(min($globalGap, $versionGap), 4))) : 0;
-                $m['can_order'] = $m['can_make'] && $m['make_qty'] > 0 && $claimedOperations->has($operationId);
-                if ($m['participates_in_kitting'] && ($m['issue_mode'] ?? 'receive') === 'receive' && (float) $m['issued_qty'] + (float) ($prepared[$m['id'] ?? 0] ?? 0) + 0.00001 < (float) $m['required_qty']) $pending = true;
+                // 缺口仅用于建议数量，齐套后仍允许明确输入增补量。
+                $m['can_order'] = $m['can_make'] && isset($orderableOperations[$operationId]);
+                $m['can_receive'] = $m['participates_in_kitting'] && $item && $item->materialManagementMode() !== 'physical';
+                if ($m['can_receive'] && (float) ($m['cutting_covered_qty'] ?? $m['issued_qty']) + (float) ($prepared[$m['id'] ?? 0] ?? 0) + 0.00001 < (float) $m['required_qty']) $pending = true;
             }
             unset($m);
             $op['receive_pending'] = $pending && in_array($wo->status, ['released', 'in_progress', 'paused'], true);
@@ -635,7 +719,14 @@ final class WorkOrderQueryService
         $up = MfgWorkOrderLink::query()->where('child_work_order_id', $wo->id)->first();
         $parent = $up ? $brief(MfgWorkOrder::query()->with('item:id,item_type,spec,model,material_grade')->find($up->parent_work_order_id)) : null;
         $childIds = MfgWorkOrderLink::query()->where('parent_work_order_id', $wo->id)->orderBy('id')->pluck('child_work_order_id');
-        $children = $childIds->isEmpty() ? [] : MfgWorkOrder::query()->with('item:id,item_type,spec,model,material_grade')->whereIn('id', $childIds)->orderBy('id')->get()->map($brief)->values()->all();
+        $children = $childIds->isEmpty() ? [] : MfgWorkOrder::query()->with('item:id,item_type,spec,model,material_grade')
+            ->addSelect(['drawing_count' => MfgDrawing::query()->selectRaw('COUNT(*)')
+                ->whereColumn('work_order_id', 'erp_mfg_work_orders.id')->where('status', 'active')])
+            ->whereIn('id', $childIds)->orderBy('id')->get()->map(fn (MfgWorkOrder $child) => $brief($child) + [
+                'drawing_count' => (int) $child->drawing_count,
+                'has_bom' => $child->bom_id !== null || WorkOrderService::isStandaloneCustomSnapshot($child),
+                'bom_type' => data_get($child->bom_snapshot, 'bom_type'),
+            ])->values()->all();
         return [$parent, $children];
     }
 

@@ -1,6 +1,29 @@
 const production = require('../../../services/production');
 const view = require('../../../utils/warehouse-page');
 const { buildSpecText } = require('./task-format');
+const drawingTypes = ['pdf', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'dwg', 'dxf', 'step', 'stp', 'zip'];
+
+async function pickedDrawing(file, photoNo) {
+  const path = file.tempFilePath || file.path;
+  if (!path || !file.size) throw new Error('无法读取图纸，请重新选择。');
+  if (file.size > 50 * 1024 * 1024) throw new Error('单份图纸不能超过 50 MB。');
+  let name = file.name;
+  if (!name && file.tempFilePath) {
+    let extension = (path.match(/\.(png|jpe?g|webp|gif)$/i) || [])[1];
+    if (!extension) {
+      extension = await new Promise((resolve, reject) => wx.getImageInfo({
+        src: path, success: image => resolve(image.type),
+        fail: () => reject(new Error('无法识别图片格式，请重新选择。')),
+      }));
+    }
+    name = `现场照片${photoNo}.${extension}`;
+  }
+  const suffix = ((name || '').match(/\.([a-z0-9]+)$/i) || [])[1];
+  if (!suffix || !drawingTypes.includes(suffix.toLowerCase())) throw new Error('请选择 PDF、PNG、JPG、JPEG、WEBP、GIF、DWG、DXF、STEP、STP 或 ZIP 图纸。');
+  const size = file.size < 1048576 ? `${Math.ceil(file.size / 1024)} KB` : `${(file.size / 1048576).toFixed(1)} MB`;
+  return { name, path, size };
+}
+
 // 方法仍由原 Page 实例执行，保留事件名、状态与统一提交入口。
 module.exports = {
   planMediaChanged(event) { this.setData({ 'returnForm.planMedia': event.detail.value }); },
@@ -79,14 +102,14 @@ module.exports = {
 
     // Fallback：从当前页面已加载的本道缺料项构建表格
     if (!tableRows.length) {
-      const seenNames = new Set();
+      const seenMaterials = new Set();
       (t.semiRows || []).forEach(r => {
         if (Number(r.gap_qty || 0) > 0.00001) {
-          seenNames.add(r.component_item_name);
+          seenMaterials.add(r.material_id);
           tableRows.push({
             name: r.component_item_name,
             code: r.component_item_code || '',
-            spec: r.specText || '标准规格',
+            spec: [r.specText, r.positionText].filter(Boolean).join(' · '),
             qty: `还差 ${r.gapText}${r.unit_name || ''}`,
             isBadgeQty: true,
             cat: 'semi',
@@ -95,7 +118,7 @@ module.exports = {
         }
       });
       (t.materials || []).forEach(m => {
-        if (m.isShort && !seenNames.has(m.component_item_name)) {
+        if (m.isShort && !seenMaterials.has(m.id)) {
           const isSemi = Boolean(semiLookup[m.component_item_name]);
           tableRows.push({
             name: m.component_item_name,
@@ -304,35 +327,91 @@ module.exports = {
     return Boolean(task && task.allowed && task.allowed.semi_order);
   },
   semiOrder(event) {
-    if (!this.canOrderSemi()) { wx.showToast({ title: '请先接下本道工序，再开半成品工单', icon: 'none' }); return; }
+    if (!this.canOrderSemi()) return wx.showToast({ title: this.data.task.semiOrderHint, icon: 'none' });
     const taskId = this.data.task.id;
     const id = Number(event.currentTarget.dataset.id);
-    const row = (this.data.task.semiRows || []).find(r => r.component_item_id === id);
-    if (!row || !row.can_order || this.data.busy) return;
-    view.modal(this, {
-      mode: 'stepper',
-      title: '下达半成品子工单',
-      infoMain: `${row.component_item_name}${row.component_item_code ? ' · ' + row.component_item_code : ''}`,
-      infoSub: row.specText ? `规格型号：${row.specText}` : '',
-      stats: [
-        { num: row.requiredText, label: '本单需用' },
-        { num: `${row.availableText}/${row.openText}`, label: '可用/在制' },
-        { num: row.gapText, label: '当前缺口', highlight: true },
-      ],
-      stepperLabel: `本次下达数量（上限 ${row.max_order_qty}）`,
-      qty: row.max_order_qty,
-      minQty: 1,
-      maxQty: row.max_order_qty,
-      confirmText: '确认下达子工单',
-      success: res => {
-        if (!res.confirm) return;
-        const current = this.data.task;
-        const material = current && (current.semiRows || []).find(r => r.component_item_id === id);
-        if (!this.canOrderSemi() || current.id !== taskId || !material || !material.can_order) {
-          wx.showToast({ title: '当前任务已变化，请刷新后再开单', icon: 'none' }); return;
+    const row = (this.data.task.semiRows || []).find(r => r.material_id === id);
+    if (!row || !row.can_order || this.data.busy || this.data.loading || this.data.panel) return;
+    this.photoNo = 0;
+    this.setData({
+      panel: 'semi',
+      semiForm: { taskId, row, qty: String(row.suggested_qty || row.max_order_qty || 1), remark: '', files: [] },
+    });
+  },
+  editSemiOrder(event) {
+    if (this.data.busy) return;
+    this.setData({ [`semiForm.${event.currentTarget.dataset.field}`]: event.detail.value });
+  },
+  async pickSemiDrawing(event) {
+    if (this.data.busy || this.data.uploading) return;
+    const files = this.data.semiForm.files.slice();
+    const count = 10 - files.length;
+    if (count <= 0) return wx.showToast({ title: '最多选择 10 份图纸', icon: 'none' });
+    this.mediaActive = true;
+    this.setData({ uploading: true });
+    try {
+      const result = await new Promise((resolve, reject) => {
+        if (event.currentTarget.dataset.source === 'chat') {
+          wx.chooseMessageFile({ count, type: 'file', extension: drawingTypes, success: resolve, fail: reject });
+        } else {
+          wx.chooseMedia({ count: Math.min(count, 9), mediaType: ['image'], sourceType: ['camera', 'album'], success: resolve, fail: reject });
         }
-        this.run({ action: 'semi_order', component_item_id: id, qty: res.qty }, '半成品子工单已下达');
-      },
+      });
+      for (const file of result.tempFiles) {
+        const drawing = await pickedDrawing(file, file.tempFilePath ? ++this.photoNo : 0);
+        if (!files.some(row => row.path === drawing.path)) files.push(drawing);
+      }
+      this.setData({ 'semiForm.files': files });
+    } catch (error) {
+      if (!/cancel/i.test(error.errMsg || '')) wx.showModal({ title: '选择图纸失败', content: error.message || '请检查权限或重新选择文件。', showCancel: false, confirmColor: '#008b4b' });
+    } finally {
+      this.mediaActive = false;
+      this.setData({ uploading: false });
+    }
+  },
+  removeSemiDrawing(event) {
+    if (this.data.busy || this.data.uploading) return;
+    const files = this.data.semiForm.files.filter((_, i) => i !== Number(event.currentTarget.dataset.index));
+    this.setData({ 'semiForm.files': files });
+  },
+  async submitSemiOrder() {
+    const { busy, uploading, loading, panel, task, semiForm } = this.data;
+    if (busy || uploading || loading || panel !== 'semi') return;
+    const { taskId, row, qty, remark, files } = semiForm;
+    const material = task && (task.semiRows || []).find(r => r.material_id === row.material_id && r.component_item_id === row.component_item_id);
+    if (!this.canOrderSemi() || task.id !== taskId || task.isRework || !material || !material.can_order) {
+      return wx.showToast({ title: '当前任务已变化，请刷新后再开单', icon: 'none' });
+    }
+    if (!/^\d+(\.\d{1,4})?$/.test(qty) || Number(qty) < 0.0001 || Number(qty) > 100000) {
+      return wx.showToast({ title: '数量应为 0.0001 至 100000，最多 4 位小数', icon: 'none' });
+    }
+    if (!files.length) return wx.showToast({ title: '请先上传加工/焊接图纸', icon: 'none' });
+    this.setData({ busy: true });
+    let result;
+    try {
+      result = await production.createSemiOrder(taskId, { material_id: row.material_id, component_item_id: row.component_item_id, qty, remark: remark.trim() }, files);
+    } catch (error) {
+      if (this.unloaded) return;
+      // 网络中断时建单可能已经提交。关掉原表单并回读任务，避免误点再次开单。
+      if (error.uncertain) {
+        this.setData({ panel: '', semiForm: null });
+        this.load(true);
+      }
+      wx.showModal({ title: error.uncertain ? '请核对开单结果' : '开单失败', showCancel: false, confirmColor: '#008b4b',
+        content: view.errorText(error) + (error.uncertain ? ' 请先核对关联半成品工单及图纸，避免重复开单。' : '') });
+      return;
+    } finally {
+      if (!this.unloaded) this.setData({ busy: false });
+    }
+    if (this.unloaded) return;
+    this.setData({ panel: '', semiForm: null });
+    this.apply(result.data, true);
+    const pending = result.pendingDrawings;
+    const message = result.message || '半成品子工单已开。';
+    wx.showModal({
+      title: pending ? '已开单，部分图纸待核对' : '半成品子工单已开',
+      content: pending ? `${message}\n${view.errorText(result.uploadError)}\n请到 PC 工单详情核对并补传以下图纸，请勿重复开单。\n${pending.join('、')}` : message,
+      showCancel: false, confirmColor: '#008b4b',
     });
   },
   openSharedCutting() { if (!this.data.task.allowed.shared_cutting) return; wx.navigateTo({ url: '/pages/production/cutting-run/index' }); },
@@ -342,7 +421,8 @@ module.exports = {
     if (!task || !task.cutting) return;
     if (!task.allowed.cutting) { wx.showToast({ title: '请先接单后再执行开料', icon: 'none' }); return; }
     const ids = this.selectedIds();
-    if (!ids.length) { this.setData({ workTab: 'report' }); return wx.showToast({ title: '请先勾选本次开料的编号', icon: 'none' }); }
+    // 待登记批次自带已领编号，不要求先勾选另一批新领料的设备。
+    if (!ids.length && !task.cutting.pending_batches) { this.setData({ workTab: 'report' }); return wx.showToast({ title: '请先勾选本次开料的编号', icon: 'none' }); }
     wx.navigateTo({ url: `/pages/production/cutting/index?wo=${Number(task.work_order.id)}&op=${Number(task.id)}&name=${encodeURIComponent(task.operation_name || '')}`,
       events: { productionUnitsChanged: data => { const selected = {}; (this.data.task.units || []).forEach(unit => { if (unit.selectable && (data.unit_ids || []).includes(unit.id)) selected[unit.id] = true; }); this.setSelection(selected); } },
       success: result => result.eventChannel.emit('productionUnits', { units: (task.units || []).filter(unit => ids.includes(unit.id)) }),

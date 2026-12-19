@@ -13,7 +13,8 @@ Page({
     selections: [], pickerOpen: false, pickerLine: {}, pickerOtherPicks: [], pickerScan: null, pickerError: '',
     productionUnits: [], unitSelectionExplicit: false, unitPickerOpen: false, unitPickerContext: {}, unitPickerScope: '',
     expandedLines: {}, shortages: [], canPurchase: false, purchaseCompleted: false, purchaseUncertain: false, purchaseMessage: '',
-    dispositionOptions: [{ value: 'release', label: '判定可用' }, { value: 'scrap', label: '报废' }, { value: 'supplier_return', label: '退供应商' }] },
+    dispositionOptions: [{ value: 'release', label: '判定可用' }, { value: 'rework', label: '返工' },
+      { value: 'scrap', label: '报废' }, { value: 'supplier_return', label: '退供应商' }] },
   onLoad(options) {
     const kind = ['material_preparation', 'material_delivery', 'material_return'].includes(options.kind) ? options.kind : '';
     this.setData({ kind, id: Number(options.id), parent: Number(options.parent || 0) });
@@ -60,7 +61,13 @@ Page({
       }
       if (!sameAccount()) return this.setData({ loading: false, error: '账号或权限已变化，请重新加载' });
       const result = page.rows(body.lines); const actions = {};
-      if (this.returnVersion && this.returnVersion !== body.header.business_version && this.data.kind === 'material_return') this.setData({ checks: {}, locator: {}, formError: '退料单已变化，请重新核对实物与库位' });
+      if (this.data.kind === 'material_return') {
+        if (this.returnToken !== undefined && this.returnToken !== token) this.setData({ dispositionDrafts: {}, dialog: null });
+        this.returnToken = token;
+        if (this.returnVersion && this.returnVersion !== body.header.business_version) {
+          this.setData({ checks: {}, locator: {}, dialog: null, formError: '退料单已变化，请重新核对实物与库位' });
+        }
+      }
       this.returnVersion = body.header.business_version;
       const documentKey = this.data.kind + ':' + this.data.id;
       if (this.pickDocument !== documentKey || (this.sourceRevision && this.sourceRevision !== body.header.source_revision)) {
@@ -101,7 +108,7 @@ Page({
     return Object.assign({}, row, { id, qtyText: page.quantity(row.qty), heldText: page.quantity(row.held_qty),
       remainingText: Number.isFinite(available - picked) ? page.quantity(Math.max(0, available - picked).toFixed(4)) : '—',
       picks: displayedPicks.map(pick => Object.assign({}, pick, { qtyText: page.quantity(pick.qty), availableText: page.quantity(pick.quantity_available), serialText: (pick.serial_nos || []).join('、') })),
-      disposition: this.data.dispositionDrafts[id] || { line_id: id, action: 'release', qty: page.quantity(row.held_qty) },
+      disposition: this.data.dispositionDrafts[id] || { line_id: id, action: '', qty: '' },
     });
   },
   previewPage(preview) {
@@ -291,15 +298,53 @@ Page({
     } catch (error) { this.setData({ formError: page.errorText(error) }); }
   },
   disposition(event) {
+    if (this.data.saving || this.data.loading || this.data.pendingActions.length || this.data.dialog) return;
     const id = Number(event.currentTarget.dataset.id); const line = this.data.lines.find(row => Number(row.id) === id); if (!line) return;
     const draft = Object.assign({}, this.data.dispositionDrafts[id] || line.disposition);
-    draft[event.currentTarget.dataset.field] = event.currentTarget.dataset.value !== undefined ? event.currentTarget.dataset.value : event.detail.value;
-    this.setData({ ['dispositionDrafts.' + id]: draft, lines: this.data.lines.map(row => Number(row.id) === id ? Object.assign({}, row, { disposition: draft }) : row) });
+    const { field, value } = event.currentTarget.dataset;
+    if (field === 'action') {
+      draft.action = draft.action === value ? '' : value;
+      delete draft.start_sequence;
+    } else if (field === 'start_sequence') {
+      draft.start_sequence = Number(value);
+    } else draft.qty = event.detail.value;
+    this.setData({ ['dispositionDrafts.' + id]: draft, formError: '', lines: this.data.lines.map(row => Number(row.id) === id ? Object.assign({}, row, { disposition: draft }) : row) });
+  },
+  dispositionSelection() {
+    const lines = [];
+    const groups = this.data.dispositionOptions.map(option => ({ ...option, count: 0, quantities: new Map() }));
+    for (const row of this.data.lines) {
+      const draft = this.data.dispositionDrafts[row.id];
+      if (!draft || !draft.action || row.in_rework || !(Number(row.held_qty) > 0)) continue;
+      const group = groups.find(option => option.value === draft.action);
+      const qty = Number(draft.qty);
+      if (!group || !/^\d+(?:\.\d{1,4})?$/.test(String(draft.qty)) || !(qty > 0) || qty > Number(row.held_qty)) {
+        return { error: '已选行须填写正数，最多四位小数，且不超过待处置数量' };
+      }
+      if (row.serial_no && qty !== 1) return { error: '有序列号的退料每行只能处置 1 件' };
+      const input = { line_id: row.id, action: draft.action, qty: draft.qty };
+      if (draft.action === 'rework') {
+        if (!Number.isInteger(qty)) return { error: '返工数量须为整数' };
+        if (!(row.rework_operations || []).some(op => Number(op.sequence) === draft.start_sequence)) return { error: '请选择有效的返工起始工序' };
+        input.start_sequence = draft.start_sequence;
+      }
+      lines.push(input);
+      group.count++;
+      // 退料可能同时包含件、米等，不能把不同单位直接相加。
+      const unit = row.unit_name || '件';
+      group.quantities.set(unit, (group.quantities.get(unit) || 0) + Math.round(qty * 10000));
+    }
+    if (!lines.length) return { error: '请在本页选择处置方式并填写数量' };
+    const summary = groups.filter(group => group.count || group.value !== 'supplier_return').map(group => {
+      const amounts = Array.from(group.quantities, ([unit, total]) => (total / 10000) + ' ' + unit);
+      return group.label + ' ' + group.count + ' 行，共 ' + (amounts.join('、') || '0 件');
+    });
+    return { lines, message: '确认处置本页已选的 ' + lines.length + ' 行？\n' + summary.join('\n') };
   },
   requestAction(event) {
     const action = event.currentTarget.dataset.action; const dispatch = event.currentTarget.dataset.dispatch === true || event.currentTarget.dataset.dispatch === 'true';
     if (this.data.saving || this.data.loading || this.data.pendingActions.length) return;
-    let payload = {};
+    let payload = {}; let dispositionMessage;
     if (action === 'material_delivery.prepare') {
       if (this.data.unitSelectionExplicit && !this.data.productionUnits.length) return this.setData({ formError: '请先选择本次配料的具体编号' });
       if (this.data.units !== '' && (!Number.isInteger(Number(this.data.units)) || Number(this.data.units) < 1 || Number(this.data.units) > 100000)) return this.setData({ formError: '配料台数必须为 1 至 100000 的整数' });
@@ -323,10 +368,10 @@ Page({
       if (serials.length !== (this.data.header.serial_nos || []).length) return this.setData({ formError: '请逐个核对全部退料序列号' });
       payload = { location_id: this.data.locator.location_id, remark: this.data.remark, serial_nos: serials };
     } else if (action === 'material_return.dispose') {
-      const lines = this.data.lines.filter(line => Number(line.held_qty) > 0).map(line => this.data.dispositionDrafts[line.id] || line.disposition);
-      if (!lines.length) return this.setData({ formError: '当前页没有待处置明细' });
-      for (const line of lines) { const row = this.data.lines.find(row => Number(row.id) === Number(line.line_id)); if (!(Number(line.qty) > 0) || Number(line.qty) > Number(row.held_qty)) return this.setData({ formError: '处置数量须大于零且不超过待处置数量' }); }
-      payload = { lines, remark: this.data.remark };
+      const selection = this.dispositionSelection();
+      if (selection.error) return this.setData({ formError: selection.error });
+      payload = { lines: selection.lines, remark: this.data.remark };
+      dispositionMessage = selection.message;
     } else if (action === 'material_delivery.redeliver') payload = { remark: this.data.remark };
     if (action.startsWith('material_return.')) payload.expected_version = this.data.header.business_version;
     const required = action === 'material_delivery.recall' || action === 'material_return.reject';
@@ -339,7 +384,7 @@ Page({
       'material_delivery.recall': '收回后生成待仓库确认的退料单；核全实物和实际库位可同时接收入库。',
       'material_return.approve': '确认实物核对无误并按所选库位接收入库？',
       'material_return.reject': '驳回后物料仍留在原工序。',
-      'material_return.dispose': '按当前页选择的处置方式处理退料，确认后改变库存。',
+      'material_return.dispose': dispositionMessage,
       'material_return.cancel': '确认撤回这张退料申请？',
     };
     this.setData({ formError: '', dialog: { action, payload, title: LABELS[action], message: messages[action], required, reason: '', error: '', confirmInbound: action === 'material_delivery.recall' && this.data.recallConfirmInbound } });
@@ -365,13 +410,25 @@ Page({
     if (dialog.action === 'material_return.reject') payload.remark = dialog.reason.trim();
     return this.execute(dialog.action, payload);
   },
-  recover(event) { return this.execute(event.currentTarget.dataset.action, {}); },
-  async execute(action, payload) {
+  recover(event) {
+    const action = event.currentTarget.dataset.action;
+    const job = warehouse.pending(action, this.data.id);
+    if (!job) return this.load();
+    return this.execute(action, job.payload, action === 'material_return.dispose' ? job : null);
+  },
+  async execute(action, payload, recovery) {
     if (this.data.saving) return;
     this.setData({ saving: true, formError: '' });
     try {
-      const result = await warehouse.submit(action, this.data.id, payload);
-      this.setData({ dialog: null, remark: '', checks: {}, checkedLocations: {}, checkedSerials: {}, dispositionDrafts: {} });
+      const dispose = action === 'material_return.dispose';
+      const result = recovery ? await warehouse.recoverCommand(recovery) : await warehouse.submit(action, this.data.id, payload);
+      const dispositionDrafts = { ...this.data.dispositionDrafts };
+      if (dispose) {
+        // 按实际成功的命令清理，不能把其他页或尚未选去向的草稿一并删除。
+        payload.lines.forEach(line => { delete dispositionDrafts[line.line_id]; });
+        this.returnVersion = result.business_version;
+      }
+      this.setData({ dialog: null, remark: '', checks: {}, checkedLocations: {}, checkedSerials: {}, dispositionDrafts });
       wx.showToast({ title: action === 'material_delivery.recall' ? (result.return_status === 'approved' ? '已收回并接收入库' : '已收回，等待仓库确认') : '操作成功', icon: 'none' });
       if (action === 'material_delivery.prepare') {
         this.setData({ kind: 'material_delivery', id: Number(result.id), page: 1, units: '', selections: [], productionUnits: [], unitSelectionExplicit: false }); wx.setNavigationBarTitle({ title: '配料单详情' });

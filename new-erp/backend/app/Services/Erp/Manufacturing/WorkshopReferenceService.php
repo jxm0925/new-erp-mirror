@@ -2,7 +2,7 @@
 
 namespace App\Services\Erp\Manufacturing;
 
-use App\Models\Erp\{MfgDrawing, MfgWorkOrder, MfgWorkOrderLink, MfgWorkOrderTech, SalesOrderAttachment, SalesOrderLine, ShipmentPackingOperation, TechnicalDrawingRevision};
+use App\Models\Erp\{MfgWorkOrder, MfgWorkOrderLink, MfgWorkOrderTech, SalesOrderAttachment, SalesOrderLine, ShipmentPackingOperation, TechnicalDrawingRevision};
 use App\Services\Erp\TechnicalDrawingSourceService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -12,11 +12,13 @@ class WorkshopReferenceService
 {
     private const TYPES = ['public_attachment', 'design_drawing', 'customer_drawing', 'technical_agreement', 'configuration_note', 'other'];
 
-    public function forWorkOrder(MfgWorkOrder $wo, ?int $routingOperationId = null): array
+    public function forWorkOrder(MfgWorkOrder $wo, ?int $routingOperationId = null, ?array $currentDrawings = null): array
     {
         $result = ['notes' => [], 'files' => []];
         $seen = [];
         $current = $wo;
+        $workOrderDrawings = app(WorkOrderDrawingService::class);
+        $drawingSources = app(TechnicalDrawingSourceService::class);
         for ($depth = 0; $current && $depth < 8 && ! isset($seen[$current->id]); $depth++) {
             $seen[$current->id] = true;
             $source = ($depth ? '关联工单 ' : '工单 ').$current->work_order_no;
@@ -32,29 +34,29 @@ class WorkshopReferenceService
             }
             $tech = MfgWorkOrderTech::query()->where('work_order_id', $current->id)->first();
             $this->note($result, '技术说明', $tech?->remark, $source);
-            $drawings = MfgDrawing::query()->where('work_order_id', $current->id)->where('status', 'active')->orderBy('id')->get();
-            $versions = $drawings->isEmpty() ? [] : array_column(app(TechnicalDrawingSourceService::class)->forSource('work_order', $current->id), null, 'source_file_id');
+            // 本工单的随单图排在关联技术版、上级工单和订单资料之前，不以定制技术单为前提。
+            $revisionIds = [];
+            $drawings = $depth === 0 && $currentDrawings !== null ? $currentDrawings : $workOrderDrawings->activeForWorkOrder((int) $current->id);
             foreach ($drawings as $drawing) {
-                $version = $versions[$drawing->id] ?? null;
+                $version = $drawing['technical_drawing'];
                 if (!empty($version['files'])) {
+                    $revisionIds[] = $version['revision_id'];
                     foreach ($version['files'] as $file) {
-                        $this->file($result, ['id' => 'drawing-'.$drawing->id.'-'.$file['id'], 'name' => $file['original_name'],
+                        $this->file($result, ['id' => 'drawing-'.$drawing['id'].'-'.$file['id'], 'name' => $file['original_name'],
                             'original_name' => $file['original_name'], 'url' => $file['download_url'], 'mime_type' => $file['mime_type'],
-                            'version' => $version['version_no'], 'updated_at' => $drawing->uploaded_at?->toDateTimeString(),
+                            'version' => $version['version_no'], 'updated_at' => $drawing['uploaded_at'],
                             'source' => $source.' · '.$version['drawing_no'].' · '.$file['file_type_label']]);
                     }
                     continue;
                 }
-                $this->file($result, ['id' => 'drawing-'.$drawing->id, 'name' => $drawing->drawing_name ?: $drawing->original_name,
-                    'original_name' => $drawing->original_name,
-                    'url' => $this->publicUrl($drawing->url, $drawing->storage_disk === 'public' ? $drawing->storage_path : null), 'mime_type' => $drawing->mime_type,
-                    'version' => $drawing->version_no, 'updated_at' => $drawing->uploaded_at?->toDateTimeString(),
-                    'source' => $source.' · 技术图纸']);
+                $this->file($result, ['id' => 'drawing-'.$drawing['id'], 'name' => $drawing['drawing_name'] ?: $drawing['original_name'],
+                    'original_name' => $drawing['original_name'], 'url' => $drawing['url'], 'mime_type' => $drawing['mime_type'],
+                    'version' => $drawing['version_no'], 'updated_at' => $drawing['uploaded_at'],
+                    'source' => $source.' · 加工/焊接图纸']);
             }
-            $drawingSources = app(TechnicalDrawingSourceService::class);
             $confirmed = $drawingSources->confirmedVersionsForWorkOrder($current);
             foreach (TechnicalDrawingRevision::query()->with('drawing')->whereIn('id', array_keys($confirmed))->get() as $revision) {
-                if (in_array($revision->id, array_column($versions, 'revision_id'))) continue;
+                if (in_array($revision->id, $revisionIds)) continue;
                 $version = $drawingSources->confirmedWorkOrderRow($current, $revision, $confirmed[$revision->id]);
                 foreach ($version['files'] as $file) {
                     $this->file($result, ['id' => 'confirmed-'.$current->id.'-'.$revision->id.'-'.$file['id'], 'name' => $file['original_name'],
@@ -146,7 +148,7 @@ class WorkshopReferenceService
             if ($attachment->attachment_scope === 'order' && $attachment->attachment_type === 'other'
                 && ! str_starts_with((string) $attachment->mime_type, 'image/')) continue;
             $this->file($result, ['id' => 'attachment-'.$attachment->id, 'name' => $attachment->original_name,
-                'url' => $this->publicUrl($attachment->url, $attachment->storage_disk === 'public' ? $attachment->storage_path : null),
+                'url' => $this->attachmentUrl($attachment),
                 'mime_type' => $attachment->mime_type, 'source' => $source.' · 订单资料',
                 'updated_at' => $attachment->uploaded_at?->toDateTimeString()]);
         }
@@ -183,13 +185,16 @@ class WorkshopReferenceService
         if (trim((string) ($file['url'] ?? '')) !== '') $result['files'][] = $file;
     }
 
-    private function publicUrl(?string $url, ?string $path): ?string
+    private function attachmentUrl(SalesOrderAttachment $attachment): ?string
     {
-        if ($path) {
-            $public = Storage::disk('public')->url($path);
+        if ($attachment->storage_disk === 'oss') {
+            return WorkOrderDrawingService::ossPreviewUrl($attachment->storage_path, $attachment->url);
+        }
+        if ($attachment->storage_disk === 'public' && $attachment->storage_path) {
+            $public = Storage::disk('public')->url($attachment->storage_path);
             return parse_url($public, PHP_URL_PATH) ?: $public;
         }
-        return $url;
+        return $attachment->url;
     }
 
     private function merge(array $left, array $right): array

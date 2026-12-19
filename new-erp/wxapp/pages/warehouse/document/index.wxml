@@ -2,7 +2,7 @@
 
 <view class="warehouse-page">
   <view wx:if="{{loading}}" class="warehouse-empty">
-    <van-loading color="#d81e06" size="44rpx" />
+    <van-loading color="#008b4b" size="44rpx" />
     <text class="warehouse-muted">正在加载单据详情...</text>
   </view>
 
@@ -492,8 +492,8 @@
             </view>
             <view class="document-piece-fields">
               <view>长度（mm）<input class="warehouse-input" type="digit" value="{{physical.dimensions.length_mm}}" data-index="{{ai}}" data-piece="{{pi}}" data-field="length_mm" bindinput="allocationInput" disabled="{{busy}}" /></view>
-              <view>宽度（mm）<input class="warehouse-input" type="digit" value="{{physical.dimensions.width_mm}}" data-index="{{ai}}" data-piece="{{pi}}" data-field="width_mm" bindinput="allocationInput" disabled="{{busy}}" /></view>
-              <view>厚度（mm）<input class="warehouse-input" type="digit" value="{{physical.dimensions.thickness_mm}}" data-index="{{ai}}" data-piece="{{pi}}" data-field="thickness_mm" bindinput="allocationInput" disabled="{{busy}}" /></view>
+              <view wx:if="{{allocationLine.physicalMode !== 'length'}}">宽度（mm）<input class="warehouse-input" type="digit" value="{{physical.dimensions.width_mm}}" data-index="{{ai}}" data-piece="{{pi}}" data-field="width_mm" bindinput="allocationInput" disabled="{{busy}}" /></view>
+              <view wx:if="{{allocationLine.physicalMode !== 'length'}}">厚度（mm）<input class="warehouse-input" type="digit" value="{{physical.dimensions.thickness_mm}}" data-index="{{ai}}" data-piece="{{pi}}" data-field="thickness_mm" bindinput="allocationInput" disabled="{{busy}}" /></view>
               <view>数量<view class="warehouse-readonly">1</view></view>
             </view>
           </view>

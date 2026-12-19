@@ -30,12 +30,12 @@ final class WorkOrderPlanBuilder
     /**
      * @return array{bom: ?array, routing: ?array, operations: array, materials: array, block_reasons: array, non_material_block_reasons: array, bom_selection_error: ?string}
      */
-    public function build(Item $item, ?int $productId, ?int $skuId, ?array $configuration, float $qty, ?int $bomId = null, ?int $routingId = null, ?array $bomSnapshot = null, ?array $routingSnapshot = null, bool $allowAnyActiveRouting = false): array
+    public function build(Item $item, ?int $productId, ?int $skuId, ?array $configuration, float $qty, ?int $bomId = null, ?int $routingId = null, ?array $bomSnapshot = null, ?array $routingSnapshot = null, bool $allowAnyActiveRouting = false, bool $skipAutoMatch = false): array
     {
         $blocks = [];
         // 已保存工单的用量依据来自自身快照，换路线不能重新解析已修改的 BOM 主档。
         if ($item->isPhantom()) $blocks[] = '这个物料是虚拟件，不单独建工单，用料会在上级工单里直接展开';
-        $bom = $bomSnapshot ?? $this->bom($item, $productId, $skuId, $configuration, $bomId, $blocks);
+        $bom = $bomSnapshot ?? ($skipAutoMatch && $bomId === null ? null : $this->bom($item, $productId, $skuId, $configuration, $bomId, $blocks));
         if ($bom && $bomSnapshot === null) {
             $bom = $this->freezeBom($bom, (int) $item->id, $bomId && DB::transactionLevel() > 0);
         }
@@ -49,7 +49,9 @@ final class WorkOrderPlanBuilder
         $bomId = ! empty($bom['standalone_custom']) && ($bom['id'] ?? null) === null ? null : (isset($bom['id']) ? (int) $bom['id'] : $bomId);
         if (! $routingId && $bomId) {
             $bomRouting = (int) (Bom::query()->whereKey($bomId)->value('routing_id') ?? 0);
-            if ($bomRouting && ProductionRouting::query()->where('status', 'active')->applicableToItem((int) $item->id)->whereKey($bomRouting)->exists()) $routingId = $bomRouting;
+            if ($bomRouting && ProductionRouting::query()->where('status', 'active')->applicableToItem((int) $item->id)
+                ->whereHas('operations', fn ($q) => $q->where('execution_context', 'production')->orWhereNull('execution_context'))
+                ->whereKey($bomRouting)->exists()) $routingId = $bomRouting;
         }
         $routing = $routingSnapshot ?? $this->routing($item, $productId, $skuId, $routingId, $blocks, $allowAnyActiveRouting);
         // 仅自动重试传入已核验有效的原路线；补上新 BOM 时须计算其标准，不能沿用无 BOM 时的计酬。
@@ -81,15 +83,24 @@ final class WorkOrderPlanBuilder
         return $plan;
     }
 
+    /** 自制半成品可共用车间路线；其他自制件没有唯一默认路线时也允许手选，自动匹配仍遵守原适用范围。 */
+    public function allowStockRouting(Item $item, ?int $productId = null, ?int $skuId = null): bool
+    {
+        if ($item->isPhantom() || $item->isPurchaseFulfilledItem() || $item->manufacturing_strategy === 'purchase') return false;
+        if ($item->item_type === 'semi_finished') return true;
+        return ($item->manufacturing_strategy === 'make' || $item->is_production_item || WorkOrderService::isChildOrderItem($item))
+            && $this->masterData->defaultRoutingMatches((int) $item->id, $productId, $skuId, false)->count() !== 1;
+    }
+
     public function isBomEligible(int $bomId, int $itemId): bool
     {
         // 下达事务与主档停用/编辑共用 BOM 行锁，资格校验须读取当前已提交状态。
-        return $this->bomMatcher->eligibleQuery()->whereKey($bomId)->where('output_item_id', $itemId)->lockForUpdate()->first(['id']) !== null;
+        return $this->explosion->eligibleQuery(includeTemporary: true)->whereKey($bomId)->where('output_item_id', $itemId)->lockForUpdate()->first(['id']) !== null;
     }
 
     /**
      * 每道工序料够不够：已收的料 + 当前可用库存。
-     * 板材、管材统一开料领用（issue_mode=cutting），其余物料按工序收料。
+     * 板材、管材保留开料入口，已直接收料的数量也要计入齐套。
      */
     public function kitting(array $materials, array $operations, ?MfgWorkOrder $wo = null): array
     {
@@ -187,15 +198,18 @@ final class WorkOrderPlanBuilder
                 return null;
             }
             $bom = $selection['bom'];
+            // 重新规划本单临时 BOM 时有冻结快照。禁止手填其他工单的临时版本绕过候选过滤。
+            if ($bom->bom_type === 'temporary') {
+                $blocks['bom_selection'] = '临时 BOM 仅供所属工单使用，不能手动套用。';
+                return null;
+            }
             return $this->bomArray($bom, $this->explosion->lines($bom, $configuration)->all());
         }
         $match = $this->bomMatcher->match($productId, $skuId, $item->id, $configuration, requireMaterials: true);
-        if ($match['status'] === 'empty_materials') {
-            $blocks['bom_selection'] = $match['block_reason'];
-            return null;
-        }
-        if (($match['status'] ?? null) !== 'matched') {
-            $blocks[] = ($match['status'] ?? null) === 'conflict' ? '有多个可用 BOM 且没有唯一默认版本，请指定 BOM' : '没有已审核的 BOM，请先建 BOM';
+        // 历史空版本不提供任何可执行用料。只有明确指定版本时才要求它有有效明细。
+        if (in_array($match['status'], ['missing', 'empty_materials'], true)) return null;
+        if ($match['status'] !== 'matched') {
+            $blocks[] = $match['status'] === 'conflict' ? '有多个可用 BOM 且没有唯一默认版本，请指定 BOM' : $match['block_reason'];
             return null;
         }
         $bom = Bom::query()->find($match['bom_id']);
@@ -204,7 +218,8 @@ final class WorkOrderPlanBuilder
 
     private function bomArray(Bom $bom, array $items): array
     {
-        return ['id' => (int) $bom->id, 'bom_no' => $bom->bom_no, 'bom_name' => $bom->bom_name, 'version' => $bom->version, 'is_default' => (bool) $bom->is_default, 'items' => $items];
+        return ['id' => (int) $bom->id, 'bom_no' => $bom->bom_no, 'bom_name' => $bom->bom_name, 'bom_type' => $bom->bom_type,
+            'version' => $bom->version, 'is_default' => (bool) $bom->is_default, 'items' => $items];
     }
 
     /**
@@ -297,13 +312,6 @@ final class WorkOrderPlanBuilder
                     'kitting' => (bool) ($rule['participates_in_kitting'] ?? true)])->values()->all()
                 : [['key' => $firstKey, 'ratio' => 1.0, 'supply_mode' => null, 'kitting' => true]]));
             $item = $items->get($componentId);
-            // 只防多工序路线的歧义默认归属；明确配置、单工序及真正的开料首道仍沿用原规则。
-            $firstName = (string) ($production[0]['operation_name'] ?? '');
-            if (count($production) > 1 && ! $lineTarget && ! $bomTarget && $componentRules->isEmpty()
-                && in_array($item?->cuttingMode(), ['sheet', 'length'], true)
-                && preg_match('/焊接|打磨|总装/u', $firstName) && ! preg_match('/下料|开料|切割/u', $firstName)) {
-                $blocks[] = '板材／管材 '.($line['component_item_name'] ?? $item?->item_name).' 未指定用料工序，不能默认归到首道'.$firstName.'并将其视为开料。请在 BOM 或路线用料规则中明确实际用料工序；已制成零件请使用对应半成品物料';
-            }
             foreach ($targets as $target) {
                 $rows[] = [
                     'operation_key' => $target['key'], 'bom_item_id' => $line['id'] ?? null,

@@ -131,6 +131,7 @@ final class AiStorageQuotaService
         $json = $this->config()->where('enabled', 1)->value('config_json');
         $quotas = json_decode($json ?? '{}', true, 512, JSON_THROW_ON_ERROR)['user_quotas_mb'] ?? [];
         $personal = DB::table('erp_ai_personal_docs')->whereNull('deleted_at')->whereIntegerInRaw('user_legacy_id', $uids)
+            ->where('category', '!=', AiPersonalMemoryService::MEMORY_CATEGORY)
             ->groupBy('user_legacy_id')->selectRaw('user_legacy_id, SUM(media_bytes) AS bytes')->pluck('bytes', 'user_legacy_id');
 
         // 早期 MySQL 8 的 JSON_TABLE 直接映射 JSON null 会报错。只展开数组下标和必填属性，

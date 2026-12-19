@@ -7,10 +7,11 @@ use App\Models\Erp\{ImportBatch, ImportRow};
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\Imports\MasterImportPipeline;
 use App\Services\Erp\ItemManagementScopeService;
+use App\Services\Erp\ThirdPartyServiceConfigService;
+use App\Services\Erp\UploadStorage;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -50,12 +51,19 @@ class ImportController extends Controller
         }
         $scope = $bodyScope ?? $queryScope;
         abort_if($scope !== null && !MasterImportPipeline::supportsScope($data['import_type']), 422, '管理范围只适用于物料或仓库导入批次。');
-        $path = $request->file('file')->store('erp-imports');
-        $batch = ImportBatch::create([
-            'batch_no' => 'IMP-'.now()->format('YmdHis').'-'.Str::upper(Str::random(4)),
-            'import_type' => $data['import_type'], 'file_name' => $request->file('file')->getClientOriginalName(),
-            'stored_path' => $path, 'status' => 'uploaded', 'management_scope' => $scope,
-        ]);
+        $disk = app(ThirdPartyServiceConfigService::class)->resolveUploadDisk('oss', 'local');
+        $path = UploadStorage::putFileAs($disk, 'erp-imports', $file, $file->hashName(), ['visibility' => 'private']);
+        try {
+            // 批次表只有 stored_path，使用磁盘名标记新原件，切换配置后仍可定位。
+            $batch = ImportBatch::create([
+                'batch_no' => 'IMP-'.now()->format('YmdHis').'-'.Str::upper(Str::random(4)),
+                'import_type' => $data['import_type'], 'file_name' => $file->getClientOriginalName(),
+                'stored_path' => $disk.'://'.$path, 'status' => 'uploaded', 'management_scope' => $scope,
+            ]);
+        } catch (\Throwable $error) {
+            UploadStorage::discard($disk, $path);
+            throw $error;
+        }
         return response()->json(['message' => '上传成功', 'data' => $batch], 201);
     }
 
@@ -124,7 +132,8 @@ class ImportController extends Controller
         if ($path !== '') {
             DB::afterCommit(function () use ($path, &$sourceDeleted): void {
                 try {
-                    $sourceDeleted = Storage::delete($path);
+                    [$storage, $key] = MasterImportPipeline::sourceFile($path);
+                    $sourceDeleted = $storage->delete($key);
                 } catch (\Throwable $error) {
                     report($error);
                 }

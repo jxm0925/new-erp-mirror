@@ -84,7 +84,12 @@ final class WarehouseDocumentService
         $header = $document->toArray(); unset($header['items'], $header['lines'], $header['packages']);
         $linePage = $lines->orderBy('id')->paginate($size, ['*'], 'page', $page);
         $linePage->getCollection()->transform(function ($line) use ($kind, $filters) {
-            if ($kind === 'purchase_receipt') $line->setAttribute('allocation_revision', app(PurchaseReceiptPostingRepairApplicationService::class)->allocationRevision($line, $line->allocations));
+            if ($kind === 'purchase_receipt') {
+                $line->setAttribute('allocation_revision', app(PurchaseReceiptPostingRepairApplicationService::class)->allocationRevision($line, $line->allocations));
+                if ($line->item?->materialManagementMode() === 'physical') {
+                    $line->setAttribute('physical_mode', $line->item->cuttingMode());
+                }
+            }
             if (in_array($kind, ['sales_shipment', 'purchase_return'], true)) {
                 $serialIds = $kind === 'sales_shipment' ? ($line->serial_snapshot['inventory_serial_ids'] ?? []) : $line->serialLinks->pluck('inventory_serial_id')->all();
                 $line->setAttribute('serial_nos', DB::table('erp_inventory_serials')->whereIn('id', $serialIds)->orderBy('id')->pluck('serial_no'));
@@ -182,7 +187,11 @@ final class WarehouseDocumentService
             }
             $rows = array_map(fn ($row) => $row + ['id' => $row['material_id'] ?? null, 'item_id' => $row['component_item_id'] ?? null,
                 'item_name' => $row['component_item_name'] ?? '', 'item_code' => $row['component_item_code'] ?? null], $rows);
-            $lines = new LengthAwarePaginator(array_slice($rows, ($page - 1) * $size, $size), count($rows), $size, $page);
+            $pageRows = array_slice($rows, ($page - 1) * $size, $size);
+            if ($kind === 'material_return' && in_array('material_return.dispose', $this->allowed($actions, $permissions), true)) {
+                $pageRows = app(MaterialReturnService::class)->warehouseReworkOptions($return, $pageRows, $user);
+            }
+            $lines = new LengthAwarePaginator($pageRows, count($rows), $size, $page);
         }
         return ['kind' => $kind, 'header' => $header, 'lines' => $lines->toArray(), 'actions' => $this->allowed($actions, $permissions), 'receipt' => null] + $extra;
     }

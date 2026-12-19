@@ -1,5 +1,5 @@
 <view class="wb-page">
-  <!-- 顶部红色概览区（对齐生产工作台视觉体系） -->
+  <!-- 仓库作业概览 -->
   <view wx:if="{{authenticated}}" class="wb-hero">
     <view class="wb-hero-circle wb-hero-circle-1"></view>
     <view class="wb-hero-circle wb-hero-circle-2"></view>
@@ -21,20 +21,20 @@
       </view>
     </view>
 
-    <view class="wb-hero-metrics">
+    <view wx:if="{{summary && summary.types.length}}" class="wb-hero-metrics">
       <view class="wb-metric-item" bindtap="openList">
         <text class="wb-metric-val">{{heroMetrics.total}}</text>
         <text class="wb-metric-lbl">待办总数</text>
       </view>
-      <view class="wb-metric-item">
+      <view wx:if="{{heroMetrics.showInbound}}" class="wb-metric-item">
         <text class="wb-metric-val">{{heroMetrics.inbound}}</text>
         <text class="wb-metric-lbl">待入库/退料</text>
       </view>
-      <view class="wb-metric-item">
+      <view wx:if="{{heroMetrics.showOutbound}}" class="wb-metric-item">
         <text class="wb-metric-val">{{heroMetrics.outbound}}</text>
         <text class="wb-metric-lbl">待配料/出库</text>
       </view>
-      <view class="wb-metric-item">
+      <view wx:if="{{heroMetrics.showStocktake}}" class="wb-metric-item">
         <text class="wb-metric-val">{{heroMetrics.stocktake}}</text>
         <text class="wb-metric-lbl">盘点进行中</text>
       </view>
@@ -43,26 +43,26 @@
 
   <view class="warehouse-page warehouse-workbench wb-body">
     <view wx:if="{{!authenticated && !loading}}" class="warehouse-card warehouse-empty">
-      <van-icon name="user-circle-o" size="88rpx" color="#d81e06" />
+      <van-icon name="user-circle-o" size="88rpx" color="#008b4b" />
       <view class="wb-empty-title">请先登录仓库账号</view>
       <view class="warehouse-muted">登录后可办理入库确认、生产配料、出库审核与库存盘点</view>
       <button class="warehouse-primary wb-login-btn" bindtap="openLogin">立即登录</button>
     </view>
 
     <view wx:elif="{{loading}}" class="warehouse-card warehouse-empty">
-      <van-loading color="#ee160b" size="44rpx" />
+      <van-loading color="#008b4b" size="44rpx" />
       <text class="warehouse-muted">正在加载仓库工作台...</text>
     </view>
 
     <view wx:elif="{{error}}" class="warehouse-card warehouse-empty">
-      <van-icon name="warning-o" size="68rpx" color="#d81e06" />
+      <van-icon name="warning-o" size="68rpx" color="#ef4444" />
       <view class="warehouse-error">{{error}}</view>
       <button class="warehouse-secondary wb-retry-btn" bindtap="load">重新加载</button>
     </view>
 
     <block wx:elif="{{summary}}">
       <!-- 扫码快查区 -->
-      <view class="warehouse-card workspace-scan">
+      <view wx:if="{{showScan}}" class="warehouse-card workspace-scan">
         <view class="wb-scan-head">
           <view class="wb-scan-title-row">
             <view class="wb-scan-dot"></view>
@@ -86,7 +86,7 @@
       </view>
 
       <!-- 盘点冻结预警横幅 -->
-      <view wx:if="{{freezes.length}}" class="workspace-freeze {{freezeOverdue ? 'overdue' : ''}}">
+      <view wx:if="{{freezes.length || otherFreezes}}" class="workspace-freeze {{freezeOverdue ? 'overdue' : ''}}">
         <view class="wb-freeze-icon">
           <van-icon name="warning-o" size="38rpx" color="{{freezeOverdue ? '#da2815' : '#d97706'}}" />
         </view>
@@ -97,11 +97,12 @@
           <view wx:for="{{freezes}}" wx:key="id" class="workspace-freeze-row wb-freeze-desc">
             {{item.warehouse.warehouse_name}} · {{item.location ? item.location.location_name : '全仓'}} · {{item.stocktake_no}}
           </view>
+          <view wx:if="{{otherFreezes}}" class="wb-freeze-desc">部分库区正在盘点，跨仓作业前请与库管确认。</view>
         </view>
       </view>
 
       <!-- 快速操作宫格 -->
-      <view class="warehouse-card wb-shortcuts-card">
+      <view wx:if="{{shortcuts.length}}" class="warehouse-card wb-shortcuts-card">
         <view class="wb-section-head wb-card-section-head">
           <view class="wb-section-title-group">
             <view class="wb-section-dot"></view>
@@ -119,7 +120,7 @@
             data-action="{{item.action}}"
             bindtap="openShortcut"
           >
-            <view class="workspace-icon shortcut-icon-wrap icon-theme-{{item.theme || 'red'}}">
+            <view class="workspace-icon shortcut-icon-wrap icon-theme-{{item.theme}}">
               <van-icon name="{{item.icon}}" size="42rpx" />
             </view>
             <text class="shortcut-title">{{item.label}}</text>
@@ -129,7 +130,7 @@
       </view>
 
       <!-- 待办事项区 -->
-      <view class="warehouse-card wb-todos-card">
+      <view wx:if="{{summary.types.length}}" class="warehouse-card wb-todos-card">
         <view class="workspace-section wb-section-head wb-card-section-head">
           <view class="wb-section-title-group">
             <view class="wb-section-dot"></view>
@@ -154,7 +155,7 @@
             data-key="{{item.key}}"
             bindtap="openTodo"
           >
-            <view class="workspace-icon wb-todo-icon icon-theme-{{item.kind === 'material_preparation' ? 'orange' : item.kind === 'material_return' ? 'amber' : 'red'}}">
+            <view class="workspace-icon wb-todo-icon icon-theme-{{item.kind === 'material_preparation' ? 'orange' : item.kind === 'material_return' ? 'amber' : 'green'}}">
               <van-icon name="{{item.icon}}" size="40rpx" />
             </view>
             <view class="workspace-todo-main">

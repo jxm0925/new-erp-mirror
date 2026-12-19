@@ -17,6 +17,7 @@ class StocktakeFreezeQuery
     public function paginate(array $filters = [], int $page = 1, string $pageName = 'page'): array
     {
         $base = InventoryStocktake::query()->where('stocktake_status', 'counting')
+            ->when(isset($filters['warehouse_ids']), fn ($q) => $q->whereIn('warehouse_id', $filters['warehouse_ids']))
             ->when($filters['management_scope'] ?? null, fn ($q, $scope) => $q->whereHas('warehouse', fn ($w) => $w->where('management_scope', $scope)))
             ->when($filters['warehouse_id'] ?? null, fn ($q, $id) => $q->where('warehouse_id', (int) $id))
             ->when($filters['location_id'] ?? null, fn ($q, $id) => $q->where(fn ($l) => $l->whereNull('location_id')->orWhere('location_id', (int) $id)));

@@ -48,7 +48,7 @@ final class BomPreQuoteCostQueryService
             if ($total !== 1) {
                 return [
                     'status' => $total ? 'ambiguous' : 'not_found', 'is_complete' => false,
-                    'notes' => [$total ? '请指定候选 SKU 和 BOM 后再测算。' : '未找到已审核、启用且在有效期内的默认 BOM。'],
+                    'notes' => [$total ? '请指定候选 SKU 和 BOM 后再测算。' : '未找到已启用且在有效期内的默认 BOM。'],
                     'total' => $total, 'page' => $page, 'limit' => $limit, 'has_more' => $page * $limit < $total,
                     'candidates' => $query->orderBy('s.id')->orderBy('b.id')->forPage($page, $limit)
                         ->get()->map(fn ($row) => (array) $row)->all(),

@@ -13,6 +13,8 @@ use App\Models\Erp\MfgWorkOrderMaterial;
 use App\Models\Erp\MfgWorkOrderOperation;
 use App\Models\Erp\MfgWorkOrderUnit;
 use App\Services\Erp\DocumentNumberService;
+use App\Services\Erp\OrderTemporaryBomService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -20,7 +22,7 @@ use Illuminate\Support\Facades\Validator;
 /**
  * 仓库配料配送：库管按工序配料（按先入先用给出拣货库位/批次/编号，不扣库存）→ 发出（扣库存、记已领、编号登记到设备）
  * → 车间核对实物签收；签收前这批料不能开工。车间拒收后库管重新送达或整单收回入库。
- * 只配“专单配送”的料（半成品由车间自领，工位库存、无需逐单配送的不配；板材管材走集中开料）。车间自领（收料）仍可用，会扣掉仓库正在配的量。
+ * 按单选料和按需求配送均可领用数量管理的板管材；逐张实物仍按开料来源跟踪。车间自领扣掉仓库正在配的量。
  * 配好即在生产内部占住拣货来源（库存行数量和编号），其他收料、配料不再分到；发出严格按原拣货单过账，来源失效须“重新拣货”。
  */
 final class MaterialDeliveryService
@@ -31,6 +33,7 @@ final class MaterialDeliveryService
     public const STATUS_LABELS = ['prepared' => '待发出', 'dispatched' => '待签收', 'signed' => '已签收', 'rejected' => '拒收待处理',
         'recalled' => '已收回', 'cancelled' => '已取消'];
     private const OPEN_WO = ['released', 'in_progress', 'paused'];
+    private const STORED_WARNING = '本次补料含已入库设备，请复核暂估入库成本。已过账的入库成本保持不变。';
     public const NOT_DELIVERED = ['workstation_stock', 'no_per_order_delivery'];
 
     public function __construct(
@@ -38,10 +41,33 @@ final class MaterialDeliveryService
         private readonly MaterialReturnService $returns,
         private readonly WorkOrderService $workOrders,
         private readonly DocumentNumberService $numbers,
+        private readonly OrderTemporaryBomService $temporaryBoms,
     ) {}
 
     /** 本道仓库正在配、还没发出的数量（按物料行）。 */
     public static function preparedQty(int $operationId, ?array $unitIds = null): array { return self::sumLines($operationId, ['prepared'], false, $unitIds); }
+
+    /** 一次读取一道工序的待发按台占用，防止大批量配料为每台每种物料反复查询全部待发单。 */
+    public static function preparedByUnit(int $operationId): array
+    {
+        $out = [];
+        foreach (MfgMaterialDelivery::where('work_order_operation_id', $operationId)->where('status', 'prepared')
+            ->when(DB::transactionLevel() > 0, fn ($q) => $q->lockForUpdate())->get(['work_order_id', 'lines']) as $delivery) {
+            foreach ($delivery->lines as $line) {
+                $materialId = (int) $line['material_id'];
+                $parts = $line['unit_allocations'] ?? [];
+                if (! $parts) {
+                    $ids = $line['unit_ids'] ?? OrderChangeLaborService::legacyUnitIds((int) $delivery->work_order_id);
+                    $parts = array_map(fn ($id) => ['unit_id' => $id, 'qty' => (float) $line['qty'] / count($ids)], $ids);
+                }
+                foreach ($parts as $part) {
+                    $id = (int) $part['unit_id'];
+                    $out[$materialId][$id] = round(($out[$materialId][$id] ?? 0) + (float) $part['qty'], 4);
+                }
+            }
+        }
+        return $out;
+    }
 
     /** 收回但尚待确认的物料也不在车间，不能在冲减已领前被误当作已签收可加工。 */
     public static function unsignedQty(int $operationId, ?array $unitIds = null): array { return self::sumLines($operationId, ['dispatched', 'rejected'], true, $unitIds); }
@@ -147,8 +173,76 @@ final class MaterialDeliveryService
         $semis = Item::query()->whereIn('id', $materials->pluck('component_item_id')->unique())->where('item_type', 'semi_finished')
             ->when($lock, fn ($q) => $q->lockForUpdate())->pluck('id')->map(fn ($id) => (int) $id)->all();
         return $materials->reject(fn ($m) => in_array($m->supply_mode, self::NOT_DELIVERED, true)
-            || in_array($m->cutting_mode, ['sheet', 'length'], true)
             || in_array((int) $m->component_item_id, $semis, true))->values();
+    }
+
+    public function orderTargets(array $filters): array
+    {
+        $keyword = trim((string) ($filters['keyword'] ?? ''));
+        $query = MfgWorkOrder::query()->from('erp_mfg_work_orders as w')
+            ->leftJoin('erp_boms as b', 'b.id', '=', 'w.bom_id')
+            // 子工单不一定直接挂销售订单。只用有效父子关系补充搜索与展示，已转备货的历史关联不能再归到原订单。
+            ->leftJoin('erp_mfg_work_order_links as l', fn ($join) => $join->on('l.child_work_order_id', '=', 'w.id')
+                ->where('w.source_type', 'work_order')->where('l.qty', '>', 0))
+            ->leftJoin('erp_mfg_work_orders as p', 'p.id', '=', 'l.parent_work_order_id')
+            ->select(['w.id', 'w.work_order_no', 'w.source_type', 'w.sales_order_id', 'w.item_id', 'w.item_name',
+                'p.id as parent_work_order_id', 'p.work_order_no as parent_work_order_no',
+                'w.product_name', 'w.sku_name', 'w.planned_qty', 'w.unit_name', 'w.bom_id', 'w.bom_no', 'b.bom_type'])
+            ->selectRaw("COALESCE(NULLIF(w.sales_order_no, ''), p.sales_order_no) as sales_order_no,
+                COALESCE(NULLIF(w.customer_name, ''), p.customer_name) as customer_name")
+            ->selectSub(DB::table('erp_mfg_drawings as d')->selectRaw('COUNT(*)')
+                ->whereColumn('d.work_order_id', 'w.id')->where('d.status', 'active'), 'drawing_count')
+            ->whereIn('w.status', self::OPEN_WO)
+            ->when($keyword !== '', fn ($q) => $q->where(fn ($w) => $w->where('w.work_order_no', 'like', "%{$keyword}%")
+                ->orWhere('p.work_order_no', 'like', "%{$keyword}%")->orWhere('p.sales_order_no', 'like', "%{$keyword}%")
+                ->orWhere('w.sales_order_no', 'like', "%{$keyword}%")->orWhere('w.customer_name', 'like', "%{$keyword}%")
+                ->orWhere('p.customer_name', 'like', "%{$keyword}%")
+                ->orWhere('w.product_name', 'like', "%{$keyword}%")->orWhere('w.item_name', 'like', "%{$keyword}%")
+                ->orWhere('w.sku_name', 'like', "%{$keyword}%")))
+            ->with(['operations' => fn ($q) => $q->where('execution_context', 'production')
+                ->select(['id', 'work_order_id', 'sequence', 'operation_id', 'operation_name', 'status'])])
+            ->orderByDesc('sales_order_no')->orderByRaw('COALESCE(p.id, w.id) DESC')->orderByRaw('p.id IS NOT NULL')->orderBy('w.id');
+        return $query->paginate(min(100, max(1, (int) ($filters['per_page'] ?? 10))), ['*'], 'page', max(1, (int) ($filters['page'] ?? 1)))
+            ->through(fn (MfgWorkOrder $wo) => [
+                'work_order_id' => (int) $wo->id, 'work_order_no' => $wo->work_order_no, 'sales_order_id' => $wo->sales_order_id,
+                'source_type' => $wo->source_type,
+                'source_label' => match ($wo->source_type) { 'sales_order' => '订单主单', 'work_order' => '半成品子单', 'stock' => '备货工单', default => $wo->source_type },
+                'parent_work_order_id' => $wo->parent_work_order_id, 'parent_work_order_no' => $wo->parent_work_order_no,
+                'drawing_count' => (int) $wo->drawing_count,
+                'sales_order_no' => $wo->sales_order_no, 'customer_name' => $wo->customer_name, 'item_id' => (int) $wo->item_id,
+                'item_name' => $wo->item_name, 'product_name' => $wo->product_name, 'sku_name' => $wo->sku_name,
+                'planned_qty' => (float) $wo->planned_qty, 'unit_name' => $wo->unit_name, 'bom_id' => $wo->bom_id,
+                'bom_no' => $wo->bom_no, 'bom_type' => $wo->bom_type, 'has_bom' => $wo->bom_id !== null,
+                'operations' => $wo->operations->map(fn ($op) => $op->only(['id', 'sequence', 'operation_id', 'operation_name', 'status']))->values()->all(),
+            ])->toArray();
+    }
+
+    /** 选择和提交必须同一口径。是否可作生产产出不能用于过滤采购原料，实物则必须另走带实物身份的开料出库。 */
+    private function adHocItems(?int $excludeItemId): Builder
+    {
+        return Item::query()->with('unit:id,unit_name')->where('status', 'enabled')->where('management_scope', 'factory')
+            ->where('is_stock_item', true)->whereNotIn('item_type', ['service', 'office_consumable'])
+            ->where('manufacturing_strategy', '!=', 'phantom')->where('material_management_mode', 'quantity')
+            ->whereHas('unit', fn ($q) => $q->where('status', 'enabled'))
+            ->when($excludeItemId, fn ($q) => $q->whereKeyNot($excludeItemId));
+    }
+
+    public function itemOptions(array $filters): array
+    {
+        $keyword = trim((string) ($filters['keyword'] ?? ''));
+        $page = $this->adHocItems(isset($filters['exclude_item_id']) ? (int) $filters['exclude_item_id'] : null)
+            ->when($filters['category_id'] ?? null, fn ($q, $id) => $q->where('category_id', $id))
+            ->when($keyword !== '', fn ($q) => $q->where(fn ($w) => $w->where('item_code', 'like', "%{$keyword}%")
+                ->orWhere('item_name', 'like', "%{$keyword}%")->orWhere('model', 'like', "%{$keyword}%")->orWhere('spec', 'like', "%{$keyword}%")))
+            ->orderBy('item_code')->orderBy('id')
+            ->paginate(min(100, max(1, (int) ($filters['per_page'] ?? 10))), ['*'], 'page', max(1, (int) ($filters['page'] ?? 1)));
+        $available = $this->issues->itemAvailability($page->getCollection());
+        return $page->through(fn (Item $item) => [
+            'id' => (int) $item->id, 'item_code' => $item->item_code, 'item_name' => $item->item_name,
+            'model' => $item->model, 'spec' => $item->spec, 'unit_id' => (int) $item->unit_id, 'unit_name' => $item->unit->unit_name,
+            'cutting_mode' => $item->cuttingMode(), 'serial_tracking_mode' => $item->serialTrackingMode(),
+            'available_qty' => $available[$item->id] ?? 0.0,
+        ])->toArray();
     }
 
     /** 待配料：已下达未结束工单的车间工序，还有专单配送的料没领、也没在配。车间已有设备在等的排前面。 */
@@ -182,8 +276,17 @@ final class MaterialDeliveryService
             $lines = [];
             $covered = (float) $wo->planned_qty;
             $expected = $this->issues->expectedUnits($op, $wo);
+            $eligible = null;
+            $preparedUnits = null;
             foreach ($this->deliverable($op) as $m) {
-                $left = round($this->issues->neededFor($m, $wo, $expected) - (float) $m->issued_qty - (float) ($prepared[$m->id] ?? 0), 4);
+                if (MaterialIssueService::isCutting($m) || ! empty($wo->bom_snapshot['delivery_extra_qty'][$m->id])) {
+                    $eligible ??= MfgWorkOrderUnit::whereIn('id', CancellationProductionService::productionUnitIds((int) $wo->id))
+                        ->whereNotIn('status', ['stored', 'pending_receipt', 'completed'])->orderBy('unit_no')->pluck('id')->all();
+                    $preparedUnits ??= self::preparedByUnit((int) $op->id);
+                    $left = round(array_sum($this->issues->remainingByUnit($m, $wo, $eligible, $preparedUnits[$m->id] ?? [])), 4);
+                } else {
+                    $left = round($this->issues->neededFor($m, $wo, $expected) - (float) $m->issued_qty - (float) ($prepared[$m->id] ?? 0), 4);
+                }
                 if ($left <= self::EPS) continue;
                 $covered = min($covered, $this->issues->coveredUnits($m, $wo, (float) ($prepared[$m->id] ?? 0)));
                 $lines[] = ['material_id' => (int) $m->id, 'component_item_name' => $m->component_item_name, 'unit_name' => $m->unit_name, 'qty' => $left];
@@ -205,12 +308,166 @@ final class MaterialDeliveryService
         return $rows;
     }
 
-    public static function selectionRules(): array
+    public static function selectionRules(string $identity = 'material_id'): array
     {
-        return ['selections' => 'sometimes|array|max:1000', 'selections.*.material_id' => 'required|integer|min:1|distinct',
+        return ['selections' => 'sometimes|array|max:1000', "selections.*.{$identity}" => 'required|integer|min:1|distinct',
             'selections.*.picks' => 'required|array|min:1|max:1000', 'selections.*.picks.*.balance_id' => 'required|integer|min:1',
             'selections.*.picks.*.qty' => ['required', 'numeric', 'gt:0', 'regex:/^\d+(\.\d{1,4})?$/'],
             'selections.*.picks.*.serial_ids' => 'sometimes|array|max:1000', 'selections.*.picks.*.serial_ids.*' => 'required|integer|min:1'];
+    }
+
+    public static function adHocRules(): array
+    {
+        return [
+            'lines' => 'required|array|min:1|max:100', 'lines.*.item_id' => 'required|integer|min:1|distinct',
+            'lines.*.qty' => 'required|numeric|min:0.0001|max:100000000|decimal:0,4',
+            'unit_ids' => 'nullable|array|min:1|max:1000', 'unit_ids.*' => 'required|integer|min:1|distinct',
+        ] + self::selectionRules('item_id');
+    }
+
+    public function adHocPreview(int $workOrderId, int $operationId, array $lines, array $selections = [], ?array $unitIds = null): array
+    {
+        [$wo, $op] = $this->context($workOrderId, $operationId, false);
+        [$preview] = $this->adHocPlan($wo, $op, $lines, $selections, $unitIds, false);
+        return $preview;
+    }
+
+    public function adHocPrepare(int $workOrderId, int $operationId, array $lines, object $actor, ?string $remark = null,
+        bool $dispatch = false, ?string $expectedSourceRevision = null, array $selections = [], ?array $unitIds = null): array
+    {
+        return DB::transaction(function () use ($workOrderId, $operationId, $lines, $actor, $remark, $dispatch, $expectedSourceRevision, $selections, $unitIds) {
+            [$wo, $op] = $this->context($workOrderId, $operationId, true);
+            [$plan, $materials] = $this->adHocPlan($wo, $op, $lines, $selections, $unitIds, true);
+            if ($plan['short']) $this->fail('stock_short', '可用库存不足：'.implode('、', $plan['short']).'。');
+            if ($expectedSourceRevision !== null && ! hash_equals($plan['source_revision'], $expectedSourceRevision)) {
+                $this->fail('delivery_source_changed', '工单、用料或拣货来源已经变化，请重新预览。', 409);
+            }
+            $picked = [];
+            $extra = $wo->bom_snapshot['delivery_extra_qty'] ?? [];
+            $prepared = self::preparedByUnit((int) $op->id);
+            foreach ($plan['lines'] as &$line) {
+                $material = $materials->get($line['item_id']);
+                $picked[] = $this->applyAdHocDemand($wo, $material, $line, $extra, $prepared[$material->id] ?? []);
+            }
+            unset($line);
+            // 取消配料只释放拣货占用。用料仍属于这些设备，重配、退料再领都不能扩散至其他台号。
+            if ($extra) $wo->bom_snapshot = array_replace((array) $wo->bom_snapshot, ['delivery_extra_qty' => $extra]);
+            $bom = $this->temporaryBoms->syncFromMaterialDelivery($wo, $op, $picked, $plan['target_units'], $actor);
+            $delivery = $this->savePrepared($wo, $op, $plan['lines'], $remark, $actor);
+            $this->workOrders->log($wo, 'material_delivery_prepared', $wo->status, $wo->status,
+                "按订单选料配料并同步临时 BOM {$bom['bom_no']}，{$op->operation_name}（{$delivery->delivery_no}）：".$this->summary($plan['lines']),
+                $actor, ['delivery_id' => $delivery->id, 'temporary_bom' => $bom, 'unit_ids' => $plan['unit_ids'], 'warnings' => $plan['warnings']]);
+            if ($dispatch) $delivery = $this->postPrepared($delivery, $wo, $op, $actor);
+            return $this->row($delivery) + ['target_units' => $plan['target_units'], 'unit_ids' => $plan['unit_ids'], 'temporary_bom' => $bom];
+        }, 5);
+    }
+
+    /** 预览只构造内存用料行；提交在工单、用料、物料及可用余额锁内重新计算，校验成功前不写入。 */
+    private function adHocPlan(MfgWorkOrder $wo, MfgWorkOrderOperation $op, array $lines, array $selections, ?array $unitIds, bool $lock): array
+    {
+        Validator::make(['lines' => $lines, 'selections' => $selections, 'unit_ids' => $unitIds], self::adHocRules())->validate();
+        $requests = collect($lines)->keyBy(fn ($line) => (int) $line['item_id'])->sortKeys();
+        $manual = collect($selections)->keyBy(fn ($selection) => (int) $selection['item_id']);
+        if ($manual->keys()->diff($requests->keys())->isNotEmpty()) $this->fail('material_invalid', '指定拣货来源的物料必须在本次配料清单中。');
+        $materials = MfgWorkOrderMaterial::where('work_order_id', $wo->id)->where('work_order_operation_id', $op->id)
+            ->whereIn('component_item_id', $requests->keys())->orderByDesc('participates_in_kitting')->orderBy('id')
+            ->when($lock, fn ($q) => $q->lockForUpdate())->get()->unique('component_item_id')->keyBy('component_item_id');
+        $items = $this->adHocItems((int) $wo->item_id)->whereIn('id', $requests->keys())->orderBy('id')
+            ->when($lock, fn ($q) => $q->lockForUpdate())->get()->keyBy('id');
+        if ($items->count() !== $requests->count()) $this->fail('material_invalid', '请选择可领用的工厂库存物料，不能领用本工单产出物料自身。');
+        [$scope, $warnings] = $this->adHocScope($wo, $unitIds, $lock);
+        $prepared = self::preparedQty((int) $op->id);
+        $rows = []; $short = [];
+        $allocated = ['balances' => [], 'serials' => []];
+        foreach ($requests as $id => $request) {
+            $item = $items->get($id);
+            $qty = round((float) $request['qty'], 4);
+            $unitQty = round($qty / count($scope), 4);
+            if ($unitQty <= 0) $this->fail('quantity_invalid', $item->item_name.' 单台用量不足 0.0001，请减少本次设备数。');
+            if (! $materials->has($id)) {
+                $materials->put($id, new MfgWorkOrderMaterial([
+                    'work_order_id' => $wo->id, 'work_order_operation_id' => $op->id, 'component_item_id' => $id,
+                    'component_item_code' => $item->item_code, 'component_item_name' => $item->item_name, 'unit_name' => $item->unit->unit_name,
+                    'unit_qty' => $unitQty, 'qty_ratio' => 1, 'issued_qty' => 0, 'required_qty' => 0,
+                    'participates_in_kitting' => true, 'cutting_mode' => $item->cuttingMode(),
+                ]));
+            }
+            $m = $materials->get($id);
+            $available = $this->issues->deliveryAvailability($m, $wo);
+            if ($lock && $qty > array_sum($available) + self::EPS) {
+                $this->fail('stock_short', $item->item_name.' 可用库存不足，请核对待发占用和本次配料数量。');
+            }
+            [$picks, $left] = $this->pick($m, $wo, $qty, $manual->get($id), $lock, $allocated);
+            self::holdPlan($allocated, $picks);
+            if ($left > self::EPS) $short[] = $item->item_name.' 要 '.$this->num($qty).'，可用 '.$this->num($qty - $left).$m->unit_name;
+            $allocations = $this->splitAllocation($qty, $scope, $picks);
+            $rows[] = $this->lineOf($m, $qty, $picks, $available) + [
+                'ad_hoc' => true, 'warnings' => $warnings, 'item_id' => $id, 'unit_ids' => array_column($allocations, 'unit_id'), 'unit_allocations' => $allocations,
+                'short_qty' => round($left, 4), 'available_qty' => round(array_sum($available), 4),
+                'required_qty' => (float) $m->required_qty, 'issued_qty' => (float) $m->issued_qty, 'prepared_qty' => (float) ($prepared[$m->id] ?? 0),
+                'serial_tracking_mode' => $item->serialTrackingMode(), 'cutting_mode' => $item->cuttingMode(), 'spec' => $item->spec,
+            ];
+        }
+        app(UnitComponentService::class)->adHocSerialTargets($wo, $rows, $lock);
+        // 新增行尚无工单用料 ID。版本同时覆盖物料身份、工单版本和设备范围，不能把其他物料/工序的预览拿来提交。
+        $demands = array_map(fn ($row) => [$row['item_id'], $row['required_qty'], $row['issued_qty'], $row['prepared_qty']], $rows);
+        $revision = hash('sha256', json_encode([$wo->id, $wo->business_version, $wo->bom_id, $op->id, $demands, $scope, $warnings,
+            self::sourceRevision($rows)], JSON_THROW_ON_ERROR));
+        return [[
+            'work_order_id' => (int) $wo->id, 'work_order_no' => $wo->work_order_no, 'sales_order_no' => $wo->sales_order_no,
+            'operation_id' => (int) $op->id, 'operation_name' => $op->operation_name, 'planned_qty' => (float) $wo->planned_qty,
+            'target_units' => count($scope), 'unit_ids' => $scope, 'warnings' => $warnings, 'lines' => $rows, 'short' => $short,
+            'source_revision' => $revision, 'temporary_bom' => $this->temporaryBoms->preview($wo),
+        ], $materials];
+    }
+
+    private function adHocScope(MfgWorkOrder $wo, ?array $requested, bool $lock): array
+    {
+        $units = MfgWorkOrderUnit::where('work_order_id', $wo->id)->whereNotIn('status', ['cancelled', 'scrapped'])
+            ->orderBy('unit_no')->when($lock, fn ($q) => $q->lockForUpdate())->get(['id', 'serial_no', 'status']);
+        $eligible = $units->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $scope = $requested === null ? $eligible : array_values(array_intersect($eligible, array_map('intval', $requested)));
+        if (! $scope || ($requested !== null && count($requested) !== count($scope))) {
+            $this->fail('unit_invalid', '请选择本工单未取消、未报废的设备。');
+        }
+        CancellationProductionService::assertProductionAllowed((int) $wo->id, $scope);
+        return [$scope, $units->whereIn('id', $scope)->contains('status', 'stored') ? [self::STORED_WARNING] : []];
+    }
+
+    /** 追溯编号必须整件归台。其余数量按万分位分摊尾差，所有分配合计严格等于本次领用量。 */
+    private function splitAllocation(float $qty, array $scope, array $picks): array
+    {
+        $serials = array_sum(array_map(fn ($pick) => count($pick['serial_ids'] ?? []), $picks));
+        $loose = (int) round($qty * 10000) - $serials * 10000;
+        $count = count($scope);
+        $allocations = [];
+        foreach ($scope as $index => $id) {
+            $whole = intdiv($serials, $count) + (int) ($index < $serials % $count);
+            $share = intdiv($loose, $count) + (int) ($index < $loose % $count);
+            if ($whole || $share) $allocations[] = ['unit_id' => $id, 'qty' => $whole + $share / 10000];
+        }
+        return $allocations;
+    }
+
+    /** 先消耗该台原有未领定额，只把超额部分增补到该台；用料行总需求始终覆盖已领、待发及本次数量。 */
+    private function applyAdHocDemand(MfgWorkOrder $wo, MfgWorkOrderMaterial $m, array &$line, array &$extra, array $prepared): array
+    {
+        $new = ! $m->exists;
+        $data = ['item_id' => $line['item_id'], 'qty' => $line['qty'], 'is_new' => $new,
+            'previous_required_qty' => (float) $m->required_qty, 'previous_unit_qty' => $new ? 0.0 : (float) $m->unit_qty];
+        $increase = [];
+        $remaining = $new ? [] : $this->issues->remainingByUnit($m, $wo, $line['unit_ids'], $prepared);
+        foreach ($line['unit_allocations'] as $part) {
+            $id = $part['unit_id'];
+            $delta = round($part['qty'] - ($remaining[$id] ?? 0), 4);
+            if ($delta > self::EPS) $increase[$id] = $delta;
+        }
+        $m->required_qty = round(max((float) $m->required_qty + array_sum($increase), (float) $m->issued_qty + $line['prepared_qty'] + $line['qty']), 4);
+        $m->save();
+        foreach ($increase as $id => $qty) $extra[$m->id][$id] = round(($extra[$m->id][$id] ?? 0) + $qty, 4);
+        $line['material_id'] = (int) $m->id;
+        $line['required_qty'] = (float) $m->required_qty;
+        return $data + ['material_id' => (int) $m->id];
     }
 
     /** 配料预览：这次配到第几台、每种料从哪个库位拿多少（不扣库存）。 */
@@ -250,6 +507,14 @@ final class MaterialDeliveryService
     public function candidates(int $workOrderId, int $operationId, array $filters): array
     {
         [$wo, $op] = $this->context($workOrderId, $operationId, false);
+        // 按订单选择的新料在预览阶段还没有工单用料 ID，按物料查询时也须走提交所用的资格限制。
+        if (! isset($filters['material_id']) && isset($filters['item_id'])) {
+            $item = $this->adHocItems((int) $wo->item_id)->find($filters['item_id']);
+            if (! $item) $this->fail('material_invalid', '请选择可领用的工厂物料。');
+            $material = new MfgWorkOrderMaterial(['component_item_id' => $item->id, 'component_item_name' => $item->item_name,
+                'component_item_code' => $item->item_code, 'unit_name' => $item->unit->unit_name]);
+            return $this->issues->deliveryCandidates($material, $wo, $filters);
+        }
         $material = $this->deliverable($op)->firstWhere('id', (int) $filters['material_id']);
         if (! $material) $this->fail('material_invalid', '所选物料不在本道配料范围内，请刷新后重选。');
         return $this->issues->deliveryCandidates($material, $wo, $filters);
@@ -270,8 +535,11 @@ final class MaterialDeliveryService
             // MySQL JSON 可能重排对象字段，预览与落库后按同一键序和精度计算。
             $allocations = array_map(fn ($a) => ['unit_id' => (int) ($a['unit_id'] ?? 0),
                 'qty' => number_format((float) ($a['qty'] ?? 0), 4, '.', '')], (array) ($line['unit_allocations'] ?? []));
-            return ['material_id' => (int) $line['material_id'], 'qty' => number_format((float) $line['qty'], 4, '.', ''),
+            $source = ['material_id' => (int) $line['material_id'], 'qty' => number_format((float) $line['qty'], 4, '.', ''),
                 'unit_ids' => $line['unit_ids'] ?? null, 'unit_allocations' => $allocations, 'picks' => $picks];
+            // 按单配料按拣货顺序把编号落到指定设备，换序也需要重新核对。历史配送的版本算法保持不变。
+            if (! empty($line['ad_hoc'])) $source['serial_order'] = collect($line['picks'])->flatMap(fn ($p) => $p['serial_ids'] ?? [])->values()->all();
+            return $source;
         }, $lines);
         usort($sources, fn ($a, $b) => $a['material_id'] <=> $b['material_id']);
         return hash('sha256', json_encode($sources, JSON_THROW_ON_ERROR));
@@ -287,15 +555,21 @@ final class MaterialDeliveryService
             if ($dispatch || $expectedSourceRevision !== null) $this->assertSourceRevision($lines, $expectedSourceRevision);
             if ($short) $this->fail('stock_short', '库存不够，这次配不了：'.implode('、', $short).'。可以少配几台，或找采购。');
             if (! $lines) $this->fail('nothing_to_deliver', $op->operation_name.'这些设备的料已经收齐或正在配送。');
-            $delivery = MfgMaterialDelivery::create([
-                'delivery_no' => $this->numbers->next('material_delivery', 'MDL'), 'work_order_id' => $wo->id, 'work_order_operation_id' => $op->id,
-                'status' => 'prepared', 'unit_qty' => count($scope), 'lines' => $lines, 'remark' => $remark ? mb_substr($remark, 0, 500) : null,
-                'prepared_by_legacy_id' => $this->actorId($actor), 'prepared_by_name' => $this->actorName($actor), 'prepared_at' => now(),
-            ]);
+            $delivery = $this->savePrepared($wo, $op, $lines, $remark, $actor);
             $this->workOrders->log($wo, 'material_delivery_prepared', $wo->status, $wo->status,
                 "{$op->operation_name}仓库配料（{$delivery->delivery_no}，第 ".$this->num($done + 1).'–'.$this->num($target).' 台）：'.$this->summary($lines), $actor, ['delivery_id' => $delivery->id]);
             return $dispatch ? $this->postPrepared($delivery, $wo, $op, $actor) : $delivery;
         }, 5);
+    }
+
+    private function savePrepared(MfgWorkOrder $wo, MfgWorkOrderOperation $op, array $lines, ?string $remark, object $actor): MfgMaterialDelivery
+    {
+        return MfgMaterialDelivery::create([
+            'delivery_no' => $this->numbers->next('material_delivery', 'MDL'), 'work_order_id' => $wo->id, 'work_order_operation_id' => $op->id,
+            'status' => 'prepared', 'unit_qty' => count($this->issues->allocationUnitIds($lines)), 'lines' => $lines,
+            'remark' => $remark ? mb_substr($remark, 0, 500) : null,
+            'prepared_by_legacy_id' => $this->actorId($actor), 'prepared_by_name' => $this->actorName($actor), 'prepared_at' => now(),
+        ]);
     }
 
     private function assertSourceRevision(array $lines, ?string $expected): void
@@ -312,9 +586,11 @@ final class MaterialDeliveryService
         $materials = MfgWorkOrderMaterial::query()->where('work_order_id', $wo->id)->where('work_order_operation_id', $op->id)
             ->whereIn('id', array_column($lines, 'material_id'))->orderBy('id')->lockForUpdate()->get()->keyBy('id');
         $scope = $this->issues->allocationUnitIds($lines);
+        // 只有库管走按订单选料生成的整单才允许向已完工设备补料；普通配料沿用原状态限制。
+        $adHoc = collect($lines)->every(fn ($line) => ($line['ad_hoc'] ?? false) === true);
         $eligible = MfgWorkOrderUnit::where('work_order_id', $wo->id)->whereIn('id', $scope)
-            ->whereNotIn('status', ['stored', 'pending_receipt', 'completed', 'scrapped', 'cancelled'])
-            ->orderBy('id')->lockForUpdate()->pluck('id');
+            ->whereNotIn('status', $adHoc ? ['scrapped', 'cancelled'] : ['stored', 'pending_receipt', 'completed', 'scrapped', 'cancelled'])
+            ->orderBy('id')->lockForUpdate()->get(['id', 'status']);
         if ($eligible->count() !== count($scope) || (float) $delivery->unit_qty !== (float) count($scope)
             || $materials->count() !== count($lines)) {
             $this->fail('delivery_stale', '配料单的用料或设备范围已变化，请刷新后核对，必要时取消后重新配料。', 409);
@@ -328,7 +604,7 @@ final class MaterialDeliveryService
             }
         }
         $this->issues->lockItems($materials->pluck('component_item_id'));
-        return [$materials, $scope];
+        return [$materials, $scope, $adHoc && $eligible->contains('status', 'stored') ? [self::STORED_WARNING] : []];
     }
 
     /**
@@ -352,12 +628,13 @@ final class MaterialDeliveryService
                 if ($left > self::EPS) { $short[] = $m->component_item_name.' 要 '.$this->num($qty).'，可用 '.$this->num($qty - $left); continue; }
                 $new = $line;
                 $new['picks'] = $this->lineOf($m, $qty, $picks, $available)['picks'];
-                $this->holdPlan($allocated, $picks);
+                self::holdPlan($allocated, $picks);
                 $place = fn ($l) => collect($l['picks'] ?? [])->map(fn ($p) => ($p['location_code'] ?? '').($p['batch_no'] ? '/'.$p['batch_no'] : '').' '.$this->num((float) $p['qty']))->implode('，');
                 if ($place($line) !== $place($new)) $changes[] = $m->component_item_name.'：'.($place($line) ?: '无').' → '.$place($new);
                 $lines[] = $new;
             }
             if ($short) $this->fail('stock_short', '库存不够，重新拣货失败：'.implode('、', $short).'。可以取消这张配料单少配几台。');
+            app(UnitComponentService::class)->adHocSerialTargets($wo, $lines, true);
             $delivery->update(['lines' => $lines]);
             $this->logFor($delivery, 'material_delivery_repicked', "配料单 {$delivery->delivery_no} 重新拣货".($changes ? '：'.implode('；', $changes) : '（来源未变）'), $actor);
             return $delivery->fresh();
@@ -378,7 +655,7 @@ final class MaterialDeliveryService
     /** 仅接收本事务新建或已锁定并核对来源版本的待发单，发出时不再自动换批。 */
     private function postPrepared(MfgMaterialDelivery $delivery, MfgWorkOrder $wo, MfgWorkOrderOperation $op, object $actor): MfgMaterialDelivery
     {
-        [$materials, $scope] = $this->lockedAllocation($delivery, $wo, $op);
+        [$materials, $scope, $warnings] = $this->lockedAllocation($delivery, $wo, $op);
         $plan = [];
         $problems = [];
         $planned = ['balances' => [], 'serials' => []];
@@ -389,17 +666,18 @@ final class MaterialDeliveryService
                 'serial_ids' => array_map('intval', (array) ($p['serial_ids'] ?? []))], (array) ($line['picks'] ?? []));
             if (abs(array_sum(array_column($picks, 'qty')) - $qty) > self::EPS) $this->fail('delivery_source_invalid', ($line['component_item_name'] ?? '物料').' 拣货明细与配料数量不一致，请点“重新拣货”。');
             $problems = array_merge($problems, $this->issues->verifyPicks($m, $wo, $picks, (int) $delivery->id, true, $planned));
-            $this->holdPlan($planned, $picks);
-            $plan[] = ['material' => $m, 'qty' => $qty, 'picks' => $picks, 'unit_ids' => $line['unit_ids'],
+            self::holdPlan($planned, $picks);
+            $plan[] = ['material' => $m, 'qty' => $qty, 'picks' => $picks, 'ad_hoc' => $line['ad_hoc'] ?? false, 'unit_ids' => $line['unit_ids'],
                 'unit_allocations' => $line['unit_allocations']];
         }
         if ($problems) $this->fail('delivery_source_invalid', '拣货来源已变化，不能照单发出：'.implode('；', $problems).'。请点“重新拣货”按新库位拣货后再发出。');
         $issue = $this->issues->post($wo, $op, $plan, (float) $delivery->unit_qty, '仓库配送 '.$delivery->delivery_no, $actor, [], $scope);
+        if ($warnings) $delivery->lines = array_map(fn ($line) => array_replace($line, ['warnings' => $warnings]), $delivery->lines);
         $delivery->update(['status' => 'dispatched', 'material_issue_id' => $issue->id,
             'dispatched_by_legacy_id' => $this->actorId($actor), 'dispatched_by_name' => $this->actorName($actor), 'dispatched_at' => now()]);
         $this->workOrders->log($wo, 'material_delivery_dispatched', $wo->status, $wo->status,
             "配料单 {$delivery->delivery_no} 已发出（领料单 {$issue->issue_no}，按拣货单扣库存），等{$op->operation_name}签收：".$this->summary((array) $delivery->lines), $actor,
-            ['delivery_id' => $delivery->id, 'issue_id' => $issue->id]);
+            ['delivery_id' => $delivery->id, 'issue_id' => $issue->id, 'warnings' => $warnings]);
         return $delivery->fresh();
     }
 
@@ -517,6 +795,7 @@ final class MaterialDeliveryService
             'material_return_id' => $materialReturn?->id, 'return_status' => $materialReturn?->status,
             'return_business_version' => $materialReturn ? (int) $materialReturn->business_version : null,
             'source_revision' => self::sourceRevision((array) $d->lines),
+            'warnings' => collect($d->lines)->pluck('warnings')->flatten()->filter()->unique()->values()->all(),
             'source_problems' => $d->status === 'prepared' ? $this->sourceProblems($d) : [],
         ];
     }
@@ -526,7 +805,7 @@ final class MaterialDeliveryService
     {
         $selections = collect(Validator::make(['selections' => $selections], self::selectionRules())->validate()['selections'])->keyBy('material_id');
         $materials = $this->deliverable($op, $lock);
-        if ($materials->isEmpty()) $this->fail('no_material', $op->operation_name.'没有要仓库配送的料（半成品由车间自领，板材管材走集中开料，工位库存的料不逐单配送）。');
+        if ($materials->isEmpty()) $this->fail('no_material', $op->operation_name.'没有要仓库配送的料（半成品由车间自领，逐张实物按开料领用，工位库存不逐单配送）。');
         if ($selections->keys()->diff($materials->pluck('id'))->isNotEmpty()) $this->fail('material_invalid', '所选物料不在本道配料范围内，请刷新后重选。');
         // 在本道之前就报废的设备不会再到本道，不再为它们配料。
         $planned = $this->issues->expectedUnits($op, $wo, $lock);
@@ -544,13 +823,12 @@ final class MaterialDeliveryService
         $short = [];
         $allocated = ['balances' => [], 'serials' => []];
         $stockBalances = [];
+        $preparedUnits = self::preparedByUnit((int) $op->id);
         // 先保留人工已核对的来源，其余同料行再从剩余库存自动分配，避免 FIFO 抢走自选批次。
         foreach ($materials->sortBy(fn ($m) => $selections->has($m->id) ? 0 : 1) as $m) {
             $unitAllocations = [];
-            foreach ($unitIds as $unitId) {
-                $alreadyPrepared = self::preparedQty((int) $op->id, [(int) $unitId]);
-                $need = round($this->issues->neededFor($m, $wo, 1) - $this->issues->quantityForUnits($m, $wo, [(int) $unitId]) - (float) ($alreadyPrepared[$m->id] ?? 0), 4);
-                if ($need > self::EPS) $unitAllocations[] = ['unit_id' => (int) $unitId, 'qty' => $need];
+            foreach ($this->issues->remainingByUnit($m, $wo, $unitIds, $preparedUnits[$m->id] ?? []) as $unitId => $need) {
+                $unitAllocations[] = ['unit_id' => (int) $unitId, 'qty' => $need];
             }
             $qty = round(array_sum(array_column($unitAllocations, 'qty')), 4);
             if ($qty <= self::EPS) {
@@ -559,17 +837,7 @@ final class MaterialDeliveryService
             }
             $available = $this->issues->deliveryAvailability($m, $wo, $allocated);
             $stockBalances[$m->component_item_id] ??= $this->issues->deliveryAvailability($m, $wo);
-            if ($selections->has($m->id)) {
-                $picks = array_map(fn ($p) => ['balance_id' => (int) $p['balance_id'], 'qty' => (float) $p['qty'],
-                    'serial_ids' => array_map('intval', $p['serial_ids'] ?? [])], $selections->get($m->id)['picks']);
-                if (abs(array_sum(array_column($picks, 'qty')) - $qty) > self::EPS)
-                    $this->fail('delivery_quantity_mismatch', $m->component_item_name.' 本次需要 '.$this->num($qty).($m->unit_name ?: '').'，所选各批数量合计必须一致。');
-                $problems = $this->issues->verifyPicks($m, $wo, $picks, null, $lock, $allocated);
-                if ($problems) $this->fail('delivery_source_invalid', implode('；', $problems).'，请刷新后重选。', 409);
-                $left = 0.0;
-            } else {
-                [$picks, $left] = $this->issues->allocate($m, $qty, $wo, null, $allocated);
-            }
+            [$picks, $left] = $this->pick($m, $wo, $qty, $selections->get($m->id), $lock, $allocated);
             if ($left > self::EPS) $short[] = $m->component_item_name.' 要 '.$this->num($qty).'，仓库可用 '.$this->num($qty - $left).($m->unit_name ?: '');
             $item = Item::query()->findOrFail($m->component_item_id);
             $lines[] = $this->lineOf($m, $qty, $picks, $stockBalances[$m->component_item_id]) + ['short_qty' => round($left, 4),
@@ -577,12 +845,24 @@ final class MaterialDeliveryService
                 'required_qty' => (float) $m->required_qty, 'issued_qty' => (float) $m->issued_qty, 'prepared_qty' => (float) ($prepared[$m->id] ?? 0),
                 'available_qty' => round(array_sum($available), 4), 'stock_available_qty' => round(array_sum($stockBalances[$m->component_item_id]), 4),
                 'serial_tracking_mode' => $item->serialTrackingMode(), 'spec' => $item->spec];
-            $this->holdPlan($allocated, $picks);
+            self::holdPlan($allocated, $picks);
         }
         // 首种料可能只缺第 2 台。预览带回的编号仍按原选台顺序，否则直发重算时其他行会被换序，误报来源变化。
         $allocatedIds = collect($lines)->flatMap(fn ($line) => $line['unit_ids'])->all();
         $scope = array_values(array_intersect(array_map('intval', $unitIds), $allocatedIds));
         return [collect($lines)->sortBy('material_id')->values()->all(), $short, (float) $done, (float) min($planned, $done + count($scope)), $scope];
+    }
+
+    private function pick(MfgWorkOrderMaterial $m, MfgWorkOrder $wo, float $qty, ?array $selection, bool $lock, array $allocated = []): array
+    {
+        if ($selection === null) return $this->issues->allocate($m, $qty, $wo, null, $allocated);
+        $picks = array_map(fn ($p) => ['balance_id' => (int) $p['balance_id'], 'qty' => (float) $p['qty'],
+            'serial_ids' => array_map('intval', $p['serial_ids'] ?? [])], $selection['picks']);
+        if (abs(array_sum(array_column($picks, 'qty')) - $qty) > self::EPS)
+            $this->fail('delivery_quantity_mismatch', $m->component_item_name.' 本次需要 '.$this->num($qty).($m->unit_name ?: '').'，所选各批数量合计必须一致。');
+        $problems = $this->issues->verifyPicks($m, $wo, $picks, null, $lock, $allocated);
+        if ($problems) $this->fail('delivery_source_invalid', implode('；', $problems).'，请刷新后重选。', 409);
+        return [$picks, 0.0];
     }
 
     /** 待发出配料单的拣货来源现在是否仍能照单出库（列表提示“来源已失效”）。 */
@@ -597,7 +877,7 @@ final class MaterialDeliveryService
             $m = $materials->get((int) $line['material_id']);
             $picks = (array) ($line['picks'] ?? []);
             if ($m) $out = array_merge($out, $this->issues->verifyPicks($m, $wo, $picks, (int) $d->id, false, $planned));
-            $this->holdPlan($planned, $picks);
+            self::holdPlan($planned, $picks);
         }
         return $out;
     }
@@ -621,7 +901,7 @@ final class MaterialDeliveryService
             }, $picks)];
     }
 
-    private function holdPlan(array &$planned, array $picks): void
+    public static function holdPlan(array &$planned, array $picks): void
     {
         foreach ($picks as $pick) {
             $id = (int) $pick['balance_id'];

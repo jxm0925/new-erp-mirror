@@ -137,6 +137,8 @@
   color: #64748b;
   border-radius: 14rpx;
   display: flex;
+  flex-wrap: wrap;
+  word-break: break-all;
   align-items: center;
   justify-content: center;
   gap: 6rpx;
@@ -145,7 +147,7 @@
 
 .tasks-tab.on {
   background: #ffffff;
-  color: #d81e06;
+  color: #008b4b;
   font-weight: 800;
   box-shadow: 0 4rpx 12rpx rgba(15, 23, 42, 0.06);
 }
@@ -153,10 +155,6 @@
 .tasks-tab-count {
   font-size: 23rpx;
   font-weight: 700;
-}
-
-.tasks-tab-count.is-review {
-  color: #d81e06;
 }
 
 .tasks-search {
@@ -579,6 +577,21 @@
   margin-top: 18rpx;
   padding-top: 16rpx;
   border-top: 1rpx dashed #e2e8f0;
+}
+
+.review-approve {
+  background: #008b4b;
+  box-shadow: none;
+}
+
+.review-pager {
+  flex-wrap: wrap;
+}
+
+.review-pager .mt-btn.ghost {
+  color: #008b4b;
+  background: #f0fdf4;
+  border-color: #008b4b;
 }
 
 .tasks-page-pill {

@@ -17,11 +17,11 @@ class ApprovalAttachmentApplicationService
         $task = ApprovalTask::query()->with('nodes')->findOrFail($taskId);
         if ($task->task_status !== 'PENDING') throw ValidationException::withMessages(['task' => '已结束的审核任务不能继续上传附件。']);
         $node = $task->nodes->firstWhere('node_status', 'PENDING');
-        $disk = (string) config('erp.approval_attachment_disk', env('ERP_APPROVAL_ATTACHMENT_DISK', 'oss'));
+        $disk = app(ThirdPartyServiceConfigService::class)->resolveUploadDisk(config('erp.approval_attachment_disk', 'oss'), 'local');
         $directory = 'erp/approval/'.date('Ymd');
         $extension = strtolower($file->getClientOriginalExtension() ?: $file->extension() ?: 'bin');
-        $path = Storage::disk($disk)->putFileAs($directory, $file, Str::uuid().'.'.$extension, ['visibility' => 'public']);
-        abort_if(!$path, 500, '审核附件上传失败。');
+        $options = $disk === 'oss' ? ['visibility' => 'public'] : [];
+        $path = UploadStorage::putFileAs($disk, $directory, $file, Str::uuid().'.'.$extension, $options);
         try {
             return DB::transaction(fn () => ApprovalTaskAttachment::create([
                 'approval_task_id' => $task->id, 'approval_task_node_id' => $node?->id,
@@ -32,7 +32,8 @@ class ApprovalAttachmentApplicationService
                 'uploaded_at' => now(),
             ]));
         } catch (\Throwable $e) {
-            Storage::disk($disk)->delete($path); throw $e;
+            UploadStorage::discard($disk, $path);
+            throw $e;
         }
     }
 
@@ -42,7 +43,7 @@ class ApprovalAttachmentApplicationService
             throw ValidationException::withMessages(['attachment' => '只能删除本人上传的审核附件。']);
         }
         DB::transaction(function () use ($attachment) {
-            Storage::disk($attachment->storage_disk)->delete($attachment->storage_path);
+            abort_unless(Storage::disk($attachment->storage_disk)->delete($attachment->storage_path), 500, '审核附件删除失败。');
             $attachment->delete();
         });
     }

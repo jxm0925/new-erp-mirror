@@ -1,11 +1,21 @@
 const packing = require('../../../services/packing');
 const view = require('../../../utils/warehouse-page');
+const { parseSerial } = require('../task/task-format');
 const shipmentLabels = require('../../../utils/warehouse-document').labels;
 const statusLabels = { READY: '待作业', WAITING: '等待前序', IN_PROGRESS: '作业中', WAIT_QUALITY: '待质检', COMPLETED: '已完成', CANCELLED: '已取消' };
 const statusTags = { READY: 'blue', WAITING: 'gray', IN_PROGRESS: 'amber', WAIT_QUALITY: 'purple', COMPLETED: 'green', CANCELLED: 'gray' };
 const outboundLabels = { pending: '待库管审核', approved: '审核通过', rejected: '已驳回', posted: '已出库', withdrawn: '已撤回' };
 const outboundTags = { pending: 'amber', approved: 'green', rejected: 'red', posted: 'green', withdrawn: 'gray' };
 const pad = n => (n < 10 ? '0' : '') + n;
+function stagingValue(detail, row) {
+  return row ? { warehouse_id: detail.warehouse_id, warehouse_name: detail.warehouse_name,
+    location_id: row.id, location_code: row.location_code, label: row.label } : {};
+}
+function pickSerialAllowed(detail, code) {
+  if ((detail.serial_nos || []).length) return detail.serial_nos.includes(code);
+  return (detail.candidate_serials || []).some(serial => serial.serial_no === code
+    && Number(serial.warehouse_id) === Number(detail.warehouse_id));
+}
 function clock(seconds) {
   const s = Math.max(0, Math.floor(seconds));
   return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s % 3600 / 60))}:${pad(s % 60)}`;
@@ -38,6 +48,15 @@ function describeOutbound(application) {
     statusLabel, deliveryLabel, statusTag: outboundTags[status] || 'gray',
     packageText: (application.package_nos || []).join('、'),
   });
+}
+function deliveryLine(row) {
+  return Object.assign({}, row, { qtyText: view.quantity(row.base_qty), serialText: (row.serial_nos || []).join('、') });
+}
+function deliveryPackage(row) {
+  return Object.assign({}, row, { delivery_lines: (row.delivery_lines || []).map(deliveryLine) });
+}
+function deliveryKey(row) {
+  return JSON.stringify([row.package_no, row.item_code, row.batch_no, row.base_qty, row.serial_nos, row.delivery_lines]);
 }
 const display = require('../../../utils/production-display');
 const request = require('../../../utils/erp-request');
@@ -75,8 +94,7 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     peoplePage: 1, peopleLast: 1, departments: [{ id: 0, name: '全部部门' }], departmentIndex: 0, peopleError: '',
     materialsOpen: false, materialRows: [], materialDrafts: [], materialKeyword: '', materialPage: 1, materialLast: 1, materialError: '', productShortages: {}, showKittingShortages: false,
     dispatchOpen: false, dispatchMode: 'dispatch', carrierName: '', trackingNo: '', dispatchError: '', dispatchCode: '',
-    dispatchRows: [], dispatchSelected: {}, dispatchSelectedRows: [], dispatchPackageCount: 0,
-    dispatchPage: 1, dispatchLast: 1, dispatchLoading: false, dispatchVersion: 0, dispatchShipmentNo: '',
+    dispatchChoices: [], dispatchChoiceCount: 0, dispatchReview: null,
     categories: [{ id: 0, category_name: '全部分类' }], categoryIndex: 0,
     identityOpen: false, identityRows: [], selectedIdentities: [], identityMaterial: {}, identityPage: 1, identityLast: 1, identityKeyword: '',
     operationSerialIds: [], inspectionOpen: false, inspectionResult: 'passed', inspectionReason: '', inspectionMedia: [], mediaBusy: false, inspectionError: '', inspectionNeedsReturn: false,
@@ -91,7 +109,8 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     const my = row.my || { closed_minutes: 0, timing: false };
     const ownerOnly = Boolean(my.is_participant && my.role === 'OWNER');
     const waterInspection = Boolean(row.shipment_operation_type === 'water_test' && ownerOnly
-      && can('sales_order.shipment.packing.quality') && (actions.complete || actions.inspect));
+      && can('sales_order.shipment.packing.quality') && actions.complete);
+    const packInspection = row.shipment_operation_type === 'packing' && Boolean(actions.inspect);
     const repairRows = (row.serial_results || []).filter(serial => serial.repair && serial.repair.state !== 'returned');
     const specText = contents.map(c => buildSpecText(c)).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join('、');
     const outbound = row.outbound || {};
@@ -132,21 +151,21 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
         qtyText: view.quantity(req.required_base_qty),
       })),
       is_public_snapshot: row.is_public_snapshot === true || row.is_public_snapshot === 1 || row.is_public_snapshot === '1',
-      qtyText: view.quantity(row.planned_base_qty), allowed_actions: actions, waterInspection,
+      qtyText: view.quantity(row.planned_base_qty), allowed_actions: actions, waterInspection, packInspection,
       salesOrderNo: (info && info.sales_order_no) || row.sales_order_no || '',
       salespersonName: (info && info.salesperson_name) || row.salesperson_name || '',
       customerName: (info && info.customer_name) || row.customer_name || '',
       dueText: info && info.required_delivery_date ? String(info.required_delivery_date).slice(5, 10) : '',
       docsCount: ((row.workshop_reference && ((row.workshop_reference.drawings || []).length + (row.workshop_reference.notes || []).length)) || 0) + (info ? 1 : 0),
       materialsTabCount: (row.material_requirements || []).length || (row.materials || []).length,
-      selectableSerialCount: (row.serial_results || []).filter(serial => Boolean(serial.allowed_actions && (serial.allowed_actions.complete || serial.allowed_actions.inspect))).length,
-      allSerialsSelected: (row.serial_results || []).some(serial => Boolean(serial.allowed_actions && (serial.allowed_actions.complete || serial.allowed_actions.inspect)))
-        && (row.serial_results || []).filter(serial => Boolean(serial.allowed_actions && (serial.allowed_actions.complete || serial.allowed_actions.inspect))).every(serial => this.data.operationSerialIds.includes(serial.inventory_serial_id)),
       serialResults: (row.serial_results || []).map(serial => Object.assign({}, serial, {
         can_repair_return: Boolean(serial.allowed_actions?.repair_return && (can('sales_order.shipment.packing.execute') || can('sales_order.shipment.packing.quality') || can('sales_order.shipment.post'))),
         allowed_actions: Object.assign({}, serial.allowed_actions, { inspect: Boolean(serial.allowed_actions?.inspect && can('sales_order.shipment.packing.quality')) }),
-        selected: this.data.operationSerialIds.includes(serial.inventory_serial_id),
-        canSelect: Boolean(serial.line_status === 'prepared' && ['ready', 'wait_quality'].includes(serial.status) && (can('sales_order.shipment.packing.execute') || can('sales_order.shipment.packing.quality'))),
+        // 打包先完工再检验。部分设备待检时，总工序仍可能在作业中，不能把待作业的设备一并勾入。
+        canSelect: Boolean(serial.line_status === 'prepared' && (
+          (actions.inspect && serial.allowed_actions?.inspect) ||
+          (row.shipment_operation_type === 'water_test' && actions.complete && serial.allowed_actions?.complete)
+        )),
         statusLabel: serial.line_status === 'repair' ? '返修中' : (({ waiting: '等待前序', ready: '待作业', completed: '已完成', wait_quality: '待检验', failed: '不合格' })[serial.status] || serial.status),
         tag: serial.line_status === 'repair' ? 'red' : (({ ready: 'blue', completed: 'green', wait_quality: 'purple', failed: 'red' })[serial.status] || 'gray'),
       })),
@@ -211,14 +230,23 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     this.rawDetail = raw;
     const station = this.data.station;
     const detail = display.stationRow(raw, station);
-    // 扫码核货仅在本页保留；刷新后只保留仍在本单待发范围内的核对标记。
+    // 只保留本单未变的核对记录。包裹内容、批次、数量或设备已变时需要重新核对。
     const previous = this.data.detail || {};
-    detail.ready_packages = (raw.ready_packages || []).map(row => Object.assign({}, row, { verified: (previous.ready_packages || []).some(old => old.id === row.id && old.verified) }));
-    detail.direct_lines = (raw.direct_lines || []).map(row => Object.assign({}, row, { verified: (previous.direct_lines || []).some(old => old.shipment_line_id === row.shipment_line_id && old.verified) }));
+    detail.ready_packages = (raw.ready_packages || []).map(deliveryPackage).map(row => Object.assign(row, {
+      verified: (previous.ready_packages || []).some(old => old.id === row.id && old.verified && deliveryKey(old) === deliveryKey(row)),
+    }));
+    detail.direct_lines = (raw.direct_lines || []).map(deliveryLine).map(row => Object.assign(row, {
+      verified: (previous.direct_lines || []).some(old => old.shipment_line_id === row.shipment_line_id && old.verified && deliveryKey(old) === deliveryKey(row)),
+    }));
     const ops = raw.active_packing_operations || [];
     const chosen = this.data.creatingPackage ? null : ops.find(op => op.id === this.selectedOperationId) || raw.history_operation
+      || (!this.data.canExecute && this.data.canQuality && ops.find(op => op.allowed_actions?.inspect))
       || ops.find(op => op.my && op.my.timing) || ops.find(op => op.my && op.my.is_participant) || ops[0];
     const operation = station === 'water_test' ? this.decorate(raw) : (station === 'pack' && chosen ? this.decorate(chosen) : { allowed_actions: {}, contents: [], media: [], serialResults: [], my: {} });
+    // 从质检待办进入时，服务端可单独返回已授权工序。其他商品缺路线不能挡住这道已完工待检的工序。
+    if (operation.packInspection) detail.routeBlockedOnly = false;
+    // 从「我的待做」按作业 ID 进入的质检岗，操作可能只在已授权的单条投影里，其他商品缺路线不影响这次检验。
+    if (operation.packInspection) detail.routeBlockedOnly = false;
     const labor = station === 'pick' ? raw.pick_task : (station === 'dispatch' ? raw.loading_labor : operation);
     detail.my = labor && labor.my || {};
     detail.participants = (labor && labor.participants || []).filter(p => p.is_active !== false);
@@ -249,23 +277,31 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     this.selectedPackageIds = null;
     const directIds = (raw.direct_lines || []).filter(line => this.data.directIds.includes(line.shipment_line_id)).map(line => line.shipment_line_id);
     const defaultLocation = (raw.staging_locations || []).find(l => Number(l.id) === Number(raw.default_staging_location_id));
-    const staging = this.data.staging.location_id ? this.data.staging : defaultLocation ? { location_id: defaultLocation.id, label: defaultLocation.label } : {};
+    const staging = this.data.staging.location_id && Number(this.data.staging.warehouse_id) === Number(raw.warehouse_id)
+      ? this.data.staging : stagingValue(raw, defaultLocation);
     const canReturn = view.permissions()('sales_order.shipment.post');
+    const sameOperation = operation.id && operation.id === this.data.operation.id && operation.business_version === this.data.operation.business_version;
+    const operationSerialIds = sameOperation ? this.data.operationSerialIds.filter(id => operation.serialResults.some(s => s.canSelect && s.inventory_serial_id === id)) : [];
     if (operation.serialResults) {
-      operation.serialResults = operation.serialResults.map(serial => Object.assign({}, serial, { canReplace: canReturn && serial.line_status === 'repair' }));
+      operation.serialResults = operation.serialResults.map(serial => Object.assign({}, serial, {
+        canReplace: canReturn && serial.line_status === 'repair', selected: operationSerialIds.includes(serial.inventory_serial_id),
+      }));
       const selectable = operation.serialResults.filter(serial => serial.canSelect);
       operation.selectableSerialCount = selectable.length;
-      operation.allSerialsSelected = selectable.length > 0 && selectable.every(serial => this.data.operationSerialIds.includes(serial.inventory_serial_id));
+      operation.allSerialsSelected = selectable.length > 0 && selectable.length === operationSerialIds.length;
     }
     const companions = detail.participants.filter(p => p.role === 'COLLABORATOR').map(p => ({ legacy_id: p.employee_legacy_id, nickname: p.name }));
     this.setData({ detail, operation, shipmentId: raw.shipment_id, loading: false, readyLines, lineIds, packageIds, directIds, staging,
-      activeOperations: ops.map(op => ({ id: op.id, package_no: op.package_no, operation_name: op.operation_name, timing: Boolean(op.my && op.my.timing) })),
+      dispatchReview: null, dispatchChoices: [], dispatchChoiceCount: 0,
+      operationSerialIds, inspectionOpen: Boolean(sameOperation && this.data.inspectionOpen),
+      showOperationChoices: ops.some(op => op.id !== operation.id),
+      activeOperations: ops.map(op => ({ id: op.id, package_no: op.package_no, operation_name: op.operation_name,
+        inspect: Boolean(this.data.canQuality && op.allowed_actions?.inspect), timing: Boolean(op.my && op.my.timing) })),
       selectedOperationId: operation.id || 0,
       companions: detail.my.is_participant || firstLoad ? companions : this.data.companions,
       pending: Boolean(operation.id && packing.pending(operation.id)) || Boolean(this.pendingStation()),
       stationPending: Boolean(this.pendingStation()),
-      pickedSerials: (this.data.pickedSerials || []).filter(sn => (raw.serial_nos || []).length ? raw.serial_nos.includes(sn)
-        : (raw.requires_serial_scan || raw.serial_tracking_mode === 'optional') && (!(raw.candidate_serials || []).length || raw.candidate_serials.some(serial => serial.serial_no === sn))),
+      pickedSerials: (this.data.pickedSerials || []).filter(sn => pickSerialAllowed(raw, sn)),
     });
     this.updateSchemes(); this.syncDispatchSelection(); this.startClock();
     if (firstLoad && station === 'dispatch') this.setData({ carrierName: raw.carrier_name || '', trackingNo: raw.tracking_no || '' });
@@ -276,7 +312,7 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     this.setData({ operationSerialIds: [], workMedia: [], operation: {}, creatingPackage: false }); this.load();
   },
   newPackage() {
-    if (this.data.busy || this.data.pending || this.data.detail.my.timing) return;
+    if (!this.data.canExecute || this.data.busy || this.data.pending || this.data.detail.my.timing) return;
     this.selectedOperationId = 0;
     this.setData({ operation: {}, selectedOperationId: 0, creatingPackage: true, workMedia: [] });
     this.applyDetail(this.rawDetail);
@@ -390,9 +426,10 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
       if (!operation.allowed_actions.complete) return;
       const payload = { completed_base_qty: operation.planned_base_qty, media: this.data.workMedia };
       if (operation.serial_results && operation.serial_results.length) {
-        const completable = operation.serial_results.filter(serial => serial.allowed_actions && serial.allowed_actions.complete).map(serial => serial.inventory_serial_id);
-        const selected = this.data.operationSerialIds.filter(id => completable.includes(id));
-        payload.inventory_serial_ids = selected.length ? selected : completable;
+        // 勾选只决定本次包装检验的范围。完工仍按待作业设备和整包的无码配件提交。
+        const completable = operation.serial_results.filter(serial => serial.allowed_actions?.complete).map(serial => serial.inventory_serial_id);
+        payload.inventory_serial_ids = completable;
+        if (operation.contents.every(item => item.serial_nos?.length)) payload.completed_base_qty = completable.length;
       }
       return view.modal(this, { title: '完成打包', content: '确认本包裹内容、包装材料和齐套核对均已完成？', confirmText: '完成打包',
         success: result => { if (result.confirm) this.execute('complete', payload); } });
@@ -405,7 +442,8 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
       if (serialPick ? scanned !== Number(detail.base_qty) || (serials.length && serials.some(sn => !this.data.pickedSerials.includes(sn)))
         : !Number.isFinite(anonymousQty) || anonymousQty < 0 || scanned + anonymousQty !== Number(detail.base_qty))
         return this.setData({ operationError: '请先核对全部设备编号，或扫码核对批次 / 货品及完整数量' });
-      if (!this.data.staging.location_id) return this.setData({ operationError: '请选择待发区库位' });
+      if (!this.data.staging.location_id || Number(this.data.staging.warehouse_id) !== Number(detail.warehouse_id))
+        return this.setData({ operationError: '请选择拣配原仓内的待发区库位' });
       const payload = { staging_location_id: this.data.staging.location_id, shipment_id: detail.shipment_id,
         shipment_line_ids: [detail.shipment_line_id], companion_employee_ids: detail.canPeople ? this.companionIds() : [] };
       if (scanned) payload.picked_serial_nos = this.data.pickedSerials;
@@ -418,9 +456,19 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     const payload = { expected_version: detail.business_version, package_ids: this.data.packageIds, shipment_line_ids: this.data.directIds,
       delivery_mode: this.data.dispatchMode, companion_employee_ids: detail.canPeople ? this.companionIds() : [], media: this.data.workMedia };
     if (payload.delivery_mode === 'dispatch') Object.assign(payload, { carrier_name: this.data.carrierName.trim(), tracking_no: this.data.trackingNo.trim() });
-    view.modal(this, { title: payload.delivery_mode === 'pickup' ? '确认客户提货' : '确认发运',
-      content: '本次 ' + this.data.packageIds.length + ' 个包裹、' + this.data.directIds.length + ' 项直发明细。确认货物已实际交付后，将正式扣减库存并结束计时。',
-      confirmText: '确认已交付', success: result => { if (result.confirm) this.stationCommand('dispatchWorkstation', payload, true); } });
+    const packages = detail.ready_packages.filter(row => payload.package_ids.includes(row.id));
+    const lines = detail.direct_lines.filter(row => payload.shipment_line_ids.includes(row.shipment_line_id));
+    if (packages.length !== payload.package_ids.length || lines.length !== payload.shipment_line_ids.length
+      || packages.some(row => !row.delivery_lines.length)) return this.setData({ operationError: '交付明细不完整，请刷新后重新核对' });
+    // 弹窗清单和最终扣库请求来自同一份选择；刷新详情会关闭弹窗并废弃本次确认。
+    this.setData({ dispatchReview: { packages, lines, payload } });
+  },
+  closeDispatchReview() { this.setData({ dispatchReview: null }); },
+  confirmDispatchReview() {
+    const { busy, pending, loading, mediaBusy, canExecute, detail, dispatchReview } = this.data;
+    if (!dispatchReview || busy || pending || mediaBusy || loading || !canExecute || !detail.order_info?.funding_ready) return;
+    this.closeDispatchReview();
+    return this.stationCommand('dispatchWorkstation', dispatchReview.payload, true);
   },
   scanCode(callback) {
     this.scanReturning = true;
@@ -434,10 +482,9 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     const detail = this.data.detail;
     const code = this.data.pickCode.trim().replace(/^ERP:(SN|ITEM):/, '');
     const serials = detail.serial_nos || [];
-    const candidates = detail.candidate_serials || [];
-    const candidateMatch = candidates.some(serial => serial.serial_no === code);
-    if (serials.length || detail.requires_serial_scan || detail.serial_tracking_mode === 'optional' && candidateMatch) {
-      if (!code || (serials.length ? !serials.includes(code) : candidates.length && !candidateMatch)) return this.setData({ operationError: '该序列号不属于本次可用拣配设备' });
+    const candidateMatch = pickSerialAllowed(detail, code);
+    if (serials.length || detail.requires_serial_scan || /^ERP:SN:/.test(this.data.pickCode.trim()) || detail.serial_tracking_mode === 'optional' && candidateMatch) {
+      if (!code || !candidateMatch) return this.setData({ operationError: '该序列号不属于原仓本次可用拣配设备' });
       if (!this.data.pickedSerials.includes(code) && this.data.pickedSerials.length + 1 > Number(detail.base_qty)) return this.setData({ operationError: '扫码台数不能超过本次应拣数量' });
       this.setData({ pickedSerials: Array.from(new Set(this.data.pickedSerials.concat(code))), operationError: '', pickCode: '' });
     } else {
@@ -448,11 +495,16 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
   removePicked(event) { if (!this.data.busy && !this.data.pending) this.setData({ pickedSerials: this.data.pickedSerials.filter(sn => sn !== event.currentTarget.dataset.sn) }); },
   openStaging() { if (this.data.busy || this.data.pending || this.data.detail.completed) return; this.setData({ stagingOpen: true }); },
   closeStaging() { this.setData({ stagingOpen: false }); },
-  stagingChosen(event) { this.setData({ staging: Object.assign({}, event.detail, { label: event.detail.warehouse_name + ' · ' + event.detail.location_name }), stagingOpen: false }); },
-  chooseStaging(event) { const row = (this.data.detail.staging_locations || [])[Number(event.detail.value)]; if (row) this.setData({ staging: { location_id: row.id, label: row.label } }); },
+  stagingChosen(event) {
+    if (Number(event.detail.warehouse_id) !== Number(this.data.detail.warehouse_id))
+      return this.setData({ stagingOpen: false, operationError: '请选择拣配原仓内的待发区库位' });
+    const label = event.detail.location_name ? event.detail.warehouse_name + ' · ' + event.detail.location_name : event.detail.label;
+    this.setData({ staging: Object.assign({}, event.detail, { label }), stagingOpen: false, operationError: '' });
+  },
+  chooseStaging(event) { const row = (this.data.detail.staging_locations || [])[Number(event.detail.value)]; if (row) this.setData({ staging: stagingValue(this.data.detail, row), operationError: '' }); },
   scanStaging() { if (this.data.busy || this.data.pending || this.data.detail.completed) return; this.scanCode(code => {
     const match = (this.data.detail.staging_locations || []).find(l => l.location_code === code.replace(/^ERP:LOC:/, ''));
-    if (match) this.setData({ staging: { location_id: match.id, label: match.label } });
+    if (match) this.setData({ staging: stagingValue(this.data.detail, match), operationError: '' });
     else { this.setData({ stagingOpen: true }); wx.showToast({ title: '请选择或在库位选择中扫码', icon: 'none' }); }
   }); },
   toggleLine(event) {
@@ -489,17 +541,57 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     this.scanCode(code => { this.setData({ dispatchCode: code }); this.verifyDispatch(); });
   },
   verifyDispatch() {
-    if (this.data.busy || this.data.pending || this.data.detail.completed) return;
-    const code = this.data.dispatchCode.trim().replace(/^ERP:(PKG|SN|ITEM):/, '');
-    const packages = this.data.detail.ready_packages.filter(row => code && (row.package_no === code || (row.serial_nos || []).includes(code)));
-    const lines = this.data.detail.direct_lines.filter(row => code && ([row.item_code, row.batch_no].includes(code) || (row.serial_nos || []).includes(code)));
+    const { busy, pending, loading, detail, dispatchCode, dispatchChoices, dispatchReview } = this.data;
+    if (busy || pending || loading || detail.completed || dispatchChoices.length || dispatchReview) return;
+    const raw = dispatchCode.trim();
+    const prefix = /^ERP:(PKG|SN|ITEM|BATCH):/.exec(raw);
+    const parsedSerial = prefix && prefix[1] !== 'SN' ? '' : parseSerial(raw);
+    const kind = prefix ? prefix[1] : parsedSerial && parsedSerial !== raw ? 'SN' : '';
+    const code = kind === 'SN' ? parsedSerial : prefix ? raw.slice(prefix[0].length) : raw;
+    if (!code) return this.setData({ operationError: '请扫描或输入待核对的条码' });
+    // 带类型的码不跨类型兜底。裸码撞号时，不能用已核对状态推断它属于另一个包裹或另一台设备。
+    const packages = detail.ready_packages.filter(row => ((!kind || kind === 'PKG') && row.package_no === code)
+      || ((!kind || kind === 'SN') && (row.serial_nos || []).includes(code)));
+    const serials = detail.direct_lines.filter(row => (!kind || kind === 'SN') && (row.serial_nos || []).includes(code));
+    const goods = detail.direct_lines.filter(row => ((!kind || kind === 'ITEM') && row.item_code === code)
+      || ((!kind || kind === 'BATCH') && row.batch_no === code));
+    const repeatedInPackage = (!kind || kind === 'SN') && packages.some(row =>
+      row.delivery_lines.filter(line => line.serial_nos.includes(code)).length > 1);
+    if (repeatedInPackage || packages.length + serials.length > 1 || ((packages.length || serials.length) && goods.some(row => !serials.includes(row)))) {
+      return this.setData({ operationError: '条码对应多个包裹或设备，请核对类型并扫描带前缀的条码' });
+    }
+    const lines = serials.length ? serials : goods;
     if (!packages.length && !lines.length) return this.setData({ operationError: '所扫条码不属于本单待发包裹或直发明细' });
+    const remaining = lines.filter(row => !row.verified);
+    if (!remaining.length && !packages.some(row => !row.verified)) {
+      this.setData({ dispatchCode: '', operationError: '' });
+      return wx.showToast({ title: '该条码已核对', icon: 'none' });
+    }
+    if (remaining.length > 1) {
+      return this.setData({ dispatchChoices: remaining.map(row => Object.assign({}, row, { checked: false })), dispatchChoiceCount: 0, operationError: '' });
+    }
+    this.markDispatchVerified(packages, remaining);
+  },
+  toggleDispatchChoice(event) {
+    const id = Number(event.currentTarget.dataset.id);
+    const rows = this.data.dispatchChoices.map(row => row.shipment_line_id === id ? Object.assign({}, row, { checked: !row.checked }) : row);
+    this.setData({ dispatchChoices: rows, dispatchChoiceCount: rows.filter(row => row.checked).length });
+  },
+  closeDispatchChoices() { this.setData({ dispatchChoices: [], dispatchChoiceCount: 0 }); },
+  confirmDispatchChoices() {
+    if (this.data.busy || this.data.pending || this.data.loading) return;
+    const ids = this.data.dispatchChoices.filter(row => row.checked).map(row => row.shipment_line_id);
+    const lines = this.data.detail.direct_lines.filter(row => !row.verified && ids.includes(row.shipment_line_id));
+    if (!lines.length || lines.length !== ids.length) return;
+    this.markDispatchVerified([], lines);
+  },
+  markDispatchVerified(packages, lines) {
     this.setData({
       packageIds: Array.from(new Set(this.data.packageIds.concat(packages.map(row => row.id)))),
       directIds: Array.from(new Set(this.data.directIds.concat(lines.map(row => row.shipment_line_id)))),
       'detail.ready_packages': this.data.detail.ready_packages.map(row => Object.assign({}, row, { verified: row.verified || packages.includes(row) })),
       'detail.direct_lines': this.data.detail.direct_lines.map(row => Object.assign({}, row, { verified: row.verified || lines.includes(row) })),
-      dispatchCode: '', operationError: '',
+      dispatchCode: '', operationError: '', dispatchChoices: [], dispatchChoiceCount: 0,
     });
     this.syncDispatchSelection();
   },

@@ -1,4 +1,23 @@
 @import "../task/index.wxss";
+.ct-page .mt-tab.on,
+.ct-page .mt-pager .mt-btn.ghost {
+  color: #008b4b;
+  border-color: #008b4b;
+}
+.ct-page .mt-pager {
+  flex-wrap: wrap;
+}
+.ct-page .mt-pager .mt-btn.ghost {
+  background: #f0fdf4;
+}
+.ct-page .ct-link {
+  color: #008b4b;
+  flex-shrink: 0;
+}
+.ct-page .ct-row {
+  min-width: 0;
+  word-break: break-all;
+}
 .ct-row { padding: 16rpx 0; border-bottom: 1rpx solid #f0f2f6; }
 .ct-row:last-child { border-bottom: 0; }
 .ct-row .mt-muted { font-size: 23rpx; line-height: 1.6; }

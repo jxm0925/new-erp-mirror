@@ -15,11 +15,12 @@
           </div>
           <div><el-tag v-for="unit in selectedUnits" :key="unit.id" size="small" style="margin:0 6px 6px 0">{{ unit.serial_no || ('第' + unit.unit_no + '个') }}</el-tag></div>
           <h4>下料要求</h4>
-          <el-table :data="operationRequirements" border size="small">
+          <el-alert v-if="requirementWarnings.length" class="cutting-notice" :title="requirementWarnings.join(' ')" type="warning" show-icon :closable="false" />
+          <el-table :data="displayRequirements" border size="small">
             <el-table-column prop="item_name" label="原材料" min-width="130" />
             <el-table-column prop="part_name" label="板件 / 管件" min-width="130" />
             <el-table-column label="尺寸 / 单套用量" min-width="190"><template slot-scope="{ row }">{{ requirementText(row) }}</template></el-table-column>
-            <el-table-column label="本次加工量" min-width="110"><template slot-scope="{ row }">{{ qty(Number(row.mode === 'sheet' ? row.per_unit_piece_qty : row.per_unit_measure) * unitQty) }} {{ row.mode === 'sheet' ? '件' : 'm' }}</template></el-table-column>
+            <el-table-column label="本次加工量" min-width="110"><template slot-scope="{ row }">{{ requiredAmount(row) }}</template></el-table-column>
           </el-table>
           <template v-if="canExecute && context.can_issue && remainingUnits > 0">
             <div class="cutting-section-head"><h4>实际投入来源</h4><el-button size="small" type="success" plain :disabled="locked || !unitQty" @click="openSources">选择实际原料</el-button></div>
@@ -31,6 +32,7 @@
               <el-table-column label="投入" width="120"><template slot-scope="{ row }">{{ row.qty }} {{ sourceUnit(row) }}<div v-if="row.mode === 'length' && row.unit_kind === 'root'" class="cutting-measure">= {{ meters(Number(row.qty) * Number(row.measure_qty)) }}</div><div v-if="row.unit_kind === 'sheet'">= {{ qty(Number(row.qty) * Number(row.measure_qty)) }} m²</div></template></el-table-column>
             </el-table>
             <div class="cutting-actions"><el-button size="small" :disabled="locked || !selectedSources.length" :loading="previewLoading" @click="calculate(false)">计算建议方案</el-button></div>
+            <el-alert v-if="planWarnings.length" class="cutting-notice" :title="planWarnings.join(' ')" type="warning" show-icon :closable="false" />
             <template v-if="preview">
               <h4>逐来源加工方案</h4>
               <div v-for="summary in preview.summaries" :key="summary.source_key" class="cutting-source-plan">
@@ -45,7 +47,12 @@
           </template>
           <div class="cutting-section-head"><h4>实际用料批次</h4><el-button size="mini" icon="el-icon-refresh" :disabled="busy" @click="load">刷新</el-button></div>
           <el-table :data="batches.data || []" border size="small">
-            <el-table-column prop="batch_no" label="批次" min-width="170" />
+            <el-table-column label="批次" min-width="170">
+              <template slot-scope="{ row }">
+                {{ row.batch_no }}
+                <div v-if="row.warnings && row.warnings.length" class="cutting-notice">{{ row.warnings.join(' ') }}</div>
+              </template>
+            </el-table-column>
             <el-table-column prop="unit_qty" label="安排套数" width="95" />
             <el-table-column prop="completed_unit_qty" label="实际套数" width="95" />
             <el-table-column label="状态" width="100"><template slot-scope="{ row }"><el-tag size="mini" :type="row.status === 'settled' ? 'success' : 'warning'">{{ row.status === 'settled' ? '已结算' : '待登记结算' }}</el-tag></template></el-table-column>
@@ -72,9 +79,14 @@
           <el-alert v-if="sourceError" :title="sourceError" type="error" :closable="false" />
           <el-table v-loading="sourceLoading" :data="sourceRows" border size="small">
             <el-table-column label="选择" width="55"><template slot-scope="{ row }"><el-checkbox :value="Boolean(sourceSelected[row.source_key])" @change="toggleSource(row, $event)" /></template></el-table-column>
-            <el-table-column label="物料 / 规格" min-width="170"><template slot-scope="{ row }">{{ row.item_code }} / {{ row.item_name }}<div>{{ row.specification }}</div></template></el-table-column>
-            <el-table-column label="实物 / 来源" min-width="180"><template slot-scope="{ row }">{{ row.physical_no || row.batch_no }}<div>{{ row.warehouse_name }} / {{ row.location_name }}</div></template></el-table-column>
-            <el-table-column label="尺寸 / 面积 / 长度" min-width="170"><template slot-scope="{ row }"><span :class="{ 'cutting-measure': row.mode === 'length' }">{{ sourceSize(row) }}</span></template></el-table-column>
+            <el-table-column label="物料 / 规格" min-width="130"><template slot-scope="{ row }">{{ row.item_code }} / {{ row.item_name }}<div>{{ row.specification }}</div></template></el-table-column>
+            <el-table-column label="实物 / 来源" min-width="145"><template slot-scope="{ row }">{{ row.physical_no || row.batch_no }}<div>{{ row.warehouse_name }} / {{ row.location_name }}</div></template></el-table-column>
+            <el-table-column label="尺寸 / 面积 / 长度" min-width="135">
+              <template slot-scope="{ row }">
+                <span :class="{ 'cutting-measure': row.mode === 'length' }">{{ sourceSize(row) }}</span>
+                <div v-if="row.warnings && row.warnings.length" class="cutting-notice">{{ row.warnings.join(' ') }}</div>
+              </template>
+            </el-table-column>
             <el-table-column label="可用" width="120"><template slot-scope="{ row }">{{ ['m', 'm2'].includes(row.inventory_unit_kind) ? qty(row.inventory_available_qty) + ' ' + measureUnit(row.inventory_unit_kind) : qty(row.available_qty) + ' ' + sourceUnit(row) }}<div v-if="row.mode === 'length' && row.unit_kind === 'root'" class="cutting-measure">共 {{ meters(Number(row.available_qty) * Number(row.measure_qty)) }}</div><div v-if="['sheet', 'root'].includes(row.unit_kind)">可领 {{ qty(row.available_qty) }} {{ sourceUnit(row) }}</div></template></el-table-column>
             <el-table-column label="本次投入" width="170"><template slot-scope="{ row }"><div v-if="sourceSelected[row.source_key]" class="cutting-source-quantity"><el-input-number v-model="sourceSelected[row.source_key].qty" size="mini" :min="['m', 'm2'].includes(row.unit_kind) ? 0.0001 : 1" :max="row.physical_material_id ? 1 : Number(row.available_qty)" :step="['m', 'm2'].includes(row.unit_kind) ? 0.01 : 1" :precision="['m', 'm2'].includes(row.unit_kind) ? 4 : 0" :step-strictly="!['m', 'm2'].includes(row.unit_kind)" :controls="false" /><span>{{ sourceUnit(row) }}</span></div></template></el-table-column>
           </el-table>
@@ -88,6 +100,7 @@
     <el-dialog :title="batchEditable ? '登记产出与余料' : '用料结果'" :visible.sync="batchOpen" append-to-body top="5vh" width="min(960px, calc(100vw - 32px))" custom-class="mfg-cutting-dialog mfg-cutting-result-dialog" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy">
       <div class="cutting-summary"><strong>{{ batch.batch_no }}</strong><el-tag size="small">{{ batch.status === 'settled' ? '已结算' : batch.status === 'awaiting_confirm' ? '待登记结算' : '待登记结果' }}</el-tag></div>
       <el-alert v-if="batch.waiting_reason" :title="batch.waiting_reason" type="warning" :closable="false" />
+      <el-alert v-if="batch.warnings && batch.warnings.length" class="cutting-notice" :title="batch.warnings.join(' ')" type="warning" show-icon :closable="false" />
       <el-button v-if="batch.remnant_receipt && batch.remnant_receipt.id" size="small" type="text" @click="$router.push({ path: '/inventory/inbound-confirmations', query: { kind: 'cutting_remnant', id: batch.remnant_receipt.id } })">查看历史余料申请</el-button>
       <el-alert v-if="batchError" :title="batchError" type="error" show-icon :closable="false" />
       <template v-if="(batch.unit_ids || []).length">
@@ -157,12 +170,22 @@ export default {
     // 随单开料沿冻结需求展示；集中开料的实际来源由下料人在小程序登记。
     hasCutting() { return (this.workOrder.kitting || []).some(op => (op.materials || []).some(row => ['sheet', 'length'].includes(row.cutting_mode))) },
     canExecute() { return this.$can('production.work_order.edit') || this.$can('production.task.execute') },
-    locked() { return this.busy || this.pendingIssue || !this.canExecute },
+    locked() { return this.busy || this.previewLoading || this.pendingIssue || !this.canExecute },
     batchEditable() { return this.canExecute && (this.batch.status === 'issued' || Boolean(this.batch.can_resubmit)) },
     batchLocked() { return this.busy || this.pendingSettle || !this.batchEditable },
     batches() { return this.context && this.context.batches || {} },
     cuttingOperations() { return (this.context && this.context.operations || []).filter(op => this.context.requirements.some(row => Number(row.operation_id) === Number(op.id))) },
     operationRequirements() { return (this.context && this.context.requirements || []).filter(row => Number(row.operation_id) === Number(this.operationId)) },
+    // 预览会按选中台号扣除已配送部分，不能再用整单需求补回已满足的行。
+    displayRequirements() { return this.preview && this.preview.requirements || this.operationRequirements },
+    requirementWarnings() {
+      return [...new Set(this.displayRequirements.flatMap(row => row.warnings || []))]
+    },
+    planWarnings() {
+      // 超出理论尺寸只做提示。实际库存、编号和分配量仍以服务端校验结果为准。
+      const warnings = this.planChecked && this.preview ? this.preview.warnings || [] : this.selectedSources.flatMap(row => row.warnings || [])
+      return [...new Set(warnings)].filter(message => !this.requirementWarnings.includes(message))
+    },
     remainingUnits() { return Number(this.context && this.context.remaining_unit_qty_by_operation && this.context.remaining_unit_qty_by_operation[this.operationId] || 0) },
     sourceItems() { return Object.values(Object.fromEntries(this.operationRequirements.map(row => [row.item_id, row]))) },
     categoryTree() {
@@ -187,7 +210,11 @@ export default {
     },
     measureUnit(value) { return value === 'm2' ? 'm²' : value },
     sourceUnit(row) { return row.unit_kind === 'sheet' ? '张' : (row.unit_kind === 'root' ? '根' : this.measureUnit(row.unit_kind)) },
-    partUnit(key) { const part = (this.context && this.context.requirements || []).find(row => row.part_key === key); return part && part.quantity_basis === 'total_length' ? 'm' : '件' },
+    partUnit(key) {
+      const part = (this.context && this.context.requirements || []).find(row => row.part_key === key)
+      if (part && part.quantity_basis === 'quantity') return part.unit_name || this.sourceUnit(part) || '库存单位'
+      return part && part.quantity_basis === 'total_length' ? 'm' : '件'
+    },
     async open() { this.visible = true; this.page = 1; const pending = pendingProductionDecision('cutting_issue_' + this.workOrder.id); this.pendingIssue = Boolean(pending); if (pending) { this.operationId = pending.operation_id || this.operationId; this.selectedUnits = (this.workOrder.units || []).filter(unit => (pending.unit_ids || []).includes(unit.id)); this.unitQty = this.selectedUnits.length } await this.load() },
     close() { this.sourceRequest++; this.sourceOpen = false; this.batchOpen = false; this.locator.visible = false; this.unitPicker.visible = false; this.selectedUnits = []; this.unitQty = 0; this.resetPlan() },
     async load() {
@@ -211,9 +238,22 @@ export default {
       else { this.selectedUnits = rows; this.unitQty = rows.length; this.resetPlan() }
     },
     resetPlan() { this.preview = null; this.selectedSources = []; this.planChecked = false; this.planConfirmed = false },
-    requirementText(row) { return row.mode === 'sheet' ? [row.length_mm, row.width_mm, row.thickness_mm].filter(value => value !== null && value !== undefined).join(' × ') + ' mm' : this.qty(row.per_unit_measure) + ' m / 套' },
+    requirementText(row) {
+      if (row.quantity_basis === 'quantity') return this.qty(row.per_unit_measure) + ' ' + this.partUnit(row.part_key) + ' / 套'
+      return row.mode === 'sheet' ? [row.length_mm, row.width_mm, row.thickness_mm].filter(value => value !== null && value !== undefined).join(' × ') + ' mm' : this.qty(row.per_unit_measure) + ' m / 套'
+    },
+    requiredAmount(row) {
+      const demand = row.demand_by_unit && Object.values(row.demand_by_unit)
+      const units = demand ? demand.length : this.unitQty
+      if (row.quantity_basis === 'quantity') {
+        const amount = demand ? demand.reduce((sum, value) => sum + Number(value), 0) : Number(row.per_unit_measure) * units
+        return this.qty(amount) + ' ' + this.partUnit(row.part_key)
+      }
+      return row.mode === 'sheet' ? this.qty(Number(row.per_unit_piece_qty) * units) + ' 件' : this.qty(Number(row.per_unit_measure) * units) + ' m'
+    },
     sourceSize(row) {
       const d = row.dimensions || {}
+      if (!Number(d.length_mm) && !Number(d.area_m2)) return '按库存数量折算'
       if (row.mode === 'length') return (row.material_form === 'REMNANT' ? '余料 · ' : '') + (row.unit_kind === 'root' ? '每根 ' + this.meters(row.measure_qty) : (d.length_mm ? '剩余 ' + this.meters(Number(d.length_mm) / 1000) : '按米计'))
       if (String(row.shape).toUpperCase() === 'AREA_ONLY') return '面积 ' + this.qty(d.area_m2 || row.measure_qty) + ' m²' + (d.thickness_mm ? ' · 厚 ' + d.thickness_mm + ' mm' : '')
       return [d.length_mm, d.width_mm, d.thickness_mm].filter(value => value !== null && value !== undefined).join(' × ') + ' mm'
@@ -274,7 +314,7 @@ export default {
         ...(assignments ? { assignments: assignments.map(row => ({ source_key: row.source_key, part_key: row.part_key, qty: String(row.qty) })) } : {}) }
     },
     async calculate(retain) {
-      if (this.locked || this.previewLoading) return
+      if (this.locked) return
       if (!this.unitQty) return this.$message.warning('请先选择本次开料的具体编号')
       const id = this.workOrder.id
       this.previewLoading = true; this.error = ''; this.planConfirmed = false; this.planChecked = false
@@ -283,7 +323,7 @@ export default {
         if (!this.visible || id !== this.workOrder.id) return
         this.preview = data.data
         for (const source of this.preview.sources) {
-          for (const part of this.operationRequirements.filter(row => Number(row.item_id) === Number(source.item_id))) {
+          for (const part of this.displayRequirements.filter(row => Number(row.item_id) === Number(source.item_id))) {
             if (!this.preview.assignments.some(row => row.source_key === source.source_key && row.part_key === part.part_key)) this.preview.assignments.push({ source_key: source.source_key, part_key: part.part_key, qty: '0' })
           }
         }
@@ -364,6 +404,23 @@ export default {
 
 <style scoped>
 .cutting-measure { color: #c45a00; font-weight: 700; }
+.cutting-notice {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 10px;
+  margin: 6px 0;
+  border-radius: 6px;
+  color: #92400e;
+  background: #fffbeb;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cutting-notice ::v-deep .el-alert__title {
+  line-height: 1.6;
+}
 .cutting-panel,
 .cutting-panel * {
   box-sizing: border-box;
@@ -383,6 +440,7 @@ export default {
 .cutting-section-head {
   justify-content: space-between;
   margin-bottom: 12px;
+  overflow-wrap: anywhere;
 }
 .cutting-summary p {
   margin: 6px 0 0;
@@ -465,8 +523,7 @@ export default {
     width: auto;
   }
 }
-@media (max-width: 780px) {
-  .cutting-form,
+@media (max-width: 1180px) {
   .cutting-picker {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -477,12 +534,15 @@ export default {
     padding-bottom: 12px;
   }
 }
+@media (max-width: 780px) {
+  .cutting-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 </style>
 <style>
-.mfg-cutting-plan-dialog,
-.mfg-cutting-source-dialog,
-.mfg-cutting-result-dialog {
-  max-width: calc(100vw - 32px);
+.el-dialog__wrapper .el-dialog.mfg-cutting-dialog:not(.is-fullscreen) {
+  max-height: min(85vh, calc(100vh - 48px));
   box-sizing: border-box;
   min-width: 0;
 }
@@ -491,10 +551,6 @@ export default {
 .mfg-cutting-result-dialog * {
   box-sizing: border-box;
   min-width: 0;
-}
-.mfg-cutting-dialog .el-dialog__body {
-  max-height: 70vh;
-  overflow-y: auto;
 }
 .mfg-cutting-dialog .el-dialog__footer {
   border-top: 1px solid #e2e8f0;

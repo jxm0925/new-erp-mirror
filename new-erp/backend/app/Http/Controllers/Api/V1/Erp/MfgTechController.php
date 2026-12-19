@@ -6,15 +6,13 @@ use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\Manufacturing\TechService;
+use App\Services\Erp\Manufacturing\WorkOrderDrawingService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Str;
 use Throwable;
 
 /** 定制技术：定制工单的设计图、定制 BOM、下发车间。 */
 class MfgTechController extends Controller
 {
-    private const DRAWING_EXT = ['pdf', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'dwg', 'dxf', 'step', 'stp', 'zip'];
     private const TECH_VERSION = 'required|string|size:64|regex:/^[a-f0-9]{64}$/';
 
     public function index(Request $request, TechService $tech)
@@ -64,21 +62,15 @@ class MfgTechController extends Controller
         return response()->json(['message' => ! empty($data['confirmed']) ? '定制 BOM 已确认。' : '定制 BOM 已保存。', 'data' => $tech->detail($id, $canView, $canEdit)]);
     }
 
-    public function upload(Request $request, int $id, TechService $tech)
+    public function upload(Request $request, int $id, TechService $tech, WorkOrderDrawingService $drawings)
     {
         [$user] = $this->user($request, ['production.tech.manage']);
-        $data = $request->validate(['file' => 'required|file|max:51200', 'drawing_name' => 'nullable|string|max:200', 'replace_drawing_id' => 'nullable|integer|min:1']);
-        $file = $request->file('file');
-        $ext = strtolower($file->getClientOriginalExtension());
-        if (! in_array($ext, self::DRAWING_EXT, true)) throw new WorkOrderDomainException('file_type', '图纸只支持 PDF、图片、DWG/DXF、STEP 或 ZIP。');
-        $path = $file->storeAs('erp/production/drawings/'.date('Ymd'), Str::uuid().'.'.$ext, 'public');
+        $data = $request->validate(['file' => 'required|file', 'drawing_name' => 'nullable|string|max:200', 'replace_drawing_id' => 'nullable|integer|min:1']);
+        $stored = $drawings->storeUploadedFiles($request, [$request->file('file')]);
         try {
-            $drawing = $tech->uploadDrawing($id, [
-                'original_name' => mb_substr($file->getClientOriginalName(), 0, 255), 'storage_path' => $path, 'url' => MfgTaskController::publicUrl($request, $path),
-                'mime_type' => $file->getMimeType(), 'file_size' => (int) $file->getSize(), 'file_hash' => hash_file('sha256', $file->getRealPath()) ?: null,
-            ], $data['drawing_name'] ?? null, isset($data['replace_drawing_id']) ? (int) $data['replace_drawing_id'] : null, $user);
+            $drawing = $tech->uploadDrawing($id, $stored[0], $data['drawing_name'] ?? null, isset($data['replace_drawing_id']) ? (int) $data['replace_drawing_id'] : null, $user);
         } catch (Throwable $error) {
-            if ($path) Storage::disk('public')->delete($path);
+            $drawings->discardStoredFiles($stored);
             throw $error;
         }
         return response()->json(['message' => '图纸已上传（V'.$drawing->version_no.'）。', 'data' => $tech->detail($id, ...$this->perfPerms($user))]);

@@ -446,7 +446,7 @@ class ProductionInventoryPosting
                     $physical = $this->physicalMaterials->assertWarehousePhysical((int) ($input['physical_material_id'] ?? 0), (int) $item->id, (int) $balance->id);
                     $this->physicalMaterials->assertPhysicalNotInOpenDocument((int) $physical->id);
                     if (bccomp($qty, '1', 8) !== 0 || bccomp((string) $physical->total_cost, (string) $input['cost_amount'], 4) !== 0
-                        || (isset($input['inventory_qty']) && bccomp($inventoryQty, $this->physicalMaterials->inventoryQuantity($item, $physical), 8) !== 0)) {
+                        || (isset($input['inventory_qty']) && bccomp($inventoryQty, $this->physicalMaterials->cuttingInventoryQuantity($item, $physical, $balance), 8) !== 0)) {
                         throw ValidationException::withMessages(['sources' => '开料实物身份、整张／整根数量或来源成本不一致。']);
                     }
                     $cost = (string) $physical->total_cost;

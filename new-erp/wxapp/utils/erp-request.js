@@ -1,13 +1,23 @@
-const { getErpApiBaseUrl } = require('../config/erp');
+const erpConfig = require('../config/erp');
 
 const ERP_TOKEN_KEY = 'erp_token';
 
 function buildUrl(path, query) {
+  const baseUrl = erpConfig.getErpApiBaseUrl();
+  // 登录、业务请求和文件上传共用此入口。发布环境只放行正式 HTTPS 主机，
+  // 防止误配、回环地址及带用户名的伪装域名接收令牌。
+  if (!erpConfig.isDevelop() && !/^https:\/\/erp\.sdjiantan\.com\/api\/v1\/erp\//i.test(baseUrl)) {
+    const message = 'ERP 服务地址配置错误，体验版和正式版必须使用正式 HTTPS 域名，不能使用本机地址。';
+    wx.showModal({ title: '无法连接 ERP', content: message, showCancel: false, confirmColor: '#008b4b' });
+    const error = new Error(message);
+    error.errorCode = 'erp_url_invalid';
+    throw error;
+  }
   const normalizedPath = String(path || '').replace(/^\/+/, '');
   const entries = Object.keys(query || {})
     .filter((key) => query[key] !== undefined && query[key] !== null && query[key] !== '')
     .map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(query[key])}`);
-  return `${getErpApiBaseUrl()}${normalizedPath}${entries.length ? `?${entries.join('&')}` : ''}`;
+  return `${baseUrl}${normalizedPath}${entries.length ? `?${entries.join('&')}` : ''}`;
 }
 
 function normalizeError(response, fallbackMessage) {

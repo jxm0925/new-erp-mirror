@@ -296,6 +296,7 @@ Do not change layout without approval.
           :data="form.lines"
           row-key="line_uuid"
           :expand-row-keys="expandedLineKeys"
+          :cell-style="orderLineCellStyle"
           border
           size="small"
           class="sales-order-table"
@@ -382,23 +383,32 @@ Do not change layout without approval.
                     </div>
                   </div>
 
-                  <div class="detail-block">
+                  <div class="detail-block line-customization">
                     <div class="block-title-bar">
                       <span class="block-title"><i class="block-dot" />定制、电气与检验配置</span>
                       <el-tag v-if="lineCapabilities(row).delivery_inspection_required" size="mini" type="warning" effect="plain">需要交付前检验</el-tag>
                     </div>
                     <div class="field-grid grid-cols-2 compact">
-                      <div class="field">
+                      <div class="field span-full">
                         <div class="inline-switch-box">
-                          <span>普通定制</span>
-                          <el-switch v-model="row.is_customized" :disabled="!canEditOrder || !isPhysicalLine(row)" active-color="#008b4b" @change="syncHeaderFlags" />
+                          <span>定制</span>
+                          <span v-if="row.is_special_customized" class="chip chip-amber">历史记录</span>
+                          <el-switch v-else v-model="row.is_customized" :disabled="!canEditOrder || !isPhysicalLine(row)" active-color="#008b4b" @change="changeCustomization(row)" />
                         </div>
                       </div>
-                      <div class="field">
-                        <div class="inline-switch-box">
-                          <span>特殊定制</span>
-                          <el-switch v-model="row.is_special_customized" :disabled="!canEditOrder || !isPhysicalLine(row)" active-color="#008b4b" @change="syncHeaderFlags" />
-                        </div>
+                      <div v-if="row.is_customized || row.is_special_customized" class="field span-full">
+                        <label>定制说明{{ row.is_special_customized ? (legacyDescriptionLocked(row) ? '（只读）' : '（历史记录待补充）') : '（选填）' }}</label>
+                        <el-input
+                          :value="row.customization_description"
+                          size="small"
+                          type="textarea"
+                          :autosize="{ minRows: 2, maxRows: 5 }"
+                          :maxlength="2000"
+                          :readonly="legacyDescriptionLocked(row)"
+                          :disabled="!canEditOrder || !isPhysicalLine(row)"
+                          placeholder="填写客户的定制要求"
+                          @input="setCustomizationDescription(row, $event)"
+                        />
                       </div>
                       <div class="field">
                         <label :class="{ required: lineElectricRequired(row) }">工作电压</label>
@@ -412,11 +422,6 @@ Do not change layout without approval.
                           <el-option label="需要控制水泵" :value="true" />
                           <el-option label="不需要控制水泵" :value="false" />
                         </el-select>
-                      </div>
-                      <div v-if="row.is_special_customized" class="field span-full">
-                        <label class="required">特殊定制说明</label>
-                        <el-input v-model="row.configuration_snapshot.special_custom_description" size="small" type="textarea" :rows="2" placeholder="请详细填写特殊定制配置说明（必填）" :disabled="!canEditOrder" />
-                        <span class="field-tip">勾选特殊定制后可按需走供应商定制或本厂技术审核生产</span>
                       </div>
                     </div>
                   </div>
@@ -518,7 +523,7 @@ Do not change layout without approval.
             </template>
           </el-table-column>
 
-          <el-table-column label="小计" width="106" align="right">
+          <el-table-column label="小计" class-name="line-subtotal" width="106" align="right">
             <template slot-scope="{row}">
               <span class="amount-cell" :class="{ 'amount-deduction': row.line_type === 'deduction' }">{{ lineAmountText(row) }}</span>
             </template>
@@ -527,8 +532,7 @@ Do not change layout without approval.
           <el-table-column label="配置" width="110">
             <template slot-scope="{row}">
               <div class="chip-list">
-                <span v-if="row.is_customized" class="chip chip-amber">定制</span>
-                <span v-if="row.is_special_customized" class="chip chip-amber">特殊定制</span>
+                <span v-if="row.is_customized || row.is_special_customized" class="chip chip-amber">定制</span>
                 <span v-if="row.electric" class="chip chip-electric">{{ row.electric }}</span>
                 <span v-if="row.need_pump === true" class="chip chip-green">原水泵</span>
                 <span v-else-if="row.need_pump === false" class="chip chip-gray">无水泵</span>
@@ -745,6 +749,9 @@ const withoutInternalFreight = source => {
   return result
 }
 
+// 旧单可能只在行字段或配置快照之一记录说明。载入时以销售行回显值为准，保存时两者保持一致。
+const customizationDescription = line => String(line?.customization_description || '').trim() || String(line?.configuration_snapshot?.special_custom_description || '').trim()
+
 const emptyLine = () => ({
   line_uuid: `line-${Date.now()}-${Math.random().toString(16).slice(2)}`,
   product_id: null,
@@ -772,7 +779,8 @@ const emptyLine = () => ({
   electric: '',
   is_customized: false,
   is_special_customized: false,
-  configuration_snapshot: {},
+  customization_description: '',
+  configuration_snapshot: { special_custom_description: '' },
   bom_snapshot: null,
   drawing_snapshot: { files: [] },
   confirmed_drawing_revision_ids: [],
@@ -795,7 +803,6 @@ export default {
     carrierPickerVisible: false,
     selectedCarrier: null,
     expandedLineKeys: [],
-    detailSections: [],
     fileCategory: '设计图纸',
     customerRawText: '',
     shareDialogVisible: false,
@@ -886,9 +893,6 @@ export default {
     }
   }),
   computed: {
-    requiredOpenSections() {
-      return this.selectedLine ? this.requiredDetailSections(this.selectedLine) : []
-    },
     isEdit() {
       return Boolean(this.pageRoute.params.id)
     },
@@ -1056,7 +1060,7 @@ export default {
       return this.form.lines.filter(line => line.is_purchase_fulfilled).length
     },
     missingDataCount() {
-      return this.form.lines.filter(line => line.sku_id && (this.lineAttributeMessage(line) || this.lineCustomizationMessage(line) || (this.lineNeedsItem(line) && line.item_match_status !== 'matched'))).length
+      return this.form.lines.filter(line => line.sku_id && (this.lineAttributeMessage(line) || (this.lineNeedsItem(line) && line.item_match_status !== 'matched'))).length
     },
     // 订单原选的平台已停用时不在可选项里，补一条只读项，保证编辑时仍显示原名称。
     platformAllOptions() {
@@ -1138,9 +1142,6 @@ export default {
     },
     selectedLine(row) {
       if (!row || !this.expandedLineKeys.includes(row.line_uuid)) this.expandedLineKeys = []
-    },
-    requiredOpenSections(sections) {
-      if (this.expandedLineKeys.length) this.detailSections = [...new Set([...this.detailSections, ...sections])]
     },
     'pageRoute.params.id': {
       async handler() {
@@ -1522,7 +1523,8 @@ export default {
           product_code_snapshot: line.product_snapshot && line.product_snapshot.product_code,
           sku_code_snapshot: line.sku_snapshot && line.sku_snapshot.sku_code,
           spec_text_snapshot: line.sku_snapshot && line.sku_snapshot.spec_text,
-          configuration_snapshot: line.configuration_snapshot || {},
+          customization_description: customizationDescription(line),
+          configuration_snapshot: { ...line.configuration_snapshot, special_custom_description: customizationDescription(line) },
           drawing_snapshot: line.drawing_snapshot || { files: [] },
           confirmed_drawing_revision_ids: ((line.drawing_snapshot && line.drawing_snapshot.confirmed_versions) || []).map(version => Number(version.request_revision_id)),
           technical_attachment_snapshot: { files: this.mergeAttachmentFiles((line.technical_attachment_snapshot && line.technical_attachment_snapshot.files) || [], (line.attachments || []).map(this.mapAttachment)) }
@@ -1570,9 +1572,17 @@ export default {
       const source = this.selectedLine || this.form.lines[0]
       const line = JSON.parse(JSON.stringify(source))
       delete line.id
+      // 复制得到的是新行，沿用说明但不能继承旧单的只读标记和确认要求。
+      if (line.is_special_customized) {
+        line.is_customized = true
+        line.is_special_customized = false
+        line.configuration_snapshot.is_customized = true
+        line.configuration_snapshot.is_special_customized = false
+      }
       line.line_uuid = `line-${Date.now()}-${Math.random().toString(16).slice(2)}`
       this.form.lines.push(line)
       this.selectedLine = line
+      this.syncHeaderFlags()
     },
     removeLine(index) {
       if (this.form.lines.length === 1) return this.$message.warning('至少保留一行订单明细')
@@ -1589,32 +1599,30 @@ export default {
     selectLine(row) {
       if (row) this.selectedLine = row
     },
-    requiredDetailSections(row) {
-      const sections = []
-      if (/协议|图纸/.test(this.lineCustomizationMessage(row))) sections.push('attachments')
-      return sections
+    orderLineCellStyle({ column }) {
+      // 容器放不下整行时，每个单元格沿用原列名，无需维护第二套表头和交互。
+      return column.label ? { '--order-line-label': JSON.stringify(column.label) } : null
     },
     handleLineExpand(row, expandedRows) {
       if (expandedRows.includes(row)) this.openLineDetail(row)
       else this.expandedLineKeys = []
     },
-    showLineError(row, message, section) {
-      this.openLineDetail(row, section)
+    showLineError(row, message) {
+      this.openLineDetail(row)
       this.$message.error(`订单行 ${this.form.lines.indexOf(row) + 1}：${message}`)
     },
-    toggleLineDetail(row, section) {
+    toggleLineDetail(row) {
       if (!row) return
       if (this.expandedLineKeys.includes(row.line_uuid)) {
         this.expandedLineKeys = []
       } else {
-        this.openLineDetail(row, section)
+        this.openLineDetail(row)
       }
     },
-    openLineDetail(row, section) {
+    openLineDetail(row) {
       if (!row) return
       this.selectedLine = row
       this.expandedLineKeys = [row.line_uuid]
-      this.detailSections = [...new Set([...this.requiredDetailSections(row), ...(section ? [section] : [])])]
       this.$nextTick(() => {
         const table = this.$refs.lineTable
         if (table && table.bodyWrapper) table.bodyWrapper.scrollLeft = 0
@@ -1721,7 +1729,11 @@ export default {
         line.sku_code_snapshot = ''
         line.spec_text_snapshot = ''
         line.sku_snapshot = null
-        line.configuration_snapshot = {}
+        line.configuration_snapshot = { special_custom_description: '' }
+        line.is_customized = false
+        line.is_special_customized = false
+        line.customization_description = ''
+        this.syncHeaderFlags()
         line.bom_snapshot = null
         line.routing_snapshot = null
         line.item_snapshot = null
@@ -1741,6 +1753,7 @@ export default {
       this.$nextTick(() => this.openLineDetail(line))
     },
     applySkuToLine(line, row, useDefaultPrice = true) {
+      const changedSku = Number(line.sku_id) !== Number(row.id)
       if (row.product) {
         line.product_id = row.product.id
         line.product_name = row.product.product_name
@@ -1771,8 +1784,11 @@ export default {
       line.unit_code_snapshot = row.sales_unit && row.sales_unit.unit_code
       line.available_stock_hint = row.available_stock
       line.line_type = row.line_type || (row.fulfillment_type === 'service' ? 'service' : (row.fulfillment_type === 'virtual' ? 'no_delivery' : 'physical'))
-      line.is_customized = false
-      line.is_special_customized = false
+      if (changedSku || !this.isPhysicalLine(line)) {
+        line.is_customized = false
+        line.is_special_customized = false
+        this.setCustomizationDescription(line, '')
+      }
       // SKU 更换后重新读取默认物料，旧 SKU 的物料和单位预览不能继续展示。
       line.item_name = '待系统匹配'
       line.item_match_status = 'pending'
@@ -1994,7 +2010,7 @@ export default {
     },
     addLineFileForRow(file, row) {
       if (!this.canUploadAttachment) return false
-      this.openLineDetail(row, 'attachments')
+      this.openLineDetail(row)
       return this.addLineFile(file)
     },
     async addLineFile(file) {
@@ -2225,10 +2241,17 @@ export default {
       if (this.lineNeedPumpRequired(line) && (line.need_pump === null || line.need_pump === undefined || line.need_pump === '')) return '请选择原水泵控制'
       return ''
     },
-    lineCustomizationMessage(line) {
-      if (!line.is_special_customized) return ''
-      if (!String((line.configuration_snapshot || {}).special_custom_description || '').trim()) return '请填写特殊定制配置说明'
-      return ''
+    changeCustomization(line) {
+      if (!line.is_customized) this.setCustomizationDescription(line, '')
+      this.syncHeaderFlags()
+    },
+    setCustomizationDescription(line, value) {
+      line.customization_description = value
+      this.$set(line.configuration_snapshot, 'special_custom_description', value)
+    },
+    legacyDescriptionLocked(line) {
+      // 旧单有说明时只读；仅两处历史字段均为空的旧行允许补录，避免正式确认时无法满足后端校验。
+      return line.is_special_customized && !!customizationDescription(this.editOrderMeta?.lines?.find(saved => saved.id === line.id))
     },
     applyImpactPreview(impact) {
       const summary = impact.approval_summary || {}
@@ -2380,8 +2403,6 @@ export default {
       if (andConfirm && this.totalAmount + Number(this.form.freight_amount || 0) < 0) return this.$message.error('扣减项（红包、优惠）合计不能超过商品金额，订单金额不能小于 0')
       const invalidAttribute = this.form.lines.find(line => this.lineAttributeMessage(line))
       if (andConfirm && invalidAttribute) return this.showLineError(invalidAttribute, this.lineAttributeMessage(invalidAttribute))
-      const invalidCustomization = this.form.lines.find(line => this.lineCustomizationMessage(line))
-      if (andConfirm && invalidCustomization) return this.showLineError(invalidCustomization, this.lineCustomizationMessage(invalidCustomization))
       this.syncHeaderFlags()
       const carrier = this.selectedCarrier
       const payload = {
@@ -2414,7 +2435,8 @@ export default {
             need_pump: line.need_pump,
             electric: line.electric || null,
             is_customized: line.is_customized,
-            is_special_customized: line.is_special_customized
+            is_special_customized: line.is_special_customized,
+            special_custom_description: line.customization_description || null
           },
           item_id: null,
           item_name: null,
@@ -2570,12 +2592,6 @@ export default {
 </script>
 
 <style scoped>
-.field-tip {
-  color: #64748b;
-  font-size: 12px;
-  line-height: 1.5;
-}
-
 .amount-cell.amount-deduction {
   color: #dc2626;
 }
@@ -3634,6 +3650,7 @@ export default {
   background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
   border-left: 3px solid #008b4b;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 .line-detail-head {
@@ -3706,6 +3723,7 @@ export default {
 }
 .block-title-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -4147,6 +4165,63 @@ export default {
 }
 
 /* 响应式断点 */
+/* 原表 13 列共需 1276px。以实际内容区为准，窄时换成两排带列名的单元格，保留行选择和展开区。 */
+@container (max-width: 1278px) {
+  .sales-order-table ::v-deep .el-table__header-wrapper,
+  .sales-order-table ::v-deep .el-table__body > colgroup {
+    display: none;
+  }
+  .sales-order-table ::v-deep .el-table__body,
+  .sales-order-table ::v-deep .el-table__body > tbody,
+  .sales-order-table ::v-deep .el-table__body > tbody > tr:not(.el-table__row),
+  .sales-order-table ::v-deep .el-table__expanded-cell {
+    display: block;
+    width: 100% !important;
+    box-sizing: border-box;
+  }
+  .sales-order-table ::v-deep .el-table__row {
+    display: grid;
+    grid-template-columns: 48px 48px repeat(5, minmax(0, 1fr));
+    border-bottom: 2px solid #e2e8f0;
+  }
+  .sales-order-table ::v-deep .el-table__row > .line-subtotal {
+    grid-column: span 2;
+  }
+  .sales-order-table ::v-deep .el-table__row > td {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .sales-order-table ::v-deep .el-table__row > td > .cell::before {
+    content: var(--order-line-label, none);
+    display: block;
+    color: #64748b;
+    font-size: 11px;
+    line-height: 18px;
+    margin-bottom: 3px;
+  }
+  .sales-order-table .match-cell {
+    box-sizing: border-box;
+  }
+  .sales-order-table .unit-text,
+  .sales-order-table .chip {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+@container (max-width: 600px) {
+  .sales-order-table ::v-deep .el-table__row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 980px) {
+  .line-detail-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .line-customization {
+    grid-column: 1 / -1;
+  }
+}
 @media (max-width: 1440px) {
   .toolbar-kpi-capsule {
     order: 3;

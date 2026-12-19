@@ -198,6 +198,10 @@ final class InventoryScanResolverService
                 $query->where('d.operator_legacy_id', (int) ($user->legacy_id ?? $user->id ?? 0));
             if ($kind === 'cutting_remnant' && ! array_intersect(['inventory.inbound.confirm', 'production.work_order.view', 'production.work_order.edit'], $permissions))
                 $query->where('d.requested_by_legacy_id', (int) ($user->legacy_id ?? $user->id ?? 0));
+            if ($kind === 'stocktake') {
+                $ids = InventoryTransferService::warehouseIds($user);
+                if ($ids !== null) $query->whereIn('d.warehouse_id', $ids);
+            }
             if (in_array($kind, ['inventory_transfer', 'material_physical_transfer'], true)) {
                 $ids = InventoryTransferService::warehouseIds($user);
                 if ($ids !== null) {

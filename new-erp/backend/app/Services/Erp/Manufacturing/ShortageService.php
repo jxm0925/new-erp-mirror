@@ -109,7 +109,7 @@ final class ShortageService
             foreach ($lines->where('work_order_id', $wo->id) as $line) {
                 $material = $wo->materials->firstWhere('id', $line->id);
                 if (count($unitIds) === (int) $wo->planned_qty && ! MaterialIssueService::isCutting($material)) continue;
-                $line->required_qty = (float) $material->required_qty * count($unitIds) / max(1, (float) $wo->planned_qty);
+                $line->required_qty = app(MaterialIssueService::class)->neededForUnits($material, $wo, $unitIds);
                 $line->issued_qty = app(MaterialIssueService::class)->quantityForUnits($material, $wo, $unitIds);
             }
         }
@@ -226,7 +226,8 @@ final class ShortageService
             if (! in_array($line->cutting_mode, ['sheet', 'length'], true)) continue;
             $wo = $orders->get($line->work_order_id);
             $snapshot = data_get(collect(data_get($wo->bom_snapshot, 'items', []))->firstWhere('id', $line->bom_item_id), 'cutting_quantity_snapshot', []);
-            $key = $line->output_item_id.'|'.$line->bom_id.'|'.CuttingRunService::lineKey((int) $line->component_item_id, $snapshot);
+            if (! is_array($snapshot)) continue;
+            $key = $line->output_item_id.'|'.CuttingRunService::sourceBomId($wo).'|'.CuttingRunService::lineKey((int) $line->component_item_id, $snapshot);
             $per = CuttingRunService::perSet($snapshot) * (float) ($line->qty_ratio ?: 1);
             $material = $wo->materials->firstWhere('id', $line->id);
             $perQty = (float) $material->required_qty / max(1, (float) $wo->planned_qty);

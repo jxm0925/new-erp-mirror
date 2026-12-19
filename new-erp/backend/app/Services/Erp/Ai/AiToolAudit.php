@@ -34,7 +34,9 @@ final class AiToolAudit
             'trace_id' => (string) Str::uuid(), 'channel' => $channel,
             'user_legacy_id' => $actor->legacy_id ?? $token?->user_legacy_id ?? 0,
             'user_name' => mb_substr(($actor->nickname ?? '') ?: ($actor->username ?? $token?->user_name_snapshot ?? ''), 0, 100),
-            'agent_code' => $token?->token_prefix, 'service_code' => $token ? 'pat:'.$token->id : null,
+            // 管理员能查看调用审计。记忆令牌用内部编号追溯，不能通过审计旁路读到明文前缀。
+            'agent_code' => in_array(AiToolRegistry::PERSONAL_MEMORY, (array) $token?->allowed_tools_json, true) ? null : $token?->token_prefix,
+            'service_code' => $token ? 'pat:'.$token->id : null,
             'security_level' => in_array($level, ['L2', 'L3'], true) ? $level : 'L1',
             'tool_codes_used' => $code === null ? [] : [$code],
             'latency_ms' => max(0, $latencyMs), 'status' => $status, 'error_code' => $errorCode,

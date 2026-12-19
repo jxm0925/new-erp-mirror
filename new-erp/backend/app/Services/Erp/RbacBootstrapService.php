@@ -11,7 +11,7 @@ class RbacBootstrapService
     // 仅可显式授权，避免首次安装、增量补权和重建管理员时采用不同的保护范围。
     private const EXPLICIT_GRANT_ONLY = [
         'inventory.amount.view', 'ai.cost.analyze', 'ai.mcp.token.manage',
-        'purchase_return.close', 'sales_return.close',
+        'purchase_return.close', 'sales_return.close', 'inventory.outbound.execute',
     ];
 
     public function bootstrap(bool $force = false): void
@@ -468,6 +468,7 @@ class RbacBootstrapService
             ['inventory.post.view', '查看待过账单据', 'button', 'inventory.posting', null, null, 'el-icon-mouse', 1],
             ['inventory.post.execute', '执行库存过账', 'button', 'inventory.posting', null, null, 'el-icon-mouse', 2],
             ['inventory.post.repair', '补充到货入库分配', 'button', 'inventory.posting', null, null, 'el-icon-mouse', 3],
+            ['inventory.outbound.execute', '执行发货拣配', 'button', 'inventory.posting', null, null, 'el-icon-mouse', 4],
 
             ['inventory.balance.view', '查看库存余额', 'button', 'inventory.balance', null, null, 'el-icon-mouse', 1],
             ['inventory.balance.export', '导出库存余额', 'button', 'inventory.balance', null, null, 'el-icon-mouse', 2],
@@ -728,6 +729,7 @@ class RbacBootstrapService
             ['system.menu', '菜单管理', 'menu', 'system', '/system/menus', 'SystemMenuManagement', 'el-icon-menu', 905],
             ['system.document_number_rule', '编号规则', 'menu', 'system', '/system/document-number-rules', 'DocumentNumberRuleList', 'el-icon-postcard', 906],
             ['system.third_party_service', '第三方服务配置', 'menu', 'system', '/system/third-party-services', 'SystemThirdPartyServices', 'el-icon-connection', 907],
+            ['system.storage_files', '业务文件与图纸管理', 'menu', 'system', '/system/storage-files', 'SystemStorageFiles', 'el-icon-folder-opened', 908],
 
             // 系统管理 按钮
             ['system.admin.view', '查看管理员列表', 'button', 'system.admin', null, null, 'el-icon-mouse', 1],
@@ -760,6 +762,8 @@ class RbacBootstrapService
 
             ['system.third_party_service.view', '查看第三方服务配置', 'button', 'system.third_party_service', null, null, 'el-icon-view', 1],
             ['system.third_party_service.manage', '编辑与检测第三方服务配置', 'button', 'system.third_party_service', null, null, 'el-icon-setting', 2],
+            ['system.storage_files.view', '查看业务文件与图纸', 'button', 'system.storage_files', null, null, 'el-icon-view', 1],
+            ['system.storage_files.manage', '清理业务文件与图纸', 'button', 'system.storage_files', null, null, 'el-icon-delete', 2],
         ];
     }
 
@@ -833,6 +837,7 @@ class RbacBootstrapService
         'system.menu' => '系统与菜单配置',
         'system.document_number_rule' => '系统与菜单配置',
         'system.third_party_service' => '系统与菜单配置',
+        'system.storage_files' => '系统与菜单配置',
     ];
 
     /**

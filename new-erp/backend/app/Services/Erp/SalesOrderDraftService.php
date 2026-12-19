@@ -9,7 +9,6 @@ use App\Models\Erp\SalesOrderVersion;
 use App\Services\Erp\Crm\CrmOpportunityOrderService;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 
 class SalesOrderDraftService
 {
@@ -187,12 +186,7 @@ class SalesOrderDraftService
             ])->all();
             DB::afterCommit(function () use ($files): void {
                 foreach ($files as $file) {
-                    if (!$file['path']) continue;
-                    try {
-                        Storage::disk($file['disk'] ?: config('filesystems.default'))->delete($file['path']);
-                    } catch (\Throwable $error) {
-                        report($error);
-                    }
+                    UploadStorage::discard((string) $file['disk'], (string) $file['path']);
                 }
             });
             $this->recordLog($order, 'delete_draft', 'draft', 'deleted', '删除销售订单草稿', $operator);

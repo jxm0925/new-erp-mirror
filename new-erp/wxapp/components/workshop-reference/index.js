@@ -54,8 +54,9 @@ Component({
     },
     activity(active) { this.triggerEvent('activity', { active }); },
     released() { setTimeout(() => this.activity(false), 500); },
-    async open(event) {
-      const file = this.data.files.find(row => row.key === event.currentTarget.dataset.key);
+    open(event) { return this.openFile(event.currentTarget.dataset.key); },
+    async openFile(key) {
+      const file = this.data.files.find(row => row.key === key);
       if (!file || this.data.busy) return;
       if (file.isImage && !file.authenticated) {
         this.activity(true);

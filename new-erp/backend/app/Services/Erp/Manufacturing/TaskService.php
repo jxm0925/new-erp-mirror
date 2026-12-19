@@ -30,10 +30,17 @@ final class TaskService
     use ProductionActor;
 
     public const REASON_TAGS = ['焊缝渗漏', '尺寸不对', '外观划伤', '零件装错', '其他'];
+    public const STORED_SCRAP_REASON = '发货返修设备已入库，须走正式库存报废，不能制造报废。';
     public const SELECTABLE = MfgTaskStateService::SELECTABLE;
     public const LANES = ['normal', 'rework'];
     public const WORK_STATUS_LABELS = ['pending' => '未到', 'ready' => '可接', 'in_progress' => '进行中', 'done' => '完成'];
     public const AUTO_STOP_HOURS = MfgTaskStateService::AUTO_STOP_HOURS;
+
+    /** 逐台判断在库返修。展示与锁内提交都按同一批次的实际设备查，不能用整张工单的返工标志代替。 */
+    public static function activeShipmentRepairs(Collection $units): \Illuminate\Database\Eloquent\Builder
+    {
+        return \App\Models\Erp\ShipmentRework::query()->whereIn('unit_id', $units->pluck('id'))->where('status', 'in_progress');
+    }
 
     public function __construct(
         private readonly WorkOrderService $workOrders,
@@ -338,9 +345,6 @@ final class TaskService
             }
             if ($lane === 'normal') {
                 $this->materials->assertReceivedForCompletion($wo, $op, $units);
-                // 下料按套数报：本次首次完成的套数加上已完成的，不能超过开料已登记的套数。
-                $firstTime = $units->filter(fn ($u) => ! MfgUnitReport::query()->where('unit_id', $u->id)->where('work_order_operation_id', $op->id)->where('result', 'passed')->exists())->count();
-                $this->materials->assertCutForPass($wo, $op, $firstTime, $units->pluck('id')->map(fn ($id) => (int) $id)->all());
             }
             $reportedAt = now();
             $media = app(ProductionMediaService::class)->normalize($completion['media'] ?? [], $actor, 'complete');
@@ -399,19 +403,19 @@ final class TaskService
             $units = $this->pickUnits($op, $unitIds, 'normal');
             $remark = trim((string) $remark) ?: null;
             // 只为这次第一次过本道的设备收料；返工回来的设备料已经收过。
-            $firstTime = $units->filter(fn ($u) => ! MfgUnitReport::query()->where('unit_id', $u->id)->where('work_order_operation_id', $op->id)->where('result', 'passed')->exists())->count();
             $activeIds = CancellationProductionService::productionUnitIds((int) $wo->id);
-            $upTo = (float) MfgUnitReport::where('work_order_operation_id', $op->id)->where('result', 'passed')->whereIn('unit_id', $activeIds)->distinct()->count('unit_id') + $firstTime;
-            $firstUnitIds = $units->filter(fn ($u) => !MfgUnitReport::where('unit_id', $u->id)->where('work_order_operation_id', $op->id)->where('result', 'passed')->exists())
-                ->pluck('id')->map(fn ($id) => (int) $id)->all();
+            $doneIds = MfgUnitReport::where('work_order_operation_id', $op->id)->where('result', 'passed')
+                ->whereIn('unit_id', $activeIds)->distinct()->pluck('unit_id');
+            $firstUnitIds = $units->pluck('id')->map(fn ($id) => (int) $id)->diff($doneIds)->values()->all();
+            $firstTime = count($firstUnitIds);
+            $upTo = (float) $doneIds->count() + $firstTime;
             // 集中开料记录：按件数领走这批的实际开料工时（这批总工时 × 领走件数 ÷ 这批总件数）；
             // 按数量管理的板材／管材带走本批实际净耗；集中产出不足直接拦截，不能从仓库补扣原料冒充已切成品。
             $cuttingAllocations = app(CuttingRunService::class)->allocate($wo, $op, $firstTime, $upTo, $actor, $cuttingRunId, $firstUnitIds);
             $this->materials->receiveUpTo($wo, $op, $upTo, $remark ? '已备料：'.$remark : '已备料', $actor, $firstUnitIds);
             $this->materials->assertReceivedForCompletion($wo, $op, $units);
             // 逐张板材：仅从本次实际分配的 Run 扣板材净耗池，保证工时与板材成本来自同批。
-            if ($sheet) app(SharedCuttingService::class)->allocate($wo, $op, $upTo, $firstTime, $actor, $firstUnitIds, $cuttingAllocations);
-            $this->materials->assertCutForPass($wo, $op, $firstTime, $unitIds);
+            $allocations = $sheet ? app(SharedCuttingService::class)->allocate($wo, $op, $upTo, $firstTime, $actor, $firstUnitIds, $cuttingAllocations) : [];
             $this->markStarted($wo, $op, $actor);
             if ($op->status !== 'in_progress') $op->update(['status' => 'in_progress']);
             $reportedAt = now();
@@ -420,6 +424,7 @@ final class TaskService
             $result = $this->advance($wo, $op, $units, $this->participantsSnapshot($op, $sessions, $reportedAt, 'normal'), $reportedAt,
                 ['pass_mode' => 'prepared', 'reason' => $remark ? mb_substr($remark, 0, 500) : null,
                     'media' => $media ?: null, 'submission_key' => $submissionKey], $actor, $completion);
+            $result['warnings'] = collect($result['warnings'] ?? [])->merge(collect($allocations)->flatMap(fn ($row) => $row['warnings']))->unique()->values()->all();
             self::syncWorkStatus([(int) $wo->id]);
             return $result;
         }, 5);
@@ -454,8 +459,8 @@ final class TaskService
                 'participants_snapshot' => $this->participantsSnapshot($op, $sessions, $reportedAt, $lane, false)];
             OrderChangeLaborService::freezeAt([(int) $wo->id], $reportedAt, $units->pluck('id')->map(fn ($id) => (int) $id)->all());
             if (($data['mode'] ?? 'return') === 'scrap') {
-                if (\App\Models\Erp\ShipmentRework::query()->whereIn('unit_id', $units->pluck('id'))->where('status', 'in_progress')->exists())
-                    $this->fail('stored_serial_scrap', '发货返修设备已经入库，须使用正式库存报废处理，不能只从制造产量删除。');
+                if (self::activeShipmentRepairs($units)->exists())
+                    $this->fail('stored_serial_scrap', self::STORED_SCRAP_REASON);
                 $review = ProductionReviewers::needsReview($wo, $this->actorId($actor));
                 // 不经审核直接生效的报废，必须写原因、拍照留痕。
                 if (! $review && ! $photos && ! collect($media)->contains('type', 'image')) $this->fail('photo_required', '报废提交后直接生效，请至少拍 1 张照片。');
@@ -683,7 +688,7 @@ final class TaskService
                     $unit->update(['status' => 'stored', 'current_operation_id' => null]);
                     $shipmentRepair->update(['status' => 'completed', 'completed_at' => $reportedAt]);
                     $repaired++;
-                    $text = "{$op->operation_name}返修合格，等待返回成品位重新试水";
+                    $text = "{$op->operation_name}返修合格，等待返回成品位后按发货路线重新作业";
                 } else {
                     $unit->update(['status' => 'completed', 'current_operation_id' => null, 'completed_at' => $reportedAt]);
                     $finished++;

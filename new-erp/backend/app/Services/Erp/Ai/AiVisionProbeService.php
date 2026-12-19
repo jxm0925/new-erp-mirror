@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Erp\Ai;
 
+use App\Services\Erp\CrmAnalysisProvider;
 use Throwable;
 
 /** 探测只发送固定白图，不能把用户的图片、问题或会话内容交给候选模型。 */
@@ -56,7 +57,8 @@ final class AiVisionProbeService
                 if (($url['scheme'] ?? '') !== 'https' || empty($url['host']) || isset($url['user']) || isset($url['pass'])
                     || isset($url['query']) || isset($url['fragment']) || $key === '' || preg_match('/[\r\n\0]/', $key)) continue;
                 $payload = [
-                    'model' => $target['model'], 'stream' => false, 'max_tokens' => 16, 'temperature' => 0,
+                    'model' => CrmAnalysisProvider::normalizeGeminiModelId($base, $target['model']),
+                    'stream' => false, 'max_tokens' => 16, 'temperature' => 0,
                     'messages' => [['role' => 'user', 'content' => [
                         ['type' => 'text', 'text' => '回复OK'],
                         ['type' => 'image_url', 'image_url' => ['url' => self::TINY_PNG_DATA_URL]],

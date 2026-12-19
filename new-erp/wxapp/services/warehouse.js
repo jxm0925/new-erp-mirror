@@ -2,6 +2,9 @@ const request = require('../utils/erp-request');
 const { getErpApiBaseUrl } = require('../config/erp');
 
 const inflight = new Map();
+const CREATE_TRANSFER = 'inventory_transfer.create';
+const POST_TRANSFER = 'inventory_transfer.post';
+const DISPOSE_RETURN = 'material_return.dispose';
 const clone = value => JSON.parse(JSON.stringify(value));
 const get = (path, query) => request.request({ path, query: query || {}, loading: false });
 function locators(query) {
@@ -17,24 +20,76 @@ function actor() {
   return id;
 }
 function key(action, id) { return `erp_warehouse_pending:${encodeURIComponent(getErpApiBaseUrl())}:${actor()}:${action}:${id}`; }
-function pending(action, id) { try { return wx.getStorageSync(key(action, id)) || null; } catch (_) { return null; } }
+function pending(action, id) {
+  try {
+    if (action === CREATE_TRANSFER) return pendingJobs(action).find(job => Number(job.aggregate_id) === Number(id)) || null;
+    return wx.getStorageSync(key(action, id)) || null;
+  } catch (_) { return null; }
+}
 function pendingJobs(action) {
   const prefix = `erp_warehouse_pending:${encodeURIComponent(getErpApiBaseUrl())}:${actor()}:${action}:`;
   return (wx.getStorageInfoSync().keys || []).filter(name => name.startsWith(prefix)).map(name => wx.getStorageSync(name)).filter(Boolean);
 }
 
-function submit(action, id, payload) {
-  let storageKey;
-  try { storageKey = key(action, id); } catch (error) { return Promise.reject(error); }
-  if (inflight.has(storageKey)) return inflight.get(storageKey);
-  const actorId = actor();
+function pendingTransfer(sourceId, jobs = pendingJobs(CREATE_TRANSFER).concat(pendingJobs(POST_TRANSFER))) {
+  return jobs.find(job => {
+    if (job.action === CREATE_TRANSFER) return Number(job.aggregate_id) === Number(sourceId);
+    // 旧版调出记录只存单据 ID，不知道来源仓时需先核对，不能把单据 ID 当仓库 ID。
+    return job.action === POST_TRANSFER && (!job.sourceWarehouseId || Number(job.sourceWarehouseId) === Number(sourceId));
+  });
+}
+
+function transferKey(job) {
+  const base = key(job.action, job.aggregate_id);
+  // 旧草稿没有 intent，恢复时仍取原键。新草稿按创建命令和按钮意图隔离，调出则按已生成的单据 ID 隔离。
+  return job.action === CREATE_TRANSFER && job.intent ? `${base}:${job.intent}:${job.client_command_id}` : base;
+}
+
+async function recoverCommand(job, confirmRetry = () => false) {
+  const storageKey = transferKey(job);
   const old = wx.getStorageSync(storageKey);
+  if (!old || !old.client_command_id || old.client_command_id !== job.client_command_id) {
+    throw new Error('待核对操作已变化，请刷新后重试');
+  }
+  return execute(storageKey, old, true, confirmRetry);
+}
+
+async function submit(action, id, payload, options = {}) {
+  let storageKey = key(action, id);
+  const old = wx.getStorageSync(storageKey);
+  const transfer = action === CREATE_TRANSFER || action === POST_TRANSFER;
+  if (action === DISPOSE_RETURN && (old || inflight.has(storageKey))) {
+    throw Object.assign(new Error('退料处置结果待核对，请先核对上次操作'), { pendingCommand: true });
+  }
+  const sourceId = action === CREATE_TRANSFER ? Number(id) : Number(options.sourceWarehouseId);
+  // 新建绝不复用同仓旧请求或正在发送的 Promise，否则后续的调出会误用旧草稿 ID。
+  if (transfer && (!sourceId || old || inflight.has(storageKey) || pendingTransfer(sourceId))) {
+    throw Object.assign(new Error('该仓库有调拨操作待核对，请先核对原操作结果'), { pendingCommand: true });
+  }
   const job = old || { action, aggregate_id: Number(id), client_command_id: request.createClientCommandId('warehouse'), payload: clone(payload || {}) };
+  if (action === CREATE_TRANSFER) {
+    job.intent = options.post ? 'post' : 'draft';
+    storageKey = transferKey(job);
+  }
+  if (action === POST_TRANSFER) job.sourceWarehouseId = sourceId;
+  if (transfer) job.description = options.description || '';
   // Persist the immutable request before sending. A changed form never replaces an unknown
   // request, and different accounts or API environments cannot consume each other's records.
   if (!old) wx.setStorageSync(storageKey, job);
+  return execute(storageKey, job, !!old);
+}
+
+function execute(storageKey, job, old, confirmRetry) {
+  if (inflight.has(storageKey)) return inflight.get(storageKey);
+  const actorId = actor();
+  const base = getErpApiBaseUrl();
+  const token = wx.getStorageSync('erp_token');
   let posting = false;
-  const sameActor = () => { if (actor() !== actorId) throw new Error('登录账号已变化，请重新打开当前单据'); };
+  const sameActor = () => {
+    if (actor() !== actorId || token !== wx.getStorageSync('erp_token') || base !== getErpApiBaseUrl()) {
+      throw new Error('登录账号或环境已变化，请重新打开当前单据');
+    }
+  };
   const finish = response => {
     sameActor();
     if (response.action !== job.action || Number(response.aggregate_id) !== Number(job.aggregate_id)) throw new Error('返回结果与当前操作不一致，请重新核对');
@@ -43,7 +98,9 @@ function submit(action, id, payload) {
   };
   const operation = Promise.resolve().then(async () => {
     if (old) {
+      sameActor();
       const queried = await get('inventory/warehouse-commands/result', { client_command_id: job.client_command_id });
+      sameActor();
       const state = queried.data || queried;
       if (state.status === 'SUCCEEDED') return finish(state.response);
       if (state.status === 'FAILED') {
@@ -54,9 +111,18 @@ function submit(action, id, payload) {
         throw failure;
       }
       if (state.status !== 'NOT_FOUND') throw new Error('操作正在处理，请稍后核对结果');
+      if (job.action === DISPOSE_RETURN) {
+        // 旧版缓存可能包含自动勾选的全页解冻。查询不到时必须重新逐行确认。
+        // 若原请求延迟完成，服务端在行锁内用退料单版本防止第二次处置。
+        wx.removeStorageSync(storageKey);
+        throw new Error('尚未查到原处置结果，未重发。请刷新核对退料明细后重新选择。');
+      }
+      if (confirmRetry && !await confirmRetry()) throw new Error('尚未查到原操作结果，已保留待核对记录');
     }
     sameActor(); posting = true;
-    const response = await request.request({ path: 'inventory/warehouse-commands', method: 'POST', data: clone(job), loading: false });
+    const { action, aggregate_id, client_command_id, payload } = job;
+    const data = { action, aggregate_id, client_command_id, payload: clone(payload) };
+    const response = await request.request({ path: 'inventory/warehouse-commands', method: 'POST', data, loading: false });
     return finish(response.data || response);
   }).catch(error => {
     error.errors = Object.assign({}, error.errors || {}, (error.details || {}).errors || {});
@@ -72,7 +138,7 @@ function submit(action, id, payload) {
 }
 
 module.exports = {
-  get, submit, pending, pendingJobs,
+  get, submit, pending, pendingJobs, pendingTransfer, recoverCommand,
   resolveScan: code => get('inventory/scan/resolve', { code: String(code || '').trim() }),
   summary: () => get('inventory/warehouse-workspace/summary'),
   queue: query => get('inventory/warehouse-workspace', query),

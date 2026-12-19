@@ -283,6 +283,7 @@ const router = new VueRouter({
     { path: '/system/departments', component: SystemDepartmentManagement, meta: { title: '部门管理', module: '系统管理', parentPath: '/system/departments', permission: 'system.department.view' } },
     { path: '/system/business-staff', component: SystemBusinessStaff, meta: { title: '业务员档案', module: '系统管理', permission: 'system.business_staff.view' } },
     { path: '/system/third-party-services', component: SystemThirdPartyServices, meta: { title: '业务管理', module: '系统管理', permission: 'system.third_party_service.view' } },
+    { path: '/system/storage-files', component: () => import('./views/erp/system/SystemStorageFiles.vue'), meta: { title: '业务管理', module: '系统管理', permission: ['system.storage_files.view', 'system.storage_files.manage'] } },
     { path: '*', redirect: '/console' }
   ]
 })

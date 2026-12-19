@@ -1,28 +1,33 @@
 <!-- 试水检验 / 作业质检弹窗 -->
 <view wx:if="{{inspectionOpen}}" class="packing-overlay packing-selector-overlay" catchtouchmove="stop">
-  <view class="packing-dialog">
+  <view class="packing-dialog station-inspection">
     <view class="packing-dialog-accent"></view>
     <view class="packing-dialog-head">
       <view class="packing-dialog-head-left">
-        <view class="packing-dialog-title">{{operation.shipment_operation_type === 'water_test' ? '试水检验并完工' : '作业质检'}}</view>
+        <view class="packing-dialog-title">{{station === 'pack' ? '打包质检' : operation.waterInspection ? '试水检验并完工' : '试水检验'}}</view>
         <view class="packing-dialog-sub">{{operationSerialIds.length ? '本次检验设备：' + operationSerialIds.length + ' 台' : '请确认本次质检结论'}}</view>
       </view>
       <view class="packing-close-btn" bindtap="closeInspection"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
     </view>
     <scroll-view scroll-y class="packing-dialog-body">
+      <block wx:if="{{station === 'pack'}}">
+        <view class="packing-check-name">包裹 {{operation.package_no}} · {{operation.operation_name}}</view>
+        <view wx:for="{{operation.serialResults}}" wx:key="inventory_serial_id" wx:if="{{item.selected}}" class="packing-check-serial mono">{{item.serial_no}}</view>
+        <view wx:if="{{!operation.serialResults.length}}" wx:for="{{operation.contents}}" wx:key="id" class="packing-check-quantity">{{item.product_name || item.item_name}} × {{item.qtyText}}</view>
+      </block>
       <radio-group bindchange="inspectionChange" class="packing-radio-group">
         <label class="packing-radio-card {{inspectionResult === 'passed' ? 'active-pass' : ''}}">
-          <radio value="passed" checked="{{inspectionResult === 'passed'}}" color="#059669"/>
+          <radio value="passed" checked="{{inspectionResult === 'passed'}}" color="#008b4b"/>
           <view class="packing-radio-info">
             <text class="packing-radio-title">检验合格</text>
-            <text class="packing-radio-desc">设备流转至下一道发货/打包工序</text>
+            <text class="packing-radio-desc">{{station === 'pack' ? '登记包装合格，按发货路线继续流转' : '设备流转至下一道发货工序'}}</text>
           </view>
         </label>
         <label class="packing-radio-card {{inspectionResult === 'failed' ? 'active-fail' : ''}}">
           <radio value="failed" checked="{{inspectionResult === 'failed'}}" color="#d81e06"/>
           <view class="packing-radio-info">
-            <text class="packing-radio-title">不合格，转返修</text>
-            <text class="packing-radio-desc">{{inspectionNeedsReturn ? '移入返修库位并退回对应生产工序返修' : '移入返修库位，返修合格后返回试水'}}</text>
+            <text class="packing-radio-title">{{operationSerialIds.length ? '不合格，转返修' : '不合格，重新作业'}}</text>
+            <text class="packing-radio-desc">{{!operationSerialIds.length ? '本工序退回待作业，重新完成后再检验' : inspectionNeedsReturn ? '移入返修库位并退回对应生产工序返修' : '移入返修库位，返修合格后返回待发区'}}</text>
           </view>
         </label>
       </radio-group>
@@ -48,7 +53,7 @@
     </scroll-view>
     <view class="packing-dialog-footer">
       <view class="packing-btn-cancel" bindtap="closeInspection">取消</view>
-      <view class="packing-btn-confirm {{busy || pending || mediaBusy ? 'disabled' : ''}}" bindtap="saveInspection">{{operation.shipment_operation_type === 'water_test' ? (inspectionResult === 'passed' ? '合格并完工' : '不合格，转返修') : '确认检验结果'}}</view>
+      <view class="packing-btn-confirm {{busy || pending || mediaBusy ? 'disabled' : ''}}" bindtap="saveInspection">{{operation.waterInspection && inspectionResult === 'passed' ? '合格并完工' : '确认检验结果'}}</view>
     </view>
   </view>
 </view>

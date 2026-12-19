@@ -12,6 +12,7 @@ use App\Models\Erp\MfgWorkOrderMaterial;
 use App\Models\Erp\MfgWorkOrderOperation;
 use App\Models\Erp\ShipmentPackingLaborSession;
 use App\Models\Erp\Item;
+use App\Services\Erp\BomExplosionEngine;
 use App\Services\Erp\CuttingDecimal;
 use App\Services\Erp\DocumentNumberService;
 use Illuminate\Support\Facades\DB;
@@ -34,12 +35,12 @@ final class CuttingRunService
 
     public function __construct(private readonly DocumentNumberService $numbers) {}
 
-    /** 可开料的 BOM：已审核启用、有下料行的 BOM，带出还要开多少套、已开未领多少。 */
+    /** 集中开料只选公共有效版本，工单的临时 BOM 不加入其他订单的候选。 */
     public function boms(array $filters): array
     {
         $keyword = trim((string) ($filters['keyword'] ?? ''));
         $boms = DB::table('erp_boms as b')->join('erp_items as i', 'i.id', '=', 'b.output_item_id')
-            ->whereNull('b.deleted_at')->where('b.status', 'active')->where('b.audit_status', 'approved')
+            ->whereIn('b.id', app(BomExplosionEngine::class)->eligibleQuery()->select('id'))
             ->whereExists(fn ($q) => $q->selectRaw('1')->from('erp_bom_items as bi')->whereColumn('bi.bom_id', 'b.id')->whereNull('bi.deleted_at')->whereNotNull('bi.cutting_quantity_snapshot'))
             ->when($keyword !== '', fn ($q) => $q->where(fn ($w) => $w->where('b.bom_no', 'like', "%{$keyword}%")->orWhere('b.bom_name', 'like', "%{$keyword}%")
                 ->orWhere('i.item_name', 'like', "%{$keyword}%")->orWhere('i.item_code', 'like', "%{$keyword}%")))
@@ -93,10 +94,11 @@ final class CuttingRunService
             DB::table('erp_legacy_admin_users')->where('legacy_id', $me)->lockForUpdate()->first();
             $this->assertFree($me);
             $bom = DB::table('erp_boms as b')->join('erp_items as i', 'i.id', '=', 'b.output_item_id')->where('b.id', (int) $data['bom_id'])
-                ->whereNull('b.deleted_at')->first(['b.id', 'b.bom_no', 'b.bom_name', 'b.status', 'b.audit_status', 'b.output_item_id', 'i.item_name']);
-            if (! $bom || $bom->status !== 'active' || $bom->audit_status !== 'approved') $this->fail('bom_invalid', '请选已审核、启用的 BOM。');
+                ->whereIn('b.id', app(BomExplosionEngine::class)->eligibleQuery()->select('id'))
+                ->lockForUpdate()->first(['b.id', 'b.bom_no', 'b.bom_name', 'b.output_item_id', 'i.item_name']);
+            if (! $bom) $this->fail('bom_invalid', '请选择已启用且在有效期内的非临时 BOM。');
             $lines = $this->bomLines((int) $bom->id);
-            if (! $lines) $this->fail('bom_no_cutting', '这个 BOM 里没有要下料的板材／管材（没填下料尺寸和件数）。');
+            if (! $lines) $this->fail('bom_no_cutting', '这个 BOM 里没有要下料的板材／管材。');
             $sets = max(1, (int) $data['set_qty']);
             foreach ($lines as &$line) $line += ['source_tracked' => true, 'planned_pieces' => $line['per_set'] * $sets, 'actual_pieces' => $line['per_set'] * $sets, 'allocated_pieces' => 0];
             unset($line);
@@ -158,7 +160,7 @@ final class CuttingRunService
             }
             unset($line);
             $this->assertSourcesSelected($run, $lines);
-            $this->assertOutputConservation($run, $lines);
+            $this->recordOutputWarnings($run, $lines);
             $this->assertZeroOutputClose($run, $lines, (string) ($data['remark'] ?? $run->remark), $total === 0);
             foreach (MfgCuttingRunSession::query()->where('cutting_run_id', $run->id)->where('status', 'active')->lockForUpdate()->get() as $session) $this->close($session, 'closed');
             $minutes = round((float) MfgCuttingRunSession::query()->where('cutting_run_id', $run->id)->sum('labor_minutes'), 2);
@@ -184,8 +186,8 @@ final class CuttingRunService
             foreach (MfgCuttingBatch::query()->where('cutting_run_id', $run->id)->where('status', 'awaiting_confirm')->orderBy('id')->lockForUpdate()->get() as $batch)
                 app(CuttingRemnantReceiptService::class)->settleRecordedBatch($batch, $actor);
             if (MfgCuttingBatch::query()->where('cutting_run_id', $run->id)->whereIn('status', ['issued', 'awaiting_confirm'])->lockForUpdate()->first(['id'])) return;
-            $this->assertOutputConservation($run, $run->lines);
             $lines = $run->lines;
+            $this->recordOutputWarnings($run, $lines);
             $costs = []; $quantities = [];
             foreach (MfgCuttingBatch::query()->where('cutting_run_id', $run->id)->where('status', 'settled')->orderBy('id')->lockForUpdate()->get() as $batch) {
                 if (! empty($batch->input_lines[0]['physical_material_id']) && ($batch->input_lines[0]['mode'] ?? null) === 'sheet') continue;
@@ -219,8 +221,8 @@ final class CuttingRunService
         }, 5);
     }
 
-    /** 只核全批实际几何和真实投入，不替车间猜每张板的产出分配。 */
-    private function assertOutputConservation(MfgCuttingRun $run, array $lines): void
+    /** 理论耗用可能大于净领入，仅给出差异提示。分摊仍只使用已过账的批次净耗。 */
+    private function recordOutputWarnings(MfgCuttingRun $run, array &$lines): void
     {
         $batches = MfgCuttingBatch::query()->where('cutting_run_id', $run->id)->orderBy('id')->lockForUpdate()->get();
         $inputs = []; $remnants = []; $outputs = [];
@@ -233,10 +235,12 @@ final class CuttingRunService
             $measure = self::lineMeasure($line);
             $outputs[$line['component_item_id']] = bcadd($outputs[$line['component_item_id']] ?? '0', $measure, 8);
         }
-        foreach (array_unique(array_merge(array_keys($outputs), array_keys($remnants))) as $itemId) if (bccomp(bcadd($outputs[$itemId] ?? '0', $remnants[$itemId] ?? '0', 8), $inputs[$itemId] ?? '0', 8) > 0) {
-            $nos = $batches->where('item_id', $itemId)->pluck('batch_no')->implode('、');
-            $this->fail('cutting_output_exceeds_input', '开料记录 '.$run->run_no.' 的实际产出加已登记余料超过真实投入，请核对批次 '.($nos ?: '尚未领料').' 的产出件数、余料或先补领实际原料。');
+        foreach ($lines as &$line) {
+            $itemId = $line['component_item_id'];
+            $line['output_warnings'] = bccomp(bcadd($outputs[$itemId] ?? '0', $remnants[$itemId] ?? '0', 8), $inputs[$itemId] ?? '0', 8) > 0
+                ? [$line['component_item_name'].' 的理论用量与已登记余料之和超过领入量，成本按实际净耗分摊。'] : [];
         }
+        unset($line);
     }
 
     /** 零件数不是未登记：全部来源逐项登记后，全退可关闭，有净耗则必须留原因。 */
@@ -261,12 +265,15 @@ final class CuttingRunService
     public static function lineMeasure(array $line): string
     {
         if ((int) ($line['actual_pieces'] ?? 0) === 0) return '0.00000000';
+        // 缺少几何资料时用冻结用量作权重，不把分摊权重写回库存或伪造长宽。
+        $length = $line['total_length_mm'] ?? $line['length_mm'] ?? null;
+        if ((float) $length <= 0 || (($line['mode'] ?? null) === 'sheet' && (float) ($line['width_mm'] ?? 0) <= 0)) {
+            $qty = (float) ($line['qty_per_set'] ?? 0);
+            return bcdiv(bcmul($qty > 0 ? sprintf('%.8F', $qty) : '1', (string) $line['actual_pieces'], 12), (string) max(1, (int) ($line['per_set'] ?? 1)), 8);
+        }
         if (($line['mode'] ?? null) === 'length') {
-            $length = $line['total_length_mm'] ?? $line['length_mm'] ?? null;
-            if ((float) $length <= 0) throw new \App\Exceptions\Erp\WorkOrderDomainException('cutting_dimensions_missing', '管件缺少冻结下料长度，不能核对实际用料。');
             return bcdiv(bcmul((string) $length, (string) $line['actual_pieces'], 12), '1000', 8);
         }
-        if ((float) ($line['length_mm'] ?? 0) <= 0 || (float) ($line['width_mm'] ?? 0) <= 0) throw new \App\Exceptions\Erp\WorkOrderDomainException('cutting_dimensions_missing', '板件缺少冻结尺寸，不能核对实际用料。');
         return bcdiv(bcmul(bcmul((string) $line['length_mm'], (string) $line['width_mm'], 12), (string) $line['actual_pieces'], 12), '1000000', 8);
     }
 
@@ -292,6 +299,15 @@ final class CuttingRunService
                 'finished_by_legacy_id' => $this->actorId($actor), 'finished_by_name' => $this->actorName($actor), 'finished_at' => now()]);
             return $this->detail($run->fresh(), $actor);
         }, 5);
+    }
+
+    /** 临时 BOM 不进入集中开料候选。转临时版本后只可承接原版本中物料、规格仍相符的产出。 */
+    public static function sourceBomId(MfgWorkOrder $wo): ?int
+    {
+        $snapshot = $wo->bom_snapshot;
+        if (($snapshot['bom_type'] ?? null) === 'temporary' && ! empty($snapshot['source_standard_bom_id']))
+            return (int) $snapshot['source_standard_bom_id'];
+        return $wo->bom_id ? (int) $wo->bom_id : null;
     }
 
     /**
@@ -332,7 +348,7 @@ final class CuttingRunService
             }
         }
         if (! $needs) return [];
-        $runs = MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->when($wo->bom_id, fn ($q) => $q->where('bom_id', $wo->bom_id))
+        $runs = MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->where('bom_id', self::sourceBomId($wo))
             ->where('status', 'finished')->whereColumn('allocated_pieces', '<', 'total_pieces')
             ->orderByRaw('id = ? DESC', [(int) $preferRunId])->orderBy('finished_at')->orderBy('id')->lockForUpdate()->get();
         if ($runs->isEmpty()) $this->fail('cutting_run_unavailable', '该产品暂无可用的集中开料成品，请先完成本产品的集中开料批次');
@@ -395,7 +411,8 @@ final class CuttingRunService
     {
         $lines = $this->woLines($wo, $op);
         if (! $lines) return ['runs' => [], 'running' => 0];
-        $runs = MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->when($wo->bom_id, fn ($q) => $q->where('bom_id', $wo->bom_id))
+        $matching = MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->where('bom_id', self::sourceBomId($wo));
+        $runs = (clone $matching)
             ->where('status', 'finished')->whereColumn('allocated_pieces', '<', 'total_pieces')
             ->orderBy('finished_at')->orderBy('id')->limit(20)->get();
         $rows = [];
@@ -411,8 +428,8 @@ final class CuttingRunService
                 'left_pieces' => (int) $run->total_pieces - (int) $run->allocated_pieces, 'left_sets' => (int) ($sets ?? 0),
                 'minutes_per_set' => (int) $run->total_pieces > 0 ? round((float) $run->labor_minutes * $perSet / (int) $run->total_pieces, 1) : null];
         }
-        $waitingRuns = MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->when($wo->bom_id, fn ($q) => $q->where('bom_id', $wo->bom_id))->where('status', 'awaiting_confirm')->orderBy('id')->get();
-        return ['runs' => $rows, 'running' => MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->when($wo->bom_id, fn ($q) => $q->where('bom_id', $wo->bom_id))->whereIn('status', ['running', 'awaiting_confirm'])->count(),
+        $waitingRuns = (clone $matching)->where('status', 'awaiting_confirm')->orderBy('id')->get();
+        return ['runs' => $rows, 'running' => $matching->whereIn('status', ['running', 'awaiting_confirm'])->count(),
             'awaiting_confirmation' => $waitingRuns->count(), 'waiting_reasons' => $waitingRuns->map(fn ($run) => $this->waitingReason($run))->values()->all()];
     }
 
@@ -461,9 +478,11 @@ final class CuttingRunService
         return $itemId.'|'.$n($d['length_mm'] ?? null).'x'.$n($d['width_mm'] ?? null).'x'.$n($d['thickness_mm'] ?? null);
     }
 
-    public static function perSet(array $snapshot): int
+    public static function perSet(?array $snapshot): int
     {
         if (($snapshot['quantity_basis'] ?? null) === 'total_length') return 1;
+        // 仅按用量登记的下料行按每套一份分配，真实扣库量仍由来源决定。
+        if (empty($snapshot['dimensions']['piece_qty']) && (float) ($snapshot['theoretical_qty'] ?? 0) > 0) return 1;
         return max(0, (int) ($snapshot['dimensions']['piece_qty'] ?? 0));
     }
 
@@ -472,6 +491,7 @@ final class CuttingRunService
         $n = fn ($v) => rtrim(rtrim(sprintf('%.2F', (float) $v), '0'), '.');
         if (($snapshot['quantity_basis'] ?? null) === 'total_length') return '总长 '.$n($snapshot['total_length_mm'] ?? 0).'mm';
         $d = $snapshot['dimensions'] ?? [];
+        if (empty($d['length_mm']) || (($snapshot['mode'] ?? null) === 'sheet' && empty($d['width_mm']))) return '按用量';
         return implode('×', array_map($n, array_filter([$d['length_mm'] ?? null, $d['width_mm'] ?? null, $d['thickness_mm'] ?? null], fn ($v) => $v !== null))).'mm';
     }
 
@@ -497,7 +517,8 @@ final class CuttingRunService
                 'stock_dimensions' => array_replace(['thickness_mm' => $d['thickness_mm'] ?? null], $snapshot['stock_dimensions'] ?? []), 'stock_unit_id' => data_get($snapshot, 'unit.id'),
                 'length_mm' => $d['length_mm'] ?? null, 'width_mm' => $d['width_mm'] ?? null, 'thickness_mm' => $d['thickness_mm'] ?? null,
                 'total_length_mm' => $snapshot['total_length_mm'] ?? null, 'name' => $r->component_item_name.' '.self::sizeText($snapshot), 'per_set' => 0,
-                'unit_name' => $r->unit_name, 'qty_per_set' => 0.0];
+                'unit_name' => $r->unit_name, 'qty_per_set' => 0.0, 'warnings' => []];
+            $out[$key]['warnings'] = array_values(array_unique(array_merge($out[$key]['warnings'], $snapshot['warnings'] ?? [])));
             $out[$key]['per_set'] += $per;
             // 每套用量和工单定额同一口径：理论用量（没有就用 BOM 用量）× (1 + 损耗率)，固定用量按工单加，不算进开料。
             $out[$key]['qty_per_set'] = round($out[$key]['qty_per_set'] + (float) ($snapshot['theoretical_qty'] ?? $r->qty) * (1 + (float) $r->loss_rate / 100), 6);
@@ -568,6 +589,7 @@ final class CuttingRunService
             'minutes_per_piece' => (int) $run->total_pieces > 0 ? round((float) $run->labor_minutes / (int) $run->total_pieces, 3) : null,
             'started_by_name' => $run->started_by_name, 'started_at' => $run->started_at?->toDateTimeString(),
             'finished_by_name' => $run->finished_by_name, 'finished_at' => $run->finished_at?->toDateTimeString(), 'remark' => $run->remark,
+            'warnings' => collect($run->lines)->flatMap(fn ($line) => array_merge($line['warnings'] ?? [], $line['output_warnings'] ?? []))->unique()->values()->all(),
             'waiting_reason' => $run->status === 'awaiting_confirm' ? $this->waitingReason($run) : null];
     }
 

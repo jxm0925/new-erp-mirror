@@ -146,7 +146,7 @@ class PhysicalPostingGuard
                 && $transaction->transaction_type === 'mfg_cutting_issue_outbound'
                 && (int) $input['inventory_balance_id'] === (int) $balance->id
                 && bccomp($quantity, bcsub('0', (string) ($input['inventory_qty'] ?? $input['qty']), 8), 8) === 0
-                && bccomp($physicals->inventoryQuantity($item, $physical), (string) ($input['inventory_qty'] ?? $input['qty']), 8) === 0
+                && bccomp($physicals->cuttingInventoryQuantity($item, $physical, $balance), (string) ($input['inventory_qty'] ?? $input['qty']), 8) === 0
                 && bccomp((string) $line['cost_amount'], bcsub('0', (string) $physical->total_cost, 4), 4) === 0
                 && $this->atBalance((int) $physical->id, (int) $item->id, (int) $balance->id)) return;
             $remnant = $batch ? collect($batch->remnants ?? [])->firstWhere('source_key', $line['cutting_source_key'] ?? null) : null;

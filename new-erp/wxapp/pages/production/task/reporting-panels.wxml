@@ -1,22 +1,22 @@
 <view wx:if="{{repairReturn && !repairLocatorOpen}}" class="tk-mask" catchtouchmove="stop">
   <view class="tk-sheet">
-    <view class="tk-sheet-head mt-title">返修合格，返回试水</view>
+    <view class="tk-sheet-head mt-title">返修合格，返回待发区</view>
     <scroll-view scroll-y class="tk-sheet-body">
       <view>{{repairReturn.serial_no}} · {{repairReturn.shipment_no}}</view>
-      <view class="mt-muted mt-gap">确认后原设备返回待发区，重新试水，无需重复领料。</view>
+      <view class="mt-muted mt-gap">确认后原设备返回待发区，按发货路线重新作业，无需重复领料。</view>
       <button class="mt-btn ghost mt-gap" disabled="{{busy}}" bindtap="openRepairLocator">{{repairReturnLocator.location_name || '选择返修合格的成品库位'}}</button>
       <textarea class="tk-textarea mt-gap" placeholder="填写返修合格说明" maxlength="500" value="{{repairReturnReason}}" bindinput="repairReturnInput" />
       <view wx:if="{{repairReturnError}}" class="mt-error">{{repairReturnError}}</view>
     </scroll-view>
     <view class="tk-sheet-foot mt-row">
       <button class="mt-btn ghost side" disabled="{{busy}}" bindtap="closeRepairReturn">取消</button>
-      <button class="mt-btn" loading="{{busy}}" disabled="{{busy}}" bindtap="submitRepairReturn">确认返回试水</button>
+      <button class="mt-btn" loading="{{busy}}" disabled="{{busy}}" bindtap="submitRepairReturn">确认返回待发区</button>
     </view>
   </view>
 </view>
 
 <!-- 1. 不合格/报废登记弹窗 -->
-<view wx:if="{{panel === 'reject'}}" class="tk-mask" catchtouchmove="stop">
+<view wx:if="{{panel === 'reject'}}" class="tk-mask tk-reject-mask" catchtouchmove="stop">
   <view class="tk-sheet">
     <view class="mt-row tk-sheet-head"><text class="mt-title">不合格与报废登记</text><text class="mt-muted">{{task.title || task.operation_name}} · {{selectedCount}} {{task.unitShort}}</text></view>
     <scroll-view scroll-y class="tk-sheet-body">
@@ -26,7 +26,8 @@
         <text>{{item.is_current ? '本工序返工重做（' + item.operation_name + '）' : item.operation_name}}</text>
         <text wx:if="{{!item.is_current}}" class="mt-muted">（{{item.hint}}）</text>
       </view>
-      <view class="tk-radio" data-id="0" bindtap="pickReturn">
+      <view wx:if="{{scrapWarning}}" class="mt-error">{{scrapWarning}} 如需制造报废，请先取消勾选受限设备。</view>
+      <view wx:else class="tk-radio" data-id="0" bindtap="pickReturn">
         <view class="tk-dot {{reject.mode === 'scrap' ? 'on' : ''}}"></view><text>申请报废</text><text class="mt-muted">{{task.scrap_review.needs_review ? '（需 ' + task.scrap_review.reviewers + ' 审核）' : '（直接生效，需上传照片）'}}</text>
       </view>
       <view class="mt-card-title mt-gap">不良原因</view>
@@ -39,7 +40,7 @@
     </scroll-view>
     <view class="tk-sheet-foot">
       <button class="mt-btn ghost side" disabled="{{busy}}" bindtap="closePanel">取消</button>
-      <button class="mt-btn danger" disabled="{{busy || uploading}}" bindtap="submitReject">{{reject.mode === 'scrap' ? (task.scrap_review.needs_review ? '提交报废申请' : '确认报废') : (rejectCurrent ? '确认本道重做' : '确认退回返工')}}</button>
+      <button class="mt-btn danger" disabled="{{busy || uploading || loading || !selectedCount || (reject.mode === 'scrap' && scrapWarning)}}" bindtap="submitReject">{{reject.mode === 'scrap' ? (task.scrap_review.needs_review ? '提交报废申请' : '确认报废') : (rejectCurrent ? '确认本道重做' : '确认退回返工')}}</button>
     </view>
   </view>
 </view>

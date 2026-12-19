@@ -7,6 +7,13 @@ use Illuminate\Support\Facades\DB;
 
 class BomLifecycleApplicationService
 {
+    /** 调用方持有 BOM 行锁。旧版审批与本次操作在同一事务收口，保留已作决定，防止旧任务再回写。 */
+    public function withdrawLegacyApproval(Bom $bom, ?int $operatorId): void
+    {
+        app(ApprovalTaskApplicationService::class)->cancelPendingForSourceChange('BOM', (int) $bom->id,
+            'BOM 已切换为直接生效，本次资料变更撤回原审批。', ['operator_id' => $operatorId]);
+    }
+
     public function softDelete(int $id, ?int $operatorId): void
     {
         DB::transaction(function () use ($id, $operatorId): void {
@@ -14,16 +21,12 @@ class BomLifecycleApplicationService
             // 重复删除不覆盖首次删除时间，也不重复生成审计记录。
             if ($bom->trashed()) return;
 
-            abort_if($bom->is_default || ($bom->audit_status === 'pending' && $bom->submitted_at), 422, '默认 BOM 或审批中的 BOM 不能删除。');
-            abort_unless(
-                $bom->status === 'inactive'
-                || ($bom->status === 'draft' && $bom->audit_status === 'pending' && $bom->submitted_at === null),
-                422,
-                '只有停用 BOM 或从未提交审核的 BOM 草稿可以移入回收站。'
-            );
+            abort_if($bom->is_default, 422, '默认 BOM 不能删除。');
+            abort_unless(in_array($bom->status, ['inactive', 'draft'], true), 422, '只有停用 BOM 或草稿可以移入回收站。');
+            $this->withdrawLegacyApproval($bom, $operatorId);
 
             // 仅软删主记录，明细和下游引用保留原 ID；不能级联清理历史事实。
-            $bom->update(['updated_by' => $operatorId]);
+            $bom->update(['submitted_at' => null, 'updated_by' => $operatorId]);
             $bom->delete();
             BomLog::create(['bom_id' => $id, 'action' => 'soft_delete', 'message' => 'BOM 已移入回收站，保留明细与历史引用。', 'created_by' => $operatorId]);
         }, 5);

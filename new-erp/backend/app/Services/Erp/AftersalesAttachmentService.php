@@ -7,7 +7,6 @@ use App\Models\Erp\AftersalesCase;
 use App\Models\Erp\AftersalesClaim;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -31,16 +30,16 @@ final class AftersalesAttachmentService
             || ($mime === 'application/octet-stream' && ! in_array($ext, self::VIDEO_EXTS, true))) {
             throw ValidationException::withMessages(['file' => '只允许图片或常见视频格式。']);
         }
-        $disk = (string) config('erp.sales_order_attachment_disk', env('ERP_ORDER_ATTACHMENT_DISK', 'oss'));
+        $disk = app(ThirdPartyServiceConfigService::class)->resolveUploadDisk(config('erp.sales_order_attachment_disk', 'oss'), 'local');
         // public 磁盘有 Web 直连入口，文件权限不能替代售后单授权。
         if ($disk === 'public') $disk = 'local';
         $directory = trim((string) config('erp.aftersales_attachment_prefix', 'erp/aftersales'), '/').'/'.date('Ymd');
         $storedName = Str::uuid().'.'.($ext ?: $file->extension() ?: 'bin');
-        $path = Storage::disk($disk)->putFileAs($directory, $file, $storedName, ['visibility' => $disk === 'oss' ? 'public' : 'private']);
-        abort_if(!$path, 500, '售后附件上传失败');
+        $path = UploadStorage::putFileAs($disk, $directory, $file, $storedName, ['visibility' => 'private']);
 
         try {
-            $attributes += [
+            $attributes = [
+                ...$attributes,
                 'original_name' => $file->getClientOriginalName(),
                 'stored_name' => $storedName,
                 'storage_disk' => $disk,
@@ -60,7 +59,7 @@ final class AftersalesAttachmentService
                 return AftersalesAttachment::create($attributes);
             });
         } catch (\Throwable $error) {
-            Storage::disk($disk)->delete($path);
+            UploadStorage::discard($disk, $path);
             throw $error;
         }
     }

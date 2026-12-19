@@ -51,7 +51,7 @@
 
     <section class="chat-shell" :class="{ 'cost-mode': isL3Mode }" @focusin="dismissHistory" @click="dismissHistory">
       <header class="chat-topbar" :inert="narrow && historyOpen ? '' : null">
-        <div class="topbar-identity" :class="{ l3: isL3Mode }">
+        <div class="topbar-identity">
           <button ref="historyToggle" class="icon-button history-toggle" aria-controls="ai-history" :aria-expanded="String(historyOpen)" :title="historyOpen ? '收起会话历史' : '展开会话历史'" aria-label="切换会话历史" @click="toggleHistory"><i :class="historyOpen ? 'el-icon-s-fold' : 'el-icon-s-unfold'" aria-hidden="true"></i></button>
           <strong class="agent-title">{{ activeAgent.name }}</strong>
           <span v-if="isL3Mode" class="level-badge l3"><i class="el-icon-lock" aria-hidden="true"></i>L3 机密</span>
@@ -68,6 +68,13 @@
           <button class="ai-button kb-entry" :disabled="!bootReady" aria-haspopup="dialog" title="文档、图片和视频仅本人可见，可接入本人 WorkBuddy MCP" @click="openPersonalKb('list')">
             <i class="el-icon-collection" aria-hidden="true"></i>我的知识库
             <span v-if="personalKb.enabled_count > 0" class="kb-count-chip" :aria-label="personalKb.enabled_count + ' 篇已启用'">{{ personalKb.enabled_count }}</span>
+          </button>
+          <button class="ai-button kb-entry" :disabled="!bootReady" aria-haspopup="dialog"
+            :title="personalMemory.suggest_refresh ? '近期新增 ' + personalMemory.recent_sessions_since_update + ' 个对话，可提炼个人习惯草稿' : '管理仅本人可见的常驻记忆'"
+            @click="openPersonalMemory()">
+            <i class="el-icon-notebook-2" aria-hidden="true"></i>我的记忆
+            <span v-if="personalMemory.enabled_count > 0" class="kb-count-chip" :aria-label="personalMemory.enabled_count + ' 条已启用'">{{ personalMemory.enabled_count }}</span>
+            <span v-if="personalMemory.suggest_refresh" class="memory-reminder" role="img" aria-label="可从近期对话提炼习惯" title="可从近期对话提炼个人习惯草稿"></span>
           </button>
           <button class="ai-button" :disabled="!bootReady" @click="openManager">管理智能体</button>
           <button v-if="permissions.tools_manage || permissions.token_manage" class="ai-button accent" @click="$router.push('/ai/tools-mcp')"><i class="el-icon-connection" aria-hidden="true"></i>工具与 MCP</button>
@@ -99,6 +106,11 @@
         <button class="text-button" :disabled="syncingTurn" @click="syncPendingTurn">{{ syncingTurn ? '正在确认…' : '刷新对话' }}</button>
       </div>
 
+      <div v-if="!streamLoading && currentSession && currentSession.context_compression && currentSession.context_compression.has_summary"
+        class="compression-status" role="status" title="已压缩前情">
+        <i class="el-icon-files" aria-hidden="true"></i>
+        <span>已自动压缩较早的 {{ currentSession.context_compression.compressed_count }} 条对话，保留核心前情</span>
+      </div>
       <div class="stream-area">
         <div v-if="streamLoading" class="stream-skeleton" role="status" aria-label="正在加载对话">
           <div class="skeleton question-skeleton" aria-hidden="true"><span></span></div>
@@ -204,6 +216,9 @@
                   <button class="text-button copy-message" :class="{ 'is-copied': copiedKey === row.message._key }" :disabled="!row.message.content" :aria-label="row.message.role === 'user' ? '复制用户消息' : '复制全文'" @click="copyMessage(row.message)"><i :class="copiedKey === row.message._key ? 'el-icon-check' : 'el-icon-document-copy'" aria-hidden="true"></i>{{ copiedKey === row.message._key ? '已复制' : row.message.role === 'user' ? '复制' : '复制全文' }}</button>
                   <button v-if="row.message.role === 'user' && isServerId(row.message.id)" class="text-button" :disabled="!canStartTurn" @click="startEdit(row.message)"><i class="el-icon-edit" aria-hidden="true"></i>编辑</button>
                   <button v-if="row.message.role === 'assistant'" class="text-button" :disabled="!canStartTurn || !isServerId(row.message.parent_id)" @click="regenerate(row.message)"><i class="el-icon-refresh-right" aria-hidden="true"></i>重新生成</button>
+                  <button v-if="canRemember(row.message)" class="text-button" aria-haspopup="dialog" @click="openPersonalMemory(row.message)">
+                    <i class="el-icon-star-off" aria-hidden="true"></i>记为习惯
+                  </button>
                   <div v-if="!isL3Mode && row.message.role === 'assistant'" class="handoff-picker" @click.stop>
                     <button class="text-button" :disabled="generating || loadingSession || !!pendingTurn || !messageText(row.message).trim()" aria-haspopup="true" :aria-expanded="String(handoffKey === row.message._key)" @click="toggleHandoff(row.message, $event)"><i class="el-icon-position" aria-hidden="true"></i>带结论问其他智能体</button>
                     <transition name="popover-scale" @before-leave="disableLeavingControls">
@@ -299,6 +314,9 @@
                 <button class="ai-button" :title="documentHint" :disabled="generating || uploading || attachments.length >= 3 || !bootReady || loadingSession || !!pendingTurn" @click="$refs.fileInput.click()"><i :class="uploading ? 'green-spinner' : 'el-icon-paperclip'" aria-hidden="true"></i>{{ uploading ? '正在解析…' : '传文件' }}</button>
                 <button class="ai-button" :disabled="!bootReady" aria-haspopup="dialog" title="新建个人知识，支持文档、图片和视频" @click="openPersonalKb('create')"><i class="el-icon-collection" aria-hidden="true"></i>存入我的知识库</button>
                 <button class="ai-button" :disabled="generating || !bootReady" :aria-expanded="String(atOpen)" @click="toggleAt">@ 选智能体</button>
+                <button v-if="currentSession && messages.length" class="ai-button" :disabled="!canCompact" :aria-busy="compacting" @click="compactContext">
+                  <i :class="compacting ? 'green-spinner' : 'el-icon-files'" aria-hidden="true"></i>{{ compacting ? '压缩中…' : '压缩上下文' }}
+                </button>
               </div>
               <div class="send-actions">
                 <span class="input-hint">Enter 发送 · Shift+Enter 换行</span>
@@ -316,6 +334,8 @@
     </section>
 
     <AiPersonalKbDialog :visible.sync="personalKbOpen" :initial-mode="personalKbMode" @updated="personalKb = $event" />
+    <AiPersonalMemoryDialog :visible.sync="personalMemoryOpen" :extract-source="extractSource" :initial-summary="personalMemory"
+      @updated="personalMemory = $event" @connect-mcp="openPersonalKb('memory-mcp')" />
     <crm-followup-dialog ref="aiFollowupDialog" @saved="onFollowupSaved" />
     <el-dialog class="ai-dialog image-dialog" modal-class="ai-chat-mask" title="图片预览" :visible="!!previewImage"
       width="960px" append-to-body :close-on-press-escape="true" @close="previewImage = null">
@@ -514,7 +534,7 @@
 </template>
 
 <script>
-import { getAiBootstrap, listAiSessions, createAiSession, getAiSession, renameAiSession, deleteAiSession, extractAiAttachment, deleteAiAttachment, listAiAgents, publishAiAgentDraft, updateAiAgent, deleteAiAgent, listAiAuditLogs, streamAiMessage } from '../../../api/erp/ai'
+import { getAiBootstrap, listAiSessions, createAiSession, getAiSession, compactAiSession, renameAiSession, deleteAiSession, extractAiAttachment, deleteAiAttachment, listAiAgents, publishAiAgentDraft, updateAiAgent, deleteAiAgent, listAiAuditLogs, streamAiMessage } from '../../../api/erp/ai'
 import { renderAiMarkdown, stripAgentDraft } from '../../../utils/aiMarkdown'
 import { writeOrderPrefill, clearOrderPrefill } from '@/utils/aiPrefillBridge'
 import { listCrmOpportunities } from '@/api/erp/crm'
@@ -524,6 +544,7 @@ import AiMcpPager from './AiMcpPager.vue'
 import AiPrefillCard from './AiPrefillCard.vue'
 import AiPagedTableCard from './AiPagedTableCard.vue'
 import AiPersonalKbDialog from './AiPersonalKbDialog.vue'
+import AiPersonalMemoryDialog from './AiPersonalMemoryDialog.vue'
 
 const promptSuggestions = {
   general: ['列出本周待交付的销售订单，标明交期与当前进度', '帮我查看近期商机的跟进记录和待确认事项', '查看双滤高配智能款的现有 SKU 与默认 BOM', '梳理当前生产工单中需要协调的缺件问题'],
@@ -552,6 +573,7 @@ const usesVision = file => ['image', 'scanned_pdf'].includes(file.metadata.kind)
 const contextLabels = { opportunity: '商机', customer: '客户', lead: '线索', sales_order: '销售订单' }
 const visionNotice = '已自动检测当前已启用的模型，均不支持识图。请在「系统管理 → 第三方服务 → AI 模型服务」添加并启用支持看图的模型（如通义千问 VL、豆包视觉、Gemini、GPT-4o）。'
 const unwrap = response => response.data.data
+const emptyMemory = () => ({ total_count: 0, enabled_count: 0, max_items: 20, enabled_chars: 0, max_chars: 1500, stale_count: 0, recent_sessions_since_update: 0, suggest_refresh: false })
 
 // SSE 会替换 v-html 内的按钮。只记录消息、按钮类型和序号，每次渲染后在当前消息内定位。
 function syncCopyFeedback(el, { value, oldValue }) {
@@ -571,7 +593,7 @@ function syncCopyFeedback(el, { value, oldValue }) {
 
 export default {
   name: 'AiChat',
-  components: { AiPagedTableCard, AiPersonalKbDialog, AiPrefillCard, AiMcpPager, CrmFollowupDialog },
+  components: { AiPagedTableCard, AiPersonalKbDialog, AiPersonalMemoryDialog, AiPrefillCard, AiMcpPager, CrmFollowupDialog },
   directives: {
     copyFeedback: { inserted: syncCopyFeedback, componentUpdated: syncCopyFeedback }
   },
@@ -585,6 +607,8 @@ export default {
       targetLoading: false, targetRows: [], targetPage: 1, targetTotal: 0, targetError: '',
       bootLoading: false, bootReady: false, bootError: '', runtime: { configured: false, providers: [] }, permissions: {}, agents: [], tools: [],
       personalKb: { enabled_count: 0, total_count: 0, media_bytes: 0 }, personalKbOpen: false, personalKbMode: 'list',
+      personalMemory: emptyMemory(), personalMemoryOpen: false, extractSource: null,
+      compactingSessions: [],
       selectedAgentCode: 'general', selectedServiceCode: '', selectedModelName: '', agentPage: 1, agentLastPage: 1, loadingMoreAgents: false,
       modelOpen: false, hoveredProviderCode: '', modelPosition: {},
       sessions: [], sessionPage: 1, sessionTotal: 0, sessionKeyword: '', sessionQuery: '', sessionError: '', sessionsLoading: false,
@@ -620,6 +644,11 @@ export default {
       return this.attachments.find(file => file.extraction_id === this.archiveId && file.metadata.kind === 'archive')
     },
     activeSessionId() { return this.currentSession?.id || null },
+    compacting() { return this.compactingSessions.includes(this.activeSessionId) },
+    canCompact() {
+      return this.bootReady && !!this.currentBranchHeadId && !this.compacting && !this.generating
+        && !this.loadingSession && !this.loadingEarlier && !this.pendingTurn
+    },
     businessContext() {
       const ref = this.currentSession || this.pendingContext
       if (!ref?.context_ref_id) return null
@@ -693,7 +722,7 @@ export default {
       return groups.filter(group => group.sessions.length)
     },
     canStartTurn() {
-      return this.bootReady && this.runtime.configured && !this.generating && !this.loadingSession && !this.loadingEarlier && !this.uploading && !this.pendingTurn
+      return this.bootReady && this.runtime.configured && !this.generating && !this.compacting && !this.loadingSession && !this.loadingEarlier && !this.uploading && !this.pendingTurn
         && (!this.isL3Mode || (this.authorizedCostAgent && (!this.currentSession || this.currentSession.security_level === 'L3')))
         && !!this.activeProvider && this.providerModels.includes(this.selectedModelName)
         && (this.selectedAgentCode === 'agent_builder' || this.agents.some(agent => agent.code === this.selectedAgentCode))
@@ -750,6 +779,15 @@ export default {
         return { message, branches, branchIndex: branches.findIndex(branch => branch.id === message.id) }
       })
     },
+    currentBranchHeadId() {
+      // 续聊与压缩必须使用同一条可见父链。临时消息和失败回复都不能作为服务端压缩起点。
+      const rows = this.conversation
+      for (let index = rows.length - 1; index >= 0; index--) {
+        const { message } = rows[index]
+        if (message.status !== 'failed' && this.isServerId(message.id)) return message.id
+      }
+      return null
+    },
     lastAssistantKey() { return this.conversation.filter(row => row.message.role === 'assistant').slice(-1)[0]?.message._key },
     editingGeneral() {
       return this.actionType === 'editAgent' && this.actionTarget.scope_type === 'system' && this.actionTarget.code === 'general'
@@ -772,7 +810,7 @@ export default {
   created() {
     this.alive = true
     this.entryToken = localStorage.getItem('erp_token')
-    this.requests = { bootstrap: 0, runtime: 0, sessions: 0, detail: 0, manager: 0, audit: 0, targets: 0 }
+    this.requests = { bootstrap: 0, runtime: 0, sessions: 0, detail: 0, compression: 0, manager: 0, audit: 0, targets: 0 }
     this.localSequence = 0
     this.markdownCache = new Map()
     this.streamController = null
@@ -1064,17 +1102,31 @@ export default {
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        if (this.generating || this.loadingSession || this.pendingTurn || this.previewImage || this.personalKbOpen || this.managerOpen || this.auditOpen || this.actionOpen || this.renameBusy) return
+        if (this.generating || this.loadingSession || this.pendingTurn || this.previewImage || this.personalKbOpen || this.personalMemoryOpen || this.managerOpen || this.auditOpen || this.actionOpen || this.renameBusy) return
         this.newConversation()
         this.$nextTick(() => this.$refs.composer?.focus())
       }
     },
     openPersonalKb(mode) {
+      if (!this.bootReady || !this.isCurrentLogin()) return
       this.closeModelPanel()
       this.closeHandoff()
       this.atOpen = false
       this.personalKbMode = mode
       this.personalKbOpen = true
+    },
+    canRemember(message) {
+      return this.bootReady && !this.isL3Mode && !this.generating && !this.loadingSession && this.currentSession
+        && this.currentSession.agent_code !== 'cost_advisor' && message.agent_code !== 'cost_advisor'
+        && message.status !== 'failed' && this.isServerId(message.id) && !!this.messageText(message)?.trim()
+    },
+    openPersonalMemory(message) {
+      if (!this.bootReady || (message && !this.canRemember(message)) || !this.isCurrentLogin()) return
+      this.closeModelPanel()
+      this.closeHandoff()
+      this.atOpen = false
+      this.extractSource = message ? { session_id: this.currentSession.id, message_id: message.id } : null
+      this.personalMemoryOpen = true
     },
     applyRuntime(runtime) {
       this.runtime = runtime
@@ -1087,6 +1139,7 @@ export default {
       const request = runtimeOnly ? this.requests.bootstrap : ++this.requests.bootstrap
       const runtimeRequest = ++this.requests.runtime
       const previousQuota = this.personalKb
+      const previousMemory = this.personalMemory
       if (!runtimeOnly) {
         this.bootLoading = true
         this.bootError = ''
@@ -1101,6 +1154,7 @@ export default {
         this.permissions = data.permissions || {}
         // 智能体发布也会刷新工作台，迟到的响应不能覆盖弹窗刚同步的配额。
         if (data.personal_kb && this.personalKb === previousQuota) this.personalKb = data.personal_kb
+        if (this.personalMemory === previousMemory) this.personalMemory = data.personal_memory || emptyMemory()
         this.agents = data.agents.data || []
         this.tools = data.tools || []
         this.agentPage = Math.max(1, Math.ceil((data.agents.to || this.agents.length) / 10))
@@ -1166,7 +1220,8 @@ export default {
       try {
         const updated = unwrap(await renameAiSession(session.id, title))
         if (!this.alive) return
-        if (this.currentSession?.id === session.id) this.currentSession = updated
+        // 重命名响应不含按分支计算的压缩状态。
+        if (this.currentSession?.id === session.id) Object.assign(this.currentSession, updated)
         this.sessions = this.sessions.map(row => row.id === session.id ? updated : row)
         this.renamingId = null
         this.notify('对话已重命名')
@@ -1207,11 +1262,11 @@ export default {
       try {
         const data = unwrap(await getAiSession(session.id, { per_page: 10 }))
         if (!this.alive || request !== this.requests.detail) return
-        this.currentSession = data.session
         this.clearContext()
         this.messages = data.messages.data.map(this.normalizeMessage)
         this.branches = {}
         this.initializeBranches()
+        this.applySessionDetail(data)
         this.messagePage = data.messages.current_page
         this.messageLastPage = data.messages.last_page
         this.messageTotal = data.messages.total
@@ -1245,9 +1300,11 @@ export default {
       try {
         const data = unwrap(await getAiSession(sessionId, { page: this.messagePage + 1, per_page: 10 }))
         if (!this.alive || request !== this.requests.detail || this.currentSession?.id !== sessionId) return
+        const previousHead = this.currentBranchHeadId
         const ids = new Set(this.messages.map(message => message.id))
         this.messages = [...data.messages.data.filter(message => !ids.has(message.id)).map(this.normalizeMessage), ...this.messages]
         this.initializeBranches(true)
+        if (this.currentBranchHeadId !== previousHead) this.refreshCompression(true)
         this.messagePage = data.messages.current_page
         this.messageLastPage = data.messages.last_page
         this.messageTotal = data.messages.total
@@ -1543,8 +1600,61 @@ export default {
     quickSend(prompt) { if (this.canStartTurn) { this.input = prompt; this.sendMessage() } },
     sendMessage() {
       if (!this.canStartTurn || this.editingKey || !this.input.trim() && !this.attachments.length) return
-      const last = this.conversation.map(row => row.message).filter(message => message.status !== 'failed' && this.isServerId(message.id)).pop()
-      this.runTurn({ content: this.input.trim(), parent_id: last?.id || null })
+      this.runTurn({ content: this.input.trim(), parent_id: this.currentBranchHeadId })
+    },
+    applySessionDetail({ session, messages }) {
+      this.currentSession = session
+      // 未传 parent_id 时详情按最新有效消息取状态，断流恢复或失败分叉可能显示另一条父链。
+      const defaultHead = messages.data.find(message => message.status !== 'failed')?.id
+      if (defaultHead !== this.currentBranchHeadId) this.refreshCompression(true)
+    },
+    async refreshCompression(clear = false) {
+      // 只同步状态，不用返回的第一页覆盖已加载的历史、分支选择或滚动位置。
+      const request = ++this.requests.compression
+      const session = this.currentSession
+      const head = this.currentBranchHeadId
+      if (!session) return
+      if (clear) this.$set(session, 'context_compression', null)
+      if (!head) return
+      try {
+        const data = unwrap(await getAiSession(session.id, { page: 1, per_page: 10, parent_id: head }))
+        if (!this.alive || this.currentSession !== session || request !== this.requests.compression) return
+        if (!this.conversation.some(row => row.message.id === head)) return
+        this.$set(session, 'context_compression', data.session.context_compression)
+        if (clear) this.$nextTick(this.onStreamScroll)
+        else this.scrollToBottom()
+      } catch {
+        // 辅助标识读取失败不打断对话，下次切换分支或重开会话时重新读取。
+      }
+    },
+    async compactContext() {
+      if (!this.currentSession || !this.canCompact || !this.isCurrentLogin()) return
+      const id = this.currentSession.id
+      const head = this.currentBranchHeadId
+      // 与生成共用服务端会话锁，等待期间允许查看其他分支、切换到其他会话。
+      this.compactingSessions.push(id)
+      try {
+        const result = unwrap(await compactAiSession(id, {
+          parent_id: head, service_code: this.selectedServiceCode, model_override: this.selectedModelName
+        }))
+        if (!this.alive || this.activeSessionId !== id || !this.isCurrentLogin()) return
+        if (head !== this.currentBranchHeadId) {
+          // 两条分支可能共享压缩终点，只能重新询问当前分支。
+          if (result.compressed) this.refreshCompression()
+          return
+        }
+        if (!result.compressed) return this.notify(result.reason || '当前对话较短，暂无需压缩。')
+        this.requests.compression++
+        this.$set(this.currentSession, 'context_compression', {
+          has_summary: true, compressed_count: result.total_compressed_count, upto_message_id: result.upto_message_id
+        })
+        this.scrollToBottom()
+        this.notify(`已压缩较早的 ${result.compressed_count} 条对话（${result.summary_chars} 字前情摘要），继续聊不会忘掉开头内容`)
+      } catch (error) {
+        if (this.activeSessionId === id && this.currentBranchHeadId === head) this.notify(this.errorText(error), true)
+      } finally {
+        this.compactingSessions = this.compactingSessions.filter(sessionId => sessionId !== id)
+      }
     },
     regenerate(message) {
       if (!this.canStartTurn || this.editingKey) return
@@ -1564,6 +1674,7 @@ export default {
       this.closeHandoff()
       this.$set(this.branches, this.branchKey(row.message), target.id)
       this.branchAnchorId = target.id
+      this.refreshCompression(true)
       this.$nextTick(this.onStreamScroll)
     },
     startEdit(message) {
@@ -1600,6 +1711,9 @@ export default {
       let launched = false
       let gotMeta = false
       let gotDone = false
+      let autoCompressed = false
+      const previousAgent = this.conversation.find(row => row.message._key === this.lastAssistantKey)?.message.agent_code
+      const changingBranch = editing || turn.regenerate || (previousAgent && previousAgent !== agent.code)
       const parent = turn.parent_id === 0 ? null : turn.parent_id
       const turnBranchKey = this.branchKey({ role: turn.regenerate ? 'assistant' : 'user', parent_id: parent })
       const previousBranch = this.branches[turnBranchKey]
@@ -1619,6 +1733,11 @@ export default {
           this.clearContext()
         }
         if (controller.signal.aborted || !this.alive) return
+        if (changingBranch) {
+          // 编辑和重新生成可能在压缩终点之前分叉，不能沿用原分支的标识。
+          this.requests.compression++
+          this.$set(this.currentSession, 'context_compression', null)
+        }
         if (!turn.regenerate) {
           const branchIndex = Math.max(0, ...this.messages.filter(message => message.role === 'user' && message.parent_id === parent).map(message => message.branch_index || 1)) + 1
           const defaultPrompt = files.some(file => file.metadata.kind === 'archive') ? '请逐个分析压缩包内的文件及本轮其他资料，并标明出处。'
@@ -1661,6 +1780,7 @@ export default {
             else if (event === 'reasoning') assistant.reasoning_content += payload.text || ''
             else if (event === 'tool_start') assistant.tool_trace_json.push({ ...payload, running: true })
             else if (event === 'tool_done') {
+              if (payload.tool === 'ai.context.compress' && payload.ok === true) autoCompressed = true
               const index = assistant.tool_trace_json.findIndex(trace => trace.running && trace.tool === payload.tool)
               if (index < 0) assistant.tool_trace_json.push(payload)
               else this.$set(assistant.tool_trace_json, index, { ...payload, running: false })
@@ -1681,6 +1801,8 @@ export default {
                 if (user && payload.parent_id) { user.id = payload.parent_id; this.$set(this.branches, this.branchKey(user), user.id) }
                 this.$set(this.branches, this.branchKey(assistant), assistant.id)
                 this.messageTotal += turn.regenerate ? 1 : 2
+                // tool_done 只有本次增量，归档摘要还可能挂在本轮回复上，须等正式 ID 回填后读取累计值。
+                if (autoCompressed || changingBranch) this.refreshCompression()
                 if (!gotMeta) {
                   if (!turn.regenerate && !editing) this.input = ''
                   this.clearAttachments()
@@ -1724,6 +1846,7 @@ export default {
             if (previousBranch === undefined) this.$delete(this.branches, turnBranchKey)
             else this.$set(this.branches, turnBranchKey, previousBranch)
             this.branchAnchorId = previousAnchorId
+            if (changingBranch) this.refreshCompression()
             if (editing) { this.editingKey = previousEditingKey; this.$nextTick(() => this.$refs.messageEditor?.[0]?.focus()) }
           }
           // 新增消息会改变倒序分页偏移，重新从第一页扩展时按 ID 去重。
@@ -1762,7 +1885,7 @@ export default {
         this.$set(this.branches, this.branchKey(saved), saved.id)
         this.branchAnchorId = saved.id
         this.pendingTurn = null
-        this.currentSession = data.session
+        this.applySessionDetail(data)
         this.messagePage = 1
         this.messageLastPage = data.messages.last_page
         this.messageTotal = data.messages.total
@@ -2380,6 +2503,8 @@ export default {
 }
 .topbar-identity,
 .topbar-actions {
+  /* 模型与操作区按整组换行，避免历史面板展开时先压扁型号或挤掉数量徽标。 */
+  flex: 0 0 auto;
   max-width: 100%;
   flex-wrap: wrap;
 }
@@ -2388,13 +2513,24 @@ export default {
   flex: none;
 }
 .topbar-actions {
-  margin-left: auto;
+  gap: 6px;
+}
+.topbar-actions .ai-button {
+  padding-inline: 9px;
 }
 .ai-button.kb-entry {
   border-color: var(--chat-green-border);
   background: var(--chat-soft);
   color: var(--chat-green);
   font-weight: 600;
+}
+.memory-reminder {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--chat-green);
+  box-shadow: 0 0 0 2px rgba(0, 139, 75, .12);
 }
 .kb-count-chip {
   padding: 1px 6px;
@@ -2475,9 +2611,8 @@ export default {
 .provider-name,
 .model-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .model-picker > i {
   flex: none;
@@ -2688,6 +2823,26 @@ export default {
 .context-banner button,
 .notice button {
   flex: none;
+}
+.compression-status {
+  display: inline-flex;
+  align-self: center;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  max-width: calc(100% - 32px);
+  min-width: 0;
+  margin-top: 8px;
+  padding: 3px 12px;
+  border-radius: 16px;
+  background: #f1f7f4;
+  color: #466556;
+  font-size: 12px;
+  line-height: 18px;
+}
+.compression-status i {
+  flex: none;
+  color: var(--chat-green);
 }
 .configuration-notice {
   border-bottom: 1px solid #fde68a;
@@ -3519,7 +3674,7 @@ export default {
   gap: 5px;
   color: #7b8797;
   font-size: 11px;
-  white-space: normal;
+  white-space: nowrap;
   text-align: left;
 }
 .message-actions .text-button:not(:disabled):hover {
@@ -4836,7 +4991,10 @@ export default {
   }
 }
 @media (max-width: 1440px) {
-  .topbar-actions,
+  .chat-topbar {
+    padding: 8px 12px;
+    gap: 6px 10px;
+  }
   .input-tools {
     gap: 6px;
   }
@@ -4844,15 +5002,8 @@ export default {
   .input-tools .ai-button {
     padding-inline: 8px;
   }
-}
-@media (min-width: 1181px) {
-  .topbar-identity.l3 {
-    flex: 1 1 360px;
-    flex-wrap: nowrap;
-  }
-
-  .topbar-identity.l3 .agent-title {
-    flex: none;
+  .topbar-actions .ai-button {
+    padding-block: 4px;
   }
 }
 
@@ -4895,10 +5046,7 @@ export default {
     justify-content: space-between;
   }
   .topbar-identity {
-    flex: 1 1 100%;
-  }
-  .topbar-actions {
-    margin-left: 36px;
+    flex-basis: 100%;
   }
   .audit-table th,
   .audit-table td {
@@ -4934,9 +5082,6 @@ export default {
   .model-picker {
     flex: 1 1 260px;
     max-width: 100%;
-  }
-  .topbar-actions {
-    margin-left: 0;
   }
   .agent-title {
     font-size: 14px;

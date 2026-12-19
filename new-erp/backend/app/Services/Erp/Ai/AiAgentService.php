@@ -135,7 +135,7 @@ final class AiAgentService
         $catalogs = [];
         return $query->orderBy('sort_order')->orderBy('id')->paginate($filters['per_page'] ?? 10)->through(function (AiAgent $agent) use ($actor, $permCodes, &$catalogs): array {
             $level = $agent->security_level;
-            $catalogs[$level] ??= $this->tools->available($actor, $permCodes, $level);
+            $catalogs[$level] ??= $this->tools->availableForAgent($actor, $permCodes, $level);
             $this->includeGeneralTools($agent, $catalogs[$level]);
             return $agent->toArray() + ['is_mine' => $agent->scope_type === 'personal' && (int) $agent->owner_legacy_id === (int) $actor->legacy_id,
                 'can_manage' => $level !== 'L3' && ($this->canManage($actor)
@@ -147,7 +147,7 @@ final class AiAgentService
     {
         $this->assertWorkspace($actor, $permCodes);
         if ($code === 'agent_builder') {
-            $catalog = array_values(array_map(fn ($t) => array_intersect_key($t, array_flip(['code', 'name', 'description'])), $this->tools->available($actor, $permCodes)));
+            $catalog = array_values(array_map(fn ($t) => array_intersect_key($t, array_flip(['code', 'name', 'description'])), $this->tools->availableForAgent($actor, $permCodes)));
             return ['id' => null, 'code' => 'agent_builder', 'name' => '对话创建智能体', 'security_level' => 'L2', 'tool_codes' => [], 'temperature' => 0.3,
                 'system_prompt' => '你帮助员工用自然语言设计个人智能体，逐步明确目的、输入、输出和边界。你只能建议当前真实可用工具，不能承诺未实现能力；不能创建 L3 成本能力或外部 MCP。'
                     .'在设计足够明确后，在回复末尾输出一个 ```agent_draft JSON 代码块。JSON 字段：name、description、category、security_level(L1/L2)、scope_type(personal)、system_prompt、tool_codes(业务 code 数组)、quick_prompts(字符串数组)。'
@@ -156,7 +156,7 @@ final class AiAgentService
         }
         $agent = $this->visibleQuery($actor, $permCodes)->where('code', $code)->where('status', 'published')->with('publishedVersion')->first();
         abort_unless($agent && $agent->publishedVersion && (int) $agent->publishedVersion->agent_id === (int) $agent->id, 404, '智能体不存在、已停用或不在可见范围。');
-        $this->includeGeneralTools($agent, $this->tools->available($actor, $permCodes, $agent->security_level));
+        $this->includeGeneralTools($agent, $this->tools->availableForAgent($actor, $permCodes, $agent->security_level));
         return ['id' => $agent->id, 'code' => $agent->code, 'name' => $agent->name, 'security_level' => $agent->security_level]
             + $agent->publishedVersion->only(['system_prompt', 'tool_codes', 'quick_prompts', 'temperature', 'service_code', 'model_name']);
     }
@@ -181,7 +181,7 @@ final class AiAgentService
         $data['system_prompt'] = trim($data['system_prompt']);
         abort_if($data['name'] === '' || $data['system_prompt'] === '', 422, '智能体名称和指引不能为空。');
         abort_if($data['scope_type'] === 'system' && !$this->canManage($actor), 403, '只有智能体管理员可以发布系统智能体。');
-        $available = $this->tools->available($actor, $permCodes, $data['security_level']);
+        $available = $this->tools->availableForAgent($actor, $permCodes, $data['security_level']);
         $missing = array_values(array_diff($data['tool_codes'], array_keys($available)));
         abort_if(!$filterTools && $missing, 422, '草稿含不存在、无权限或分级不符的工具，请重新选择。');
         $data['tool_codes'] = array_values(array_intersect($data['tool_codes'], array_keys($available)));

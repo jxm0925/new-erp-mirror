@@ -24,3 +24,6 @@ Schedule::call(fn () => app(DocumentNumberService::class)->expire())
 // 车间计时超过 4 小时没停的自动停止（忘了停、人走了）。
 Schedule::call(fn () => app(\App\Services\Erp\Manufacturing\TaskService::class)->closeOverdueSessions())
     ->name('mfg-labor-auto-stop')->everyFiveMinutes()->withoutOverlapping();
+
+Schedule::command('crm:refresh-staff-tag-suggestions')
+    ->weeklyOn(1, '02:30')->name('crm-staff-profile-ai-refresh')->withoutOverlapping();

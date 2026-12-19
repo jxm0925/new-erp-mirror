@@ -38,8 +38,8 @@
   margin: 0;
   padding: 0 18rpx;
   border-radius: 999rpx;
-  color: #d81e06;
-  background: #fff5f5;
+  color: #008b4b;
+  background: #f0fdf4;
   font-size: 25rpx;
   line-height: 1.2;
 }
@@ -91,7 +91,7 @@
   border: 1rpx solid #ffccc7;
   border-radius: 16rpx;
   background: #fff1f0;
-  color: #d81e06;
+  color: #dc2626;
   font-size: 24rpx;
   line-height: 1.6;
 }
@@ -116,20 +116,24 @@
   gap: 12rpx;
   padding: 18rpx 20rpx;
   border-radius: 16rpx;
-  background: #fff5f5;
-  border: 1rpx solid #ffccc7;
+  background: #f0fdf4;
+  border: 1rpx solid #bbf7d0;
   font-weight: 700;
   color: #1e293b;
 }
 
 .material-choice {
   display: flex;
+  flex-wrap: wrap;
   gap: 14rpx;
   margin-bottom: 20rpx;
 }
 
 .material-choice > view {
-  flex: 1;
+  flex: 1 1 40%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
   padding: 20rpx 10rpx;
   text-align: center;
   border: 1rpx solid #e2e8f0;
@@ -141,10 +145,10 @@
 }
 
 .material-choice > .chosen {
-  border-color: #d81e06;
-  color: #d81e06;
+  border-color: #008b4b;
+  color: #008b4b;
   font-weight: 800;
-  background: #fff1f0;
+  background: #f0fdf4;
 }
 
 .material-scan {
@@ -157,6 +161,8 @@
 }
 
 .mat-dialog-msg {
+  white-space: pre-line;
+  word-break: break-all;
   font-size: 27rpx;
   color: #334155;
   line-height: 1.6;

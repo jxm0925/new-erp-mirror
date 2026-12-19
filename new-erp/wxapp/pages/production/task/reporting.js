@@ -24,7 +24,7 @@ module.exports = {
       expected_version: repair.expected_version, finished_location_id: this.data.repairReturnLocator.location_id, reason }).then(response => {
       this.setData({ repairReturn: null });
       this.apply(response.data, false);
-      wx.showModal({ title: '已返回待发区', content: '原设备已交回发货作业，由试水接单人重新开始试水，不需要再次申请仓库领料。', showCancel: false });
+      wx.showModal({ title: '已返回待发区', content: '原设备已交回发货工位，请按发货路线重新作业，无需重复领料。', showCancel: false, confirmColor: '#008b4b' });
     }).catch(error => this.setData({ repairReturnError: view.errorText(error) })).finally(() => this.setData({ busy: false }));
   },
   pass() {
@@ -33,7 +33,7 @@ module.exports = {
     const task = this.data.task;
     if (task.completion && this.data.selectedCompletionCount) return this.chooseCompletion({ action: 'pass', unit_ids: ids });
     const next = task.completion ? null : task.progress.next_operation_name;
-    const done = task.rework_of_work_order_no ? '返工完成并解冻回可用库存' : (task.shipment_repair ? '返修完成，请在本页确认返回试水' : '工序完工待入库');
+    const done = task.rework_of_work_order_no ? '返工完成并解冻回可用库存' : (task.shipment_repair ? '返修完成，请在本页确认返回待发区' : '工序完工待入库');
     view.modal(this, {
       mediaEnabled: true,
       title: task.isRework ? '确认返工合格' : '确认完工报工',
@@ -207,7 +207,8 @@ module.exports = {
   openReject() {
     if (!this.selectedIds().length) { wx.showToast({ title: '请先勾选不合格的' + this.data.task.noun, icon: 'none' }); return; }
     const options = this.data.task.return_options || [];
-    const current = options.find(o => o.is_current);
+    const current = options.find(o => o.is_current) || (this.data.scrapWarning && options[0]);
+    if (!current && this.data.scrapWarning) return view.modal(this, { title: '无法制造报废', content: this.data.scrapWarning, showCancel: false });
     this.setData({ panel: 'reject', rejectCurrent: Boolean(current && current.is_current),
       reject: { mode: current ? 'return' : 'scrap', returnId: current ? current.id : 0, tags: {}, reason: '', media: [] } });
   },
@@ -226,6 +227,8 @@ module.exports = {
   submitReject() {
     const r = this.data.reject;
     const ids = this.selectedIds();
+    if (this.data.busy || this.data.uploading || this.data.loading || !ids.length) return;
+    if (r.mode === 'scrap' && this.data.scrapWarning) return wx.showToast({ title: this.data.scrapWarning, icon: 'none' });
     if (r.mode === 'return' && !r.returnId) { wx.showToast({ title: '请选择退回返工工序', icon: 'none' }); return; }
     const tags = Object.keys(r.tags);
     if (!tags.length && !r.reason.trim()) { wx.showToast({ title: '请选择不良原因标签或填写说明', icon: 'none' }); return; }

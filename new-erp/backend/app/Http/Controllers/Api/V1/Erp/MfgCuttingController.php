@@ -18,6 +18,7 @@ class MfgCuttingController extends Controller
     {
         [$user, $amounts] = $this->user($request, false, null, $id);
         $data = $request->validate(['page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:50',
+            'status' => 'nullable|in:pending,issued,awaiting_confirm,settled',
             'operation_id' => 'required_if:scope,units|nullable|integer|min:1', 'scope' => 'nullable|in:units',
             'batch_id' => 'nullable|integer|min:1', 'keyword' => 'nullable|string|max:120']);
         $result = $cutting->context($id, $data, $amounts, $user);

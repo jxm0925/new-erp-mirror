@@ -3,6 +3,7 @@
   <view class="f-card station-filter">
     <view class="station-tabs"><view wx:for="{{stations}}" wx:key="key" class="station-tab {{station === item.key ? 'on' : ''}}" data-station="{{item.key}}" bindtap="pickStation">{{item.label}} <text>{{counts[item.key] || 0}}</text></view></view>
     <view class="station-search"><input value="{{keyword}}" bindinput="keywordInput" placeholder="订单号、客户、商品、SN" confirm-type="search" bindconfirm="search" /><button class="search-button" bindtap="search">查询</button></view>
+    <view wx:if="{{canInspect && (station === 'pack' || station === 'water_test')}}" class="station-quality" bindtap="openQualityTasks">我的待办 · 试水与打包质检 ›</view>
   </view>
   <view wx:if="{{error}}" class="mt-error" bindtap="load">{{error}}</view>
   <view wx:if="{{loading}}" class="mt-empty">正在读取工位…</view>

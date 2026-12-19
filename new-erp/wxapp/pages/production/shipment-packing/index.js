@@ -7,7 +7,8 @@ Page({
   onLoad(options = {}) {
     const stations = display.stations();
     const station = stations.some(row => row.key === options.station) ? options.station : (stations[0] && stations[0].key || '');
-    this.setData({ stations, station, keyword: options.keyword ? decodeURIComponent(options.keyword) : '' });
+    this.setData({ stations, station, canInspect: view.permissions()('sales_order.shipment.packing.quality'),
+      keyword: options.keyword ? decodeURIComponent(options.keyword) : '' });
     this.legacyOperation = Number(options.operation_id || 0);
   },
   onShow() {
@@ -41,6 +42,9 @@ Page({
   pickStation(event) { const station = event.currentTarget.dataset.station; if (station !== this.data.station) { this.setData({ station, page: 1, rows: [] }); this.load(); } },
   keywordInput(event) { this.setData({ keyword: event.detail.value }); },
   search() { this.setData({ page: 1 }); this.load(); },
+  openQualityTasks() {
+    wx.navigateTo({ url: '/pages/production/tasks/index?tab=mine' });
+  },
   turnPage(event) { const page = this.data.page + Number(event.currentTarget.dataset.delta); if (!this.data.loading && page >= 1 && page <= this.data.lastPage) { this.setData({ page }); this.load(); } },
   open(event) { const id = Number(event.currentTarget.dataset.id); if (id) wx.navigateTo({ url: '/pages/production/shipment-station/index?station=' + this.data.station + '&id=' + id }); },
 });

@@ -72,6 +72,12 @@
             </template>
           </div>
 
+          <div class="card">
+            <h2>加工 / 焊接图纸（选填）</h2>
+            <p v-if="semiFinished" class="drawing-tip">半成品备货建议同步上传加工/焊接图纸，下达后车间焊接和小程序可直接按图施工</p>
+            <work-order-drawing-files v-model="drawings" :disabled="!!saving" />
+          </div>
+
           <div class="card" v-if="preview">
             <h2>料够不够 <small>按 {{ form.planned_qty }} 台、分工序算；不够只提醒，可以照样下达</small></h2>
             <div v-if="preview.bom_selection_error" class="empty">请先选择包含用料的 BOM，再核对齐套情况</div>
@@ -111,6 +117,7 @@
 <script>
 import { searchProductionOptions, previewWorkOrder, createWorkOrder } from '../../../api/erp/production'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
+import WorkOrderDrawingFiles from './WorkOrderDrawingFiles.vue'
 import { safeUuid } from '@/utils/id'
 import { qty, money, bomLabel, errorText, searchProductionUsers } from './mfg-helpers'
 
@@ -118,13 +125,19 @@ const day = offset => { const d = new Date(); d.setDate(d.getDate() + offset); r
 
 export default {
   name: 'WorkOrderForm',
-  components: { PagedRecordSelect },
+  components: { PagedRecordSelect, WorkOrderDrawingFiles },
   data: () => ({
     clientCommandId: safeUuid(),
+    drawings: [],
     form: { item_id: null, planned_qty: 1, stock_reason: 'alert', planned_start_date: day(0), planned_finish_date: day(7), owner_legacy_id: null, warehouse_id: null, bom_id: null, routing_id: null, remark: '', priority: 3 },
     selectedItemRows: [], owners: [], preview: null, previewLoading: false, previewCurrent: false, saving: '', timer: null, previewSeq: 0
   }),
   computed: {
+    semiFinished() {
+      // 部分工单预览只返回规格，物料类型可从同一条选择记录读取。
+      const selected = this.selectedItemRows.find(row => Number(row.id) === Number(this.form.item_id))
+      return (this.preview?.item?.item_type || selected?.item_type) === 'semi_finished'
+    },
     stockIntent() { return `${Number(this.form.item_id)}:${Number(this.form.planned_qty)}` },
     canPublish() { return this.$can('production.work_order.publish') },
     blockHint() {
@@ -153,6 +166,9 @@ export default {
     requestProductionItems(params = {}) { return searchProductionOptions('items', { per_page: 10, ...params }) },
     async searchOwners(keyword) { try { this.owners = await searchProductionUsers(keyword) } catch { this.owners = [] } },
     onItem(itemId, rows = []) {
+      if (this.drawings.length && this.selectedItemRows.length && Number(this.selectedItemRows[0].id) !== Number(itemId)) {
+        this.$message.warning('产品已变更，请核对所选图纸是否仍然适用。')
+      }
       this.selectedItemRows = rows
       clearTimeout(this.timer)
       this.previewSeq++
@@ -206,8 +222,16 @@ export default {
       clearTimeout(this.timer)
       this.previewSeq++
       this.previewLoading = false
-      const payload = { ...f, client_command_id: this.clientCommandId, release }
+      let payload = { ...f, client_command_id: this.clientCommandId, release }
       Object.keys(payload).forEach(k => { if (payload[k] === null || payload[k] === '') delete payload[k] })
+      if (this.drawings.length) {
+        const formData = new FormData()
+        Object.entries(payload).forEach(([key, value]) => {
+          if (value !== undefined) formData.append(key, key === 'release' ? Number(release) : value)
+        })
+        this.drawings.forEach(file => formData.append('drawings[]', file))
+        payload = formData
+      }
       this.saving = release ? 'release' : 'plan'
       try {
         const { data } = await createWorkOrder(payload)
@@ -234,10 +258,26 @@ export default {
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
+.mfg-body,
+.mfg-hrow,
 .mfg-hrow > *,
+.mfg-grid,
 .mfg-grid > *,
+.card,
+.f-grid,
 .f-grid > * {
+  box-sizing: border-box;
   min-width: 0;
+}
+.drawing-tip {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 .f-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 16px; }
 .f-grid label > span { display: block; color: #5b6780; font-size: 12px; margin-bottom: 6px; }

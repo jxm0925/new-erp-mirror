@@ -2,12 +2,12 @@
 
 <view class="warehouse-page">
   <view wx:if="{{loading}}" class="warehouse-empty">
-    <van-loading color="#d81e06" size="44rpx" />
+    <van-loading color="#008b4b" size="44rpx" />
     <text class="warehouse-muted">正在加载配料/退料单据...</text>
   </view>
 
   <view wx:elif="{{error}}" class="warehouse-empty">
-    <van-icon name="warning-o" size="68rpx" color="#d81e06" />
+    <van-icon name="warning-o" size="68rpx" color="#008b4b" />
     <view class="warehouse-error">{{error}}</view>
     <button class="warehouse-secondary mat-retry-btn" bindtap="load">重新加载</button>
     <button wx:if="{{kind === 'material_preparation' && selections.length}}" class="warehouse-secondary" bindtap="resetSelection" disabled="{{saving}}">清空已选，重新选料</button>
@@ -57,7 +57,8 @@
         <text class="warehouse-value">{{header.cost_status_label}}</text>
       </view>
       <view wx:if="{{header.disposition_plan.review_status}}" class="phase-audit">
-        处置方案：{{header.disposition_plan.review_status === 'approved' ? '已通过，待仓库接收后执行' : header.disposition_plan.review_status === 'rejected' ? '已驳回' : '待负责人审核'}}
+        处置方案：{{header.disposition_plan.review_status === 'approved' ? (header.status === 'approved' ? '已通过，仓库已接收' : '已通过，待仓库接收后执行') : header.disposition_plan.review_status === 'rejected' ? '已驳回' : '待负责人审核'}}
+        <view wx:if="{{header.disposition_plan.rework_work_order_no}}">返工工单 {{header.disposition_plan.rework_work_order_no}}</view>
         <view wx:if="{{header.disposition_plan.reviewed_at}}">{{header.disposition_plan.reviewed_by_name}} {{header.disposition_plan.reviewed_at}} {{header.disposition_plan.review_remark}}</view>
       </view>
       <block wx:if="{{kind === 'material_return'}}">
@@ -252,29 +253,38 @@
             />
             <view wx:if="{{checks[item.id].complete}}" class="phase-checked">✓ 实物核对完成</view>
           </block>
-          <block wx:if="{{actions.dispose && item.held_qty > 0}}">
+          <view wx:if="{{item.in_rework}}" class="phase-audit">返工处理中，完成后按结果处置</view>
+          <block wx:elif="{{actions.dispose && item.held_qty > 0}}">
             <view class="warehouse-field">
               <text class="warehouse-label">待处置数量</text>
               <text class="warehouse-value warehouse-danger">{{item.heldText}} {{item.unit_name}}</text>
             </view>
-            <view class="warehouse-title">处置方式</view>
+            <view class="warehouse-title">处置方式（再点取消）</view>
             <view class="material-choice">
               <view
                 wx:for="{{dispositionOptions}}"
                 wx:for-item="option"
                 wx:key="value"
+                wx:if="{{option.value !== 'rework' || item.rework_operations.length}}"
                 class="{{item.disposition.action === option.value ? 'chosen' : ''}}"
                 data-id="{{item.id}}"
                 data-field="action"
                 data-value="{{option.value}}"
                 bindtap="disposition"
-              >{{option.label}}</view>
+              >{{item.disposition.action === option.value ? '✓ ' : ''}}{{option.label}}</view>
+            </view>
+            <view wx:if="{{item.disposition.action === 'rework'}}" class="warehouse-title">返工起始工序</view>
+            <view wx:if="{{item.disposition.action === 'rework'}}" class="material-choice">
+              <view wx:for="{{item.rework_operations}}" wx:for-item="op" wx:key="sequence"
+                class="{{item.disposition.start_sequence === op.sequence ? 'chosen' : ''}}"
+                data-id="{{item.id}}" data-field="start_sequence" data-value="{{op.sequence}}" bindtap="disposition">{{op.operation_name}}</view>
             </view>
             <view class="warehouse-field">
               <text class="warehouse-label">处置数量</text>
               <input
                 class="warehouse-input warehouse-value"
                 type="digit"
+                placeholder="请输入本次数量"
                 value="{{item.disposition.qty}}"
                 data-id="{{item.id}}"
                 data-field="qty"
@@ -301,7 +311,7 @@
       </view>
 
       <view wx:if="{{actions.recall && canConfirmInbound}}" class="material-section mat-recall-check" bindtap="toggleRecallReceive">
-        <checkbox checked="{{recallConfirmInbound}}" color="#d81e06" disabled="{{saving || pendingActions.length}}" />
+        <checkbox checked="{{recallConfirmInbound}}" color="#008b4b" disabled="{{saving || pendingActions.length}}" />
         <text>收回时同时接收入库</text>
       </view>
 

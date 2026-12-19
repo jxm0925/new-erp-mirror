@@ -180,16 +180,64 @@ final class AiGatewayService
         return ['service_code' => $service['service_code'], 'model_name' => $model];
     }
 
-    private function chatTarget(?string $serviceCode, ?string $modelName, bool $withTools): array
+    private function chatTarget(?string $serviceCode, ?string $modelName, bool $withTools, bool $allowFallback = false): array
     {
-        $service = $this->serviceByCode($this->availableServices(), $serviceCode);
+        $services = $this->availableServices();
+        $service = $this->serviceByCode($services, $serviceCode);
+        if ($allowFallback && !$service) {
+            $service = $services[0] ?? null;
+            $modelName = null;
+        }
         abort_unless($service, 422, '请先在第三方服务中配置并启用可用的 AI 模型。');
         $model = trim((string) $modelName);
-        if ($model === '') $model = $service['model'];
+        if ($model === '' || ($allowFallback && !in_array($model, $service['models'], true))) $model = $service['model'];
         abort_unless(in_array($model, $service['models'], true), 422, '所选模型不在该厂商已配置的模型列表中。');
         // 沿用现有 CRM 的非思考工具调用方式，兼容旧 reasoner 不接受 tools 的部署。
         if ($service['provider'] === 'deepseek' && $model === 'deepseek-reasoner' && $withTools) $model = 'deepseek-chat';
         return [$service, $model];
+    }
+
+    /** 仅供内部摘要与记忆草稿使用，不接受工具、图片、请求地址或调用者提供的凭据。 */
+    public function completeText(array $messages, array $options = []): array
+    {
+        $result = ['ok' => false, 'text' => '', 'prompt_tokens' => 0, 'completion_tokens' => 0,
+            'service_code' => null, 'model_name' => null, 'error_message' => '文本生成未完成，请检查模型配置或稍后重试。'];
+        try {
+            if (!$messages || !extension_loaded('curl') || connection_aborted()) return $result;
+            // 历史型号可能已经下线。只在发送前回退到已启用的默认项，失败后不再跨厂商转发员工数据。
+            [$service, $model] = $this->chatTarget($options['service_code'] ?? null, $options['model_override'] ?? null,
+                withTools: false, allowFallback: true);
+            $result['service_code'] = $service['service_code'];
+            $result['model_name'] = $model;
+            // 与 streamChat 的 tools = [] 一致，兼容不接受空 tools 数组的接口，完全不发送工具字段。
+            $payload = ['model' => $model, 'messages' => [], 'stream' => false,
+                'max_tokens' => max(1, min(8192, (int) ($options['max_tokens'] ?? 2048)))];
+            foreach ($messages as $message) {
+                if (!in_array($message['role'] ?? null, ['system', 'user', 'assistant'], true)
+                    || !is_string($message['content'] ?? null)) return $result;
+                $payload['messages'][] = ['role' => $message['role'], 'content' => $message['content']];
+            }
+            if ($model !== 'deepseek-reasoner') $payload['temperature'] = max(0, min(2, (float) ($options['temperature'] ?? 0.2)));
+            if ($service['provider'] === 'deepseek') $payload['thinking'] = ['type' => 'disabled'];
+
+            [, $frame] = $this->requestCompletion($service, $payload, 45, $options['on_ping'] ?? null);
+            if (!$frame || isset($frame['error'])) return $result;
+            foreach (['prompt_tokens', 'completion_tokens'] as $field) {
+                $result[$field] = min(1000000000, max(0, (int) ($frame['usage'][$field] ?? 0)));
+            }
+            $choice = $frame['choices'][0] ?? [];
+            $text = $choice['message']['content'] ?? null;
+            // 被截断的数字、结论或 JSON 不能写成已完成的摘要或替换草稿。
+            if (($choice['finish_reason'] ?? 'stop') !== 'stop' || !empty($choice['message']['tool_calls'])
+                || !empty($choice['message']['function_call']) || !is_string($text) || trim($text) === ''
+                || str_contains($text, $service['api_key'])) return $result;
+            $result['ok'] = true;
+            $result['text'] = trim($text);
+            $result['error_message'] = null;
+        } catch (Throwable) {
+            // 不向 SSE、草稿或日志返回底层异常、凭据及上游原文。调用方可直接回退到原始对话。
+        }
+        return $result;
     }
 
     public function streamChat(array $messages, array $options, callable $onEvent): array
@@ -215,7 +263,11 @@ final class AiGatewayService
             $payload['tool_choice'] = 'auto';
         }
         if ($service['provider'] === 'deepseek' && ($tools || $hasToolHistory)) $payload['thinking'] = ['type' => 'disabled'];
-        if (in_array($service['provider'], ['deepseek', 'openai'], true)) {
+        $url = parse_url($service['base_url']);
+        $path = $url['path'] ?? '';
+        if (in_array($service['provider'], ['deepseek', 'openai'], true)
+            || strtolower($url['host']) === 'generativelanguage.googleapis.com'
+            || str_ends_with($path, '/v1beta/openai') || str_ends_with($path, '/v1/openai')) {
             $payload['stream_options'] = ['include_usage' => true];
         }
         $result = $this->request($service, $payload, $onEvent);
@@ -241,7 +293,6 @@ final class AiGatewayService
         $result = ['ok' => false, 'text' => '', 'service_code' => '', 'provider_name' => '', 'model_name' => '',
             'prompt_tokens' => 0, 'completion_tokens' => 0, 'latency_ms' => 0, 'error_code' => 'vision_extract_failed',
             'error_message' => '图片识别失败，请检查图片与识图模型配置后重试。'];
-        $ch = null;
         try {
             // 和 resolveVisionService 复用同一优先级，在同一份配置中匹配凭据，避免选完型号后再查到另一个端点。
             $services = $this->availableServices();
@@ -266,30 +317,10 @@ final class AiGatewayService
             $payload = ['model' => $target['model_name'], 'stream' => false, 'max_tokens' => 8192,
                 'messages' => [['role' => 'system', 'content' => $instructions], ['role' => 'user', 'content' => $parts]]];
             // 接力只取完整结果，避免把半截表格或识别中的内容当作最终回复推送。
-            $ch = $this->openConnection($service, $payload, 90);
-            $body = '';
-            $lastPing = $started;
-            $onPing = $options['on_ping'] ?? null;
-            curl_setopt_array($ch, [
-                CURLOPT_XFERINFOFUNCTION => function () use (&$lastPing, $onPing): int {
-                    if ($onPing instanceof \Closure && microtime(true) - $lastPing >= 10) {
-                        $onPing();
-                        $lastPing = microtime(true);
-                    }
-                    return connection_aborted() ? 1 : 0;
-                },
-                CURLOPT_WRITEFUNCTION => function ($curl, string $chunk) use (&$body): int {
-                    if (connection_aborted() || strlen($body) + strlen($chunk) > 1048576) return 0;
-                    if ((int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE) < 300) $body .= $chunk;
-                    return strlen($chunk);
-                },
-            ]);
-            $ok = curl_exec($ch);
-            $http = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-            if (!$ok || $http < 200 || $http >= 300) {
+            [$http, $frame] = $this->requestCompletion($service, $payload, 90, $options['on_ping'] ?? null);
+            if ($frame === null) {
                 $result['error_code'] = $http >= 300 ? 'vision_http_'.$http : 'vision_connection_error';
             } else {
-                $frame = json_decode($body, true, 64, JSON_THROW_ON_ERROR);
                 foreach (['prompt_tokens', 'completion_tokens'] as $field) {
                     $result[$field] = min(1000000000, max(0, (int) ($frame['usage'][$field] ?? 0)));
                 }
@@ -311,15 +342,47 @@ final class AiGatewayService
             }
         } catch (Throwable) {
             // 不记录上游原文或底层异常，避免其中的鉴权头、图片或客户内容进入日志与 SSE。
-        } finally {
-            if ($ch !== null) curl_close($ch);
         }
         $result['latency_ms'] = (int) round((microtime(true) - $started) * 1000);
         return $result;
     }
 
+    /** @return array{int, ?array} 非流式响应只允许在网关内解析，错误正文直接丢弃。 */
+    private function requestCompletion(array $service, array $payload, int $timeout, ?callable $onPing): array
+    {
+        if (connection_aborted()) return [0, null];
+        $ch = $this->openConnection($service, $payload, $timeout);
+        $body = '';
+        $lastPing = microtime(true);
+        try {
+            if (!curl_setopt_array($ch, [
+                CURLOPT_XFERINFOFUNCTION => static function () use (&$lastPing, $onPing): int {
+                    if ($onPing && microtime(true) - $lastPing >= 10) {
+                        $onPing();
+                        $lastPing = microtime(true);
+                    }
+                    return connection_aborted() ? 1 : 0;
+                },
+                CURLOPT_WRITEFUNCTION => static function ($curl, string $chunk) use (&$body): int {
+                    if (connection_aborted() || strlen($body) + strlen($chunk) > 1048576) return 0;
+                    if ((int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE) < 300) $body .= $chunk;
+                    return strlen($chunk);
+                },
+            ])) return [0, null];
+            $ok = curl_exec($ch);
+            $http = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+            if (!$ok || $http < 200 || $http >= 300 || connection_aborted()) return [$http, null];
+            $frame = json_decode($body, true, 64, JSON_THROW_ON_ERROR);
+            return [$http, is_array($frame) ? $frame : null];
+        } finally {
+            curl_close($ch);
+        }
+    }
+
     private function openConnection(array $service, array $payload, int $timeout): \CurlHandle
     {
+        // 仅转换出站请求，保留配置原名用于识图权限匹配和 model_name 回显。
+        $payload['model'] = CrmAnalysisProvider::normalizeGeminiModelId($service['base_url'], $payload['model']);
         $ch = curl_init($service['base_url'].'/chat/completions');
         $accept = $payload['stream'] ? 'text/event-stream' : 'application/json';
         curl_setopt_array($ch, [
@@ -344,12 +407,13 @@ final class AiGatewayService
         $buffer = '';
         $dataLines = [];
         $calls = [];
+        $lastCallIndex = 0;
         $done = false;
         $finished = false;
         $invalid = false;
         $lastPing = microtime(true);
         $started = microtime(true);
-        $dispatch = function () use (&$dataLines, &$result, &$calls, &$done, &$finished, &$invalid, $onEvent): void {
+        $dispatch = function () use (&$dataLines, &$result, &$calls, &$lastCallIndex, &$done, &$finished, &$invalid, $onEvent): void {
             if (!$dataLines) return;
             $data = implode("\n", $dataLines);
             $dataLines = [];
@@ -371,13 +435,39 @@ final class AiGatewayService
                 $onEvent($event, ['text' => $delta[$field]]);
             }
             foreach ($delta['tool_calls'] ?? [] as $call) {
-                $index = $call['index'] ?? null;
+                if (!is_array($call)) { $invalid = true; return; }
+                $id = is_string($call['id'] ?? null) ? $call['id'] : '';
+                // Gemini 并行调用可能分帧且不带 index。用完整 id 区分调用，只有两者都缺失的续片才跟随上一槽位。
+                if (array_key_exists('index', $call) && $call['index'] !== null) {
+                    $index = $call['index'];
+                } elseif ($id === '') {
+                    $index = $lastCallIndex;
+                } else {
+                    $index = null;
+                    foreach ($calls as $slot => $existing) {
+                        if ($existing['id'] !== $id) continue;
+                        $index = $slot;
+                        $id = ''; // 重复的完整 id 只用于定位，不能再拼一次。
+                        break;
+                    }
+                    if ($index === null) {
+                        $index = 0;
+                        while (isset($calls[$index])) $index++;
+                    }
+                }
                 if (!is_int($index) || $index < 0 || $index > 15) { $invalid = true; return; }
+                $lastCallIndex = $index;
                 $calls[$index] ??= ['id' => '', 'type' => 'function', 'function' => ['name' => '', 'arguments' => '']];
                 // id、名称和参数均可能跨 SSE 帧拆分，不能把后续帧覆盖到首次片段上。
-                if (isset($call['id']) && is_string($call['id'])) $calls[$index]['id'] .= $call['id'];
+                $calls[$index]['id'] .= $id;
                 foreach (['name', 'arguments'] as $field) {
                     if (isset($call['function'][$field]) && is_string($call['function'][$field])) $calls[$index]['function'][$field] .= $call['function'][$field];
+                }
+                // Gemini 下一轮校验原调用的签名，不能丢弃或复制给其他并行调用。
+                $sig = $call['extra_content']['google']['thought_signature'] ?? null;
+                if (is_string($sig) && $sig !== '') {
+                    if (strlen($sig) > 16384) { $invalid = true; return; }
+                    $calls[$index]['extra_content'] = ['google' => ['thought_signature' => $sig]];
                 }
                 if (strlen($calls[$index]['function']['arguments']) > 16384 || strlen($calls[$index]['function']['name']) > 128
                     || strlen($calls[$index]['id']) > 256) $invalid = true;

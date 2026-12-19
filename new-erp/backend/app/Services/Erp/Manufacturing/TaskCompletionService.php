@@ -71,7 +71,7 @@ final class TaskCompletionService
                 $rows = $issues->receivable($next, $lock)->where('component_item_id', $wo->item_id);
                 $prepared = MaterialDeliveryService::preparedQty((int) $next->id);
                 $expected = $issues->expectedUnits($next, $parent, $lock);
-                $remaining = $rows->sum(fn ($m) => max(0, $issues->neededFor($m, $parent, $expected) - (float) $m->issued_qty - (float) ($prepared[$m->id] ?? 0)));
+                $remaining = $rows->sum(fn ($m) => $this->remainingDemand($m, $parent, $expected, $prepared));
                 if ($remaining <= 0.00001) continue;
                 $blocked = ! in_array($parent->status, ['released', 'in_progress', 'paused'], true)
                     ? '主工单尚未下达或已经结束，请先入库。'
@@ -93,6 +93,12 @@ final class TaskCompletionService
             'routing_operation_id' => (int) $next->routing_operation_id,
             'work_order_id' => (int) $wo->id, 'work_order_no' => $wo->work_order_no,
             'blocked_reason' => $this->demandAlive($wo, $lock) ? null : '原销售需求已经失效，请先入库。'];
+    }
+
+    private function remainingDemand(MfgWorkOrderMaterial $material, MfgWorkOrder $parent, float $expected, array $prepared): float
+    {
+        $required = app(MfgMaterialRequirementService::class)->neededForProduction($material, $parent, $expected);
+        return max(0, $required - (float) $material->issued_qty - (float) ($prepared[$material->id] ?? 0));
     }
 
     private function demandAlive(MfgWorkOrder $wo, bool $lock): bool
@@ -199,7 +205,7 @@ final class TaskCompletionService
         $left = (float) count($unitIds);
         $plan = [];
         foreach ($rows as $m) {
-            $qty = min($left, max(0, $materials->neededFor($m, $parent, $expected) - (float) $m->issued_qty - (float) ($prepared[$m->id] ?? 0)));
+            $qty = min($left, $this->remainingDemand($m, $parent, $expected, $prepared));
             if ($qty <= 0.00001) continue;
             if ($serialIds && abs($qty - round($qty)) > 0.00001) $this->fail('handoff_quantity_invalid', '按编号交接的半成品用量必须是整数，请核对主工单用料。');
             $picked = array_splice($serialIds, 0, (int) round($qty));

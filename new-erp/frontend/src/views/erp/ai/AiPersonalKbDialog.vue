@@ -1,5 +1,6 @@
 <template>
-  <el-dialog v-if="visible" class="mcp-dialog kb-dialog" append-to-body top="0" :visible="visible"
+<div v-if="visible" class="kb-dialog-host">
+  <el-dialog v-if="!memoryOnly" class="mcp-dialog kb-dialog" append-to-body top="0" :visible="visible"
     :width="draft ? 'min(880px, calc(100vw - 32px))' : 'min(980px, calc(100vw - 32px))'"
     :title="heading" :close-on-click-modal="false" :show-close="!writing && !syncing"
     :close-on-press-escape="!writing && !syncing" :before-close="closeView">
@@ -236,30 +237,40 @@
         <button class="btn btn-primary" @click="applyDocument(replacement)">替换正文</button>
       </div>
     </el-dialog>
-    <el-dialog v-if="buddy" class="mcp-dialog" append-to-body width="580px" top="0" :visible="true"
-      title="本机 WorkBuddy 接入" :show-close="!buddy.issuing" :close-on-click-modal="false"
-      :close-on-press-escape="!buddy.issuing" @close="clearBuddy">
-      <div class="form-item">
-        <strong>MCP 端点</strong>
-        <code>{{ buddy.endpoint }}</code>
-        <span>在本机 WorkBuddy 的 MCP 设置中添加 Streamable HTTP 服务，使用本人专用密钥。仅可检索本人已启用的个人知识，每分钟最多 30 次。</span>
-      </div>
-      <template v-if="buddy.issued">
-        <div class="warn-box">密钥和配置仅显示一次。请复制到本人设备，关闭后无法再次查看。</div>
-        <div class="secret-highlight">{{ credentials().token }}</div>
-        <pre class="code-box buddy-config">{{ credentials().config }}</pre>
-      </template>
-      <div v-else-if="!buddy.uid" class="warn-box">未读取到登录员工编号。请重新登录 ERP 后在此生成个人库密钥，或使用本人已有的专用密钥配置 Bearer 认证。</div>
-      <span v-if="buddy.error" class="error-text" role="alert">{{ buddy.error }}</span>
-      <div slot="footer" class="dialog-foot">
-        <button class="btn" :disabled="buddy.issuing" @click="clearBuddy">关闭</button>
-        <button v-if="buddy.issued" class="btn btn-primary" @click="copyConfig">复制 WorkBuddy JSON 配置</button>
-        <button v-else-if="buddy.uid" class="btn btn-primary" :disabled="buddy.issuing || buddy.stale" @click="issueToken">
-          {{ buddy.issuing ? '正在生成…' : '生成本人个人库专用 MCP 密钥' }}
-        </button>
-      </div>
-    </el-dialog>
   </el-dialog>
+
+  <el-dialog v-if="buddy" class="mcp-dialog" append-to-body width="580px" top="0" :visible="true"
+    :title="memoryOnly ? '同步个人记忆到本地客户端（MCP）' : '本机 WorkBuddy 接入'"
+    :show-close="!buddy.issuing" :close-on-click-modal="false" :close-on-press-escape="!buddy.issuing" @close="closeBuddy">
+    <div class="form-item">
+      <strong>MCP 端点</strong>
+      <code>{{ buddy.endpoint }}</code>
+      <span>在本机 WorkBuddy 或 Cursor 的 MCP 设置中添加 Streamable HTTP 服务。此 L1 密钥仅可读取本人已启用的{{ buddyScope }}，每分钟最多调用 30 次。</span>
+    </div>
+    <template v-if="buddy.issued">
+      <div class="warn-box">密钥和配置仅显示一次。请复制到本人设备，关闭后无法再次查看。</div>
+      <div class="secret-highlight">{{ credentials().token }}</div>
+      <div class="segmented buddy-clients" role="group" aria-label="选择客户端配置">
+        <button v-for="client in ['WorkBuddy', 'Cursor']" :key="client" :class="{ active: buddy.client === client }"
+          :aria-pressed="buddy.client === client" @click="buddy.client = client">{{ client }}</button>
+      </div>
+      <pre class="code-box buddy-config">{{ credentials().config }}</pre>
+    </template>
+    <div v-else-if="!buddy.uid" class="warn-box">未读取到登录员工编号。请重新登录 ERP 后再生成本人专用密钥。</div>
+    <label v-else-if="!memoryOnly" class="check-item">
+      <input v-model="buddy.includeMemory" type="checkbox" :disabled="buddy.issuing || buddy.stale">
+      <strong>同时同步我的个人记忆与习惯（推荐）</strong>
+    </label>
+    <span v-if="buddy.error" class="error-text" role="alert">{{ buddy.error }}</span>
+    <div slot="footer" class="dialog-foot">
+      <button class="btn" :disabled="buddy.issuing" @click="closeBuddy">关闭</button>
+      <button v-if="buddy.issued" class="btn btn-primary" @click="copyConfig">复制 {{ buddy.client }} JSON 配置</button>
+      <button v-else-if="buddy.uid" class="btn btn-primary" :disabled="buddy.issuing || buddy.stale" @click="issueToken">
+        {{ buddy.issuing ? '正在生成…' : '生成本人 L1 MCP 密钥' }}
+      </button>
+    </div>
+  </el-dialog>
+</div>
 </template>
 
 <script>
@@ -300,7 +311,7 @@ export default {
   components: { AiMcpPager },
   props: {
     visible: Boolean,
-    initialMode: { type: String, default: 'list', validator: value => ['list', 'create'].includes(value) }
+    initialMode: { type: String, default: 'list', validator: value => ['list', 'create', 'memory-mcp'].includes(value) }
   },
   data: () => ({
     columns: ['标题与标签', '个人分类', '附件 / 字数', '更新时间', 'AI 检索', '操作'],
@@ -316,6 +327,13 @@ export default {
     upload: null, dragging: false, preview: null, saveError: '', stale: false, buddy: null
   }),
   computed: {
+    memoryOnly() {
+      return this.initialMode === 'memory-mcp'
+    },
+    buddyScope() {
+      if (this.memoryOnly) return '个人记忆'
+      return this.buddy?.includeMemory ? '个人知识与个人记忆' : '个人知识'
+    },
     heading() {
       if (!this.draft) return '我的个人知识库'
       return (this.draft.id ? '编辑' : '新建') + '个人知识（支持文档 + 图片 + 视频）'
@@ -339,7 +357,8 @@ export default {
           return
         }
         this._owner = employeeId()
-        if (this.initialMode === 'create') this.startEditor({}, true)
+        if (this.memoryOnly) this.openBuddy()
+        else if (this.initialMode === 'create') this.startEditor({}, true)
         else this.loadList(1)
       }
     }
@@ -348,12 +367,12 @@ export default {
     this._owner = employeeId()
     window.addEventListener('storage', this.sessionChanged)
     window.addEventListener('erp:session-cleared', this.sessionChanged)
-    window.addEventListener('pagehide', this.clearBuddy)
+    window.addEventListener('pagehide', this.closeBuddy)
   },
   beforeDestroy() {
     window.removeEventListener('storage', this.sessionChanged)
     window.removeEventListener('erp:session-cleared', this.sessionChanged)
-    window.removeEventListener('pagehide', this.clearBuddy)
+    window.removeEventListener('pagehide', this.closeBuddy)
     this.reset()
   },
   methods: {
@@ -705,15 +724,21 @@ export default {
     openBuddy() {
       this.buddy = {
         uid: employeeId(), endpoint: resolveAiMcpEndpoint(),
+        client: 'WorkBuddy', includeMemory: false,
         issuing: false, issued: false, error: '', stale: false
       }
+    },
+    closeBuddy() {
+      if (!this.buddy) return
+      this.clearBuddy()
+      if (this.memoryOnly) this.$emit('update:visible', false)
     },
     clearBuddy() {
       this._credentials = null
       this.buddy = null
     },
     credentials() {
-      return this._credentials
+      return { token: this._credentials.token, config: this._credentials[this.buddy.client] }
     },
     async issueToken() {
       const buddy = this.buddy
@@ -725,31 +750,37 @@ export default {
       buddy.issuing = true
       buddy.error = ''
       try {
+        // 记忆入口只授权读取记忆。知识库入口每次都由本人主动选择是否扩大读取范围。
+        const allowedTools = this.memoryOnly ? [] : ['erp.personal.knowledge']
+        if (this.memoryOnly || buddy.includeMemory) allowedTools.push('erp.personal.memory_profile')
         const { data: { data } } = await createAiToken({
-          name: '我的个人知识库 WorkBuddy', user_legacy_id: buddy.uid, channels: ['mcp'],
-          max_security_level: 'L1', allowed_tools: ['erp.personal.knowledge'], rate_limit_per_min: 30
+          name: '我的' + this.buddyScope + ' MCP', user_legacy_id: buddy.uid, channels: ['mcp'],
+          max_security_level: 'L1', allowed_tools: allowedTools, rate_limit_per_min: 30
         })
         if (this.buddy !== buddy) return
-        const config = data.mcp_config?.workbuddy
-        const server = config?.mcpServers?.['jiantan-erp']
-        if (!data.plain_token || !server?.url || data.status !== 'active' || !data.channels?.includes('mcp') ||
-            buddy.uid !== employeeId() || Number(data.user_legacy_id) !== buddy.uid) {
+        const workbuddy = data?.mcp_config?.workbuddy?.mcpServers?.['jiantan-erp']
+        const cursor = data?.mcp_config?.cursor?.mcpServers?.['jiantan-erp']
+        if (!/^jterp_pat_[0-9a-f]{40}$/.test(data?.plain_token) || data.status !== 'active' ||
+            !workbuddy?.url || !cursor?.url ||
+            data.channels?.length !== 1 || data.channels[0] !== 'mcp' || data.max_security_level !== 'L1' ||
+            !Array.isArray(data.allowed_tools) || data.allowed_tools.length !== allowedTools.length ||
+            !allowedTools.every(code => data.allowed_tools.includes(code)) ||
+            buddy.uid !== employeeId() || Number(data.user_legacy_id) !== buddy.uid || Number(data.created_by_legacy_id) !== buddy.uid) {
           buddy.stale = true
-          buddy.error = '未取得可用的本人配置，请联系管理员核对并吊销此次密钥。'
+          buddy.error = '未取得可用的本人配置，请先核对此次密钥签发结果。'
           return
         }
-        // 反代后的服务端地址可能只在内网可用，展示和复制统一使用当前站点的 API 地址。
-        const realUrl = resolveAiMcpEndpoint()
-        const workbuddy = { mcpServers: { 'jiantan-erp': { ...server, url: realUrl } } }
-        this._credentials = { token: data.plain_token, config: JSON.stringify(workbuddy, null, 2) }
-        buddy.endpoint = realUrl
+        // 沿用服务端各客户端的配置，仅将反代后的内部端点替换为当前站点地址。明文在关闭时统一清理。
+        buddy.endpoint = resolveAiMcpEndpoint()
+        const config = server => JSON.stringify({ mcpServers: { 'jiantan-erp': { ...server, url: buddy.endpoint } } }, null, 2)
+        this._credentials = { token: data.plain_token, WorkBuddy: config(workbuddy), Cursor: config(cursor) }
         buddy.issued = true
       } catch (e) {
         if (this.buddy !== buddy) return
         buddy.error = errorText(e)
-        if (!e.response || e.response.status >= 500) {
+        if (!e.response || e.response.status === 408 || e.response.status >= 500) {
           buddy.stale = true
-          buddy.error = '无法确认密钥是否已生成，请联系管理员核对并吊销可能已签发的密钥后再操作。'
+          buddy.error = '无法确认密钥是否已生成，请先核对签发结果，避免重复生成。'
         }
       } finally {
         buddy.issuing = false
@@ -759,9 +790,10 @@ export default {
       const buddy = this.buddy
       if (!buddy?.issued || !this._credentials || buddy.uid !== employeeId()) return
       buddy.error = ''
+      const client = buddy.client
       try {
-        await copyText(this._credentials.config)
-        if (this.buddy === buddy) this.$message.success('WorkBuddy 配置已复制')
+        await copyText(this.credentials().config)
+        if (this.buddy === buddy) this.$message.success(client + ' 配置已复制')
       } catch {
         buddy.error = '复制失败，请手动选择并复制配置。'
       }
@@ -772,9 +804,11 @@ export default {
 
 <style scoped src="./aiMcpDialog.css"></style>
 <style scoped>
+.kb-dialog-host {
+  display: contents;
+}
 .mcp-dialog.kb-dialog ::v-deep .el-dialog:not(.is-fullscreen) {
-  height: min(700px, calc(100vh - 48px));
-  max-height: min(700px, calc(100vh - 48px));
+  height: min(700px, 85vh, calc(100vh - 48px));
 }
 .kb-dialog ::v-deep .el-dialog__body {
   padding: 14px 20px;
@@ -1119,6 +1153,9 @@ td strong,
   max-height: calc(100vh - 180px);
   object-fit: contain;
   align-self: center;
+}
+.buddy-clients {
+  align-self: flex-start;
 }
 .buddy-config {
   white-space: pre-wrap;

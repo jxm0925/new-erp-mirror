@@ -1,6 +1,6 @@
 {
   "navigationBarTitleText": "仓库工作台",
-  "navigationBarBackgroundColor": "#d81e06",
+  "navigationBarBackgroundColor": "#008b4b",
   "navigationBarTextStyle": "white",
   "enablePullDownRefresh": true,
   "usingComponents": {

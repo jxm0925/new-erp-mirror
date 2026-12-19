@@ -21,8 +21,10 @@ use App\Models\Erp\MfgMaterialReturn;
 use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderFulfillment;
 use App\Models\Erp\ProductionRouting;
+use App\Services\Erp\BomExplosionEngine;
 use App\Services\Erp\BomMatcher;
 use App\Services\Erp\DocumentNumberService;
+use App\Services\Erp\OrderTemporaryBomService;
 use App\Services\Erp\SalesOrderPriorityService;
 use App\Services\Erp\SalesProductionBomService;
 use App\Services\Erp\SerialNumberService;
@@ -34,7 +36,7 @@ use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 /**
  * 新生产工单：订单生产确认后按“一行一张”自动建单并下达；生产主管只能调整；
- * 也可手动建备货工单。下达时按设备生成序列号（未启用追溯的用设备号）。BOM/路线缺失时停在“计划”，补齐后再下达。
+ * 也可手动建备货工单。下达时按设备生成序列号（未启用追溯的用设备号）。无 BOM 可下达，路线缺失时停在“计划”。
  */
 final class WorkOrderService
 {
@@ -52,6 +54,7 @@ final class WorkOrderService
     {
         $order->assertCurrentBusiness();
         $rows = SalesOrderFulfillment::query()->with(['line', 'item'])
+            ->where('sales_order_id', $order->id)
             ->whereIn('id', $fulfillmentIds)->where('fulfillment_type', 'production')->where('demand_status', 'confirmed')
             ->orderBy('id')->get();
         $created = [];
@@ -74,17 +77,17 @@ final class WorkOrderService
                 'planned_start_date' => now()->toDateString(),
                 'planned_finish_date' => $order->required_delivery_date ?: now()->addDays(7)->toDateString(),
             ], $item, $qty, $actor);
-            // 定制产品：先由技术上传图纸、确认定制 BOM，再下发车间。
-            $custom = (bool) $line->is_special_customized;
-            if ($custom) MfgWorkOrderTech::create(['work_order_id' => $wo->id, 'status' => 'pending']);
             $snapshot = data_get($fulfillment->match_snapshot, 'production_bom');
             $plan = $confirmedPlans[$fulfillment->id] ?? null;
             if (is_array($snapshot) && $plan === null) {
                 $plan = $this->plans->build($item, $line->product_id, $line->sku_id, $line->configuration_snapshot, $qty, null, null, $snapshot);
             }
             $this->applyPlan($wo, $item, null, null, false, false, $plan);
-            if ($custom) MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->update(['base_bom_id' => $wo->bom_id]);
-            $this->log($wo, 'created', null, 'planned', "订单 {$order->sales_order_no} 第 {$line->line_no} 行生产确认后自动生成工单".($custom ? '，定制产品等技术处理' : ''), $actor);
+            // 先按确认后的物料冻结路线、图纸和计酬，再为本工单独立存档，不回写标准版本。
+            if (SalesProductionBomService::hasConfirmedAdjustments($wo->bom_snapshot)) {
+                app(OrderTemporaryBomService::class)->createFromWorkOrderAdjustment($wo, $wo->bom_snapshot, $actor);
+            }
+            $this->log($wo, 'created', null, 'planned', "订单 {$order->sales_order_no} 第 {$line->line_no} 行生产确认后自动生成工单", $actor);
             if (! $wo->block_reason) $this->doRelease($wo, $actor, true);
             $created[] = $wo->id;
         }
@@ -92,13 +95,18 @@ final class WorkOrderService
     }
 
     /** 手工新建备货工单：保存为计划，或保存并下达。 */
-    public function createStock(array $data, object $actor): MfgWorkOrder
+    public function createStock(array $data, object $actor, array $drawings = []): MfgWorkOrder
     {
         $data['priority'] = SalesOrderPriorityService::normalize($data['priority'] ?? SalesOrderPriorityService::fromFlags(! empty($data['is_urgent']), false));
         unset($data['is_urgent']);
-        return DB::transaction(function () use ($data, $actor) {
+        return $this->createWithDrawings($drawings, function () use ($data, $actor, $drawings) {
+            // 重试上传的 UUID 会变化。命令只比较原文件名与内容，重放成功也要清掉本次重复上传。
+            if ($drawings) $data['drawing_files'] = array_map(fn ($file) => [$file['original_name'], $file['file_hash']], $drawings);
             $command = $this->beginStockCommand($data, $actor);
-            if ($command instanceof MfgWorkOrder) return $command;
+            if ($command instanceof MfgWorkOrder) {
+                if ($drawings) app(WorkOrderDrawingService::class)->discardStoredFiles($drawings);
+                return $command;
+            }
 
             $item = Item::query()->where('status', 'enabled')->findOrFail($data['item_id']);
             if ($item->isPurchaseFulfilledItem()) $this->fail('purchase_item', '这个物料是外购件，不能建生产工单，请走采购。');
@@ -115,6 +123,7 @@ final class WorkOrderService
                 'warehouse_id' => $data['warehouse_id'] ?? null, 'remark' => $data['remark'] ?? null,
             ], $item, (float) $data['planned_qty'], $actor);
             $this->applyPlan($wo, $item, $data['bom_id'] ?? null, $data['routing_id'] ?? null);
+            if ($drawings) app(WorkOrderDrawingService::class)->attachToWorkOrder($wo, $drawings, $actor);
             $this->log($wo, 'created', null, 'planned', '新建备货工单', $actor);
             if (! empty($data['release'])) {
                 if ($wo->block_reason) $this->fail('release_blocked', '不能下达：'.$wo->block_reason);
@@ -126,7 +135,18 @@ final class WorkOrderService
                 'response' => json_encode(['work_order_id' => $wo->id, 'work_order_no' => $wo->work_order_no], JSON_THROW_ON_ERROR),
             ]);
             return $wo->fresh();
-        }, 5);
+        });
+    }
+
+    /** 自动重试期间沿用同一批已存文件，只有最终失败才删除，避免重试成功后图纸链接失效。 */
+    private function createWithDrawings(array $drawings, \Closure $create): MfgWorkOrder
+    {
+        try {
+            return DB::transaction($create, 5);
+        } catch (\Throwable $error) {
+            if ($drawings) app(WorkOrderDrawingService::class)->discardStoredFiles($drawings);
+            throw $error;
+        }
     }
 
     /** 先占用账本唯一键。并发重试等待首事务提交后读回原单，首事务回滚则由重试接手，绝不先取第二个单号。 */
@@ -164,10 +184,6 @@ final class WorkOrderService
         }
     }
 
-    /**
-     * 总装工单缺半成品：给下料组开半成品工单（不填数量就按缺口开：还要的 − 仓库可用 − 已开还没入库的）。
-     * 半成品工单按半成品自己的 BOM 和路线（下料→焊接→打磨）生产，完工入半成品仓，总装再收料。
-     */
     private function assertOwnerStaff(mixed $legacyId): void
     {
         if (! $legacyId) return;
@@ -188,74 +204,159 @@ final class WorkOrderService
             && $item->manufacturing_strategy !== 'purchase' && ! $item->isPurchaseFulfilledItem() && ! $item->isPhantom();
     }
 
-    public function createForParent(int $parentId, int $componentItemId, ?float $qty, object $actor, ?int $operationId = null, ?int $materialId = null): MfgWorkOrder
-    {
-        return DB::transaction(function () use ($parentId, $componentItemId, $qty, $actor, $operationId, $materialId) {
-            $parent = MfgWorkOrder::query()->with('operations')->lockForUpdate()->findOrFail($parentId);
+    public function createForParent(
+        int $parentId, int $componentItemId, ?float $qty, object $actor, ?int $operationId = null, ?int $materialId = null,
+        array $drawings = [], ?int $routingId = null, ?string $remark = null, bool $canBypassClaim = false,
+    ): MfgWorkOrder {
+        if (! $drawings) $this->fail('drawing_required', '开半成品子工单请先上传对应的加工/焊接图纸，方便车间按图施工。');
+        return $this->createWithDrawings($drawings, function () use (
+            $parentId, $componentItemId, $qty, $actor, $operationId, $materialId, $drawings, $routingId, $remark, $canBypassClaim
+        ) {
+            $parent = MfgWorkOrder::query()->lockForUpdate()->findOrFail($parentId);
             CancellationProductionService::assertProductionAllowed((int) $parent->id);
             if (! in_array($parent->status, ['planned', 'released', 'in_progress', 'paused'], true)) $this->fail('status_invalid', '工单已结束，不能再开半成品工单。');
-            $parent->setRelation('materials', MfgWorkOrderMaterial::query()->where('work_order_id', $parent->id)->orderBy('id')->lockForUpdate()->get());
-            $allComponentMaterials = $parent->materials->where('component_item_id', $componentItemId);
-            $componentMaterials = $allComponentMaterials;
-            if ($operationId !== null) $componentMaterials = $componentMaterials->where('work_order_operation_id', $operationId);
-            if ($componentMaterials->isEmpty()) $this->fail('component_invalid', $operationId === null ? '这个物料不在本工单的用料里。' : '这个物料不在本工序的用料里。');
-            if ($materialId !== null && ! $componentMaterials->contains('id', $materialId)) $this->fail('component_invalid', '所选用料行不属于本工单、本工序或这个半成品。');
-            if ($materialId !== null) $componentMaterials = $componentMaterials->where('id', $materialId);
-            $operationIds = $parent->operations->where('execution_context', 'production')->whereIn('id', $componentMaterials->pluck('work_order_operation_id'))->pluck('id');
-            // 与接单、改派共用主工单锁；锁内重读本人接单身份，旧页面和管理员也不能绕过。
-            $owner = MfgTaskParticipant::query()->where('work_order_id', $parent->id)->whereIn('work_order_operation_id', $operationIds)
-                ->where('lane', 'normal')->where('role', 'owner')->where('is_active', true)->where('employee_legacy_id', $this->actorId($actor))->lockForUpdate()->first();
-            if (! $owner) $this->fail('claim_required', '请先接下本工单使用该半成品的工序，再开半成品工单。');
             $item = Item::query()->with('unit')->where('status', 'enabled')->find($componentItemId);
             if (! $item) $this->fail('component_invalid', '这个物料不存在或已停用。');
-            if ($item->isPhantom()) $this->fail('phantom_item', $item->item_name.' 是虚拟件，用料已展开在本工单里，不单独开工单。');
-            if (! self::isChildOrderItem($item))
-                $this->fail('purchase_item', $item->item_name.' 不是自制半成品（外购件、原料请找采购），不能开生产工单。');
-            $engine = app(\App\Services\Erp\BomExplosionEngine::class);
-            $positions = $allComponentMaterials->map(fn ($material) => $engine->materialPosition((array) $parent->bom_snapshot,
-                $componentItemId, $material->bom_item_id ? (int) $material->bom_item_id : null, $material->position_path));
-            $selections = $positions->map(fn ($position) => $engine->resolveChild($position, $item, lock: true));
-            if ($materialId === null && $selections->only($componentMaterials->keys()->all())->map(fn ($selection) => $selection['status'].'|'.$selection['bom']?->id)->unique()->count() > 1)
-                $this->fail('bom_position_ambiguous', '这个半成品有多个子 BOM 版本，请从具体用料行开半成品工单。');
-            $selectedKey = $componentMaterials->keys()->first();
-            if ($materialId !== null) $selectedKey = $componentMaterials->search(fn ($material) => (int) $material->id === $materialId);
-            $selection = $selections->get($selectedKey);
-            $position = $positions->get($selectedKey);
-            if (! in_array($selection['status'], ['matched', 'leaf'], true)) $this->fail('bom_unavailable', $selection['block_reason']);
-            $selectedBomId = $selection['bom']?->id;
-            $sameVersionIds = $allComponentMaterials->filter(fn ($material, $key) => in_array($selections->get($key)['status'], ['matched', 'leaf'], true)
-                && $selections->get($key)['bom']?->id === $selectedBomId)->pluck('id')->all();
-            $gap = min($this->semiGap($parent, $componentItemId), $this->semiVersionGap($parent, $componentItemId, $sameVersionIds, $selectedBomId));
-            if ($gap <= 0.00001) $this->fail('no_gap', $item->item_name.' 仓库可用库存加已开的半成品工单（含返工、待处置的不良件）已经够用，不用再开。');
-            $max = ceil(round($gap, 4));
-            if ($qty === null) $qty = $max;
-            if ($qty <= 0) $this->fail('qty_invalid', '半成品工单数量必须大于 0。');
-            if ($qty > $max + 0.00001) $this->fail('qty_exceeds_gap', $item->item_name.' 现在缺 '.rtrim(rtrim(number_format($gap, 4, '.', ''), '0'), '.').($item->unit?->unit_name ?: '')
-                .'，最多开 '.$max.($item->unit?->unit_name ?: '').'。');
+            if ((int) $item->id === (int) $parent->item_id) $this->fail('bom_cycle', '半成品不能是主工单产出物料自身。');
+            if ($item->isPhantom()) $this->fail('phantom_item', $item->item_name.' 是虚拟件，不能单独开工单。');
+            if (! self::isChildOrderItem($item)) $this->fail('purchase_item', '请选择自制半成品或自制成品，外购件和原料不能开半成品工单。');
+
+            $parent->setRelation('operations', $parent->operations()->lockForUpdate()->get());
+            $parent->setRelation('materials', $parent->materials()->lockForUpdate()->get());
+            [$targetOp, $material, $candidates] = $this->semiTarget($parent, $componentItemId, $operationId, $materialId, $actor, $canBypassClaim);
+            $executionQty = $parent->units()->exists() ? count(CancellationProductionService::productionUnitIds($parentId)) : (float) $parent->planned_qty;
+            $bom = $snapshot = null;
+            if ($material) {
+                [$gap, $bom, $snapshot] = $this->semiDemand($parent, $item, $material, $candidates);
+                if ($qty === null && $gap <= 0.00001) $this->fail('no_gap', $item->item_name.' 当前缺口为 0，请填写增补数量。');
+                // 仅用户明确增补才增加主单需求。按缺口自动向上取整的尾差不应倒灌进 BOM。
+                $delta = $qty !== null && $qty > $gap + 0.00001 ? round($qty - max(0, $gap), 4) : 0.0;
+                $qty ??= ceil(round($gap, 4));
+            } else {
+                $qty ??= max(1, $executionQty);
+                $delta = round($qty, 4);
+            }
+            $qty = round($qty, 4);
+            if (! is_finite($qty) || $qty <= 0) $this->fail('qty_invalid', '半成品工单数量必须大于 0。');
+
             $finish = $parent->planned_finish_date && $parent->planned_finish_date->gte(now()->startOfDay()) ? $parent->planned_finish_date->toDateString() : now()->toDateString();
             $child = $this->newWorkOrder([
+                // 只继承显示单号。缺料归属、订单摘要须沿 link 解析销售行，直接写 sales_order_id 会截断这条链。
                 'source_type' => 'work_order', 'sales_order_no' => $parent->sales_order_no, 'customer_name' => $parent->customer_name,
-                'is_urgent' => (bool) $parent->is_urgent, 'priority' => (int) $parent->priority, 'planned_start_date' => now()->toDateString(), 'planned_finish_date' => $finish, 'required_date' => $finish,
-                'remark' => "总装工单 {$parent->work_order_no} 缺 {$item->item_name}，补做半成品",
-                'work_order_no' => $this->childNo($parent),
-            ], $item, (float) $qty, $actor);
+                'is_urgent' => (bool) $parent->is_urgent, 'priority' => (int) $parent->priority, 'planned_start_date' => now()->toDateString(),
+                'planned_finish_date' => $finish, 'required_date' => $finish, 'work_order_no' => $this->childNo($parent),
+                'remark' => $remark ?? "主工单 {$parent->work_order_no} 自制半成品 {$item->item_name}",
+            ], $item, $qty, $actor);
             MfgWorkOrderLink::create(['parent_work_order_id' => $parent->id, 'child_work_order_id' => $child->id, 'component_item_id' => $item->id,
                 'qty' => $qty, 'created_by_legacy_id' => $this->actorId($actor), 'created_by_name' => $this->actorName($actor)]);
-            $childSnapshot = $position['child_bom_snapshot'] ?? null;
-            if ($selectedBomId && (! is_array($childSnapshot) || (int) ($childSnapshot['id'] ?? 0) !== (int) $selectedBomId))
-                $childSnapshot = $this->plans->freezeBom($engine->snapshot($selection['bom']), (int) $item->id, true);
-            $confirmedPlan = $selectedBomId ? $this->plans->build($item, null, null, null, (float) $qty, (int) $selectedBomId, null, $childSnapshot) : null;
-            $this->applyPlan($child, $item, $selectedBomId ? (int) $selectedBomId : null, null, confirmedPlan: $confirmedPlan);
-            $num = rtrim(rtrim(number_format((float) $qty, 4, '.', ''), '0'), '.');
-            $this->log($child, 'created', null, 'planned', "总装工单 {$parent->work_order_no} 缺 {$item->item_name}，开半成品工单 {$num}".($item->unit?->unit_name ?: ''), $actor, ['parent_work_order_id' => $parent->id]);
+            app(OrderBrief::class)->forWorkOrder($child);
+
+            $plan = $bom ? $this->plans->build($item, null, null, null, $qty, $bom->id, $routingId, $snapshot, allowAnyActiveRouting: true) : null;
+            $this->applyPlan($child, $item, $bom?->id, $routingId, confirmedPlan: $plan, allowAnyActiveRouting: true);
+            $attached = app(WorkOrderDrawingService::class)->attachToWorkOrder($child, $drawings, $actor);
+            $temporary = null;
+            if ($delta > 0) {
+                $new = ! $material;
+                $increment = round($delta / max(1, $executionQty), 4);
+                if ($new) {
+                    $material = $parent->materials()->create([
+                        'work_order_operation_id' => $targetOp->id, 'component_item_id' => $item->id,
+                        'component_item_code' => $item->item_code, 'component_item_name' => $item->item_name, 'unit_name' => $item->unit?->unit_name,
+                        'unit_qty' => $increment, 'required_qty' => $delta, 'issued_qty' => 0, 'loss_rate' => 0, 'fixed_qty' => 0, 'qty_ratio' => 1,
+                        'participates_in_kitting' => true, 'cutting_mode' => $item->cuttingMode(), 'remark' => '开半成品子工单自动补入',
+                    ]);
+                } else {
+                    $material->update(['required_qty' => round((float) $material->required_qty + $delta, 4),
+                        'unit_qty' => round((float) $material->unit_qty + $increment, 6)]);
+                }
+                $temporary = app(OrderTemporaryBomService::class)->syncFromSemiWorkOrder(
+                    $parent, $targetOp, $material, $delta, $executionQty, $actor, $new, $child->work_order_no
+                );
+            }
+            $names = collect($attached)->pluck('drawing_name')->all();
+            $num = rtrim(rtrim(number_format($qty, 4, '.', ''), '0'), '.');
+            $text = "主工单 {$parent->work_order_no}，半成品子工单 {$child->work_order_no}，{$item->item_name} {$num}{$child->unit_name}，"
+                .($temporary ? "临时 BOM {$temporary['bom_no']} 增补 {$delta}{$child->unit_name}" : '按原用料缺口开单，未增补临时 BOM')
+                .'，加工/焊接图纸 '.implode('、', $names);
+            $payload = ['parent_work_order_id' => $parentId, 'child_work_order_id' => $child->id, 'operation_id' => $targetOp->id,
+                'material_id' => $material->id, 'added_total_qty' => $delta, 'temporary_bom' => $temporary, 'drawing_names' => $names];
+            $this->log($child, 'created', null, 'planned', $text, $actor, $payload);
             if (! $child->block_reason) $this->doRelease($child, $actor, true);
-            $this->log($parent, 'semi_ordered', $parent->status, $parent->status, "缺 {$item->item_name}，给下料组开半成品工单 {$child->work_order_no}（{$num}".($item->unit?->unit_name ?: '').'）'
-                .($child->block_reason ? '，半成品资料不全停在计划：'.$child->block_reason : ''), $actor, ['child_work_order_id' => $child->id]);
+            $this->log($parent, 'semi_ordered', $parent->status, $parent->status, $text
+                .($child->block_reason ? '，停在计划：'.$child->block_reason : '，已自动下达'), $actor, $payload);
             return $child->fresh();
-        }, 5);
+        });
     }
 
-    /** 半成品缺口：本工单还要的 − 仓库可用 − 已开还没入库的半成品工单。 */
+    /** 工序 ID 为工单工序行 ID。未指定时优先沿用既有用料，新增物料才默认落在最后一道车间工序。 */
+    private function semiTarget(MfgWorkOrder $parent, int $itemId, ?int $operationId, ?int $materialId, object $actor, bool $canBypassClaim): array
+    {
+        $ops = $parent->operations->where('execution_context', 'production')->keyBy('id');
+        if ($ops->isEmpty() || ($operationId !== null && ! $ops->has($operationId))) {
+            $this->fail('operation_invalid', '请选择主工单的车间工序，尚无车间工序时请先补齐工艺路线。');
+        }
+        $rows = $parent->materials->where('component_item_id', $itemId)->whereIn('work_order_operation_id', $ops->keys());
+        if ($operationId !== null) $rows = $rows->where('work_order_operation_id', $operationId);
+        if ($materialId !== null) {
+            $rows = $rows->where('id', $materialId);
+            if ($rows->isEmpty()) $this->fail('component_invalid', '所选用料行不属于本工单、本工序或这个半成品。');
+        }
+        $target = $operationId !== null ? $ops->get($operationId) : $ops->last();
+        // 锁内重读正常线接单人。旧端不传工序、同料分多工序时，增补也只能写在本人接下的行上。
+        if (! $canBypassClaim) {
+            $owned = MfgTaskParticipant::query()->where('work_order_id', $parent->id)
+                ->whereIn('work_order_operation_id', $rows->isEmpty() ? [$target->id] : $rows->pluck('work_order_operation_id'))
+                ->where('lane', 'normal')->where('role', 'owner')->where('is_active', true)
+                ->where('employee_legacy_id', $this->actorId($actor))->lockForUpdate()->pluck('work_order_operation_id');
+            if ($owned->isEmpty()) $this->fail('claim_required', '请先接下本工单使用该半成品的工序，再开半成品工单。');
+            $rows = $rows->whereIn('work_order_operation_id', $owned);
+        }
+        $row = $rows->first();
+        return [$row ? $ops->get($row->work_order_operation_id) : $target, $row, $rows];
+    }
+
+    private function semiPosition(MfgWorkOrder $parent, MfgWorkOrderMaterial $row): array
+    {
+        $itemId = (int) $row->component_item_id;
+        // 无 BOM 的历史手工用料没有冻结位置；已有位置或明确版本时仍须严格回查，不能跨版本补料。
+        if (! $parent->bom_id && ! $row->bom_item_id && ! $row->position_path && empty($parent->bom_snapshot['items'])) {
+            return ['component_item_id' => $itemId];
+        }
+        return app(BomExplosionEngine::class)->materialPosition((array) $parent->bom_snapshot, $itemId,
+            $row->bom_item_id ? (int) $row->bom_item_id : null, $row->position_path);
+    }
+
+    /** 沿用销售确认时冻结的位置和子版本，同时按物料总缺口、同版本缺口扣除库存与未完结子单。 */
+    private function semiDemand(MfgWorkOrder $parent, Item $item, MfgWorkOrderMaterial $material, Collection $candidates): array
+    {
+        $engine = app(BomExplosionEngine::class);
+        $itemId = (int) $item->id;
+        $all = $parent->materials->where('component_item_id', $itemId)->keyBy('id');
+        $positions = $all->map(fn ($row) => $this->semiPosition($parent, $row));
+        $selections = $positions->map(function ($position) use ($engine, $item) {
+            $selection = $engine->resolveChild($position, $item, lock: true);
+            // 未指定子版本时，历史空清单与无 BOM 同样放行。显式指定的无效版本仍需纠正。
+            if ($selection['status'] === 'empty_materials' && empty($position['child_bom_id'])) $selection['status'] = 'leaf';
+            return $selection;
+        });
+        if ($selections->only($candidates->pluck('id')->all())->map(fn ($s) => $s['status'].'|'.$s['bom']?->id)->unique()->count() > 1)
+            $this->fail('bom_position_ambiguous', '这个半成品有多个子 BOM 版本，请从具体用料行开半成品工单。');
+        $selection = $selections->get($material->id);
+        if (! in_array($selection['status'], ['matched', 'leaf'], true)) $this->fail('bom_unavailable', $selection['block_reason']);
+        $bom = $selection['bom'];
+        $sameVersion = $selections->filter(fn ($s) => in_array($s['status'], ['matched', 'leaf'], true) && $s['bom']?->id === $bom?->id);
+        $kit = $this->semiRequirements($parent)->where('component_item_id', $itemId);
+        $open = MfgMaterialRequirementService::openChildQuantities((int) $parent->id, $itemId);
+        $held = MaterialReturnService::heldDefectiveQty((int) $parent->id)[$itemId] ?? 0;
+        $globalGap = $kit->sum('shortage_qty') - ($open['by_item'][$itemId] ?? 0) - $held;
+        $versionGap = $kit->whereIn('id', $sameVersion->keys())->sum('shortage_qty') - ($open['by_bom'][$itemId.'|'.(int) $bom?->id] ?? 0);
+        $gap = round(max(0, min($globalGap, $versionGap)), 4);
+        $snapshot = $positions->get($material->id)['child_bom_snapshot'] ?? null;
+        if ($bom && (! is_array($snapshot) || (int) ($snapshot['id'] ?? 0) !== (int) $bom->id))
+            $snapshot = $this->plans->freezeBom($engine->snapshot($bom), $itemId, true);
+        return [$gap, $bom, $snapshot];
+    }
+
     /** 半成品工单编号跟着总装工单走：WO26100012-01、-02……一眼看出是给谁做的。 */
     private function childNo(MfgWorkOrder $parent): string
     {
@@ -276,65 +377,78 @@ final class WorkOrderService
         $mats = $parent->materials->where('work_order_operation_id', $operationId)->filter(fn ($m) => (float) $m->required_qty > 0);
         if ($mats->isEmpty()) return [];
         $items = Item::query()->with('unit')->whereIn('id', $mats->pluck('component_item_id')->unique())->get()->keyBy('id');
-        $made = $mats->filter(fn ($m) => ($i = $items->get($m->component_item_id)) && self::isChildOrderItem($i));
+        $made = $mats->filter(fn ($m) => ($i = $items->get($m->component_item_id)) && $i->status === 'enabled'
+            && (int) $i->id !== (int) $parent->item_id && self::isChildOrderItem($i));
         if ($made->isEmpty()) return [];
-        $operations = $parent->operations->map(fn ($op) => ['key' => 'o'.$op->id, 'operation_name' => $op->operation_name, 'sequence' => (int) $op->sequence,
-            'execution_context' => $op->execution_context ?: 'production'])->values()->all();
-        $executionQty = $parent->units()->exists() ? count(CancellationProductionService::productionUnitIds((int) $parent->id)) : (float) $parent->planned_qty;
-        $materials = $parent->materials->map(fn ($m) => ['operation_key' => 'o'.$m->work_order_operation_id, 'component_item_id' => (int) $m->component_item_id,
-            'required_qty' => app(MfgMaterialRequirementService::class)->neededFor($m, $parent, $executionQty), 'issued_qty' => (float) $m->issued_qty, 'participates_in_kitting' => true])->values()->all();
-        $kit = collect($this->plans->kitting($materials, $operations, $parent))->flatMap(fn ($op) => $op['materials']);
-        $open = MfgMaterialRequirementService::openChildQty((int) $parent->id);
+        $kit = $this->semiRequirements($parent);
+        $open = MfgMaterialRequirementService::openChildQuantities((int) $parent->id);
         $held = MaterialReturnService::heldDefectiveQty((int) $parent->id);
         $running = in_array($parent->status, ['planned', 'released', 'in_progress', 'paused'], true);
-        return $made->groupBy('component_item_id')->map(function ($rows, $itemId) use ($items, $kit, $open, $held, $running, $parent, $executionQty) {
+        $byId = $parent->materials->keyBy('id');
+        $madeIds = $made->keyBy('id');
+        $short = $kit->groupBy('component_item_id')->map(fn ($rows) => $rows->sum('shortage_qty'));
+        $remaining = $open['by_bom'];
+        $budgets = $defaults = $rows = [];
+        // 齐套表已按工序顺序抵扣库存。在制量只能抵扣同版本一次，冻结量和所有建议数量仍受整单总缺口约束。
+        foreach ($kit as $k) {
+            $itemId = (int) $k['component_item_id'];
             $item = $items->get($itemId);
-            $k = $kit->where('component_item_id', (int) $itemId);
-            $gap = round(max(0, (float) $k->sum('shortage_qty') - (float) ($open[$itemId] ?? 0) - (float) ($held[$itemId] ?? 0)), 4);
-            $ms = WorkOrderQueryService::materialSpecInfo($item);
-            return ['component_item_id' => (int) $itemId, 'component_item_name' => $item->item_name, 'component_item_code' => $item->item_code,
+            if (! $item || ! self::isChildOrderItem($item)) continue;
+            $material = $byId->get($k['id']);
+            $blocked = null;
+            try {
+                $line = $this->semiPosition($parent, $material);
+            } catch (WorkOrderDomainException $e) {
+                // 历史快照失配不能阻断整页作业，也不能随意选中第一条同料位置。
+                $line = [];
+                $blocked = $e->getMessage();
+            }
+            $bomId = (int) ($line['child_bom_id'] ?? 0);
+            if (! $bomId && $line && ! empty($open['by_item'][$itemId])) {
+                $bomId = $defaults[$itemId] ??= (int) app(BomExplosionEngine::class)->resolveChild($line, $item)['bom']?->id;
+            }
+            $key = $itemId.'|'.$bomId;
+            $pending = (float) ($remaining[$key] ?? 0);
+            $remaining[$key] = max(0, $pending - $k['shortage_qty']);
+            $budgets[$itemId] ??= max(0, $short[$itemId] - ($open['by_item'][$itemId] ?? 0) - ($held[$itemId] ?? 0));
+            $gap = round(min($budgets[$itemId], max(0, $k['shortage_qty'] - $pending)), 4);
+            $budgets[$itemId] = max(0, $budgets[$itemId] - $gap);
+            if (! $madeIds->has($material->id)) continue;
+            $ms = WorkOrderQueryService::materialSpecInfo($item, $line);
+            $rows[] = ['material_id' => (int) $material->id, 'position_path' => $material->position_path ?: ($line['position_path'] ?? null),
+                'bom_item_id' => $material->bom_item_id, 'child_bom_id' => $bomId ?: null,
+                'child_bom_no' => $line['child_bom_snapshot']['bom_no'] ?? $line['child_bom_no'] ?? null, 'order_block_reason' => $blocked,
+                'component_item_id' => $itemId, 'component_item_name' => $item->item_name, 'component_item_code' => $item->item_code,
                 'component_item_spec' => $ms['component_item_spec'], 'material_grade' => $ms['material_grade'], 'specification' => $ms['specification'],
-                'unit_name' => $rows->first()->unit_name ?: $item->unit?->unit_name, 'required_qty' => round($rows->sum(fn ($m) => app(MfgMaterialRequirementService::class)->neededFor($m, $parent, $executionQty)), 4),
-                'issued_qty' => round($rows->sum(fn ($m) => (float) $m->issued_qty), 4), 'available_qty' => round((float) ($k->first()['available_qty'] ?? 0), 4),
-                'open_qty' => (float) ($open[$itemId] ?? 0), 'held_qty' => (float) ($held[$itemId] ?? 0), 'gap_qty' => $gap,
+                'unit_name' => $material->unit_name ?: $item->unit?->unit_name,
+                'required_qty' => (float) $k['required_qty'], 'issued_qty' => (float) $material->issued_qty, 'available_qty' => (float) $k['available_qty'],
+                'open_qty' => (float) ($open['by_bom'][$key] ?? 0), 'held_qty' => (float) ($held[$itemId] ?? 0), 'gap_qty' => $gap,
                 'max_order_qty' => $running && $gap > 0.00001 ? (int) ceil(round($gap, 4)) : 0];
-        })->values()->all();
+        }
+        return $rows;
     }
 
     public function semiGap(MfgWorkOrder $parent, int $componentItemId): float
     {
-        $operations = $parent->operations->map(fn ($op) => ['key' => 'o'.$op->id, 'operation_name' => $op->operation_name, 'sequence' => (int) $op->sequence,
-            'execution_context' => $op->execution_context ?: 'production'])->values()->all();
-        $executionQty = $parent->units()->exists() ? count(CancellationProductionService::productionUnitIds((int) $parent->id)) : (float) $parent->planned_qty;
-        $materials = $parent->materials->map(fn ($m) => ['operation_key' => 'o'.$m->work_order_operation_id, 'component_item_id' => (int) $m->component_item_id,
-            'required_qty' => app(MfgMaterialRequirementService::class)->neededFor($m, $parent, $executionQty), 'issued_qty' => (float) $m->issued_qty, 'participates_in_kitting' => true])->values()->all();
-        $short = collect($this->plans->kitting($materials, $operations, $parent))->flatMap(fn ($op) => $op['materials'])
-            ->where('component_item_id', $componentItemId)->sum('shortage_qty');
+        $short = $this->semiRequirements($parent)->where('component_item_id', $componentItemId)->sum('shortage_qty');
         $open = MfgMaterialRequirementService::openChildQty((int) $parent->id)[$componentItemId] ?? 0;
         // 退回来还冻结着（等处置、返工中）的不良件不算缺口；报废生效后才出缺口。
         $held = MaterialReturnService::heldDefectiveQty((int) $parent->id)[$componentItemId] ?? 0;
         return round(max(0, (float) $short - (float) $open - (float) $held), 4);
     }
 
-    /** 同料不同子版本只能补该版本对应的需求；全物料缺口仍另外限制总量，防止重复补做。 */
-    private function semiVersionGap(MfgWorkOrder $parent, int $itemId, array $materialIds, ?int $bomId): float
+    /** 车间建议量和开单校验共用同一次齐套分配。同料跨工序时，库存只能按工序顺序抵扣一次。 */
+    private function semiRequirements(MfgWorkOrder $parent): Collection
     {
         $operations = $parent->operations->map(fn ($op) => ['key' => 'o'.$op->id, 'operation_name' => $op->operation_name,
             'sequence' => (int) $op->sequence, 'execution_context' => $op->execution_context ?: 'production'])->all();
-        $executionQty = $parent->units()->exists() ? count(CancellationProductionService::productionUnitIds((int) $parent->id)) : (float) $parent->planned_qty;
+        $ids = $parent->units()->exists() ? CancellationProductionService::productionUnitIds((int) $parent->id) : null;
+        $executionQty = $ids === null ? (float) $parent->planned_qty : count($ids);
+        $requirements = app(MfgMaterialRequirementService::class);
         $materials = $parent->materials->map(fn ($m) => ['id' => (int) $m->id, 'operation_key' => 'o'.$m->work_order_operation_id,
-            'component_item_id' => (int) $m->component_item_id, 'required_qty' => app(MfgMaterialRequirementService::class)->neededFor($m, $parent, $executionQty),
+            'component_item_id' => (int) $m->component_item_id, 'required_qty' => $requirements->neededForProduction($m, $parent, $executionQty, $ids),
             'issued_qty' => (float) $m->issued_qty, 'participates_in_kitting' => true])->all();
-        $short = collect($this->plans->kitting($materials, $operations, $parent))->flatMap(fn ($op) => $op['materials'])
-            ->whereIn('id', $materialIds)->sum('shortage_qty');
-        $links = MfgWorkOrderLink::query()->where('parent_work_order_id', $parent->id)->where('component_item_id', $itemId)->lockForUpdate()->get();
-        $children = MfgWorkOrder::query()->whereIn('id', $links->pluck('child_work_order_id'))
-            ->whereIn('status', ['planned', 'released', 'in_progress', 'paused'])->where('source_type', 'work_order')->whereNull('rework_of_work_order_id')
-            ->when($bomId, fn ($q) => $q->where('bom_id', $bomId), fn ($q) => $q->whereNull('bom_id'))->lockForUpdate()->get();
-        $scrapped = MfgWorkOrderUnit::query()->whereIn('work_order_id', $children->pluck('id'))->where('status', 'scrapped')
-            ->selectRaw('work_order_id, COUNT(*) AS n')->groupBy('work_order_id')->pluck('n', 'work_order_id');
-        $open = $children->sum(fn ($child) => max(0, (float) $child->planned_qty - (float) $child->stored_qty - (float) ($scrapped[$child->id] ?? 0)));
-        return round(max(0, (float) $short - (float) $open), 4);
+        return collect($this->plans->kitting($materials, $operations, $parent))->flatMap(fn ($op) => $op['materials']);
     }
 
     /**
@@ -424,7 +538,7 @@ final class WorkOrderService
         }
     }
 
-    /** @return list<int> 本次实际自动下达的工单；不自动启动手工备货、技术待处理或订单处置中的工单。 */
+    /** @return list<int> 本次实际自动下达的工单；不自动启动手工备货或订单处置中的工单。 */
     public function retryBlockedForMasterData(?int $bomId, ?int $routingId, object $actor, bool $strict = false): array
     {
         $bom = $bomId ? app(BomMatcher::class)->eligibleQuery()->find($bomId) : null;
@@ -458,7 +572,6 @@ final class WorkOrderService
                             $wo = $scope->get($row->id);
                             if (! $wo || $wo->status !== 'planned' || ! filled($wo->block_reason) || $wo->started_at
                                 || ! in_array($wo->source_type, ['sales_order', 'work_order'], true)
-                                || MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->where('status', 'pending')->lockForUpdate()->first(['id'])
                                 || ! $this->hasRetryDemand($wo, $orders, $scope)) return false;
                             $triggerBom = $bomId ? app(BomMatcher::class)->eligibleQuery()->whereKey($bomId)->lockForUpdate()->first(['id', 'output_item_id']) : null;
                             $matches = $triggerBom && ((int) $triggerBom->output_item_id === (int) $wo->item_id
@@ -556,9 +669,12 @@ final class WorkOrderService
         $standalone = self::isStandaloneCustomSnapshot($wo);
         $custom = $standalone || data_get($wo->bom_snapshot, 'custom')
             || MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->exists();
-        $allowAnyActiveRouting = $custom && (int) $wo->routing_id > 0;
+        // 子单、备货单已经明确选中的通用路线在重试时保留，不能偷偷改成后来启用的专属路线。
+        $allowAnyActiveRouting = ($custom || in_array($wo->source_type, ['stock', 'work_order'], true)) && (int) $wo->routing_id > 0;
         $item = Item::query()->with('unit')->where('status', 'enabled')->lockForUpdate()->find($wo->item_id);
-        if (! $item || ($item->isPurchaseFulfilledItem() && ! $custom) || $item->isPhantom()
+        $customPurchase = $wo->source_type === 'sales_order' && $item?->isPurchaseFulfilledItem()
+            && $wo->customizedLine()->where('sales_order_id', $wo->sales_order_id)->exists();
+        if (! $item || ($item->isPurchaseFulfilledItem() && ! $custom && ! $customPurchase) || $item->isPhantom()
             || ($wo->source_type === 'work_order' && ! self::isChildOrderItem($item)))
             $this->fail('item_unavailable', '产出物料已停用或不再是自制物料，请核实工单。');
         if (MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id'])
@@ -568,11 +684,12 @@ final class WorkOrderService
             || MfgMaterialIssue::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id']))
             $this->fail('production_facts_exist', '工单已有设备、领料或开料事实，请人工核实原生产资料。');
         $bomId = $wo->bom_id && $this->plans->isBomEligible((int) $wo->bom_id, (int) $item->id) ? (int) $wo->bom_id : null;
+        if ($wo->bom_id && ! $bomId) $this->fail('bom_unavailable', '工单指定的 BOM 已失效，请重新指定有效版本。');
         $routingId = $wo->routing_id && ProductionRouting::query()->whereKey($wo->routing_id)->where('status', 'active')
             ->whereHas('operations', fn ($q) => $q->where('execution_context', 'production')->orWhereNull('execution_context'))
             ->when(! $allowAnyActiveRouting, fn ($q) => $q->applicableToItem((int) $item->id))->lockForUpdate()->first(['id']) ? (int) $wo->routing_id : null;
         if ($allowAnyActiveRouting && ! $routingId)
-            $this->fail('custom_routing_unavailable', '原定制工艺路线已失效或缺少车间工序，请人工核实，不能自动改用其他路线。');
+            $this->fail('custom_routing_unavailable', '原工艺路线已失效或缺少车间工序，请人工核实，不能自动改用其他路线。');
         $snapshot = $wo->bom_snapshot;
         $salesBom = $wo->sales_fulfillment_id ? data_get(SalesOrderFulfillment::query()->whereKey($wo->sales_fulfillment_id)->lockForUpdate()->first()?->match_snapshot, 'production_bom') : null;
         // 仅移除时生效明细没有替换标记。对照销售批次和工单两份快照，防止重试重新带入被移除的物料。
@@ -611,9 +728,9 @@ final class WorkOrderService
         $wo->updated_by_legacy_id = $this->actorId($actor);
         $wo->save();
         if ($wo->block_reason) return;
-        if ($this->bomExpansionIncomplete($wo) || (! $standalone && (! $wo->bom_id || ! $this->plans->isBomEligible((int) $wo->bom_id, (int) $item->id))))
-            $this->fail('release_blocked', 'BOM 尚未完整展开或已失效，请核实生产资料。');
         $this->doRelease($wo, $actor, true, 'BOM/工艺路线补齐生效，系统自动下达工单');
+        // 已在 lockRetryDemandScope 按订单优先顺序加锁。重试成功后同步原履约的阻断状态。
+        if ($wo->sales_order_id) app(\App\Services\Erp\InventoryReservationService::class)->refreshSalesOrderExecution((int) $wo->sales_order_id);
         \App\Events\AssemblyDisplayChanged::afterCommit('work-order-release:'.$wo->id.':'.$wo->business_version,
             'work_order.released', [(int) $wo->id], $wo->sales_order_id ? (int) $wo->sales_order_id : null);
     }
@@ -689,30 +806,17 @@ final class WorkOrderService
                 || \App\Models\Erp\MfgCuttingRunAllocation::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id'])
                 || MfgMaterialIssue::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id'])))
                 $this->fail('material_already_issued', '工单已有真实领料或开料事实，不能覆盖原 BOM、路线和数量，请先核实已发生的用料。');
-            $resetTech = false;
             if (isset($changes['bom_id']) || $refreshBom) {
                 $salesBom = $wo->sales_fulfillment_id ? data_get(SalesOrderFulfillment::query()->whereKey($wo->sales_fulfillment_id)
                     ->lockForUpdate()->first()?->match_snapshot, 'production_bom') : null;
                 if (SalesProductionBomService::hasConfirmedAdjustments($wo->bom_snapshot) || SalesProductionBomService::hasConfirmedAdjustments($salesBom))
                     $this->fail('sales_bom_locked', '销售已确认本工单的 BOM 调整，请通过订单变更重新确认本单用料。');
 
-                // 与技术保存/下发保持工单 → 技术记录的锁序。重建前先撤销签认，使 applyPlan 同时生成待技术处理的下达阻断。
-                $tech = MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->lockForUpdate()->first();
-                if ($tech && (isset($changes['bom_id']) || $tech->status === 'released')) {
-                    $resetTech = $tech->status === 'released';
-                    if ($resetTech) {
-                        if (! in_array($wo->status, ['planned', 'released', 'paused'], true)
-                            || $wo->units()->where(fn ($q) => $q->where('status', '!=', 'waiting')->orWhereNotNull('started_at'))->lockForUpdate()->first(['id'])
-                            || MfgUnitReport::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id'])
-                            || MfgLaborSession::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id']))
-                            $this->fail('production_facts_exist', '已有设备开工、计时或报工记录，不能更换定制 BOM。');
-                        $wo->fill(['status' => 'planned', 'released_at' => null, 'released_by_legacy_id' => null,
-                            'paused_at' => null, 'pause_reason' => null]);
-                    }
-                    // 新底版直接取重建后的工单快照，旧增删料、工序分配和工时提成覆盖均不能带到另一版。
-                    $tech->update(['status' => 'pending', 'base_bom_id' => $data['bom_id'], 'custom_bom' => null, 'bom_confirmed' => false,
-                        'released_at' => null, 'released_by_legacy_id' => null, 'released_by_name' => null, 'drawings_updated_at' => null]);
-                }
+                // 换版不重置历史技术记录，也不能覆盖已经开工、计时或报工的设备。
+                if ($wo->units()->where(fn ($q) => $q->where('status', '!=', 'waiting')->orWhereNotNull('started_at'))->lockForUpdate()->first(['id'])
+                    || MfgUnitReport::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id'])
+                    || MfgLaborSession::query()->where('work_order_id', $wo->id)->lockForUpdate()->first(['id']))
+                    $this->fail('production_facts_exist', '已有设备开工、计时或报工记录，不能更换 BOM。');
             }
             $wo->business_version = (int) $wo->business_version + 1;
             $wo->updated_by_legacy_id = $this->actorId($actor);
@@ -721,17 +825,10 @@ final class WorkOrderService
                 $this->applyPlan($wo, Item::query()->findOrFail($wo->item_id),
                     array_key_exists('bom_id', $data) ? ($data['bom_id'] ?: null) : $wo->bom_id,
                     array_key_exists('routing_id', $data) ? ($data['routing_id'] ?: null) : $wo->routing_id, true, $refreshBom);
-                if ($resetTech && $this->bomExpansionIncomplete($wo))
-                    $this->fail('bom_expansion_incomplete', '新 BOM 用料未完整展开，无法换版：'.$wo->block_reason);
-                if ((isset($changes['routing_id']) || $refreshBom) && ! isset($changes['bom_id']) && ! $resetTech) {
-                    // 换回原版本也要重新确认，不能复用变更前的技术签认。
-                    MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->where('status', 'pending')->update(['bom_confirmed' => false]);
-                }
                 if ($wo->status !== 'planned' && $wo->block_reason) $this->fail('release_blocked', '换版本后资料不全：'.$wo->block_reason);
                 MfgTaskStateService::syncWorkStatus([(int) $wo->id]);
             }
-            $this->log($wo, 'adjusted', $before, $wo->status, '调整工单：'.$this->changeText($changes)
-                .($resetTech ? '，已退回计划，待技术重新签认定制 BOM 后下发' : ''), $actor, ['changes' => $changes]);
+            $this->log($wo, 'adjusted', $before, $wo->status, '调整工单：'.$this->changeText($changes), $actor, ['changes' => $changes]);
             return $wo->fresh();
         }, 5);
     }
@@ -1077,8 +1174,6 @@ final class WorkOrderService
         $out = [];
         if ($pending = (int) ($units['pending_receipt'] ?? 0)) $out[] = ['type' => 'receipt_confirmation', 'text' => '待仓库确认 '.$pending.' 台'];
         $lock = DB::transactionLevel() > 0;
-        $awaitingBatches = MfgCuttingBatch::query()->where('work_order_id', $wo->id)->whereIn('status', ['issued', 'awaiting_confirm'])->orderBy('id')->when($lock, fn ($q) => $q->lockForUpdate())->pluck('batch_no')->all();
-        if ($awaitingBatches) $out[] = ['type' => 'cutting_remnant_confirmation', 'text' => '请下料人补齐开料批次 '.implode('、', $awaitingBatches).' 的实际余料登记结算'];
         $returns = \App\Models\Erp\MfgMaterialReturn::query()->where('work_order_id', $wo->id)->where('status', 'pending')->when($lock, fn ($q) => $q->lockForUpdate())->pluck('return_no')->all();
         if ($returns) $out[] = ['type' => 'material_return', 'text' => '退料单 '.implode('、', $returns).' 待库管审核'];
         $deliveries = \App\Models\Erp\MfgMaterialDelivery::query()->where('work_order_id', $wo->id)->whereIn('status', ['dispatched', 'rejected'])->when($lock, fn ($q) => $q->lockForUpdate())->pluck('delivery_no')->all();
@@ -1207,10 +1302,14 @@ final class WorkOrderService
 
     private function doRelease(MfgWorkOrder $wo, object $actor, bool $automatic = false, ?string $releaseText = null): void
     {
+        // 计划子单允许撤下旧图；补路线后手动下达或系统自动重试时，也不能留下无图的车间任务。
+        if ($wo->source_type === 'work_order' && ! $wo->rework_of_work_order_id
+            && ! \App\Models\Erp\MfgDrawing::where('work_order_id', $wo->id)->where('status', 'active')->lockForUpdate()->first(['id'])) {
+            $this->fail('drawing_required', '下达半成品子工单请先上传对应的加工/焊接图纸。');
+        }
         if ($this->bomExpansionIncomplete($wo))
             $this->fail('bom_expansion_incomplete', '不能下达：虚拟件用料尚未完整展开，请补齐资料后在“调整工单”中选择 BOM 并保存，重新规划用料。');
-        $standalone = self::isStandaloneCustomSnapshot($wo) && $this->validBomSnapshot($wo, $wo->bom_snapshot);
-        if (! $standalone && (! $wo->bom_id || ! $this->plans->isBomEligible((int) $wo->bom_id, (int) $wo->item_id)))
+        if ($wo->bom_id !== null && ! $this->plans->isBomEligible((int) $wo->bom_id, (int) $wo->item_id))
             $this->fail('release_blocked', '不能下达：所选 BOM 已失效或不是这个产品的 BOM，请调整工单明确选择有效的 BOM。');
         if ($wo->source_type === 'sales_order' && data_get($wo->bom_snapshot, 'custom')
             && ! collect(data_get($wo->routing_snapshot, 'operations', []))->contains(fn ($op) => ($op['execution_context'] ?? null) === 'shipment'))
@@ -1235,14 +1334,14 @@ final class WorkOrderService
             'updated_by_legacy_id' => $this->actorId($actor),
         ]);
         // 开单时记下订单备注、地址等，之后销售改了车间能看出来。
-        app(OrderBrief::class)->forWorkOrder($wo);
+        // 子工单关联在建单后才写入，需等 link 落库再沿父单读取销售行，避免把行备注冻结为空。
+        if ($wo->source_type !== 'work_order' || $wo->rework_of_work_order_id) app(OrderBrief::class)->forWorkOrder($wo);
         return $wo->fresh();
     }
 
     /** 写入 BOM/路线快照、工序、用料；已下达工单换版本时只重建工序和用料，序列号不变。 */
     private function applyPlan(MfgWorkOrder $wo, Item $item, ?int $bomId, ?int $routingId, bool $replace = false, bool $refreshBom = false, ?array $confirmedPlan = null, bool $allowAnyActiveRouting = false): void
     {
-        $pendingTech = MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->lockForUpdate()->value('status') === 'pending';
         $bomSnapshot = null;
         if ($replace && ! $refreshBom && (int) $bomId === (int) $wo->bom_id) {
             if ($this->bomExpansionIncomplete($wo))
@@ -1252,29 +1351,34 @@ final class WorkOrderService
             $validSnapshot = $this->validBomSnapshot($wo, $snapshot);
             if ($validSnapshot) {
                 $bomSnapshot = $snapshot;
-            } elseif ($wo->status !== 'planned' || $snapshot !== null) {
+            } elseif (($wo->status !== 'planned' && $wo->bom_id !== null) || $snapshot !== null) {
                 $this->fail('bom_snapshot_missing', '工单的 BOM 快照不完整，不能重新计算用料，请先核实原工单资料。');
             }
         }
         $allowAnyActiveRouting = $allowAnyActiveRouting || self::isStandaloneCustomSnapshot($wo, $bomSnapshot)
-            || ! empty($bomSnapshot['custom']) || ($pendingTech && (int) $routingId > 0);
-        // 技术空起步选路线时不重新匹配标准 BOM，避免后来新增的主档替换本单独立方案。
-        $keepEmptyCustomBom = $replace && $pendingTech && $bomId === null && $wo->bom_id === null && $wo->bom_snapshot === null;
-        if ($keepEmptyCustomBom) $bomSnapshot = [];
+            || ! empty($bomSnapshot['custom']);
+        if ($routingId && ! $allowAnyActiveRouting) {
+            $allowAnyActiveRouting = $wo->source_type === 'work_order' || ($wo->source_type === 'stock'
+                && ((int) $wo->routing_id === $routingId || $this->plans->allowStockRouting($item, $wo->product_id, $wo->sku_id)));
+        }
+        // 已下达的无 BOM 工单换路线不能静默套入后来创建的标准版本。
+        $keepEmpty = $replace && ($wo->status !== 'planned' || $allowAnyActiveRouting)
+            && $bomId === null && $wo->bom_id === null && $wo->bom_snapshot === null;
         // 同次销售确认沿用锁内生成的路线和用料，不能在建工单时再次匹配主档。
         $plan = $confirmedPlan ?? $this->plans->build($item, $wo->product_id, $wo->sku_id, $wo->configuration_snapshot, (float) $wo->planned_qty,
-            $bomId, $routingId, $bomSnapshot, null, $allowAnyActiveRouting);
-        if ($keepEmptyCustomBom) $plan['bom'] = null;
+            $bomId, $routingId, $bomSnapshot, null, $allowAnyActiveRouting, $keepEmpty);
         if (! empty($plan['bom_selection_error'])) $this->fail('bom_unavailable', $plan['bom_selection_error']);
+        if ($routingId && in_array($wo->source_type, ['stock', 'work_order'], true)
+            && (! $plan['routing'] || ! collect($plan['operations'])->contains('execution_context', 'production'))) {
+            $this->fail('routing_invalid', '请选择生效且包含车间工序的可用工艺路线。');
+        }
         if ($replace) {
             MfgWorkOrderMaterial::query()->where('work_order_id', $wo->id)->delete();
             MfgWorkOrderOperation::query()->where('work_order_id', $wo->id)->delete();
         }
         $bom = $plan['bom'];
         $routing = $plan['routing'];
-        if ($pendingTech)
-            $plan['block_reasons'][] = '定制产品：等技术上传图纸、确认定制 BOM 后下发车间';
-        if ($wo->source_type === 'sales_order' && ($pendingTech || ! empty($bom['custom']))
+        if ($wo->source_type === 'sales_order' && ! empty($bom['custom'])
             && ! collect($plan['operations'])->contains(fn ($op) => ($op['execution_context'] ?? null) === 'shipment'))
             $plan['block_reasons'][] = self::CUSTOM_SALES_ROUTING_REQUIRED;
         if ($item->serialTrackingMode() !== 'none' && ! preg_match(SerialNumberService::PREFIX_PATTERN, (string) $item->serial_number_prefix))
@@ -1288,6 +1392,7 @@ final class WorkOrderService
         // 整套提成冻结：子工单工序计酬一律回到这张工单的 performance_plan 按位置路径查（见 PerformancePlanRateService）。
         $planBomId = (int) ($bom['id'] ?? 0);
         $planBom = $planBomId ? \App\Models\Erp\Bom::query()->find($planBomId) : null;
+        if ($planBom) $bom['bom_type'] = $planBom->bom_type;
         $bom = app(\App\Services\Erp\TechnicalDrawingSourceService::class)->freezeForWorkOrder($wo, $bom, ! $replace || $refreshBom || $planBomId !== (int) $wo->bom_id);
         $wo->update([
             'bom_id' => ! empty($bom['standalone_custom']) ? null : ($bom['id'] ?? $bomId), 'bom_no' => $bom['bom_no'] ?? null, 'bom_version' => isset($bom['version']) ? (string) $bom['version'] : null,
@@ -1314,10 +1419,10 @@ final class WorkOrderService
                 'work_order_id' => $wo->id, 'work_order_operation_id' => $opIds[$m['operation_key']] ?? null,
             ]);
         }
-        // 退回技术时保留已分配的 SN，但不能让待签认的标准用料进入就绪任务。再次下发时复用设备并挂到新首道。
+        // 换路线复用已分配的 SN 并挂到新首道。
         if ($replace && ! $wo->started_at) {
             MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->where('status', 'waiting')
-                ->update(['current_operation_id' => $pendingTech ? null : $this->firstProductionOperationId($wo)]);
+                ->update(['current_operation_id' => $this->firstProductionOperationId($wo)]);
         }
     }
 

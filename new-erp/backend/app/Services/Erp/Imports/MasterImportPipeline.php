@@ -132,6 +132,43 @@ class MasterImportPipeline
         return isset(self::ADAPTERS[$type]['fields']['management_scope']);
     }
 
+    /** 旧批次只存相对路径，兼容新旧本地根目录。带盘名的原件不能跨盘查找或删除。 */
+    public static function sourceFile(string $storedPath): array
+    {
+        abort_unless(preg_match('#\A(?:(oss|local)://)?(erp-imports/[^/\\\\]+)\z#', $storedPath, $parts), 404, '导入文件不存在。');
+        [, $disk, $path] = $parts;
+        if ($disk !== '') return [Storage::disk($disk), $path];
+
+        $local = Storage::disk('local');
+        if ($local->fileExists($path)) return [$local, $path];
+        $legacy = Storage::build(storage_path('app'));
+        if ($legacy->fileExists($path)) return [$legacy, $path];
+        $public = Storage::disk('public');
+        abort_unless($public->fileExists($path), 404, '导入文件不存在。');
+        return [$public, $path];
+    }
+
+    private function loadSource(string $storedPath): Spreadsheet
+    {
+        [$storage, $path] = self::sourceFile($storedPath);
+        abort_unless($storage->fileExists($path), 404, '导入文件不存在。');
+        if (!str_starts_with($storedPath, 'oss://')) return IOFactory::load($storage->path($path));
+
+        // PhpSpreadsheet 打开工作簿需要真实文件名。仅在解析期间使用系统临时文件，关闭即删除。
+        $stream = $storage->readStream($path);
+        abort_unless(is_resource($stream), 502, 'OSS 导入文件读取失败。');
+        $temp = null;
+        try {
+            $temp = tmpfile();
+            abort_unless($temp && stream_copy_to_stream($stream, $temp) === $storage->size($path) && fflush($temp),
+                500, '导入文件读取不完整，请重试。');
+            return IOFactory::load(stream_get_meta_data($temp)['uri']);
+        } finally {
+            if (is_resource($temp)) fclose($temp);
+            fclose($stream);
+        }
+    }
+
     public function preview(ImportBatch $source, object $operator): ImportBatch
     {
         return DB::transaction(function () use ($source, $operator) {
@@ -139,11 +176,7 @@ class MasterImportPipeline
             $this->assertType($batch->import_type);
             abort_unless(in_array($batch->status, ['uploaded', 'previewed'], true) && $batch->confirmed_at === null,
                 422, '已确认的导入批次不能重新预检。');
-            $path = Storage::path((string) $batch->stored_path);
-            if (!is_file($path)) $path = storage_path('app/private/'.$batch->stored_path);
-            if (!is_file($path)) $path = storage_path('app/'.$batch->stored_path);
-            abort_unless(is_file($path), 404, '导入文件不存在。');
-            $book = IOFactory::load($path);
+            $book = $this->loadSource((string) $batch->stored_path);
             try {
                 $sheet = $book->getSheet(0)->toArray(null, true, true, false);
             } finally {

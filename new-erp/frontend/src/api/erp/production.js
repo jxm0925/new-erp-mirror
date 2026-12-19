@@ -37,14 +37,19 @@ export const listWorkOrders = params => api.get('/v1/erp/production/work-orders'
 export const getWorkOrder = id => api.get(`/v1/erp/production/work-orders/${id}`)
 export const updateWorkOrderOperationSupervisorNote = (workOrderId, operationId, data) => api.put(`/v1/erp/production/work-orders/${workOrderId}/operations/${operationId}/supervisor-note`, data)
 export const previewWorkOrder = params => api.get('/v1/erp/production/work-orders/preview', { params })
-export const createWorkOrder = data => api.post('/v1/erp/production/work-orders', data)
+// 多份图纸上传可能超过普通请求的 20 秒，保留原始 FormData 让浏览器生成 multipart boundary。
+const orderRequestConfig = payload => payload instanceof FormData ? { timeout: 600000 } : undefined
+export const createWorkOrder = payload => api.post('/v1/erp/production/work-orders', payload, orderRequestConfig(payload))
 export const updateWorkOrder = (id, data) => api.put(`/v1/erp/production/work-orders/${id}`, data)
 export const getWorkOrderOptions = id => api.get(`/v1/erp/production/work-orders/${id}/options`)
 export const releaseWorkOrder = (id, data) => api.post(`/v1/erp/production/work-orders/${id}/release`, data)
 export const pauseWorkOrder = (id, data) => api.post(`/v1/erp/production/work-orders/${id}/pause`, data)
 export const resumeWorkOrder = (id, data) => api.post(`/v1/erp/production/work-orders/${id}/resume`, data)
 export const cancelWorkOrder = (id, data) => api.post(`/v1/erp/production/work-orders/${id}/cancel`, data)
-export const createSemiWorkOrder = (id, data) => api.post(`/v1/erp/production/work-orders/${id}/semi-orders`, data)
+export const getSemiWorkOrderOptions = (id, params = {}) => api.get(`/v1/erp/production/work-orders/${id}/semi-options`, { params: { per_page: 10, ...params } })
+export const createSemiWorkOrder = (id, payload) => api.post(`/v1/erp/production/work-orders/${id}/semi-orders`, payload, orderRequestConfig(payload))
+export const uploadWorkOrderDrawings = (id, formData) => api.post(`/v1/erp/production/work-orders/${id}/drawings`, formData, orderRequestConfig(formData))
+export const deleteWorkOrderDrawing = (id, drawingId) => api.delete(`/v1/erp/production/work-orders/${id}/drawings/${drawingId}`)
 export const receiveOperationMaterials = (id, operationId, data) => api.post(`/v1/erp/production/work-orders/${id}/operations/${operationId}/material-receipts`, data)
 export const getOperationSerialOptions = (id, operationId, params) => api.get(`/v1/erp/production/work-orders/${id}/operations/${operationId}/serial-options`, { params })
 export const swapUnitComponents = (id, data) => api.post(`/v1/erp/production/work-orders/${id}/unit-components/swap`, data)
@@ -89,6 +94,10 @@ export const releaseProductionTech = (id, data) => api.post(`/v1/erp/production/
 // 仓库配料配送：库管配料、发出、重新送达、收回、取消；车间签收、拒收
 export const listPendingDeliveries = params => api.get('/v1/erp/production/material-deliveries/pending', { params })
 export const listMaterialDeliveries = params => api.get('/v1/erp/production/material-deliveries', { params })
+export const listMaterialDeliveryOrderTargets = params => api.get('/v1/erp/production/material-deliveries/order-targets', { params })
+export const listMaterialDeliveryItemOptions = params => api.get('/v1/erp/production/material-deliveries/item-options', { params })
+export const previewAdHocMaterialDelivery = (id, operationId, data) => api.post(`/v1/erp/production/work-orders/${id}/operations/${operationId}/ad-hoc-delivery-preview`, data)
+export const createAdHocMaterialDelivery = (id, operationId, data) => api.post(`/v1/erp/production/work-orders/${id}/operations/${operationId}/ad-hoc-material-deliveries`, data)
 export const previewMaterialDelivery = (id, operationId, params) => api.get(`/v1/erp/production/work-orders/${id}/operations/${operationId}/delivery-preview`, { params })
 export const createMaterialDelivery = (id, operationId, data) => api.post(`/v1/erp/production/work-orders/${id}/operations/${operationId}/material-deliveries`, data)
 export const materialDeliveryAction = (id, action, data = {}) => {

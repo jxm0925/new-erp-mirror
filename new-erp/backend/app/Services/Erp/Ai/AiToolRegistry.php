@@ -17,6 +17,8 @@ use Throwable;
 final class AiToolRegistry
 {
     public const PERSONAL_KNOWLEDGE = 'erp.personal.knowledge';
+    public const PERSONAL_MEMORY = 'erp.personal.memory_profile';
+    public const PERSONAL_TOOLS = [self::PERSONAL_KNOWLEDGE, self::PERSONAL_MEMORY];
     private const ORDER_FULL_COST = 'erp.cost.order_full_cost';
     private const PRE_QUOTE_ESTIMATE = 'erp.cost.pre_quote_estimate';
     private const MARGIN_SUMMARY = 'erp.cost.margin_summary';
@@ -63,16 +65,20 @@ final class AiToolRegistry
             ['erp.sales.orders', '销售订单与发货', '查询当前账号可见的销售订单、行数量与发货摘要；销售金额另行鉴权。', 'L2', ['sales_order.view'],
                 ['keyword' => $keyword]],
             ['erp.crm.customers_and_followups', '客户商机与跟进', '搜索可见客户、九步法商机阶段、预计金额、最大障碍及最近跟进。', 'L2', ['sales.customer', 'sales.customer.view', 'crm.opportunity.view', 'crm.lead.view'],
-                ['keyword' => $keyword]],
+                ['keyword' => $keyword, 'entity' => ['type' => 'string', 'enum' => AiErpReadTools::CRM_ENTITIES,
+                    'description' => '仅查询客户、商机或跟进中的一类，未指定时同时查询三类。']]],
             ['erp.crm.daily_reports', '日报作战表', '读取指定日期范围的已保存日报，分析目标、偏差、连续停滞客户与求助；默认近七天。', 'L2', ['crm.lead.view'],
                 ['date_from' => ['type' => 'string', 'format' => 'date'], 'date_to' => ['type' => 'string', 'format' => 'date']]],
             ['erp.mfg.order_progress', '生产订单进度', '查询销售或备货订单主子工单树、按台完成统计、当前工序人员及未开子工单提醒；零价格零成本。', 'L1', [],
                 ['keyword' => $keyword, 'scope' => ['type' => 'string', 'enum' => ['sales', 'stock']], 'order_id' => ['type' => 'integer', 'minimum' => 1]]],
             ['erp.mfg.rework_and_labor', '车间返工与工时', '统计近 N 天不合格报工热点，以及当前在制工单标准工时与实际计时；不含计酬金额。', 'L1', ['production.work_order.view', 'production.task.view', 'production.task.execute'],
-                ['days' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 365, 'default' => 7]]],
-            ['erp.master.products_skus_boms', '商品 SKU 与默认 BOM', '搜索启用商品、SKU、规格和对外参考售价。有 BOM 阅读权限时可预览已审核默认 BOM，传入 bom_id 可分页查看完整物料明细，不含采购价或成本。', 'L2',
+                ['days' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 365, 'default' => 7],
+                    'entity' => ['type' => 'string', 'enum' => AiErpReadTools::MFG_ENTITIES, 'description' => '仅查询返工或工时，未指定时同时查询两类。']]],
+            ['erp.master.products_skus_boms', '商品 SKU 与默认 BOM', '搜索启用商品、SKU、规格和对外参考售价。有 BOM 阅读权限时可预览有效的默认 BOM，传入 bom_id 可分页查看完整物料明细，不含采购价或成本。', 'L2',
                 ['master.sku', 'master.sku.view', 'sales_order.view', 'crm.lead.view', 'crm.opportunity.view', 'bom.manage', 'bom.manage.view', 'bom.expand', 'production.work_order.view', 'production.task.view', 'production.task.execute'],
-                ['keyword' => $keyword, 'bom_id' => ['type' => 'integer', 'minimum' => 1,
+                ['keyword' => $keyword, 'spec_keyword' => ['type' => 'string', 'maxLength' => 200,
+                    'description' => 'SKU 规格必须同时匹配的关键词。产品和规格分开查，如 keyword=双滤、spec_keyword=高配。不能与 bom_id 同传。'],
+                    'bom_id' => ['type' => 'integer', 'minimum' => 1,
                     'description' => '指定默认 BOM ID 分页查看该 BOM 的全部组成物料明细（不限 200 项）']]],
             ['erp.dingtalk.attendance', '钉钉考勤记录',
                 '按当前账号数据范围读取原始打卡、外勤地点、请假及加班摘要。默认近7天，最多31天。冬夏令时作息默认每天8小时、周日单休，以返回配置为准。销售主副值及大促补休排班未接入，不将早晚打卡定性为早退、缺卡或旷工。', 'L2', [],
@@ -94,6 +100,9 @@ final class AiToolRegistry
                     'media_type' => ['type' => 'string', 'enum' => ['doc', 'image', 'video'], 'description' => '按文档、图片或视频筛选'],
                     'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 50, 'default' => 10]],
                 'allow_external_mcp' => true],
+            [self::PERSONAL_MEMORY, '我的个人记忆与习惯',
+                '只读同步本人已启用的个人偏好和工作习惯，作为沟通参考。不能代替业务事实、公司规则或安全权限。', 'L1', [], [],
+                'allow_external_mcp' => true],
             [self::ORDER_FULL_COST, '订单全成本与毛利拆解',
                 '按订单 ID、订单号或客户名查净收入、五项成本、工时、毛利及结算状态。默认近 90 天，指定 ID 可直接定位，日期最多 365 天。在制材料只作对照。',
                 'L3', ['ai.cost.analyze'], [
@@ -101,7 +110,7 @@ final class AiToolRegistry
                     'keyword' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 120, 'description' => '订单号或客户名'],
                 ] + $dateRange + $costPage],
             [self::PRE_QUOTE_ESTIMATE, 'BOM 报价前预估成本',
-                '提供 sku_id、bom_id 或 keyword，按已审核默认 BOM 估算材料及标准计件成本。多项匹配先确认 SKU。拟报价可测算毛利和折扣。按页查看候选或材料，关注缺价和采购涨跌预警。',
+                '提供 sku_id、bom_id 或 keyword，按有效的默认 BOM 估算材料及标准计件成本。多项匹配先确认 SKU。拟报价可测算毛利和折扣。按页查看候选或材料，关注缺价和采购涨跌预警。',
                 'L3', ['ai.cost.analyze'], [
                     'sku_id' => ['type' => 'integer', 'minimum' => 1],
                     'bom_id' => ['type' => 'integer', 'minimum' => 1],
@@ -119,7 +128,7 @@ final class AiToolRegistry
         foreach ($rows as $row) {
             [$code, $name, $description, $level, $permissions, $properties] = $row;
             $result[$code] = ['code' => $code, 'name' => $name, 'description' => $description,
-                'parameters' => ['type' => 'object', 'properties' => $properties + $pagination, 'additionalProperties' => false],
+                'parameters' => ['type' => 'object', 'properties' => $code === self::PERSONAL_MEMORY ? [] : $properties + $pagination, 'additionalProperties' => false],
                 'source_type' => 'builtin', 'enabled' => true, 'max_limit' => $properties['limit']['maximum'] ?? self::ERP_MAX_LIMIT, 'business_version' => 0,
                 'allowed_roles' => $row['allowed_roles'] ?? [], 'access_custom' => false,
                 'security_level' => $level, 'sensitivity_level' => $level, 'required_permissions' => $permissions, 'allow_external_mcp' => $row['allow_external_mcp'] ?? false];
@@ -257,6 +266,11 @@ final class AiToolRegistry
         return array_intersect($allowedRoles, $roles) || array_intersect($permissions, $actual);
     }
 
+    public function canViewAmounts(object $actor, array $permCodes): bool
+    {
+        return $this->reads->canReadAmounts($actor, $permCodes);
+    }
+
     public function available(object $actor, array $permCodes, string $level = 'L2'): array
     {
         if (!$this->auth->isActiveUser($actor) || !empty($actor->deleted_at) || (int) ($actor->legacy_id ?? 0) <= 0) return [];
@@ -274,10 +288,18 @@ final class AiToolRegistry
         return array_filter($this->catalog($actor, $actual, $super, $roles), static function ($tool) use ($level, $super, $roles, $actual): bool {
             if (!in_array($tool['security_level'], $level === 'L1' ? ['L1'] : ['L1', 'L2'], true)) return false;
             if ($super) return true;
-            if ($tool['code'] === self::PERSONAL_KNOWLEDGE && !in_array('ai.workspace.use', $actual, true)) return false;
+            if (in_array($tool['code'], self::PERSONAL_TOOLS, true) && !in_array('ai.workspace.use', $actual, true)) return false;
             if (!$tool['allowed_roles'] && !$tool['required_permissions']) return $tool['source_type'] !== 'dify_kb';
             return self::matchesAccess($tool['allowed_roles'], $tool['required_permissions'], $roles, $actual);
         });
+    }
+
+    /** 网页端已按会话密级注入记忆。编辑器、创建助手和实际调用必须使用同一目录。 */
+    public function availableForAgent(object $actor, array $permCodes, string $level = 'L2'): array
+    {
+        $catalog = $this->available($actor, $permCodes, $level);
+        unset($catalog[self::PERSONAL_MEMORY]);
+        return $catalog;
     }
 
     public function availableForExternalToken(object $actor, array $permCodes, array $allowedTools, string $maxLevel): array
@@ -285,6 +307,7 @@ final class AiToolRegistry
         if (!in_array($maxLevel, ['L1', 'L2'], true)) return [];
         return array_filter($this->available($actor, $permCodes, $maxLevel), static fn ($tool) =>
             in_array($tool['code'], $allowedTools, true) && $tool['allow_external_mcp'] === true
+            && ($tool['code'] !== self::PERSONAL_MEMORY || $maxLevel === 'L1')
             && in_array($tool['security_level'], ['L1', 'L2'], true) && $tool['source_type'] !== 'mcp_remote');
     }
 
@@ -322,7 +345,7 @@ final class AiToolRegistry
                 : $this->availableForExternalToken($actor, $permCodes, $allowedTools, $level);
             $definition = $catalog[$code] ?? null;
             abort_unless($definition, 403, '当前账号无权读取此业务工具。');
-            $isKnowledge = $definition['source_type'] === 'dify_kb' || $code === self::PERSONAL_KNOWLEDGE;
+            $isKnowledge = $definition['source_type'] === 'dify_kb' || in_array($code, self::PERSONAL_TOOLS, true);
             // 翻页模式只由会话服务指定，不接受工具入参切换，也不能重放知识库或远程 MCP。
             if ($tablePage) {
                 abort_unless(!$isKnowledge && $allowedTools === null && in_array($definition['source_type'], AiPagedTableService::SOURCES, true), 403);
@@ -348,7 +371,9 @@ final class AiToolRegistry
                 abort_if(array_diff_key($arguments, $properties), 422);
                 $args = Validator::make($arguments, [
                     'keyword' => 'sometimes|string|max:200', 'limit' => 'sometimes|integer|min:1|max:'.$definition['max_limit'],
+                    'spec_keyword' => 'sometimes|required|string|max:200|prohibits:bom_id',
                     'page' => 'sometimes|integer|min:1|max:1000',
+                    'entity' => 'sometimes|required|string|in:'.implode(',', $properties['entity']['enum'] ?? []),
                     'category' => 'sometimes|string|max:40', 'media_type' => 'sometimes|required|string|in:doc,image,video',
                     'scope' => 'sometimes|in:sales,stock', 'order_id' => 'sometimes|integer|min:1',
                     'bom_id' => 'sometimes|integer|min:1',
@@ -362,7 +387,7 @@ final class AiToolRegistry
                 }
             }
             if ($definition['source_type'] === 'builtin') {
-                $data = $this->runBuiltin($code, $args, $actor, $tablePage, $definition['access_custom']);
+                $data = $this->runBuiltin($code, $args, $actor, $tablePage, $definition['access_custom'], $permCodes);
             } else {
                 // 目录校验和加载密文之间可能发生编辑或停用，拒绝用新配置执行旧授权。
                 $tool = AiTool::query()->where('code', $code)->where('enabled', true)
@@ -384,7 +409,7 @@ final class AiToolRegistry
             } elseif ($isKnowledge) {
                 // 个人笔记和 Dify 一样只屏蔽凭据与 L3，文档中的“节省成本”等正常文字可读。
                 $data = $this->output->sanitizeSecretsOnly($data);
-                $data = $code === self::PERSONAL_KNOWLEDGE ? $this->compact($data, true) : $this->dify->compact($data);
+                $data = $definition['source_type'] === 'dify_kb' ? $this->dify->compact($data) : $this->compact($data, true);
             } else {
                 // 分页由各来源执行。多分类各占一页，远端按自己的协议返回，不能再按单类 limit 截断。
                 $data = $this->output->sanitize($data);
@@ -392,6 +417,7 @@ final class AiToolRegistry
                 if (!$tablePage) $data = $this->compact($data);
             }
             $items = $isCost ? ($data['items'] ?? $data['materials'] ?? $data['candidates'] ?? []) : ($data['items'] ?? []);
+            if ($code === self::PERSONAL_MEMORY) $items = $data['rules'];
             $summary = '已读取 '.count($items).' 项'.$definition['name'].'摘要';
             $ok = true;
         } catch (Throwable $e) {
@@ -411,21 +437,22 @@ final class AiToolRegistry
                 'summary' => $summary, 'ms' => (int) round((microtime(true) - $started) * 1000), 'ok' => $ok, 'denied' => $denied]];
     }
 
-    private function runBuiltin(string $code, array $args, object $actor, bool $tablePage, bool $customAccess): array
+    private function runBuiltin(string $code, array $args, object $actor, bool $tablePage, bool $customAccess, array $permCodes): array
     {
         return match ($code) {
             self::ORDER_FULL_COST => app(OrderFullCostQueryService::class)->orderBreakdown($args, $actor),
             self::PRE_QUOTE_ESTIMATE => app(BomPreQuoteCostQueryService::class)->estimate($args, $actor),
             self::MARGIN_SUMMARY => app(OrderFullCostQueryService::class)->marginSummary($args, $actor),
             'erp.purchase.documents' => $this->reads->purchaseDocuments($args, $actor),
-            'erp.sales.orders' => $this->reads->salesOrders($args, $actor),
-            'erp.crm.customers_and_followups' => $this->reads->customersAndFollowups($args, $actor, $tablePage),
+            'erp.sales.orders' => $this->reads->salesOrders($args, $actor, $permCodes),
+            'erp.crm.customers_and_followups' => $this->reads->customersAndFollowups($args, $actor, $tablePage, $permCodes),
             'erp.crm.daily_reports' => $this->reads->dailyReports($args, $actor),
             'erp.mfg.order_progress' => $this->reads->orderProgress($args, $actor),
             'erp.mfg.rework_and_labor' => $this->reads->reworkAndLabor($args, $actor, $tablePage, $customAccess),
             'erp.master.products_skus_boms' => $this->reads->productsSkusBoms($args, $actor, $customAccess),
             'erp.dingtalk.attendance' => $this->reads->dingtalkAttendance($args, $actor),
             self::PERSONAL_KNOWLEDGE => $this->reads->personalKnowledge($args, $actor),
+            self::PERSONAL_MEMORY => $this->reads->personalMemory($actor),
         };
     }
 

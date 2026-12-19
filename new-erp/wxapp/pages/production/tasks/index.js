@@ -7,7 +7,7 @@ const PACK_STATUS = { READY: '待作业', WAITING: '等待前序', IN_PROGRESS: 
 function packMinutes(m) { const v = Number(m || 0); return v >= 60 ? `${Math.floor(v / 60)}时${Math.round(v % 60)}分` : `${Math.round(v)}分`; }
 
 // 发货作业（试水 / 打包 / 装车）和生产工序放在同一个「我的待做」「可接工序」里
-function decoratePack(row, tab) {
+function decoratePack(row, tab, quality) {
   const contents = row.contents || [];
   const owner = (row.participants || []).find(p => p.role === 'OWNER');
   const my = row.my || {};
@@ -17,6 +17,7 @@ function decoratePack(row, tab) {
     station: row.shipment_operation_type === 'water_test' ? 'water_test' : (row.shipment_operation_type === 'loading' ? 'dispatch' : 'pack'),
     shipmentId: row.shipment_id,
     title: row.operation_name,
+    canInspect: Boolean(quality && row.allowed_actions && row.allowed_actions.inspect && ['water_test', 'packing'].includes(row.shipment_operation_type)),
     statusLabel: tab === 'mine' && row.status === 'COMPLETED' ? '待出库' : PACK_STATUS[row.status] || row.status,
     timing: Boolean(my.timing),
     salesOrderNo,
@@ -34,7 +35,14 @@ const TABS = [{ key: 'mine', label: '我的待做' }, { key: 'available', label:
 const REVIEW_TAB = { key: 'review', label: '待审核' };
 
 function tabsFor(counts, tab) {
-  return (counts && counts.review > 0) || tab === 'review'
+  const can = view.permissions();
+  if (!can('production.task.view') && !can('production.task.execute') && !can('sales_order.shipment.packing.execute')) {
+    const tabs = [];
+    if (can('sales_order.shipment.packing.quality')) tabs.push({ key: 'mine', label: '发货待办' });
+    if (can('production.scrap.approve')) tabs.push(REVIEW_TAB);
+    return tabs.concat(TABS.find(item => item.key === 'progress'));
+  }
+  return (counts && counts.review > 0) || tab === 'review' || can('production.scrap.approve')
     ? TABS.concat([REVIEW_TAB])
     : TABS;
 }
@@ -59,7 +67,7 @@ function decorate(row, tab, canExecute) {
   let opStatusLabel = row.work_status_label || '';
   let opStatusTheme = 'gray';
   if (Number(row.pending_repair_return_count || 0) > 0) {
-    opStatusLabel = '待返回试水';
+    opStatusLabel = '待交回发货';
     opStatusTheme = 'amber';
   } else if (row.timing) {
     opStatusLabel = '计时中';
@@ -335,8 +343,10 @@ Page({
     const user = wx.getStorageSync('erp_user') || {};
     const userName = user.nickname || user.display_name || user.username || '';
     const userInitial = userName ? String(userName).trim().slice(0, 1) : '工';
+    const tabs = tabsFor(this.data.counts, options && options.tab);
     this.setData({
-      tab: options && TABS.concat([REVIEW_TAB]).some(t => t.key === options.tab) ? options.tab : 'mine',
+      tabs,
+      tab: options && tabs.some(t => t.key === options.tab) ? options.tab : tabs[0].key,
       keyword: options && options.keyword ? decodeURIComponent(options.keyword) : '',
       userName,
       userInitial,
@@ -353,6 +363,11 @@ Page({
     if (this.data.tab === 'review') return this.loadReviews(sequence);
     if (this.data.tab === 'progress') return this.loadProgress(sequence);
     const packs = this.loadPacks(sequence);
+    // 发货质检可独立授权。没有生产作业查看权时只加载本人的发货作业。
+    const can = view.permissions();
+    if (!can('production.task.view') && !can('production.task.execute')) {
+      return Promise.resolve(packs).finally(() => { if (sequence === this.sequence) this.setData({ loading: false }); });
+    }
     const tasks = production.tasks({ tab: this.data.tab, page: this.data.page, per_page: 10, keyword: this.data.keyword }).then(response => {
       if (sequence !== this.sequence) return;
       const paged = view.rows(response);
@@ -412,15 +427,23 @@ Page({
     const can = view.permissions();
     const tab = this.data.tab;
     this.setData({ packError: '' });
-    if (!(can('sales_order.shipment.packing.quality') || can('sales_order.shipment.packing.execute'))) {
+    const execute = can('sales_order.shipment.packing.execute');
+    const quality = can('sales_order.shipment.packing.quality');
+    if (!execute && !quality) {
       this.setData({ packs: [], packCounts: { mine: 0, available: 0 }, packLastPage: 1 });
+      return;
+    }
+    if (!execute && tab === 'available') {
+      this.setData({ packs: [], 'packCounts.available': 0, packLastPage: 1 });
       return;
     }
     return packing.operations({ scope: tab, page: this.data.packPage, per_page: 10, keyword: this.data.keyword, include_counts: 1 }).then(response => {
       if (sequence !== this.sequence) return;
       const paged = view.rows(response);
       if (paged.page > paged.lastPage) { this.setData({ packPage: paged.lastPage }); return this.loadPacks(sequence); }
-      this.setData({ packs: paged.rows.map(row => decoratePack(row, tab)), packPage: paged.page, packLastPage: paged.lastPage, packCounts: response.counts || this.data.packCounts });
+      const packCounts = Object.assign({}, response.counts || this.data.packCounts);
+      if (!execute) packCounts.available = 0;
+      this.setData({ packs: paged.rows.map(row => decoratePack(row, tab, quality)), packPage: paged.page, packLastPage: paged.lastPage, packCounts });
     }).catch(error => { if (sequence === this.sequence) this.setData({ packs: [], packCounts: { mine: 0, available: 0 }, packLastPage: 1, packError: view.errorText(error) }); });
   },
   openPack(event) {
@@ -429,18 +452,27 @@ Page({
     wx.navigateTo({ url: '/pages/production/shipment-station/index?station=' + row.station + '&id=' + (row.station === 'water_test' ? row.id : row.shipmentId) + '&operation_id=' + row.id });
   },
   loadReviews(sequence) {
-    return production.reviews().then(response => {
+    this.setData({ reviews: [] });
+    return production.reviews({ page: this.data.page, per_page: 10 }).then(response => {
       if (sequence !== this.sequence) return;
-      const body = response.data || response || {};
-      const reviews = (body.scraps || []).map(r => decorateReview(r, 'scrap')).concat((body.plans || []).map(r => decorateReview(r, 'plan')));
-      const counts = Object.assign({}, this.data.counts, { review: reviews.length });
-      this.setData({ reviews, rows: [], groups: [], counts, tabs: tabsFor(counts, 'review'), page: 1, lastPage: 1, loading: false });
+      const paged = view.rows(response);
+      // 处理末页最后一条后，回到新的末页，避免仍有待办却出现空列表。
+      if (paged.page > paged.lastPage) {
+        this.setData({ page: paged.lastPage });
+        return this.loadReviews(sequence);
+      }
+      const counts = Object.assign({}, this.data.counts, { review: paged.total });
+      this.setData({
+        reviews: paged.rows.map(row => decorateReview(row, row.kind)),
+        counts, tabs: tabsFor(counts, 'review'), page: paged.page, lastPage: paged.lastPage,
+        total: paged.total, loading: false,
+      });
     }).catch(error => { if (sequence === this.sequence) this.setData({ loading: false, error: view.errorText(error) }); });
   },
   review(event) {
     const { key, approve } = event.currentTarget.dataset;
     const row = this.data.reviews.find(item => item.key === key);
-    if (!row || this.data.busy) return;
+    if (!row || this.data.busy || this.data.loading) return;
     const yes = approve === 'yes' || approve === true;
     const infoSub = row.kind === 'scrap'
       ? (yes ? `确认 ${row.serial_no || ''} 报废？确认后该单件将终止生产。` : '驳回后该单件保留在当前工序继续返工。')
@@ -475,7 +507,7 @@ Page({
   pickTab(event) {
     const tab = event.currentTarget.dataset.tab;
     if (tab === this.data.tab) return;
-    this.setData({ tab, page: 1, packPage: 1, packLastPage: 1, packError: '', packs: [], rows: [], groups: [], reviews: [], progressRows: [] });
+    this.setData({ tab, page: 1, lastPage: 1, total: 0, packPage: 1, packLastPage: 1, packError: '', packs: [], rows: [], groups: [], reviews: [], progressRows: [] });
     this.load();
   },
   keywordInput(event) { this.setData({ keyword: event.detail.value }); },

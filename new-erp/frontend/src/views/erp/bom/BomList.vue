@@ -54,16 +54,16 @@
     <!-- 全局统一页面业务提示条 -->
     <div class="erp-page-tip">
       <i class="el-icon-info" />
-      <span>维护 SKU / 产出物料的生产用料多级结构、版本变更、审核控制与有效期规则。默认启用方案作为生产工单发料与物料领用的唯一样本依据。</span>
+      <span>维护生产用料、版本和有效期。启用后按有效期生效，订单临时 BOM 仅供所属工单使用，不参与全局默认匹配。</span>
     </div>
 
     <!-- 顶部概览指标卡片 (100% 对齐主数据中心风格，支持即时点击联动筛选) -->
     <section class="metric-overview-grid">
       <div
         class="metric-card metric-all"
-        :class="{ active: !query.status && !query.audit_status && !query.submission_state && !query.is_default }"
+        :class="{ active: !query.status && !query.bom_type && !query.is_default }"
         title="点击查看全部 BOM 方案"
-        @click="filterAll"
+        @click="filterOverview()"
       >
         <div class="metric-icon-box"><i class="el-icon-connection" /></div>
         <div class="metric-info">
@@ -76,7 +76,7 @@
         class="metric-card metric-active"
         :class="{ active: query.status === 'active' }"
         title="点击筛选正常启用方案"
-        @click="filterStatus('active')"
+        @click="filterOverview('active')"
       >
         <div class="metric-icon-box"><i class="el-icon-circle-check" /></div>
         <div class="metric-info">
@@ -86,27 +86,27 @@
       </div>
 
       <div
-        class="metric-card metric-pending"
-        :class="{ active: query.submission_state === 'pending' }"
-        title="点击筛选待审核方案"
-        @click="filterSubmission('pending')"
+        class="metric-card metric-temporary"
+        :class="{ active: query.bom_type === 'temporary' }"
+        title="点击筛选订单临时 BOM"
+        @click="filterOverview('', 'temporary')"
       >
-        <div class="metric-icon-box"><i class="el-icon-time" /></div>
+        <div class="metric-icon-box"><i class="el-icon-document-copy" /></div>
         <div class="metric-info">
-          <span class="metric-label">待审核方案</span>
-          <strong class="metric-val code-mono">{{ (stats.pending || 0).toLocaleString() }}</strong>
+          <span class="metric-label">订单临时 BOM</span>
+          <strong class="metric-val code-mono">{{ (stats.temporary || 0).toLocaleString() }}</strong>
         </div>
       </div>
 
       <div
         class="metric-card metric-default"
-        :class="{ active: query.submission_state === 'draft' }"
+        :class="{ active: query.status === 'draft' }"
         title="点击筛选草稿方案"
-        @click="filterSubmission('draft')"
+        @click="filterOverview('draft')"
       >
         <div class="metric-icon-box"><i class="el-icon-star-on" /></div>
         <div class="metric-info">
-          <span class="metric-label">未提交草稿</span>
+          <span class="metric-label">草稿方案</span>
           <strong class="metric-val code-mono">{{ (stats.draft || 0).toLocaleString() }}</strong>
         </div>
       </div>
@@ -128,7 +128,7 @@
               @clear="search"
             />
 
-            <el-select v-model="query.status" size="small" clearable placeholder="启用状态" class="filter-select-xs" @change="clearSubmissionAndSearch">
+            <el-select v-model="query.status" size="small" clearable placeholder="启用状态" class="filter-select-xs" @change="search">
               <el-option label="全部状态" value="" />
               <el-option label="草稿" value="draft" />
               <el-option label="启用" value="active" />
@@ -136,18 +136,12 @@
               <el-option label="已归档" value="archived" />
             </el-select>
 
-            <el-select v-model="query.audit_status" size="small" clearable placeholder="审核状态" class="filter-select-xs" @change="clearSubmissionAndSearch">
-              <el-option label="全部审核" value="" />
-              <el-option label="待审核" value="pending" />
-              <el-option label="已审核" value="approved" />
-              <el-option label="已驳回" value="rejected" />
-            </el-select>
-
             <el-select v-model="query.bom_type" size="small" clearable placeholder="BOM类型" class="filter-select-xs" @change="search">
               <el-option label="全部类型" value="" />
               <el-option label="标准" value="standard" />
               <el-option label="定制" value="custom" />
               <el-option label="试制" value="trial" />
+              <el-option label="临时 BOM" value="temporary" />
             </el-select>
 
           </div>
@@ -198,7 +192,6 @@
           <template slot-scope="{ row }">
             <div class="bom-code-row">
               <span class="item-code-chip cell-ellipsis" :title="row.bom_no">{{ row.bom_no }}</span>
-              <span v-if="row.bom_type && row.bom_type !== 'standard'" class="bom-type-tag">{{ bomTypeText(row.bom_type).replace('BOM', '') }}</span>
             </div>
             <el-tooltip :content="row.bom_name || '-'" placement="top" :open-delay="300">
               <strong class="bom-name-text cell-ellipsis">{{ row.bom_name || '-' }}</strong>
@@ -238,15 +231,16 @@
             <div class="cell-stack validity-text">
               <span>{{ dateText(row.effective_date) }} 起</span>
               <span>{{ row.expire_date ? dateText(row.expire_date) + ' 止' : '长期有效' }}</span>
+              <span v-if="row.status === 'active' && !isEffective(row)" class="validity-alert">{{ isExpired(row) ? '已过期' : '未到生效日' }}</span>
             </div>
           </template>
         </el-table-column>
 
-        <el-table-column label="状态 / 审核" width="96" align="center">
+        <el-table-column label="启用状态" width="96" align="center">
           <template slot-scope="{ row }">
             <div class="cell-stack cell-stack-center">
-              <span class="status-pill" :class="displayStatusClass(row)">{{ displayStatusText(row) }}</span>
-              <span class="audit-pill" :class="displayAuditClass(row)">{{ displayAuditText(row) }}</span>
+              <span class="status-pill" :class="displayStatusClass(row)">{{ statusText(row.status) }}</span>
+              <span class="bom-type-tag" :class="row.bom_type">{{ bomTypeText(row.bom_type) }}</span>
             </div>
           </template>
         </el-table-column>
@@ -371,7 +365,7 @@
         <div class="dialog-banner-icon warning"><i class="el-icon-warning-outline" /></div>
         <div class="dialog-banner-text">
           <span class="dialog-banner-title">请确认执行【{{ opDialog.text }}】操作</span>
-          <span class="dialog-banner-desc">{{ opDialog.type === 'delete' ? '移入回收站后可恢复，原方案信息和物料明细会保留。' : opDialog.type === 'restore' ? '恢复后保持删除前状态，不会自动启用。' : opDialog.type === 'submit' ? '启用审批流程时，审批通过后生效；未启用审批流程时直接生效。' : '该操作会变更 BOM 的流转状态或默认生效配置，请核对方案信息。' }}</span>
+          <span class="dialog-banner-desc">{{ opDialog.type === 'delete' ? '移入回收站后可恢复，原方案信息和物料明细会保留。' : opDialog.type === 'restore' ? '恢复后保持删除前状态，不会自动启用。' : opDialog.type === 'submit' ? '确认后直接启用，按方案有效期生效。' : '该操作会变更 BOM 的流转状态或默认生效配置，请核对方案信息。' }}</span>
         </div>
       </div>
       <div v-if="opDialog.row" class="dialog-target-card">
@@ -379,7 +373,7 @@
         <div class="target-row"><span class="target-label">BOM 名称：</span><span class="target-val">{{ opDialog.row.bom_name }}</span></div>
         <div class="target-row"><span class="target-label">当前版本：</span><span class="target-val code-mono">{{ opDialog.row.version }}</span></div>
       </div>
-      <el-checkbox v-if="opDialog.type === 'submit' && $can('bom.manage.toggle_status')" v-model="opDialog.setDefault" :disabled="opDialog.loading">生效后设为默认版本</el-checkbox>
+      <el-checkbox v-if="opDialog.type === 'submit' && opDialog.row.bom_type !== 'temporary' && $can('bom.manage.toggle_status')" v-model="opDialog.setDefault" :disabled="opDialog.loading">设为默认版本</el-checkbox>
       <span slot="footer" class="dialog-footer">
         <el-button size="small" class="btn-default" @click="opDialog.visible = false">取消</el-button>
         <el-button v-if="canAction(opDialog.type)" size="small" type="success" class="btn-theme-submit" :loading="opDialog.loading" @click="confirmAction">确定{{ opDialog.text }}</el-button>
@@ -407,7 +401,7 @@
           <template v-else>
             <span class="dialog-banner-title">同物料创建新版本草稿</span>
             <span class="dialog-banner-desc">保留关联商品 / SKU、用料结构、下料要求、适用的用料工序、图纸关联、默认路线、工时和提成参数。</span>
-            <span class="dialog-banner-desc">清空失效日期，重置提交和审核状态。</span>
+            <span class="dialog-banner-desc">清空失效日期。</span>
           </template>
           <span class="dialog-banner-desc">新草稿不设为默认版本，原方案不变。</span>
         </div>
@@ -416,7 +410,7 @@
         <el-form-item label="原 BOM 编号">
           <span class="code-mono fw-bold">{{ versionDialog.row ? versionDialog.row.bom_no : '-' }}</span>
         </el-form-item>
-        <el-form-item v-if="versionDialog.row && versionDialog.row.bom_type !== 'custom'" label="复制到">
+        <el-form-item v-if="versionDialog.row && canCopyToOther(versionDialog.row)" label="复制到">
           <el-radio-group v-model="versionDialog.target" class="copy-modes" @change="versionDialog.version = versionDialog.target === 'other' ? 'V1.0' : nextVersion(versionDialog.row.version)">
             <el-radio label="same">同物料新版本</el-radio>
             <el-radio label="other">跨物料复制</el-radio>
@@ -452,10 +446,10 @@
             <span v-if="detailDialog.data" class="dialog-bom-no code-mono">{{ detailDialog.data.bom_no }}</span>
             <el-tag v-if="detailDialog.data && detailDialog.data.is_default" size="mini" type="success" effect="dark" class="tag-bold">★ 默认方案</el-tag>
             <el-tag v-if="detailDialog.data" size="mini" :type="displayStatusType(detailDialog.data)" effect="plain">
-              {{ displayStatusText(detailDialog.data) }}
+              {{ statusText(detailDialog.data.status) }}
             </el-tag>
-            <el-tag v-if="detailDialog.data" size="mini" :type="displayAuditType(detailDialog.data)" effect="plain">
-              {{ displayAuditText(detailDialog.data) }}
+            <el-tag v-if="detailDialog.data" size="mini" :type="detailDialog.data.bom_type === 'temporary' ? 'warning' : 'info'" effect="plain">
+              {{ bomTypeText(detailDialog.data.bom_type) }}
             </el-tag>
           </div>
         </div>
@@ -471,7 +465,7 @@
             <div class="actions-left">
               <span class="actions-hint">
                 <i class="el-icon-info"></i>
-                当前方案{{ detailDialog.data.status === 'inactive' ? '已停用，编辑保存后需重新审核' : isDraftEditable(detailDialog.data) ? '为草稿状态，可直接编辑或提交审核' : isActiveApproved(detailDialog.data) ? '为已启用方案，可直接用于展开算量与生产工单' : '状态受控' }}
+                {{ detailHint(detailDialog.data) }}
               </span>
             </div>
             <div class="actions-right">
@@ -491,29 +485,10 @@
                 icon="el-icon-check"
                 @click="action(detailDialog.data, 'submit')"
               >
-                提交生效
+                启用
               </el-button>
               <el-button
-                v-if="isLegacyPendingAudit(detailDialog.data) && canAction('approve')"
-                size="mini"
-                type="success"
-                icon="el-icon-circle-check"
-                @click="action(detailDialog.data, 'approve')"
-              >
-                审核通过
-              </el-button>
-              <el-button
-                v-if="isLegacyPendingAudit(detailDialog.data) && canAction('reject')"
-                size="mini"
-                type="danger"
-                plain
-                icon="el-icon-circle-close"
-                @click="action(detailDialog.data, 'reject')"
-              >
-                驳回
-              </el-button>
-              <el-button
-                v-if="isApprovedInactive(detailDialog.data) && canAction('activate')"
+                v-if="detailDialog.data.status === 'inactive' && canAction('activate')"
                 size="mini"
                 type="success"
                 icon="el-icon-video-play"
@@ -522,7 +497,7 @@
                 启用
               </el-button>
               <el-button
-                v-if="isActiveApproved(detailDialog.data) && detailDialog.data.is_default !== true && canAction('deactivate')"
+                v-if="detailDialog.data.status === 'active' && detailDialog.data.is_default !== true && canAction('deactivate')"
                 size="mini"
                 type="danger"
                 plain
@@ -542,7 +517,7 @@
                 设为默认
               </el-button>
               <el-button
-                v-if="detailDialog.data.audit_status === 'approved' && $can('bom.manage.create')"
+                v-if="detailDialog.data.status !== 'draft' && $can('bom.manage.create')"
                 size="mini"
                 icon="el-icon-document-copy"
                 @click="copyVersion(detailDialog.data)"
@@ -550,7 +525,7 @@
                 复制新版
               </el-button>
               <el-button
-                v-if="$can(['bom.expand', 'bom.manage.view']) && isActiveApproved(detailDialog.data) && isEffective(detailDialog.data)"
+                v-if="$can(['bom.expand', 'bom.manage.view']) && detailDialog.data.status === 'active' && isEffective(detailDialog.data)"
                 size="mini"
                 type="success"
                 icon="el-icon-share"
@@ -581,8 +556,7 @@
                     <div class="info-item"><span class="info-k">BOM 名称</span><span class="info-v font-bold">{{ detailDialog.data.bom_name }}</span></div>
                     <div class="info-item"><span class="info-k">BOM 类型</span><span class="info-v"><el-tag size="mini" type="info">{{ bomTypeText(detailDialog.data.bom_type) }}</el-tag></span></div>
                     <div class="info-item"><span class="info-k">版本号</span><span class="info-v code-mono font-bold">{{ detailDialog.data.version }}</span></div>
-                    <div class="info-item"><span class="info-k">{{ detailDialog.deleted ? '删除前状态' : '方案状态' }}</span><span class="info-v"><span class="status-dot" :class="displayStatusClass(detailDialog.data)"></span>{{ detailDialog.deleted ? statusText(detailDialog.data.status) : displayStatusText(detailDialog.data) }}</span></div>
-                    <div class="info-item"><span class="info-k">审核状态</span><span class="info-v"><span class="audit-badge" :class="displayAuditClass(detailDialog.data)">{{ displayAuditText(detailDialog.data) }}</span></span></div>
+                    <div class="info-item"><span class="info-k">{{ detailDialog.deleted ? '删除前状态' : '方案状态' }}</span><span class="info-v"><span class="status-dot" :class="displayStatusClass(detailDialog.data)"></span>{{ statusText(detailDialog.data.status) }}</span></div>
                     <div class="info-item"><span class="info-k">生效日期</span><span class="info-v">{{ dateText(detailDialog.data.effective_date) }}</span></div>
                     <div class="info-item"><span class="info-k">失效日期</span><span class="info-v">{{ detailDialog.data.expire_date ? dateText(detailDialog.data.expire_date) : '长期有效' }}</span></div>
                   </div>
@@ -600,19 +574,19 @@
                   </div>
                 </div>
 
-                <div v-if="detailDialog.data.bom_type === 'custom'" class="detail-grid-section custom-section">
-                  <h4 class="section-badge-title"><i class="el-icon-link"></i> 定制来源追溯</h4>
+                <div v-if="['custom', 'temporary'].includes(detailDialog.data.bom_type)" class="detail-grid-section custom-section">
+                  <h4 class="section-badge-title"><i class="el-icon-link"></i> {{ detailDialog.data.bom_type === 'temporary' ? '订单临时 BOM 来源' : '定制来源追溯' }}</h4>
                   <div class="info-grid-4">
                     <div class="info-item"><span class="info-k">来源商品</span><span class="info-v">{{ detailDialog.data.source_product ? detailDialog.data.source_product.product_name : '-' }}</span></div>
                     <div class="info-item"><span class="info-k">来源 SKU</span><span class="info-v">{{ detailDialog.data.source_sku ? detailDialog.data.source_sku.sku_name : '-' }}</span></div>
-                    <div class="info-item span-2"><span class="info-k">来源标准 BOM</span><span class="info-v">{{ detailDialog.data.source_standard_bom ? `${detailDialog.data.source_standard_bom.bom_no} (${detailDialog.data.source_standard_bom.bom_name} · ${detailDialog.data.source_standard_bom.version})` : '-' }}</span></div>
+                    <div class="info-item span-2"><span class="info-k">来源标准 BOM</span><span class="info-v">{{ detailDialog.data.source_standard_bom ? `${detailDialog.data.source_standard_bom.bom_no} (${detailDialog.data.source_standard_bom.bom_name} · ${detailDialog.data.source_standard_bom.version})` : (detailDialog.data.source_standard_bom_id ? 'ID ' + detailDialog.data.source_standard_bom_id : '无') }}</span></div>
                   </div>
                 </div>
 
                 <div class="detail-grid-section">
                   <h4 class="section-badge-title"><i class="el-icon-document"></i> 方案描述与备注说明</h4>
                   <div class="desc-box">
-                    <p><strong>描述：</strong>{{ detailDialog.data.custom_description || '无补充描述' }}</p>
+                    <p><strong>{{ detailDialog.data.bom_type === 'temporary' ? '所属订单 / 工单' : '描述' }}</strong>{{ detailDialog.data.custom_description || '无补充描述' }}</p>
                     <p><strong>备注：</strong>{{ detailDialog.data.remark || '无备注' }}</p>
                   </div>
                 </div>
@@ -654,6 +628,7 @@
                       <div class="cut-info-cell">
                         <span class="cut-main">{{ cutRequirement(row) }}</span>
                         <small v-if="stockRequirement(row)" class="cut-stock">{{ stockRequirement(row) }}</small>
+                        <small v-for="warning in (row.cutting_quantity_snapshot && row.cutting_quantity_snapshot.warnings)" :key="warning" class="cut-warning">{{ warning }}</small>
                       </div>
                     </template>
                   </el-table-column>
@@ -765,7 +740,7 @@
                       </div>
                       <div class="version-no code-mono">{{ v.bom_no }}</div>
                       <div class="version-sub">
-                        <span>{{ statusText(v.status) }}</span> · <span>{{ auditText(v.audit_status) }}</span>
+                        <span>{{ statusText(v.status) }}</span>
                       </div>
                     </div>
                   </div>
@@ -920,7 +895,7 @@
 import { routeSearchKeyword } from '../../../utils/routeAccess'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import TechnicalDrawingSourcePanel from '@/components/technical-drawings/TechnicalDrawingSourcePanel.vue'
-import { listBoms, getBom, deleteBom, restoreBom, submitBom, approveBom, rejectBom, activateBom, deactivateBom, setDefaultBom, copyBomVersion, exportBomOperationStandards, batchPreviewBomOperationStandards, batchApplyBomOperationStandards, importPreviewBomOperationStandards, importApplyBomOperationStandards } from '@/api/erp/bom'
+import { listBoms, getBom, deleteBom, restoreBom, submitBom, activateBom, deactivateBom, setDefaultBom, copyBomVersion, exportBomOperationStandards, batchPreviewBomOperationStandards, batchApplyBomOperationStandards, importPreviewBomOperationStandards, importApplyBomOperationStandards } from '@/api/erp/bom'
 import { executeProductionDecision, pendingProductionDecision } from '@/api/erp/production-decisions'
 import { listPerformanceTemplates, getPerformanceTemplate } from '@/api/erp/production'
 import { cuttingQuantityBasis, totalLengthMetres } from '@/utils/cutting-quantity.mjs'
@@ -940,7 +915,7 @@ export default {
     page: 1,
     perPage: 10,
     showMoreFilters: false,
-    stats: { total: 0, active: 0, pending: 0, draft: 0 },
+    stats: { total: 0, active: 0, temporary: 0, draft: 0 },
     products: [],
     skus: [],
     items: [],
@@ -950,8 +925,6 @@ export default {
       sku_id: '',
       output_item_id: '',
       status: '',
-      audit_status: '',
-      submission_state: '',
       bom_type: '',
       is_default: '',
       dateRange: []
@@ -1006,11 +979,8 @@ export default {
       return { own: ownRate / 10000, children: childRate / 10000, total: (ownRate + childRate) / 10000, missing: [...own, ...children].filter(node => !configured(node)).length }
     },
     activeFilterTag() {
-      if (this.query.submission_state === 'draft') return '筛选: 未提交草稿'
-      if (this.query.submission_state === 'pending') return '筛选: 待审核'
-      if (this.query.status === 'active') return '筛选: 正常启用'
-      if (this.query.status === 'inactive') return '筛选: 已停用'
-      if (this.query.audit_status === 'pending') return '筛选: 待审核'
+      if (this.query.status) return '筛选: ' + this.statusText(this.query.status)
+      if (this.query.bom_type) return '筛选: ' + this.bomTypeText(this.query.bom_type)
       if (this.query.is_default === 'true') return '筛选: 默认方案'
       if (this.query.keyword) return `搜索: ${this.query.keyword}`
       return ''
@@ -1035,14 +1005,12 @@ export default {
       return [
         { key: 'view', label: '查看', icon: 'el-icon-view', visible: true },
         { key: 'edit', label: '编辑', icon: 'el-icon-edit', visible: this.canEditBom(row) },
-        { key: 'activate', label: '启用', icon: 'el-icon-video-play', visible: this.isApprovedInactive(row) && this.canAction('activate') },
-        { key: 'approve', label: '通过', icon: 'el-icon-circle-check', visible: this.isLegacyPendingAudit(row) && this.canAction('approve') },
-        { key: 'expand', label: '展开算量', icon: 'el-icon-share', visible: this.$can(['bom.expand', 'bom.manage.view']) && this.isActiveApproved(row) && this.isEffective(row) },
-        { key: 'submit', label: '提交', icon: 'el-icon-check', visible: this.isDraftEditable(row) && this.canAction('submit') },
-        { key: 'setDefault', label: '设默认', icon: 'el-icon-star-off', visible: this.canSetDefault(row) && this.canAction('setDefault') },
-        { key: 'copyVersion', label: '复制新版', icon: 'el-icon-document-copy', visible: row.audit_status === 'approved' && this.$can('bom.manage.create') },
-        { key: 'reject', label: '驳回', icon: 'el-icon-circle-close', danger: true, visible: this.isLegacyPendingAudit(row) && this.canAction('reject') },
-        { key: 'deactivate', label: '停用', icon: 'el-icon-video-pause', danger: true, visible: this.isActiveApproved(row) && row.is_default !== true && this.canAction('deactivate') },
+        { key: 'activate', label: '启用', icon: 'el-icon-video-play', visible: row.status === 'inactive' && this.canAction('activate') },
+        { key: 'expand', label: '展开算量', icon: 'el-icon-share', visible: this.$can(['bom.expand', 'bom.manage.view']) && row.status === 'active' && this.isEffective(row) },
+        { key: 'submit', label: '启用', icon: 'el-icon-check', visible: this.isDraftEditable(row) && this.canAction('submit') },
+        { key: 'setDefault', label: '设为默认', icon: 'el-icon-star-off', visible: this.canSetDefault(row) && this.canAction('setDefault') },
+        { key: 'copyVersion', label: '复制新版', icon: 'el-icon-document-copy', visible: row.status !== 'draft' && this.$can('bom.manage.create') },
+        { key: 'deactivate', label: '停用', icon: 'el-icon-video-pause', danger: true, visible: row.status === 'active' && row.is_default !== true && this.canAction('deactivate') },
         { key: 'delete', label: '移入回收站', icon: 'el-icon-delete', danger: true, visible: this.canDeleteBom(row) }
       ].filter(item => item.visible)
     },
@@ -1264,8 +1232,8 @@ export default {
           this.stats = {
             total: this.total,
             active: this.rows.filter(x => x.status === 'active').length,
-            pending: this.rows.filter(x => x.status === 'draft' && x.audit_status === 'pending' && x.submitted_at).length,
-            draft: this.rows.filter(x => x.status === 'draft' && x.audit_status !== 'approved' && !x.submitted_at).length
+            temporary: this.rows.filter(x => x.bom_type === 'temporary').length,
+            draft: this.rows.filter(x => x.status === 'draft').length
           }
         }
       } catch {
@@ -1322,105 +1290,44 @@ export default {
         sku_id: '',
         output_item_id: '',
         status: '',
-        audit_status: '',
-        submission_state: '',
         bom_type: '',
         is_default: '',
         dateRange: []
       }
       this.search()
     },
-    filterAll() {
-      this.query.submission_state = ''
-      this.query.status = ''
-      this.query.audit_status = ''
+    filterOverview(status = '', type = '') {
+      this.query.status = status
+      this.query.bom_type = type
       this.query.is_default = ''
-      this.search()
-    },
-    filterStatus(st) {
-      this.query.submission_state = ''
-      this.query.status = st
-      this.query.audit_status = ''
-      this.query.is_default = ''
-      this.search()
-    },
-    filterAudit(aud) {
-      this.query.submission_state = ''
-      this.query.audit_status = aud
-      this.query.status = ''
-      this.query.is_default = ''
-      this.search()
-    },
-    filterDefault(def) {
-      this.query.submission_state = ''
-      this.query.is_default = def
-      this.query.status = ''
-      this.query.audit_status = ''
       this.search()
     },
     clearFilterTag() {
-      if (this.activeFilterTag.startsWith('搜索:')) {
-        this.query.keyword = ''
-        this.search()
-      } else this.filterAll()
-    },
-    clearSubmissionAndSearch() {
-      this.query.submission_state = ''
-      this.search()
-    },
-    filterSubmission(state) {
-      this.query.submission_state = state
-      this.query.status = ''
-      this.query.audit_status = ''
-      this.query.is_default = ''
+      if (this.query.status) this.query.status = ''
+      else if (this.query.bom_type) this.query.bom_type = ''
+      else if (this.query.is_default === 'true') this.query.is_default = ''
+      else this.query.keyword = ''
       this.search()
     },
     statusText(v) {
       return ({ draft: '草稿', active: '启用', inactive: '已停用', archived: '已归档' })[v] || v
     },
-    auditText(v) {
-      return ({ pending: '待审核', approved: '已审核', rejected: '已驳回' })[v] || v
-    },
-    displayStatusText(row) {
-      if (row.status === 'inactive') return this.statusText(row.status)
-      if (this.isExpired(row)) return '已失效'
-      if (this.isNotYetEffective(row)) return '未生效'
-      if (this.isPendingAudit(row)) return '已提交'
-      if (row.audit_status === 'approved' && row.status !== 'active') return '已审核'
-      return this.statusText(row.status)
-    },
-    displayAuditText(row) {
-      if (this.isDraftEditable(row)) return '未提交'
-      if (row.approval_task_id && this.isPendingAudit(row)) {
-        if (row.approval_action_status === 'FAILED') return '处理失败'
-        if (row.approval_task_status === 'CANCELLED') return '审批已取消'
-        return '审批中'
-      }
-      return this.auditText(row.audit_status)
+    detailHint(row) {
+      if (row.status === 'inactive') return '已停用，保存为草稿后可重新启用。'
+      if (row.status === 'draft') return '草稿可直接编辑或启用。'
+      if (row.status === 'archived') return '已归档，仅供查阅。'
+      if (this.isExpired(row)) return '方案已过期。'
+      if (this.isNotYetEffective(row)) return '尚未到方案生效日。'
+      return row.bom_type === 'temporary' ? '临时 BOM 仅供所属工单使用，不参与全局默认匹配。' : '已启用，可用于展开算量与生产工单。'
     },
     displayStatusClass(row) {
-      if (row.status === 'inactive') return 'disabled'
-      if (this.isExpired(row)) return 'danger'
-      if (this.isNotYetEffective(row)) return 'warning'
-      if (this.isPendingAudit(row)) return 'warning'
-      if (row.status === 'active') return 'enabled'
-      return 'disabled'
+      return ({ active: 'enabled', draft: 'warning' })[row.status] || 'disabled'
     },
-    displayAuditClass(row) {
-      if (this.isDraftEditable(row)) return 'draft'
-      if (row.audit_status === 'approved') return 'approved'
-      if (row.audit_status === 'rejected') return 'rejected'
-      if (row.audit_status === 'pending') return 'pending'
-      return 'draft'
-    },
-    isDraftEditable(row) { return row.status === 'draft' && !row.submitted_at },
-    isPendingAudit(row) { return row.audit_status === 'pending' && Boolean(row.submitted_at) },
-    isLegacyPendingAudit(row) { return this.isPendingAudit(row) && !row.approval_task_id },
-    canEditBom(row) { return this.$can('bom.manage.edit') && !row.deleted_at && !this.isPendingAudit(row) && (this.isDraftEditable(row) || row.status === 'inactive') },
-    canDeleteBom(row) { return this.$can('bom.manage.delete') && !row.deleted_at && !row.is_default && !this.isPendingAudit(row) && (row.status === 'inactive' || (this.isDraftEditable(row) && row.audit_status === 'pending')) },
-    isApprovedInactive(row) { return row.audit_status === 'approved' && row.status !== 'active' && row.status !== 'archived' },
-    isActiveApproved(row) { return row.status === 'active' && row.audit_status === 'approved' },
-    canSetDefault(row) { return this.isActiveApproved(row) && !row.is_default && this.isEffective(row) },
+    isDraftEditable(row) { return row.status === 'draft' },
+    canEditBom(row) { return this.$can('bom.manage.edit') && !row.deleted_at && ['draft', 'inactive'].includes(row.status) },
+    canDeleteBom(row) { return this.$can('bom.manage.delete') && !row.deleted_at && !row.is_default && ['draft', 'inactive'].includes(row.status) },
+    canCopyToOther(row) { return !['custom', 'temporary'].includes(row.bom_type) },
+    canSetDefault(row) { return row.bom_type !== 'temporary' && row.status === 'active' && !row.is_default && this.isEffective(row) },
     isEffective(row) { return !this.isExpired(row) && !this.isNotYetEffective(row) },
     isExpired(row) {
       if (!row.expire_date) return false
@@ -1445,21 +1352,7 @@ export default {
       return String(value).slice(0, 10)
     },
     displayStatusType(row) {
-      if (!row) return 'info'
-      if (row.status === 'inactive') return 'info'
-      if (this.isExpired(row)) return 'danger'
-      if (this.isNotYetEffective(row)) return 'warning'
-      if (this.isPendingAudit(row)) return 'warning'
-      if (row.status === 'active') return 'success'
-      return 'info'
-    },
-    displayAuditType(row) {
-      if (!row) return 'info'
-      if (this.isDraftEditable(row)) return 'info'
-      if (row.audit_status === 'approved') return 'success'
-      if (row.audit_status === 'rejected') return 'danger'
-      if (row.audit_status === 'pending') return 'warning'
-      return 'info'
+      return ({ active: 'success', draft: 'warning' })[row.status] || 'info'
     },
     openDetail(row, deleted = false) {
       if (!row || !row.id) return
@@ -1513,9 +1406,10 @@ export default {
         const length = totalLengthMetres(row.total_length_mm ?? row.cutting_quantity_snapshot?.total_length_mm)
         return length ? `每份总用量 ${length} m` : '总用量未填写'
       }
-      if (!row || row.cut_length_mm == null) return '无需下料'
+      if (row.cutting_quantity_snapshot?.quantity_source === 'manual' && row.cut_length_mm == null) return '按数量填写'
+      if (row.cut_length_mm == null) return '无需下料'
       const dims = [row.cut_length_mm, row.cut_width_mm, row.cut_thickness_mm].filter(v => v != null).map(v => Number(v).toLocaleString('zh-CN')).join(' × ')
-      return `${dims} mm × ${Number(row.piece_qty || 1).toLocaleString('zh-CN')}${row.cut_width_mm != null ? '件' : '段'}`
+      return dims + ' mm' + (row.piece_qty ? ' × ' + Number(row.piece_qty).toLocaleString('zh-CN') + (row.cut_width_mm != null ? '件' : '段') : '')
     },
     stockRequirement(row) {
       if (!row) return ''
@@ -1530,10 +1424,10 @@ export default {
       return qty == null ? '-' : Number(qty).toLocaleString('zh-CN', { maximumFractionDigits: 8 })
     },
     bomTypeText(v) {
-      return ({ standard: '标准BOM', custom: '定制BOM', trial: '试制BOM' })[v] || v || '-'
+      return ({ standard: '标准 BOM', custom: '定制 BOM', trial: '试制 BOM', temporary: '临时 BOM' })[v] || v || '-'
     },
     actionText(v) {
-      return ({ create: '新增', update: '编辑', submit: '提交审核', approve: '审核通过', reject: '驳回', activate: '启用', deactivate: '停用', set_default: '设默认', copy_version: '复制新版本', delete: '移入回收站', soft_delete: '移入回收站', restore: '恢复' })[v] || v
+      return ({ create: '新增', update: '编辑', submit: '提交', approve: '历史通过', reject: '历史驳回', order_delivery: '订单配料', sales_adjustment: '生产确认调整', activate: '启用', deactivate: '停用', set_default: '设默认', copy_version: '复制新版本', delete: '移入回收站', soft_delete: '移入回收站', restore: '恢复' })[v] || v
     },
     editFromDetail(bom) {
       if (this.detailDialog.deleted || !this.canEditBom(bom)) return
@@ -1560,8 +1454,6 @@ export default {
     canAction(type) {
       const permission = {
         submit: 'bom.manage.edit',
-        approve: 'bom.manage.edit',
-        reject: 'bom.manage.edit',
         activate: 'bom.manage.toggle_status',
         deactivate: 'bom.manage.toggle_status',
         setDefault: 'bom.manage.toggle_status',
@@ -1572,13 +1464,11 @@ export default {
     },
     action(row, type) {
       if (!row || !this.canAction(type) || (row.deleted_at && type !== 'restore')) return
-      if (['approve', 'reject'].includes(type) && !this.isLegacyPendingAudit(row)) return
+      if (type === 'setDefault' && !this.canSetDefault(row)) return
       if (type === 'delete' && !this.canDeleteBom(row)) return
       if (type === 'restore' && (!row.deleted_at || !this.$can('bom.manage.delete'))) return
       const text = {
-        submit: '提交生效',
-        approve: '审核通过',
-        reject: '驳回',
+        submit: '启用',
         activate: '启用',
         deactivate: '停用',
         setDefault: '设为默认',
@@ -1592,8 +1482,6 @@ export default {
       if (!row || !this.canAction(type) || this.opDialog.loading) return
       const api = {
         submit: submitBom,
-        approve: approveBom,
-        reject: rejectBom,
         activate: activateBom,
         deactivate: deactivateBom,
         setDefault: setDefaultBom,
@@ -1604,7 +1492,7 @@ export default {
       try {
         let response
         if (type === 'submit') {
-          const options = { set_default: Boolean(this.opDialog.setDefault && this.$can('bom.manage.toggle_status')) }
+          const options = { set_default: Boolean(row.bom_type !== 'temporary' && this.opDialog.setDefault && this.$can('bom.manage.toggle_status')) }
           const key = 'bom_submit_' + row.id
           const pending = pendingProductionDecision(key)
           if (pending && Boolean(pending.set_default) !== options.set_default) return this.$message.warning('上次提交结果尚未确认，请先刷新核对 BOM 状态；继续重试时须保持上次默认版本选择。')
@@ -1638,6 +1526,7 @@ export default {
       const { row, version, target, output_item_id: outputItemId } = this.versionDialog
       if (!row || !this.$can('bom.manage.create') || this.versionDialog.loading) return
       if (!version) return this.$message.error('请输入新版本号')
+      if (target === 'other' && !this.canCopyToOther(row)) return this.$message.warning('定制和临时 BOM 仅支持复制同物料新版本')
       if (target === 'other' && !outputItemId) return this.$message.error('请选择目标物料')
       if (target === 'other' && Number(outputItemId) === Number(row.output_item_id)) return this.$message.error('跨物料复制请选择与原产出物料不同的目标物料')
       this.versionDialog.loading = true
@@ -1852,7 +1741,7 @@ export default {
   background: #e8f5e9;
   color: #008b4b;
 }
-.metric-pending .metric-icon-box {
+.metric-temporary .metric-icon-box {
   background: #fef3c7;
   color: #d97706;
 }
@@ -1936,7 +1825,7 @@ export default {
   width: 170px;
 }
 .filter-select-xs {
-  width: 110px;
+  width: 122px;
 }
 .filter-date-picker {
   width: 290px;
@@ -2035,9 +1924,31 @@ export default {
   flex-shrink: 0;
   padding: 0 4px;
   border-radius: 3px;
-  background: #fffbeb;
-  color: #b45309;
+  background: #f1f5f9;
+  color: #475569;
   font-size: 11px;
+  white-space: nowrap;
+}
+.bom-type-tag.custom {
+  background: #f0fdf4;
+  color: #008b4b;
+}
+.bom-type-tag.trial {
+  background: #f5f3ff;
+  color: #6d28d9;
+}
+.bom-type-tag.temporary,
+.validity-alert,
+.cut-warning {
+  background: #fffbeb;
+  color: #92400e;
+}
+.cut-warning {
+  display: block;
+  padding: 3px 6px;
+  border-radius: 4px;
+  line-height: 1.45;
+  white-space: normal;
 }
 .cell-ellipsis {
   display: block;
@@ -2100,7 +2011,7 @@ export default {
   color: #94a3b8;
 }
 
-/* 状态与审核胶囊标签 */
+/* 启用状态 */
 .status-pill {
   display: inline-block;
   padding: 2px 8px;
@@ -2123,45 +2034,6 @@ export default {
   color: #d97706;
   border: 1px solid #fde68a;
 }
-.status-pill.danger {
-  background: #fef2f2;
-  color: #ef4444;
-  border: 1px solid #fecaca;
-}
-
-.audit-pill,
-.audit-badge {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 12px;
-  font-size: 12px;
-  font-weight: 500;
-}
-.audit-pill.approved,
-.audit-badge.approved {
-  background: #f0fdf4;
-  color: #008b4b;
-  border: 1px solid #bbf7d0;
-}
-.audit-pill.pending,
-.audit-badge.pending {
-  background: #fffbeb;
-  color: #d97706;
-  border: 1px solid #fde68a;
-}
-.audit-pill.rejected,
-.audit-badge.rejected {
-  background: #fef2f2;
-  color: #ef4444;
-  border: 1px solid #fecaca;
-}
-.audit-pill.draft,
-.audit-badge.draft {
-  background: #f1f5f9;
-  color: #64748b;
-  border: 1px solid #e2e8f0;
-}
-
 /* 操作列链接 */
 .row-action-links {
   display: flex;
@@ -2450,6 +2322,11 @@ export default {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+::v-deep .bom-list-dialog .actions-right .el-button + .el-button {
+  margin-left: 0;
 }
 ::v-deep .bom-list-dialog .detail-tabs .el-tabs__header {
   margin: 0;
@@ -2544,6 +2421,7 @@ export default {
 }
 ::v-deep .bom-list-dialog .desc-box p {
   margin: 4px 0;
+  overflow-wrap: anywhere;
 }
 ::v-deep .bom-list-dialog .items-head-bar {
   display: flex;
@@ -2846,11 +2724,15 @@ export default {
 }
 ::v-deep .bom-detail-dialog .banner-title-row {
   display: flex !important;
+  padding-right: 40px;
+  min-width: 0;
   align-items: center !important;
   justify-content: space-between !important;
 }
 ::v-deep .bom-detail-dialog .banner-title-left {
   display: flex !important;
+  min-width: 0;
+  overflow-wrap: anywhere;
   align-items: center !important;
   gap: 8px !important;
   flex-wrap: wrap !important;

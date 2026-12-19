@@ -14,7 +14,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
-use Throwable;
 
 /** 图纸完成事实只追加；来源单据保留自己的附件、状态与可见范围。 */
 final class TechnicalDrawingApplicationService
@@ -200,16 +199,21 @@ final class TechnicalDrawingApplicationService
         $hash = hash('sha256', json_encode([$data, $uploadHash], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
         if ($existing = TechnicalDrawingUsage::query()->where('request_key', $data['request_key'])->first()) return $this->replay($existing, $hash, $actor, $data, $uploadHash);
         $source = $this->sources->resolve($data['source'], $actor, true);
+        // 仅本次新增文件共用上传盘；沿用的版本和来源附件保留各自的盘及路径，不参与回滚清理。
+        $disk = $uploads
+            ? app(ThirdPartyServiceConfigService::class)->resolveUploadDisk(config('erp.work_order_technical_attachment_disk', 'oss'), 'local')
+            : null;
+        $options = $disk === 'oss' ? ['visibility' => 'private'] : [];
         $storedPaths = [];
         $storedInRevision = false;
         try {
             $uploadedFiles = [];
             if ($uploads) abort_unless(in_array($source['type'], ['bom', 'drawing_request', 'work_order'], true), 422, '请从BOM、绘图需求或工单上传技术图纸。');
             foreach ($uploads as $index => $file) {
-                $storedPath = Storage::disk('local')->putFileAs('technical-drawings/'.now()->format('Ym'), $file, Str::uuid().'.'.strtolower($file->getClientOriginalExtension()));
-                abort_unless($storedPath, 500, '图纸文件保存失败。');
+                $storedPath = UploadStorage::putFileAs($disk, 'technical-drawings/'.now()->format('Ym'), $file,
+                    Str::uuid().'.'.strtolower($file->getClientOriginalExtension()), $options);
                 $storedPaths[] = $storedPath;
-                $uploadedFiles[] = $this->verifiedFile(['storage_disk' => 'local', 'storage_path' => $storedPath, 'original_name' => mb_substr(basename($file->getClientOriginalName()), 0, 255),
+                $uploadedFiles[] = $this->verifiedFile(['storage_disk' => $disk, 'storage_path' => $storedPath, 'original_name' => mb_substr(basename($file->getClientOriginalName()), 0, 255),
                     'mime_type' => $file->getMimeType(), 'file_size' => (int) $file->getSize(), 'file_hash' => $uploadHashes[$index]]);
             }
             $result = DB::transaction(function () use ($data, $hash, $actor, $uploadedFiles, $uploadHash, $uploads, &$storedInRevision) {
@@ -238,8 +242,12 @@ final class TechnicalDrawingApplicationService
                     $this->visibleDrawing((int) $drawing->id, $actor);
                 }
                 if ($data['action'] === 'reuse') {
-                    $revision = $drawing->revisions()->findOrFail($data['revision_id']);
+                    $revision = $drawing->revisions()->lockForUpdate()->findOrFail($data['revision_id']);
                     abort_unless($this->readableUsage($revision, $actor), 403, '没有权限沿用这个图纸版本。');
+                    // 历史版本保留编号、哈希和文件清单，已清理任一原件的版本不可重新投入使用。
+                    abort_if($revision->storage_path === '' || DB::table('erp_technical_drawing_revision_files')
+                        ->where('revision_id', $revision->id)->where('storage_path', '')->lockForUpdate()->first(['id']),
+                        422, '该版本已有原件清理，不能沿用。');
                 } else {
                     abort_if($data['action'] === 'modify' && !$previous, 409, '图纸当前版本不存在，请刷新后重新选择。');
                     if ($previous) {
@@ -293,16 +301,15 @@ final class TechnicalDrawingApplicationService
                 if ($usage->source_file_id) $usage->update(['source_file_key' => $usage->source_type.':'.$usage->source_id.':'.$usage->source_file_id]);
                 return $this->registrationResult($usage, $revision);
             }, 3);
-            if ($storedPaths && !$storedInRevision) Storage::disk('local')->delete($storedPaths);
+            // 事务成功且实际新增版本后才解除清理。幂等重放、重试失败均需清理本次新文件。
+            if ($storedInRevision) $storedPaths = [];
             return $result;
         } catch (QueryException $error) {
-            if ($storedPaths) Storage::disk('local')->delete($storedPaths);
             if (($error->errorInfo[1] ?? null) !== 1062) throw $error;
             if ($existing = TechnicalDrawingUsage::query()->where('request_key', $data['request_key'])->first()) return $this->replay($existing, $hash, $actor, $data, $uploadHash);
             abort(422, '图纸编号、文件内容或来源附件已经登记，请刷新核对；重复内容请沿用已有版本。');
-        } catch (Throwable $error) {
-            if ($storedPaths) Storage::disk('local')->delete($storedPaths);
-            throw $error;
+        } finally {
+            if ($storedPaths) UploadStorage::discard($disk, $storedPaths);
         }
     }
 
@@ -353,6 +360,7 @@ final class TechnicalDrawingApplicationService
     {
         return array_map(function ($file) use ($revision, $usageId) {
             $base = '/api/v1/erp/production/technical-drawings/revisions/'.$revision->id;
+            if ($file['storage_path'] === '') $usageId = null;
             $query = '?usage_id='.$usageId.'&file_id='.$file['id'];
             return ['id' => (int) $file['id'], 'revision_id' => (int) $revision->id, 'sort' => (int) $file['sort'], 'file_type' => $file['file_type'],
                 'file_type_label' => self::FILE_TYPES[$file['file_type']] ?? $file['file_type'], 'original_name' => $file['original_name'],
@@ -371,6 +379,7 @@ final class TechnicalDrawingApplicationService
             abort_unless(isset($versions[$revisionId]), 404, '该工单未沿用此客户确认版本。');
         } else abort_unless($this->readableUsage($revision, $actor, $usageId), 403, '无权下载该图纸文件。');
         $file = $this->revisionFile($revision, $fileId);
+        abort_if($file['storage_path'] === '', 404, '该历史图纸原件已清理。');
         if ($preview) abort_unless(in_array($file['mime_type'], ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp'], true), 422, '此图纸格式请下载后查看。');
         $disk = Storage::disk($file['storage_disk']);
         abort_unless($disk->exists($file['storage_path']), 404, '图纸文件不存在。');
@@ -568,7 +577,7 @@ final class TechnicalDrawingApplicationService
             'remark' => $revision->remark, 'confirmed_at' => $revision->confirmed_at?->toDateTimeString(), 'confirmed_by_name' => $revision->confirmed_by_name,
             'first_confirmation' => (int) $drawing->first_confirmed_revision_id === (int) $revision->id,
             'status_label' => (int) $drawing->current_revision_id !== (int) $revision->id ? '历史版' : ($revision->confirmed_at ? '已确认' : '待确认'),
-            'can_download' => (bool) $usage, 'download_url' => $usage ? '/api/v1/erp/production/technical-drawings/revisions/'.$revision->id.'/download?usage_id='.$usage->id : null,
+            'can_download' => $files[0]['can_download'], 'download_url' => $files[0]['can_download'] ? '/api/v1/erp/production/technical-drawings/revisions/'.$revision->id.'/download?usage_id='.$usage->id : null,
             'preview_url' => $files[0]['preview_url'],
             'can_confirm' => !$revision->confirmed_at && $confirmSource !== null, 'confirm_source' => $confirmSource];
         return array_replace($row, $revision->source_type === 'drawing_request' ? ($reviews[$revision->source_id.':'.$revision->id] ?? []) : []);

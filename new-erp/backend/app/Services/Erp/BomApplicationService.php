@@ -3,14 +3,13 @@
 namespace App\Services\Erp;
 
 use App\Models\Erp\{ApprovalTask, ApprovalTaskNode, Bom, BomItem, BomItemOperation, BomLog, Item, Product, Sku};
-use App\Services\Erp\ApprovalIntegrations\BomApprovalIntegration;
 use App\Services\Erp\Manufacturing\WorkOrderService;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
-/** BOM 主表、用料、定额与提交生效共用事务；审批结果也走相同的启用和默认版本校验。 */
+/** BOM 主表、用料、定额与直接生效共用事务。历史审批回写保留原任务和状态校验。 */
 class BomApplicationService
 {
     public function create(array $payload, object $actor, bool $canEditRate): Bom
@@ -33,7 +32,7 @@ class BomApplicationService
             $this->assertNoCycle($bom->fresh('items.componentItem'));
             $this->log($bom, 'create', '新增 BOM 草稿', (int) $actor->legacy_id);
             if (! empty($payload['submit_after_save'])) $bom = $this->submitSaved($bom, $payload, $actor);
-            // 提交或启用任一环节失败时，资料、审批任务和编号消费一并回滚。
+            // 启用或自动重算失败时，资料和编号消费一并回滚。
             $numbers->consume($payload['reservation_token'], 'bom', $bomNo, (int) $actor->legacy_id, 'bom', $bom->id);
             return $bom;
         });
@@ -47,12 +46,13 @@ class BomApplicationService
             $bom = Bom::query()->lockForUpdate()->findOrFail($id);
             $reopen = $bom->status === 'inactive';
             abort_unless($reopen || $bom->status === 'draft', 422, '只有草稿或停用 BOM 可以编辑。');
-            abort_if($bom->submitted_at && (! $reopen || $bom->audit_status === 'pending'), 422, 'BOM 已提交审核，不能继续编辑；如需修改请先驳回或复制新版本。');
-            $this->assertNoPendingApproval($bom);
+            abort_if($bom->bom_type === 'temporary' && (($payload['bom_type'] ?? 'temporary') !== 'temporary'
+                || (int) $payload['output_item_id'] !== (int) $bom->output_item_id), 422, '临时 BOM 不能更改类型或产出物料。');
+            app(BomLifecycleApplicationService::class)->withdrawLegacyApproval($bom, $actor->legacy_id);
             $this->assertProductionTarget($payload);
             $this->assertNoCycleForCandidate((int) $payload['output_item_id'], $payload['items'], $bom->id);
             $this->standards()->assertRouting($payload['routing_id'] ?? null, (int) $payload['output_item_id']);
-            $state = $reopen ? ['status' => 'draft', 'audit_status' => 'pending', 'submitted_at' => null, 'is_default' => false] : [];
+            $state = ['status' => 'draft', 'audit_status' => 'pending', 'submitted_at' => null, 'is_default' => false];
             $previousPositions = $canEditRate && isset($payload['position_performance']) ? $this->positionPerformance()->tree($bom, false)['positions'] : [];
             $bom->update($this->mainPayload($payload) + $state + ['updated_by' => $actor->legacy_id]);
             // 旧明细可能已被下料产出引用，仅软删并以新行保存当前明细。
@@ -70,20 +70,17 @@ class BomApplicationService
     {
         $this->authorize($actor, 'bom.manage.edit');
         $this->authorizeSubmission($options + ['submit_after_save' => true], $actor);
-        return $this->command('bom.submit', $id, $options, $actor, fn () => $this->submitSaved(Bom::query()->lockForUpdate()->findOrFail($id), $options, $actor));
+        return $this->command('bom.submit', $id, $options, $actor, function () use ($id, $options, $actor): Bom {
+            $bom = Bom::query()->lockForUpdate()->findOrFail($id);
+            app(BomLifecycleApplicationService::class)->withdrawLegacyApproval($bom, $actor->legacy_id);
+            return $this->submitSaved($bom, $options, $actor);
+        });
     }
 
     private function submitSaved(Bom $bom, array $options, object $actor): Bom
     {
         abort_if($bom->status !== 'draft', 422, '只有草稿 BOM 可以提交生效。');
-        abort_if($bom->submitted_at, 422, 'BOM 已提交审核，请勿重复提交。');
-        $this->assertNoPendingApproval($bom);
-        $this->assertReady($bom);
-        $bom->update(['audit_status' => 'pending', 'submitted_at' => now(), 'updated_by' => $actor->legacy_id]);
-        $this->log($bom, 'submit', '提交生效'.(! empty($options['set_default']) ? '，生效后设为默认版本' : ''), (int) $actor->legacy_id);
-        if (app(BomApprovalIntegration::class)->submitted($bom, $actor, (bool) ($options['set_default'] ?? false))) return $bom->fresh();
-        $this->log($bom, 'approve', '未启用提交审批流程，按提交规则直接生效', (int) $actor->legacy_id);
-        $bom->update(['audit_status' => 'approved']);
+        $this->log($bom, 'submit', '提交 BOM 直接生效', (int) $actor->legacy_id);
         $this->activateSaved($bom, $actor);
         if (! empty($options['set_default'])) $this->setDefaultSaved($bom, $actor);
         $this->retryBlocked($bom, $actor);
@@ -160,7 +157,7 @@ class BomApplicationService
         $this->authorize($actor, 'bom.manage.toggle_status');
         return DB::transaction(function () use ($id, $actor): Bom {
             $bom = Bom::query()->lockForUpdate()->findOrFail($id);
-            $this->assertNoPendingApproval($bom);
+            app(BomLifecycleApplicationService::class)->withdrawLegacyApproval($bom, $actor->legacy_id);
             $this->activateSaved($bom, $actor);
             $this->retryBlocked($bom, $actor, false);
             return $bom;
@@ -169,11 +166,11 @@ class BomApplicationService
 
     private function activateSaved(Bom $bom, object $actor): void
     {
-        abort_if($bom->audit_status !== 'approved', 422, 'BOM 审核通过后才能启用。');
         abort_if($bom->status === 'archived', 422, '已归档 BOM 不能启用。');
         $this->assertReady($bom);
-        $bom->update(['status' => 'active', 'updated_by' => $actor->legacy_id]);
-        // 新启用版本参与默认匹配后才可能闭环；在同一事务内检查，失败还原状态和审批结果。
+        $bom->update(['status' => 'active', 'audit_status' => 'approved', 'submitted_at' => null,
+            'is_default' => $bom->bom_type !== 'temporary' && $bom->is_default, 'updated_by' => $actor->legacy_id]);
+        // 新启用版本参与默认匹配后才可能闭环；在同一事务内检查，失败还原状态。
         $this->assertNoCycle($bom, true);
         $this->log($bom, 'activate', '启用 BOM', $actor->legacy_id);
     }
@@ -183,10 +180,10 @@ class BomApplicationService
         $this->authorize($actor, 'bom.manage.toggle_status');
         return DB::transaction(function () use ($id, $actor): Bom {
             $bom = Bom::query()->lockForUpdate()->findOrFail($id);
-            $this->assertNoPendingApproval($bom);
             abort_if($bom->status !== 'active', 422, '只有启用 BOM 可以停用。');
             abort_if($bom->is_default, 422, '默认 BOM 不能直接停用；请先为同一生产对象选择新的默认 BOM。');
-            $bom->update(['status' => 'inactive', 'updated_by' => $actor->legacy_id]);
+            app(BomLifecycleApplicationService::class)->withdrawLegacyApproval($bom, $actor->legacy_id);
+            $bom->update(['status' => 'inactive', 'submitted_at' => null, 'updated_by' => $actor->legacy_id]);
             $this->log($bom, 'deactivate', '停用 BOM', (int) $actor->legacy_id);
             return $bom;
         }, 5);
@@ -197,7 +194,7 @@ class BomApplicationService
         $this->authorize($actor, 'bom.manage.toggle_status');
         return DB::transaction(function () use ($id, $actor): Bom {
             $bom = Bom::query()->lockForUpdate()->findOrFail($id);
-            $this->assertNoPendingApproval($bom);
+            app(BomLifecycleApplicationService::class)->withdrawLegacyApproval($bom, $actor->legacy_id);
             $this->setDefaultSaved($bom, $actor);
             $this->retryBlocked($bom, $actor, false);
             return $bom;
@@ -207,15 +204,19 @@ class BomApplicationService
     private function setDefaultSaved(Bom $bom, object $actor): void
     {
         $today = now()->startOfDay();
-        abort_unless($bom->status === 'active' && $bom->audit_status === 'approved'
-            && (! $bom->effective_date || $bom->effective_date->lte($today)) && (! $bom->expire_date || $bom->expire_date->gte($today)), 422, '只有已审核、已启用且在有效期内的 BOM 才能设为默认。');
-        $this->assertReady($bom);
+        abort_if($bom->bom_type === 'temporary', 422, '临时 BOM 不能设为默认版本。');
+        abort_unless((! $bom->effective_date || $bom->effective_date->lte($today))
+            && (! $bom->expire_date || $bom->expire_date->gte($today)), 422, '只有在有效期内的 BOM 才能设为默认。');
+        if ($bom->status !== 'active') $this->activateSaved($bom, $actor);
+        else $this->assertReady($bom);
         // 产出物料作为同一生产对象的稳定锁，避免两个版本同时设默认或并发创建时漏锁。
         Item::query()->whereKey($bom->output_item_id)->lockForUpdate()->firstOrFail();
-        $scope = Bom::query()->where('product_id', $bom->product_id)->where('sku_id', $bom->sku_id)->where('output_item_id', $bom->output_item_id)->orderBy('id')->lockForUpdate()->get();
-        $scope->where('id', '!=', $bom->id)->where('is_default', true)->each->update(['is_default' => false, 'updated_by' => $actor->legacy_id]);
-        if (! $bom->is_default) {
-            $bom->update(['is_default' => true, 'updated_by' => $actor->legacy_id]);
+        // 按工单生成的临时 BOM 会持续增加，只锁定被替换的默认版本。
+        Bom::query()->where('product_id', $bom->product_id)->where('sku_id', $bom->sku_id)->where('output_item_id', $bom->output_item_id)
+            ->whereKeyNot($bom->id)->where('is_default', true)->orderBy('id')->lockForUpdate()->get()
+            ->each->update(['is_default' => false, 'updated_by' => $actor->legacy_id]);
+        if (! $bom->is_default || $bom->submitted_at || $bom->audit_status !== 'approved') {
+            $bom->update(['is_default' => true, 'submitted_at' => null, 'audit_status' => 'approved', 'updated_by' => $actor->legacy_id]);
             $this->log($bom, 'set_default', '设为默认 BOM', $actor->legacy_id);
         }
         $this->assertNoCycle($bom, true);
@@ -255,11 +256,6 @@ class BomApplicationService
         return ApprovalTask::query()->where('business_object_code', 'BOM')->where('business_id', $bom->id);
     }
 
-    private function assertNoPendingApproval(Bom $bom): void
-    {
-        abort_if($this->approvalTasks($bom)->where('task_status', 'PENDING')->exists(), 422, '该 BOM 已进入审核中心，请在审核工作台处理。');
-    }
-
     private function assertLegacyReview(Bom $bom): void
     {
         abort_if($this->approvalTasks($bom)->exists(), 422, '该 BOM 使用正式审批任务，请在审核工作台处理，不能直接通过或驳回。');
@@ -277,8 +273,7 @@ class BomApplicationService
 
     public function resultMessage(Bom $bom, string $fallback): string
     {
-        if ($bom->status === 'active') return 'BOM 已生效'.($bom->is_default ? '，已设为默认版本' : '');
-        if ($bom->submitted_at && $bom->audit_status === 'pending') return 'BOM 已保存并提交审批，审批通过后生效';
+        if ($bom->status === 'active') return 'BOM 已直接生效'.($bom->is_default ? '，已设为默认版本' : '');
         return $fallback;
     }
 

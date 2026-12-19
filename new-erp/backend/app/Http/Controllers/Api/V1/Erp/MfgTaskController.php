@@ -7,11 +7,13 @@ use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\BusinessStaffService;
 use App\Services\Erp\ProductionMediaService;
+use App\Services\Erp\ThirdPartyServiceConfigService;
+use App\Services\Erp\UploadStorage;
 use App\Services\Erp\Manufacturing\MaterialReturnService;
 use App\Services\Erp\Manufacturing\ReceiptService;
 use App\Services\Erp\Manufacturing\TaskQueryService;
 use App\Services\Erp\Manufacturing\TaskService;
-use App\Services\Erp\Manufacturing\WorkOrderService;
+use App\Services\Erp\Manufacturing\WorkOrderReadAccessService;
 use App\Models\Erp\MfgWorkOrderOperation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -22,6 +24,8 @@ use Illuminate\Support\Str;
 /** 车间报工（小程序）、生产作业看板、报废确认、成品入库、工序“能做的人”。 */
 class MfgTaskController extends Controller
 {
+    use CreatesSemiWorkOrders;
+
     public function index(Request $request, TaskQueryService $query)
     {
         [$user, $codes] = $this->user($request, ['production.task.execute', 'production.task.view']);
@@ -42,8 +46,12 @@ class MfgTaskController extends Controller
         $input = $request->validate(['action' => 'required|in:claim,start,pause,stop,pass,prepare,reject,collaborators,assign,semi_order,repair_return',
             'lane' => 'nullable|in:normal,rework']);
         $action = $input['action'];
-        [$user, $codes] = $this->user($request, $action === 'prepare' ? ['production.task.execute', 'production.work_order.edit']
-            : [in_array($action, ['assign', 'stop'], true) ? 'production.task.assign' : 'production.task.execute']);
+        [$user, $codes] = $this->user($request, match ($action) {
+            'semi_order' => WorkOrderReadAccessService::SEMI_ORDER_PERMISSIONS,
+            'prepare' => ['production.task.execute', 'production.work_order.edit'],
+            'assign', 'stop' => ['production.task.assign'],
+            default => ['production.task.execute'],
+        });
         // 旧客户端省略 lane 时，由服务在锁内判断。回查详情必须沿用实际写入的产线。
         $lane = match ($action) {
             'claim' => $tasks->claim($id, $user, $input['lane'] ?? null),
@@ -51,6 +59,7 @@ class MfgTaskController extends Controller
             default => TaskService::lane($input['lane'] ?? null, $id),
         };
         $reminders = [];
+        $warnings = [];
         $message = match ($action) {
             'claim' => $lane === 'rework' ? '已接下返工。' : '接单成功。',
             'start' => $this->run(function () use ($tasks, $id, $user, $lane, $request, &$reminders) {
@@ -65,22 +74,23 @@ class MfgTaskController extends Controller
             'assign' => '已派工。',
             'collaborators' => $this->collaborators($request, $id, $tasks, $user, $lane),
             'pass' => $this->pass($request, $id, $user, $lane),
-            'prepare' => $this->prepare($request, $id, $user),
+            'prepare' => $this->prepare($request, $id, $user, $warnings),
             'reject' => $this->reject($request, $id, $tasks, $user, $lane),
-            'semi_order' => $this->semiOrder($request, $id, $user, $lane),
+            'semi_order' => $this->semiOrder($request, $id, $user, $lane, $codes),
             'repair_return' => $this->run(fn () => app(\App\Services\Erp\ShipmentSerialApplicationService::class)->returnFromTask($id,
                 $request->validate(['repair_id' => 'required|integer|min:1', 'expected_version' => 'required|integer|min:1',
                     'client_command_id' => 'required|string|max:100', 'finished_location_id' => 'required|integer|min:1',
-                    'reason' => 'required|string|max:500']), $user), '返修合格已返回待发区，请在发货作业中重新试水。'),
+                    'reason' => 'required|string|max:500']), $user), '返修合格已返回待发区，请按发货路线重新作业。'),
         };
-        return response()->json(['message' => $message, 'reminders' => $reminders, 'data' => $query->task($id, $user, $codes, $lane)]);
+        return response()->json(['message' => $message, 'reminders' => $reminders, 'warnings' => $warnings, 'data' => $query->task($id, $user, $codes, $lane)]);
     }
 
     /** 待我审核（小程序）：报废申请、不良处置。工单生产负责人审自己工单的，有报废确认权限的都能审。 */
     public function reviews(Request $request, TaskQueryService $query)
     {
         [$user, $codes] = $this->user($request, ['production.task.execute', 'production.scrap.approve']);
-        return response()->json(['data' => $query->reviews($user, $this->canApprove($user, $codes))]);
+        $filters = $request->validate(['page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:50']);
+        return response()->json(['data' => $query->reviews($user, $this->canApprove($user, $codes), $filters)]);
     }
 
     /** 审核员工提交的不良处置（返工 / 报废 / 判定可用）。 */
@@ -108,8 +118,18 @@ class MfgTaskController extends Controller
         $this->user($request, ['production.task.execute']);
         $request->validate(['file' => 'required|image|max:10240']);
         $file = $request->file('file');
-        $path = $file->storeAs('erp/production/photos/'.date('Ymd'), Str::uuid().'.'.strtolower($file->getClientOriginalExtension() ?: 'jpg'), 'public');
-        return response()->json(['data' => ['url' => self::publicUrl($request, $path), 'path' => $path]]);
+        $disk = app(ThirdPartyServiceConfigService::class)->resolveUploadDisk(
+            config('erp.production_media_disk', env('ERP_PRODUCTION_MEDIA_DISK', 'oss')), 'public'
+        );
+        $path = UploadStorage::putFileAs($disk, 'erp/production/photos/'.date('Ymd'), $file, Str::uuid().'.'.$file->extension(),
+            $disk === 'oss' ? ['visibility' => 'public'] : []);
+        try {
+            $url = $disk === 'public' ? self::publicUrl($request, $path) : Storage::disk($disk)->url($path);
+            return response()->json(['data' => ['url' => $url, 'path' => $path, 'storage_disk' => $disk]]);
+        } catch (\Throwable $e) {
+            UploadStorage::discard($disk, $path);
+            throw $e;
+        }
     }
 
     public function media(Request $request, ProductionMediaService $media)
@@ -206,10 +226,7 @@ class MfgTaskController extends Controller
 
     public static function publicUrl(Request $request, string $path): string
     {
-        $url = Storage::disk('public')->url($path);
-        return preg_match('#^https?://#i', $url)
-            ? preg_replace('#^https?://[^/]+#i', $request->getSchemeAndHttpHost(), $url)
-            : rtrim($request->getSchemeAndHttpHost(), '/').'/'.ltrim($url, '/');
+        return UploadStorage::publicUrl($request, $path);
     }
 
     private function collaborators(Request $request, int $id, TaskService $tasks, object $user, string $lane): string
@@ -229,16 +246,17 @@ class MfgTaskController extends Controller
         if (isset($result['completion_action'])) return $this->completionMessage($result, $word).$paused;
         if ($result['next_operation_name']) return $result['passed'].' '.$word.($lane === 'rework' ? '返工' : '').'合格，已交'.$result['next_operation_name'].'。'.$paused;
         if (($result['returned'] ?? 0) > 0) return $result['returned'].' '.$word.'返工合格，已解冻回仓库可用库存，总装那边重新收料就能用。'.$paused;
-        if (($result['repaired'] ?? 0) > 0 && $result['repaired'] === $result['passed']) return $result['passed'].' 台设备返修合格，请仓库在发货单上把设备返回成品位后重新试水。'.$paused;
+        if (($result['repaired'] ?? 0) > 0 && $result['repaired'] === $result['passed']) return $result['passed'].' 台设备返修合格，请确认返回待发区后按发货路线重新作业。'.$paused;
         return $result['passed'].' '.$word.'合格。'.$paused;
     }
 
     /** 已备料：集中下料提前切好的料，不计时直接交下道。 */
-    private function prepare(Request $request, int $id, object $user): string
+    private function prepare(Request $request, int $id, object $user, array &$warnings): string
     {
         $data = $request->validate(['client_command_id' => 'required|string|max:120', 'unit_ids' => 'required|array|min:1|max:1000', 'unit_ids.*' => 'integer|min:1|distinct', 'remark' => 'nullable|string|max:500',
             'cutting_run_id' => 'nullable|integer|min:1'] + $this->completionRules());
         $result = $this->productionCommand('mfg_task.prepare', $id, $data, $user);
+        $warnings = $result['warnings'] ?? [];
         if (isset($result['completion_action'])) return $this->completionMessage($result, $this->unitWord($id));
         if ($result['next_operation_name']) return $result['passed'].' '.$this->unitWord($id).'已备料，交'.$result['next_operation_name'].'。';
         return $result['passed'].' '.$this->unitWord($id).'已备料，生产完成。';
@@ -264,7 +282,7 @@ class MfgTaskController extends Controller
         $message = $result['received_qty'].' '.$word.($result['completion_action'] === 'handoff'
             ? '已交接给'.$result['handoff_operation_name'].(! empty($result['shipment_no']) ? '（'.$result['shipment_no'].'）' : '').'。'
             : '已提交入库，待仓库确认（'.implode('、', $result['receipt_nos'] ?? [$result['receipt_no']]).'）。');
-        if (($result['repaired'] ?? 0) > 0) $message .= '另有 '.$result['repaired'].' 台原设备返修合格，请仓库在发货单上返回成品位后重新试水。';
+        if (($result['repaired'] ?? 0) > 0) $message .= '另有 '.$result['repaired'].' 台原设备返修合格，请确认返回待发区后按发货路线重新作业。';
         return $message;
     }
 
@@ -280,16 +298,15 @@ class MfgTaskController extends Controller
         return $result['count'].' '.$word.'已退回'.$result['return_operation_name'].'返工'.($result['rework_owner_name'] ? '，默认交给 '.$result['rework_owner_name'] : '，等人接返工').'。'.$paused;
     }
 
-    /** 领子件那道的正常生产接单人，可按缺口给半成品下工单。 */
-    private function semiOrder(Request $request, int $id, object $user, string $lane): string
+    private function semiOrder(Request $request, int $id, object $user, string $lane, array $codes): string
     {
         if ($lane !== 'normal') throw new WorkOrderDomainException('lane_invalid', '返工任务不能开半成品工单。');
-        $data = $request->validate(['component_item_id' => 'required|integer|min:1', 'qty' => 'required|integer|min:1|max:100000']);
         $woId = (int) MfgWorkOrderOperation::query()->whereKey($id)->value('work_order_id');
         if (! $woId) throw new WorkOrderDomainException('not_found', '工序不存在。', 404);
-        $child = app(WorkOrderService::class)->createForParent($woId, (int) $data['component_item_id'], (float) $data['qty'], $user, $id);
-        $text = $child->status === 'released' ? '已下达给下料组' : '资料不全，停在计划：'.$child->block_reason;
-        return "半成品工单 {$child->work_order_no}（{$child->item_name} ".(int) $data['qty'].($child->unit_name ?: '')."）已开，{$text}。";
+        $canManage = WorkOrderReadAccessService::canManageSemi(app(AuthContextService::class)->isSuperAdmin($user), $codes);
+        $child = $this->createSemiOrderFromRequest($request, $woId, $user, $canManage, $id);
+        $text = $child->status === 'released' ? '已下达车间' : '停在计划，'.$child->block_reason;
+        return "半成品工单 {$child->work_order_no}（{$child->item_name} ".(float) $child->planned_qty.($child->unit_name ?: '')."）已开，{$text}。";
     }
 
     private function canApprove(object $user, array $codes): bool

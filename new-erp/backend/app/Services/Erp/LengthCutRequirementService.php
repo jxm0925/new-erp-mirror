@@ -48,6 +48,7 @@ class LengthCutRequirementService
                 'cut_thickness_mm' => $dimensions['thickness_mm'], 'piece_qty' => $dimensions['piece_qty'],
                 'allow_cut_rotation' => $dimensions['allow_rotation'], 'cutting_quantity_snapshot' => $snapshot,
                 'cutting_quantity_basis' => $snapshot['quantity_basis'] ?? 'dimensions_pieces', 'total_length_mm' => $snapshot['total_length_mm'] ?? null,
+                ...($snapshot['quantity_source'] === 'manual' ? ['qty' => $snapshot['stored_qty']] : []),
                 'remark' => filled($row['remark'] ?? null) ? trim((string) $row['remark']) : null,
             ];
         }
@@ -99,7 +100,7 @@ class LengthCutRequirementService
                     $template = $matches->count() === 1 ? $matches->first() : ($candidates->count() === 1 ? $candidates->first() : null);
                     if (! $template) throw ValidationException::withMessages(['configuration_snapshot.cut_requirements' => '同一物料存在多条 BOM 下料要求，配置尺寸没有唯一匹配，不能自动套用其他尺寸行。']);
                     $line = $this->lineArray($template);
-                    foreach (['cut_length_mm', 'cut_width_mm', 'cut_thickness_mm', 'piece_qty', 'allow_cut_rotation', 'cutting_quantity_snapshot', 'cutting_quantity_basis', 'total_length_mm'] as $field) {
+                    foreach (['cut_length_mm', 'cut_width_mm', 'cut_thickness_mm', 'piece_qty', 'allow_cut_rotation', 'cutting_quantity_snapshot', 'cutting_quantity_basis', 'total_length_mm', 'qty'] as $field) {
                         if (array_key_exists($field, $requirement)) $line[$field] = $requirement[$field];
                     }
                     $line['configuration_requirement_index'] = $index;
@@ -117,6 +118,15 @@ class LengthCutRequirementService
             $unit = $this->units->canonicalUnit($template->unit ?: $item->unit);
             $baseUnit = $this->units->canonicalUnit($item->unit);
             if (! $unit || ! $baseUnit || (int) $unit->id !== (int) $baseUnit->id) throw ValidationException::withMessages(['items' => '下料 BOM 必须使用物料真实库存基本单位。']);
+            // 配料回写时可保留原裁切尺寸供追溯。再次展开不能用原尺寸反算覆盖本单追加的用量。
+            // 仅复用服务端保存的快照；销售配置或技术尺寸有明确覆盖时，仍须重新校验。
+            $saved = $line['cutting_quantity_snapshot'] ?? null;
+            if ($line['cut_requirement_source'] === 'bom' && ($saved['quantity_source'] ?? null) === 'manual'
+                && ! $stockLines->has($line['id']) && (int) data_get($saved, 'unit.id') === (int) $unit->id
+                && ($saved['mode'] ?? null) === $item->cuttingMode()) {
+                $line['qty'] = $saved['theoretical_qty'] ?? $line['qty'];
+                return $line;
+            }
             $stock = $this->stock($line, $stockLines->get($line['id']));
             $snapshot = $this->calculator->calculate($item, $unit, $line, $stock, 'items.'.$line['id']);
             $line['qty'] = $snapshot['theoretical_qty'];

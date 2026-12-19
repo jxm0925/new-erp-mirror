@@ -7,7 +7,7 @@ namespace App\Http\Controllers\Api\V1\Erp;
 use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\Ai\AiAttachmentTempStore;
-use App\Services\Erp\Ai\{AiAgentService, AiBusinessContextService, AiChatService, AiGatewayService, AiPersonalKnowledgeService, AiToolAccess, AiToolRegistry};
+use App\Services\Erp\Ai\{AiAgentService, AiBusinessContextService, AiChatService, AiGatewayService, AiPersonalKnowledgeService, AiPersonalMemoryService, AiToolAccess, AiToolRegistry};
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -25,6 +25,7 @@ final class AiController extends Controller
         private readonly AiToolRegistry $tools,
         private readonly AiToolAccess $toolAccess,
         private readonly AiPersonalKnowledgeService $personalKnowledge,
+        private readonly AiPersonalMemoryService $memories,
     ) {}
 
     private function actor(Request $request): array
@@ -47,7 +48,7 @@ final class AiController extends Controller
         $super = $this->auth->isSuperAdmin($actor);
         $storageScope = $this->toolAccess->storageScope($actor);
         $canAnalyzeCost = $this->toolAccess->canAnalyzeCost($actor);
-        $tools = array_values($this->tools->available($actor, $codes));
+        $tools = array_values($this->tools->availableForAgent($actor, $codes));
         // 仅在工作台汇总可见的工具说明。模型执行和外部 MCP 仍按各自的密级独立取目录。
         if ($canAnalyzeCost) {
             $tools = array_merge($tools, array_values($this->tools->available($actor, $codes, 'L3')));
@@ -56,6 +57,7 @@ final class AiController extends Controller
             'runtime' => $this->gateway->runtimeStatus(), 'agents' => $this->agents->listing($actor, $codes, ['per_page' => 50]),
             'tools' => $tools,
             'personal_kb' => $this->personalKnowledge->summary($actor),
+            'personal_memory' => $this->memories->summary($actor),
             'agent_builder' => ['code' => 'agent_builder', 'name' => '对话创建智能体'],
             'permissions' => ['studio_manage' => $this->agents->canManage($actor),
                 'cost_analyze' => $canAnalyzeCost,
@@ -67,7 +69,7 @@ final class AiController extends Controller
                 'crm_followup_use' => $super || AiBusinessContextService::canUseFollowup($codes),
                 'third_party_manage' => $super || in_array('system.third_party_service.manage', $codes, true),
                 'audit_view' => $super || in_array('ai.audit.view', $codes, true)],
-        ]]);
+        ]], 200, ['Cache-Control' => 'private, no-store']);
     }
 
     public function sessions(Request $request)
@@ -86,8 +88,27 @@ final class AiController extends Controller
     public function session(Request $request, int $id)
     {
         [$actor, $codes] = $this->actor($request);
-        return response()->json(['data' => $this->chat->detail($id, $this->page($request), $actor, $codes)],
+        $filters = $this->page($request) + $request->validate(['parent_id' => 'nullable|integer|min:1']);
+        return response()->json(['data' => $this->chat->detail($id, $filters, $actor, $codes)],
             200, ['Cache-Control' => 'private, no-store']);
+    }
+
+    public function compactSession(Request $request, int $id)
+    {
+        $headers = ['Cache-Control' => 'private, no-store'];
+        try {
+            [$actor, $codes] = $this->actor($request);
+            $result = $this->chat->compactSession($id, $request->all(), $actor, $codes);
+            return response()->json(['data' => $result], 200, $headers);
+        } catch (ValidationException $e) {
+            return response()->json(['message' => '请检查压缩参数。', 'errors' => $e->errors()], 422, $headers);
+        } catch (ModelNotFoundException) {
+            return response()->json(['message' => '对话不存在或不可访问。'], 404, $headers);
+        } catch (HttpExceptionInterface $e) {
+            return response()->json(['message' => $e->getMessage() ?: '无权访问该对话。'], $e->getStatusCode(), $headers);
+        } catch (Throwable) {
+            return response()->json(['message' => '对话压缩暂不可用，请稍后重试。'], 503, $headers);
+        }
     }
 
     public function tablePage(Request $request, int $id)

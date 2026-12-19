@@ -11,7 +11,15 @@ function minutesText(m) {
   const v = Number(m || 0);
   return v >= 60 ? `${Math.floor(v / 60)}时${Math.round(v % 60)}分` : `${Math.round(v)}分`;
 }
-const { buildSpecText } = require('./task-format');
+const { buildSpecText, parseSerial } = require('./task-format');
+
+function scrapWarning(units, selected) {
+  const blocked = units.filter(u => selected[u.id] && u.can_scrap === false);
+  if (!blocked.length) return '';
+  const first = blocked[0];
+  return (first.serial_no || '第' + first.unit_no + '台') + (blocked.length > 1 ? '等' + blocked.length + '台' : '')
+    + '：' + (first.scrap_block_reason || '当前不能制造报废');
+}
 
 const materialActions = require('./materials');
 const reportActions = require('./reporting');
@@ -22,7 +30,7 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
   data: {
     id: 0, lane: '', task: null, loading: true, busy: false, error: '', selected: {}, selectedCount: 0, selectedCompletionCount: 0, clockText: '00:00:00',
     workTab: 'report',
-    panel: '', rejectCurrent: false, runPick: 0, selectedHasStock: false,
+    panel: '', semiForm: null, rejectCurrent: false, runPick: 0, selectedHasStock: false, scrapWarning: '',
     reject: { mode: 'return', returnId: 0, tags: {}, reason: '', media: [] }, uploading: false,
     peopleKeyword: '', peopleRows: [], peoplePage: 1, peopleLast: 1, picked: [], showMaterials: false, showSemiMaterials: false,
     completionLocatorOpen: false,
@@ -31,15 +39,35 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
       planActions: [], planNeedsReview: false, planReviewers: '', planAction: '', planMaterial: 0, planStart: 0, planMedia: [], hasMade: false },
   },
   onLoad(options) { this.initialReturnType = options.return_type === 'cancellation' ? 'cancellation' : ''; this.initialReturnDispositionId = Number(options.disposition_id || 0); this.setData({ id: Number(options.id || 0), lane: options.lane === 'rework' ? 'rework' : (options.lane === 'normal' ? 'normal' : '') }); this.load(); },
-  onShow() { this.hidden = false; if (view.resumingScan(this) || this.mediaReturning) { this.mediaReturning = false; this.startClock(); return; } if (this.data.task) this.load(true); },
+  onShow() {
+    this.hidden = false;
+    if (view.resumingScan(this) || this.mediaReturning || (this.data.panel === 'semi' && this.data.busy)) {
+      this.mediaReturning = false;
+      this.startClock();
+      return;
+    }
+    if (this.data.task) this.load(true);
+  },
   onHide() { this.hidden = true; this.stopClock(); if (this.mediaActive || this._warehouseScanActive || this._warehouseScanReturning) this.mediaReturning = true; else this.closeCompletionLocator(); },
   mediaActivity(event) { this.mediaActive = event.detail.active; },
   mediaBusy(event) { this.setData({ uploading: event.detail.busy }); },
-  onUnload() { this.completionJob = null; this.stopClock(); this.sequence = (this.sequence || 0) + 1; },
-  onPullDownRefresh() { this.load().finally(() => wx.stopPullDownRefresh()); },
+  onUnload() { this.unloaded = true; this.completionJob = null; this.stopClock(); this.sequence = (this.sequence || 0) + 1; },
+  onPullDownRefresh() {
+    if (this.data.busy || this.data.panel === 'semi') return wx.stopPullDownRefresh();
+    this.load().finally(() => wx.stopPullDownRefresh());
+  },
   switchWorkTab(event) {
     const tab = event && event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.tab;
     if (tab && tab !== this.data.workTab) this.setData({ workTab: tab });
+  },
+  viewTaskDrawings(event) {
+    const first = this.data.task.workshop_reference.files[0];
+    const preview = event.currentTarget.dataset.first;
+    this.setData({ workTab: 'docs' }, () => {
+      wx.pageScrollTo({ selector: '.tk-seg-tabs', duration: 160 });
+      const reference = this.selectComponent('#taskReference');
+      if (reference && first && preview) reference.openFile(first.id || 'file-0');
+    });
   },
   load(keepSelection) {
     const sequence = this.sequence = (this.sequence || 0) + 1;
@@ -101,6 +129,8 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
     const materialSummary = { total: materials.length, ready: matReady, short: materials.length - matReady };
 
     const semiRows = (task.semi_components || []).map(r => Object.assign({}, r, {
+      positionText: ['用料行 ' + r.material_id, r.position_path ? '位置 ' + r.position_path : (r.bom_item_id ? 'BOM 行 ' + r.bom_item_id : ''),
+        r.child_bom_no || r.child_bom_id ? '子 BOM ' + (r.child_bom_no || '#' + r.child_bom_id) : ''].filter(Boolean).join(' · '),
       specText: buildSpecText(r),
       requiredText: view.quantity(r.required_qty), issuedText: view.quantity(r.issued_qty),
       availableText: view.quantity(r.available_qty), openText: view.quantity(r.open_qty), heldText: view.quantity(r.held_qty), gapText: view.quantity(r.gap_qty),
@@ -108,9 +138,9 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
     const semiReady = semiRows.filter(r => !(Number(r.gap_qty || 0) > 0.00001)).length;
     const semiSummary = { total: semiRows.length, ready: semiReady, short: semiRows.length - semiReady };
 
-    // 合并计算本道工序总用料项数与未齐套数（避免 semiRows 与 materials 同名物料重复统计）
-    const matItemIds = new Set(materials.map(m => Number(m.component_item_id || 0)).filter(Boolean));
-    const extraSemiRows = semiRows.filter(r => !matItemIds.has(Number(r.component_item_id || 0)));
+    // 同一物料可分布在多个 BOM 位置，只有同一用料行才重复。
+    const materialIds = new Set(materials.map(m => m.id));
+    const extraSemiRows = semiRows.filter(r => !materialIds.has(r.material_id));
     const extraSemiShort = extraSemiRows.filter(r => Number(r.gap_qty || 0) > 0.00001).length;
     const totalMaterialItems = materials.length + extraSemiRows.length;
     const totalShortCount = materialSummary.short + extraSemiShort;
@@ -161,11 +191,14 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
         unsignedDeliveryCount,
         orderChangedText: ((task.order_info && task.order_info.changed) || []).map(c => c.label).join('、'),
         semiRows,
+        semiOrderHint: !['planned', 'released', 'in_progress', 'paused'].includes(wo.status) ? '当前工单状态不能开半成品子工单。'
+          : task.allowed && task.allowed.claim ? '请先接下本道工序，再开半成品子工单。' : '需由本道接单人或有工单创建、编辑权限的主管开单。',
         semiSummary,
         totalMaterialItems,
         totalShortCount,
         totalReadyCount,
         hasReference,
+        refFilesCount,
         docsCount,
         participants: (task.participants || []).map(p => Object.assign({}, p, { is_me: Number(p.employee_legacy_id) === me })),
         plannedText: view.quantity(task.progress.planned), doneText: view.quantity(task.progress.done),
@@ -178,6 +211,7 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
         needsCuttingStart: Boolean(task.cutting && task.cutting.reportable_units > 0 && !task.my.timing && !(Number(task.my.closed_minutes || 0) > 0)),
       }),
       selected, selectedCount: Object.keys(selected).length,
+      scrapWarning: scrapWarning(units, selected),
       selectedCompletionCount: units.filter(u => selected[u.id] && u.needs_completion).length,
       selectedHasStock: units.some(u => selected[u.id] && u.production_destination === 'stock'),
       shareText, loading: false,
@@ -189,7 +223,7 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
   startClock() {
     this.stopClock();
     const task = this.data.task;
-    if (!task) return;
+    if (!task || this.hidden) return;
     const base = Number(task.my.closed_minutes || 0) * 60;
     const started = task.my.timing && task.my.started_at ? new Date(task.my.started_at).getTime() : 0;
     const deadline = task.my.timing_deadline_at ? new Date(task.my.timing_deadline_at).getTime() : 0;
@@ -218,20 +252,28 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
     this.setSelection(selected);
   },
   scan() {
+    if (this.data.busy || this.data.loading || this._warehouseScanActive) return;
+    const task = this.data.task;
+    this._warehouseScanActive = true;
     wx.scanCode({
       success: result => {
-        const code = String(result.result || '').trim();
-        const unit = (this.data.task.units || []).find(u => u.serial_no && (code === u.serial_no || code.endsWith(u.serial_no) || code.indexOf(u.serial_no) >= 0));
-        if (!unit) { wx.showToast({ title: `该序列号不在本工序${this.data.task.isRework ? '返工' : ''}范围内`, icon: 'none' }); return; }
+        if (this.unloaded || task !== this.data.task) return;
+        const parsed = parseSerial(result.result || result.path);
+        if (!parsed) return wx.showToast({ title: '未识别到唯一序列号', icon: 'none' });
+        const matches = (task.units || []).filter(u => u.serial_no === parsed);
+        if (matches.length !== 1) return wx.showToast({ title: matches.length ? '序列号重复，请核对设备' : '序列号不在当前任务中', icon: 'none' });
+        const unit = matches[0];
         if (!unit.selectable) { wx.showToast({ title: unit.status_label || '该编号当前不能作业', icon: 'none' }); return; }
         const selected = Object.assign({}, this.data.selected, { [unit.id]: true });
         this.setSelection(selected);
         wx.showToast({ title: `已选中 ${unit.serial_no}`, icon: 'none' });
       },
+      complete: () => { this._warehouseScanActive = false; },
     });
   },
   setSelection(selected) {
     this.setData({ selected, selectedCount: Object.keys(selected).length,
+      scrapWarning: scrapWarning(this.data.task.units || [], selected),
       selectedHasStock: (this.data.task.units || []).some(u => selected[u.id] && u.production_destination === 'stock'),
       selectedCompletionCount: (this.data.task.units || []).filter(u => selected[u.id] && u.needs_completion).length });
   },
@@ -251,7 +293,9 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
         view.modal(this, { theme: 'warn', title: '已开始计时', infoMain: '子件还没有着落，完成本工序前必须收齐', infoSub: response.reminders.join('；'), showCancel: false, confirmText: '知道了' });
       } else wx.showToast({ title: response.message || okText || '已完成', icon: 'none', duration: 2500 });
       this.setData({ panel: '' });
-      if (response.data) this.apply(response.data); else this.load();
+      // 动作回包已按实际产线重查详情。接单不改变本次选中的设备，也不能自动代签。
+      if (response.data) this.apply(response.data, payload.action === 'claim');
+      else return this.load(payload.action === 'claim').then(() => true);
       return true;
     }).catch(error => {
       if (error && error.errorCode === 'material_not_received') {
@@ -285,10 +329,14 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
       return false;
     }).finally(() => this.setData({ busy: false }));
   },
-  claim() { this.run({ action: 'claim' }, '接单成功'); },
+  claim() {
+    const { task, busy, loading } = this.data;
+    if (busy || loading || !task || !task.allowed || !task.allowed.claim) return;
+    return this.run({ action: 'claim' }, '接单成功');
+  },
   switchLane() {
     const other = this.data.task && this.data.task.other_lane;
-    if (!other || !other.count) return;
+    if (this.data.busy || this.data.loading || !other || !other.count) return;
     this.setData({ lane: other.lane, selected: {}, selectedCount: 0, selectedCompletionCount: 0, panel: '' });
     this.load();
   },
@@ -303,7 +351,7 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
 
 
 
-  closePanel() { if (!this.data.busy && !this.data.uploading) this.setData({ panel: '' }); },
+  closePanel() { if (!this.data.busy && !this.data.uploading) this.setData({ panel: '', semiForm: null }); },
   stop() {},
 
   openWorkOrder(event) {

@@ -100,7 +100,7 @@
                   <span class="text-muted">无需物理发货，不产生制造作业</span>
                 </template>
                 <template v-else>
-                  <div v-if="row.production_qty > 0 && row.routing_summary && row.routing_summary.production_operations.length" class="route-flow">
+                  <div v-if="row.production_qty > 0 && hasProductionRoute(row)" class="route-flow">
                     <span class="flow-label">制造工序</span>
                     <template v-for="(op, i) in row.routing_summary.production_operations">
                       <span v-if="i" :key="'a' + i" class="flow-arrow">›</span>
@@ -118,14 +118,14 @@
                     <span v-else class="chip chip-muted">无独立发货包装</span>
                   </div>
                   <div class="route-flow readiness-flow">
-                    <span v-if="row.production_qty > 0" :class="['chip', bomReadiness(row).ready ? 'chip-ready' : 'chip-missing']">
+                    <span v-if="row.production_qty > 0" :class="['chip', bomReadiness(row).ready ? 'chip-ready' : 'chip-muted']">
                       {{ bomReadiness(row).text }}
                     </span>
-                    <span v-if="row.routing_summary" class="chip chip-ready">
+                    <span v-if="row.routing_summary && (!row.production_qty || hasProductionRoute(row))" class="chip chip-ready">
                       {{ row.routing_summary.routing_name }} V{{ row.routing_summary.version }} ✓
                     </span>
                     <template v-else>
-                      <span class="chip chip-missing">未配置工艺路线</span>
+                      <span class="chip chip-missing">{{ row.routing_summary ? '路线缺少车间工序' : '未配置工艺路线' }}</span>
                       <span v-if="$can('production.routing.create')" class="action-link-theme" @click="$router.push('/production/routings/new')">去配置路线</span>
                     </template>
                     <span v-if="row.data_readiness && row.data_readiness.drawing === 'ready'" class="chip chip-ready">图纸就绪 ✓</span>
@@ -139,9 +139,9 @@
 
               <!-- 备货数量分配 -->
               <div class="line-qty-col">
-                <div v-if="row.is_special_customized" class="custom-requirement">
-                  <span class="chip chip-warning">特殊定制</span>
-                  <p>{{ row.customization_description || '未填写定制说明' }}</p>
+                <div v-if="row.is_customized || row.is_special_customized" class="custom-requirement">
+                  <span class="chip chip-warning">定制</span>
+                  <p v-if="row.customization_description">{{ row.customization_description }}</p>
                 </div>
                 <el-radio-group v-if="row.can_choose_custom_production" v-model="row.custom_fulfillment_choice" class="custom-fulfillment-choice" size="mini" :disabled="!editable || row.plan_locked" @change="changeCustomFulfillment(row)">
                   <el-radio label="purchase">供应商定制（转采购）</el-radio>
@@ -350,7 +350,7 @@
               <h2 class="section-title">生产流转联动规则</h2>
             </div>
             <ul class="rule-bullets">
-              <li>生产工单确认后自动下达并生成唯一产品序列号（SN）</li>
+              <li>已有生效车间工艺路线时，确认后自动下达工单并生成产品序列号（SN）</li>
               <li>实物产品同步下达到发货端备货，实际发出时确定批次</li>
               <li>仓储部门依据工艺工序齐套发料，车间班组核实签收</li>
               <li>生产主管可在工单管理中调整负责人、完工交期与优先级</li>
@@ -474,8 +474,8 @@ export default {
       this.lines.forEach(row => {
         if (this.lineBlocked(row)) list.push({ block: true, title: `第 ${row.line_no} 行：${this.blockingReason(row)}`, text: '请核准分配数量后再行提交' })
         if (!this.isPhysical(row)) return
-        if (!row.routing_summary) list.push({ title: `${row.product_name || row.item_name}未配置工艺路线`, text: row.production_qty > 0 ? '工单将保持计划状态，待工艺路线维护完毕后由生产主管下达' : '仅作前置提醒，不影响当前备货确认' })
-        if (!row.plan_locked && row.production_qty > 0 && !row.bom_summary) list.push({ title: `${row.product_name || row.item_name}缺失有效 BOM`, text: row.bom_block_reason || '工单将保持计划状态，待标准BOM补充后由生产主管下达' })
+        if (!row.routing_summary || (row.production_qty > 0 && !this.hasProductionRoute(row))) list.push({ title: `${row.product_name || row.item_name}未配置有效车间工艺路线`, text: row.production_qty > 0 ? '工单将保持计划状态，待工艺路线维护完毕后由生产主管下达' : '仅作前置提醒，不影响当前备货确认' })
+        if (!row.plan_locked && row.production_qty > 0 && row.bom_block_reason) list.push({ title: `${row.product_name || row.item_name}的 BOM 需要核对`, text: row.bom_block_reason })
       })
       return list
     }
@@ -576,13 +576,18 @@ export default {
     productionBaseQty (row) {
       return Number((Number(row.production_qty || 0) * Number(row.fulfillment_factor || 0)).toFixed(8))
     },
+    hasProductionRoute (row) {
+      // 切换外购定制的履约方式后，初次预览的 data_readiness 可能仍是无需生产。仅发货路线不能下达车间工单。
+      return !!row.routing_summary?.production_operations?.length
+    },
     bomReadiness (row) {
       if (row.plan_locked) {
         const recorded = (row.confirmed_production_batches || []).filter(batch => batch.demand_status !== 'superseded')
         const ready = recorded.length > 0 && recorded.every(batch => batch.bom_detail)
         return { ready, text: ready ? '本批BOM已冻结 ✓' : '未记录本批BOM' }
       }
-      return { ready: !!row.bom_summary, text: row.bom_summary ? `BOM V${row.bom_summary.version} ✓` : '缺少 BOM' }
+      if (row.bom_block_reason) return { ready: false, text: 'BOM 待核对' }
+      return { ready: !!row.bom_summary, text: row.bom_summary ? `BOM V${row.bom_summary.version} ✓` : '暂无 BOM' }
     },
     bomEditable (row) {
       return !!this.editable && !this.loading && !this.submitting && !row.plan_locked
@@ -747,7 +752,8 @@ export default {
       if (this.isNoDelivery(row)) return '→ 无需物理发货交付'
       const parts = []
       if (row.production_qty > 0) {
-        parts.push(row.is_special_customized ? '安排定制工单 1 张（待技术审核）' : (row.routing_summary && row.bom_summary ? '安排生产工单 1 张（自动下达）' : '安排生产工单 1 张（资料待补齐）'))
+        parts.push(this.hasProductionRoute(row) && !row.bom_block_reason ? '安排生产工单 1 张（自动下达）' : '安排生产工单 1 张（资料待补齐）')
+        if (!row.bom_summary && !row.bom_block_reason) parts.push('暂无 BOM，可在生产配料时按订单选料自动生成临时 BOM')
       }
       if (row.inventory_qty > 0) parts.push(`调拨库存 ${this.number(row.inventory_qty)}`)
       if (row.purchase_qty > 0) parts.push(`采购外购 ${this.number(row.purchase_qty)}（到货后自动锁定）`)
@@ -784,10 +790,11 @@ export default {
             line.operation_note_reason = this.adjustmentReason.trim() || null
           })
           const actions = []
-          if (this.summary.production) actions.push(`${payload.lines.some(hasBomAdjustments) ? '按本单调整后的 BOM' : '按订单'}生成 ${this.summary.production} 张生产工单`)
+          const bomNotice = payload.lines.some(hasBomAdjustments) ? '本单调整将生成订单专属临时 BOM，不影响标准 BOM。' : ''
+          if (this.summary.production) actions.push(`按订单生成 ${this.summary.production} 张生产工单`)
           if (this.summary.production || this.summary.inventory || this.summary.purchase) actions.push('通知发货端按订单备货')
           await this.$confirm(
-            actions.length ? `提交后将${actions.join('，并')}。确认下达？` : '确认保存当前销售订单的备货分配方案？',
+            actions.length ? `提交后将${actions.join('，并')}。${bomNotice}确认提交？` : '确认保存当前销售订单的备货分配方案？',
             '提交生产备货确认',
             { type: 'warning', confirmButtonText: '确认提交', cancelButtonText: '取消' }
           )
@@ -1172,8 +1179,7 @@ export default {
 }
 .qty-grid {
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(72px, 100%), 1fr));
   gap: 6px;
 }
 .qty-cell {
@@ -1213,6 +1219,7 @@ export default {
 }
 .result-badge {
   font-size: 12px;
+  line-height: 1.6;
   margin-top: 4px;
 }
 .adjusted-tip {
@@ -1331,6 +1338,7 @@ export default {
 
 /* 风险提醒 */
 .attention-item {
+  overflow-wrap: anywhere;
   padding: 6px 0;
   border-bottom: 1px solid #f1f5f9;
   font-size: 12px;

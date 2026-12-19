@@ -1055,13 +1055,16 @@ final class AssemblyDisplayQueryService
         return MfgDrawing::query()
             ->whereIn('work_order_id', $ids)
             ->where('status', 'active')
-            // 公共大屏没有员工身份，CRM 私有图纸只在已登录的工单、任务资料中读取。
-            ->where('storage_disk', 'public')
-            ->get(['id', 'work_order_id', 'drawing_name', 'original_name', 'url', 'storage_path', 'mime_type', 'version_no', 'uploaded_by', 'uploaded_at'])
+            // 免登录看板只放行公开工单目录。OSS 同时存放 CRM 和版本库的私有图纸，不能按盘名全部放行。
+            ->where(fn (Builder $q) => $q->where('storage_disk', 'public')
+                ->orWhere(fn (Builder $oss) => $oss->where('storage_disk', 'oss')
+                    ->where('storage_path', 'like', WorkOrderDrawingService::PUBLIC_DIRECTORY.'%')))
+            ->get(['id', 'work_order_id', 'drawing_name', 'original_name', 'url', 'storage_disk', 'storage_path', 'mime_type', 'version_no', 'uploaded_by', 'uploaded_at'])
             ->groupBy('work_order_id')
             ->map(function ($rows) {
                 return $rows->map(function ($d) {
-                    $url = $this->normalizeFileUrl(str_starts_with((string) $d->url, '/api/v1/erp/production/technical-drawings/') ? null : $d->url, $d->storage_path);
+                    $url = $this->normalizeFileUrl(str_starts_with((string) $d->url, '/api/v1/erp/production/technical-drawings/') ? null : $d->url,
+                        $d->storage_path, $d->storage_disk);
                     if (! $url) {
                         return null;
                     }
@@ -1101,7 +1104,7 @@ final class AssemblyDisplayQueryService
                 && ! str_starts_with((string) $att->mime_type, 'image/')) {
                 continue;
             }
-            $url = $this->normalizeFileUrl($att->url, $att->storage_disk === 'public' ? $att->storage_path : null);
+            $url = $this->normalizeFileUrl($att->url, $att->storage_path, $att->storage_disk);
             if (! $url) {
                 continue;
             }
@@ -1264,7 +1267,7 @@ final class AssemblyDisplayQueryService
         return collect($files)
             ->filter(fn ($file) => is_array($file) && ! in_array($file['status'] ?? 'active', ['deleted', 'replaced'], true))
             ->map(function ($file) {
-                $url = $this->normalizeFileUrl($file['url'] ?? null, $file['storage_path'] ?? null);
+                $url = $this->normalizeFileUrl($file['url'] ?? null, $file['storage_path'] ?? null, $file['storage_disk'] ?? 'public');
                 if (! $url) {
                     return null;
                 }
@@ -1281,16 +1284,19 @@ final class AssemblyDisplayQueryService
             ->all();
     }
 
-    private function normalizeFileUrl(?string $url, ?string $storagePath = null): ?string
+    private function normalizeFileUrl(?string $url, ?string $storagePath, ?string $disk): ?string
     {
+        if ($disk === 'oss') {
+            $url = WorkOrderDrawingService::ossPreviewUrl($storagePath, $url);
+        }
         $candidate = trim((string) $url);
-        if ($candidate === '' && $storagePath) {
+        if ($candidate === '' && $storagePath && $disk === 'public') {
             $candidate = Storage::disk('public')->url($storagePath);
         }
         if ($candidate === '') {
             return null;
         }
-        if (str_starts_with($candidate, '/storage/') || str_starts_with($candidate, 'storage/')) {
+        if ($disk !== 'oss' && (str_starts_with($candidate, '/storage/') || str_starts_with($candidate, 'storage/'))) {
             $candidate = url('/'.ltrim($candidate, '/'));
         }
         if (! filter_var($candidate, FILTER_VALIDATE_URL)) {

@@ -3,8 +3,38 @@
 
 .tk-v2-page {
   position: relative;
+  box-sizing: border-box;
+  min-width: 0;
   overflow-x: hidden;
   padding-top: 16rpx;
+}
+
+.tk-drawing-shortcut {
+  box-sizing: border-box;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14rpx;
+  padding: 18rpx 20rpx;
+  margin-bottom: 18rpx;
+  background: #f0fdf4;
+  color: #00763f;
+  border: 1rpx solid #bbf7d0;
+  border-radius: 18rpx;
+  font-size: 25rpx;
+  font-weight: 600;
+}
+
+.tk-drawing-title {
+  min-width: 0;
+  flex: 1;
+  font-size: 27rpx;
+}
+
+.tk-drawing-all {
+  padding-left: 16rpx;
+  border-left: 1rpx solid #bbf7d0;
 }
 
 .tk-top-bg {
@@ -496,10 +526,10 @@
   color: #475569;
   border: 1rpx solid #e2e8f0;
 }
-.tk-tool-pill.red {
-  background: #fff5f5;
-  color: #d81e06;
-  border-color: #fecaca;
+.tk-tool-pill.scan {
+  background: #f0fdf4;
+  color: #008b4b;
+  border-color: #bbf7d0;
 }
 
 .tk-unit-row {
@@ -516,8 +546,12 @@
   margin-bottom: 0;
 }
 .tk-unit-row.selected {
-  background: #fff5f5;
-  border-color: #fca5a5;
+  background: #f0fdf4;
+  border-color: #008b4b;
+}
+.tk-unit-row .tk-check.on {
+  background: #008b4b;
+  border-color: #008b4b;
 }
 .tk-unit-row.off {
   opacity: 0.55;
@@ -526,6 +560,7 @@
 .tk-unit-main {
   flex: 1;
   min-width: 0;
+  word-break: break-all;
   display: flex;
   flex-direction: column;
   gap: 4rpx;
@@ -610,9 +645,9 @@
 }
 
 .tk-cut-btn.primary {
-  background: #fff5f5;
-  color: #d81e06;
-  border: 2rpx solid #fca5a5;
+  background: #f0fdf4;
+  color: #008b4b;
+  border: 2rpx solid #bbf7d0;
 }
 
 .tk-cut-btn.ghost {
@@ -646,9 +681,9 @@
   font-weight: 800;
   padding: 8rpx 20rpx;
   border-radius: 999rpx;
-  background: #fff1f0;
-  color: #d81e06;
-  border: 1rpx solid #fecaca;
+  background: #f0fdf4;
+  color: #008b4b;
+  border: 1rpx solid #bbf7d0;
 }
 
 /* ==================== 本道用料结构化表格 ==================== */
@@ -760,11 +795,13 @@
 
 .tk-state-pill {
   display: inline-block;
+  max-width: 100%;
   font-size: 20rpx;
   font-weight: 800;
   padding: 4rpx 12rpx;
   border-radius: 10rpx;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .tk-state-pill.short {
   background: #fff1f0;
@@ -779,9 +816,10 @@
 
 .tk-mt-action-bar {
   padding: 12rpx 16rpx;
-  background: #fff8f6;
-  border-top: 1rpx dashed #fee2e2;
+  background: #f0fdf4;
+  border-top: 1rpx solid #dcfce7;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12rpx;
@@ -789,16 +827,16 @@
 
 .tk-mt-action-hint {
   font-size: 21rpx;
-  color: #94a3b8;
+  color: #475569;
+  overflow-wrap: anywhere;
 }
 
 .tk-mt-order-pill {
   font-size: 22rpx;
   font-weight: 800;
-  color: #d81e06;
-  background: #ffffff;
-  border: 1rpx solid #fca5a5;
-  padding: 6rpx 18rpx;
+  color: #fff;
+  background: #008b4b;
+  padding: 12rpx 18rpx;
   border-radius: 999rpx;
   flex-shrink: 0;
 }
@@ -873,6 +911,44 @@
   flex-direction: column;
   gap: 12rpx;
   flex-shrink: 0;
+}
+
+.tk-claim-bar {
+  display: flex;
+  align-items: center;
+  gap: 20rpx;
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 16rpx 0;
+  padding: 16rpx 22rpx;
+  background: #f0fdf4;
+  color: #006334;
+  font-size: 25rpx;
+  border-radius: 16rpx;
+}
+
+.tk-claim-bar text {
+  flex: 1;
+  min-width: 0;
+}
+
+.tk-claim-btn {
+  flex-shrink: 0;
+  background: #008b4b;
+  color: #fff;
+}
+
+.tk-semi-position {
+  padding: 8rpx 0;
+  font-size: 23rpx;
+  color: #475569;
+  word-break: break-all;
+}
+
+.tk-restricted {
+  color: #92400e;
+  font-weight: 600;
+  word-break: break-all;
 }
 
 .tk-timer-btn {
@@ -1076,4 +1152,162 @@
 .tk-v2-page .f-labor-card .tk-timer-v2 {
   margin: 0 0 16rpx;
   box-shadow: none;
+}
+
+.tk-semi-mask,
+.tk-semi-mask view,
+.tk-semi-mask text,
+.tk-semi-mask scroll-view,
+.tk-semi-mask input,
+.tk-semi-mask textarea,
+.tk-semi-mask button {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.tk-semi-mask,
+.tk-reject-mask {
+  box-sizing: border-box;
+  padding: 24rpx;
+  justify-content: center;
+  align-items: center;
+}
+
+.tk-semi-mask .tk-sheet,
+.tk-reject-mask .tk-sheet {
+  min-width: 0;
+  max-height: 85vh;
+  border-radius: 24rpx;
+}
+
+.tk-reject-mask .tk-sheet-body {
+  flex: 0 1 auto;
+  height: 60vh;
+  word-break: break-all;
+}
+
+.tk-reject-mask .tk-textarea {
+  box-sizing: border-box;
+}
+
+.tk-semi-sheet {
+  max-width: 600px;
+  max-height: 85vh;
+  font-size: 26rpx;
+  color: #1e293b;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.tk-semi-sheet .tk-sheet-title::before {
+  background: #008b4b;
+}
+
+.tk-semi-sheet .tk-sheet-head,
+.tk-semi-sheet .tk-sheet-foot {
+  flex-shrink: 0;
+}
+
+.tk-semi-sheet .tk-sheet-body {
+  flex: 0 1 auto;
+  height: 60vh;
+  min-height: 0;
+}
+
+.tk-semi-item {
+  font-size: 30rpx;
+  font-weight: 700;
+}
+
+.tk-semi-sub {
+  color: #64748b;
+  font-size: 23rpx;
+}
+
+.tk-semi-label {
+  display: flex;
+  justify-content: space-between;
+  margin: 24rpx 0 8rpx;
+  font-weight: 600;
+}
+
+.tk-semi-count {
+  color: #008b4b;
+}
+
+.tk-semi-field {
+  width: 100%;
+  height: 76rpx;
+  padding: 12rpx 16rpx;
+  border-radius: 14rpx;
+  border: 2rpx solid #e2e8f0;
+  background: #f8fafc;
+  font-size: 26rpx;
+}
+
+.tk-semi-remark {
+  height: 130rpx;
+}
+
+.tk-semi-choices,
+.tk-semi-file {
+  display: flex;
+  gap: 14rpx;
+  margin-top: 12rpx;
+}
+
+.tk-semi-file {
+  align-items: center;
+  border-bottom: 1rpx solid #e2e8f0;
+  padding: 8rpx 0;
+}
+
+.tk-semi-name {
+  flex: 1;
+  word-break: break-all;
+}
+
+.tk-semi-remove {
+  color: #b91c1c;
+  padding: 10rpx 4rpx;
+}
+
+.tk-semi-hint {
+  margin-top: 10rpx;
+  color: #a16207;
+  font-size: 23rpx;
+}
+
+.tk-semi-sheet .tk-semi-btn {
+  flex: 1;
+  width: auto;
+  min-height: 78rpx;
+  padding: 10rpx;
+  margin: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  font-size: 25rpx;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #00763f;
+  background: #f0fdf4;
+  border: 1rpx solid #bbf7d0;
+  border-radius: 16rpx;
+  white-space: normal;
+}
+
+.tk-semi-btn::after {
+  border: 0;
+}
+
+.tk-semi-sheet .tk-semi-submit {
+  flex: 2;
+  color: #fff;
+  background: #008b4b;
+  border-color: #008b4b;
+}
+
+.tk-semi-btn[disabled] {
+  opacity: .55;
 }

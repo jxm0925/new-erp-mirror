@@ -5,8 +5,9 @@ namespace App\Services\Erp\Crm;
 use App\Models\Erp\CrmAttachment;
 use App\Models\Erp\CrmFollowup;
 use App\Models\Erp\CrmOpportunityFile;
+use App\Services\Erp\ThirdPartyServiceConfigService;
+use App\Services\Erp\UploadStorage;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Throwable;
@@ -16,14 +17,15 @@ final class CrmAttachmentApplicationService
 {
     public function upload(UploadedFile $file, object $actor): CrmAttachment
     {
-        $path = Storage::disk('local')->putFileAs('crm/'.now()->format('Ym'), $file, Str::uuid().'.'.$file->extension());
-        abort_unless($path, 500, '附件保存失败，请重试。');
+        $disk = app(ThirdPartyServiceConfigService::class)->resolveUploadDisk(config('erp.crm_attachment_disk', env('ERP_CRM_ATTACHMENT_DISK', 'oss')), 'local');
+        $path = UploadStorage::putFileAs($disk, 'crm/'.now()->format('Ym'), $file, Str::uuid().'.'.$file->extension(),
+            $disk === 'oss' ? ['visibility' => 'private'] : []);
         try {
             return CrmAttachment::create(['name' => mb_substr(basename($file->getClientOriginalName()), 0, 255), 'mime_type' => $file->getMimeType(),
-                'size' => $file->getSize(), 'storage_disk' => 'local', 'storage_path' => $path,
+                'size' => $file->getSize(), 'storage_disk' => $disk, 'storage_path' => $path,
                 'uploaded_by_legacy_id' => $actor->legacy_id, 'uploaded_by_name' => ($actor->nickname ?? null) ?: ($actor->username ?? null)]);
         } catch (Throwable $error) {
-            Storage::disk('local')->delete($path);
+            UploadStorage::discard($disk, $path);
             throw $error;
         }
     }
@@ -32,6 +34,7 @@ final class CrmAttachmentApplicationService
     {
         foreach (array_unique($ids) as $id) {
             $file = CrmAttachment::query()->lockForUpdate()->findOrFail($id);
+            abort_if($file->storage_path === '', 422, '该历史附件已清理，请重新上传。');
             if ($file->subject_type === $type && (int) $file->subject_id === $subjectId) {
                 abort_unless($file->category === $category, 422, '沟通附件与分配附件不能互相替换。');
                 $file->update(['is_active' => true, 'removed_at' => null, 'removed_by_legacy_id' => null]);
@@ -72,7 +75,7 @@ final class CrmAttachmentApplicationService
         } else {
             abort(403, '附件归属无效。');
         }
-        abort_unless(Storage::disk($file->storage_disk)->exists($file->storage_path), 404, '附件文件不存在。');
+        abort_unless($file->storage_path !== '' && Storage::disk($file->storage_disk)->exists($file->storage_path), 404, '附件文件不存在。');
         return Storage::disk($file->storage_disk)->download($file->storage_path, $file->name, ['Content-Type' => $file->mime_type ?: 'application/octet-stream', 'X-Content-Type-Options' => 'nosniff']);
     }
 

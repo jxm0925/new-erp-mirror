@@ -39,12 +39,12 @@
                 </template>
                 <template v-else-if="wo.source_type === 'work_order'">
                   <i class="el-icon-box text-muted" />
-                  需求来源：{{ wo.rework_of_work_order_id ? '返工（总装退回的不良件）' : '半成品补做' }}
+                  需求来源：{{ wo.rework_of_work_order_id ? '返工（总装退回的不良件）' : '自制半成品' }}
                   <template v-if="wo.rework_of_work_order_id">
                     · 原半成品工单 <b class="code-mono lk-text" @click="openWorkOrder(wo.rework_of_work_order_id)">{{ wo.rework_of_work_order_no }}</b>
                   </template>
                   <template v-if="wo.parent_work_order">
-                    · 给总装工单 <b class="code-mono lk-text" @click="openWorkOrder(wo.parent_work_order.id)">{{ wo.parent_work_order.work_order_no }}</b>
+                    · 隶属主单 <b class="code-mono lk-text" @click="openWorkOrder(wo.parent_work_order.id)">{{ wo.parent_work_order.work_order_no }}</b>
                   </template>
                 </template>
                 <template v-else>
@@ -62,6 +62,7 @@
             icon="el-icon-refresh"
             class="btn-refresh"
             :loading="loading"
+            :disabled="drawingBusy"
             @click="load"
           >
             刷新
@@ -168,8 +169,9 @@
               </div>
               <div class="spec-kv-row">
                 <span class="kv-label">制造 BOM</span>
-                <span class="kv-val" :title="wo.bom ? bomLabel(wo.bom.bom_name, wo.bom.bom_no, wo.bom.version) : '未配置 BOM'">
-                  {{ wo.bom ? bomLabel(wo.bom.bom_name, wo.bom.bom_no, wo.bom.version) : '未配置 BOM' }}
+                <span class="kv-val bom-value" :class="{ 'text-muted': !hasBom }">
+                  <el-tag v-if="wo.bom_type === 'temporary' || (wo.bom && wo.bom.bom_type === 'temporary')" size="mini" type="success" effect="plain">临时 BOM</el-tag>
+                  <span>{{ workOrderBomText }}</span>
                 </span>
               </div>
               <div class="spec-kv-row">
@@ -218,7 +220,7 @@
                   <span class="kv-val code-mono">{{ wo.sales_order.required_delivery_date || '—' }}</span>
                 </div>
                 <div v-if="wo.special_requirement" class="spec-kv-row">
-                  <span class="kv-label">特殊定制要求</span>
+                  <span class="kv-label">定制要求</span>
                   <span class="kv-val">{{ wo.special_requirement }}</span>
                 </div>
                 <template v-if="wo.sales_order.funding">
@@ -234,7 +236,7 @@
               </template>
 
               <template v-else>
-                <div class="spec-kv-row">
+                <div v-if="wo.source_type === 'stock'" class="spec-kv-row">
                   <span class="kv-label">备货原因</span>
                   <span class="kv-val font-medium">{{ wo.stock_reason_label || '常规备货' }}</span>
                 </div>
@@ -309,12 +311,52 @@
             </div>
           </section>
 
-          <!-- 卡片 C：定制工艺与图纸 -->
+          <section :key="'drawings-' + wo.id" class="detail-card order-drawings" v-loading="drawingBusy">
+            <div class="card-header">
+              <div class="header-title">
+                <i class="el-icon-picture-outline" />
+                <h2>加工 / 焊接图纸</h2>
+              </div>
+              <work-order-drawing-files
+                v-if="canManageDrawings" compact :disabled="saving"
+                @input="uploadDrawings($event)"
+              />
+            </div>
+            <p v-if="wo.source_type === 'work_order'" class="drawing-note">图纸将同步显示在车间看板与小程序焊接任务页</p>
+            <div v-if="!orderDrawings.length" class="drawing-empty">暂无工单图纸</div>
+            <div v-for="drawing in orderDrawings" :key="drawing.id" class="order-drawing">
+              <div class="drawing-info">
+                <a
+                  class="action-link-theme"
+                  :href="drawing.url"
+                  target="_blank" rel="noopener"
+                  @click="openDrawing($event, drawing)"
+                >
+                  <i class="el-icon-document" />
+                  {{ drawing.drawing_name || drawing.original_name }} V{{ drawing.version_no }}
+                </a>
+                <span v-if="drawing.technical_drawing" class="drawing-meta">
+                  技术图 {{ drawing.technical_drawing.drawing_no }} V{{ drawing.technical_drawing.version_no }}
+                </span>
+                <span class="drawing-meta">{{ drawing.uploaded_by || '—' }} · {{ drawing.uploaded_at || '—' }}</span>
+              </div>
+              <div class="drawing-actions">
+                <a v-if="!drawing.technical_drawing && drawing.url" class="action-link-theme" :href="drawing.url" :download="drawing.original_name">下载</a>
+                <work-order-drawing-files
+                  v-if="canManageDrawings" compact replace :disabled="saving"
+                  @input="uploadDrawings($event, drawing.id)"
+                />
+                <el-button v-if="canDeleteDrawings" size="mini" type="text" class="delete-drawing" :disabled="saving" @click="deleteDrawing(drawing)">删除</el-button>
+              </div>
+            </div>
+          </section>
+
+          <!-- 工单直属图纸已在上方列出，此处保留额外的定制技术资料。 -->
           <section v-if="wo.tech" class="detail-card">
             <div class="card-header">
               <div class="header-title">
                 <i class="el-icon-picture-outline" />
-                <h2>工艺图纸与定制要求</h2>
+                <h2>定制工艺与要求</h2>
               </div>
               <el-tag size="mini" :type="wo.tech.status === 'pending' ? 'warning' : 'success'" effect="plain">
                 {{ wo.tech.status_label || wo.tech.status }}
@@ -334,23 +376,20 @@
                 <i class="el-icon-warning text-warning" />
                 <span>下发后图纸已更新（{{ wo.tech.drawings_updated_at.slice(5, 16) }}），车间报工终端将提示图纸已更新。</span>
               </div>
-              <div class="spec-kv-row">
+              <div v-if="additionalTechDrawings.length" class="spec-kv-row">
                 <span class="kv-label">设计图纸附件</span>
                 <span class="kv-val">
-                  <template v-if="wo.tech.drawings && wo.tech.drawings.length">
-                    <a
-                      v-for="g in wo.tech.drawings"
-                      :key="g.id"
-                      class="table-link drawing-link code-mono"
-                      :href="g.url"
-                      target="_blank"
-                      rel="noopener"
-                      @click="openDrawing($event,g)"
-                    >
-                      <i class="el-icon-document" /> {{ g.technical_drawing ? g.technical_drawing.drawing_no + ' · ' : '' }}{{ g.drawing_name }} V{{ g.technical_drawing ? g.technical_drawing.version_no : g.version_no }}
-                    </a>
-                  </template>
-                  <span v-else class="text-muted">未上传技术图纸</span>
+                  <a
+                    v-for="g in additionalTechDrawings"
+                    :key="g.id"
+                    class="table-link drawing-link code-mono"
+                    :href="g.url"
+                    target="_blank"
+                    rel="noopener"
+                    @click="openDrawing($event,g)"
+                  >
+                    <i class="el-icon-document" /> {{ g.technical_drawing ? g.technical_drawing.drawing_no + ' · ' : '' }}{{ g.drawing_name }} V{{ g.technical_drawing ? g.technical_drawing.version_no : g.version_no }}
+                  </a>
                 </span>
               </div>
               <div v-if="$can(['production.tech', 'production.tech.manage'])" class="spec-kv-row">
@@ -707,9 +746,9 @@
               </div>
             </div>
 
-            <div v-if="!wo.kitting.length" class="empty-state-notice">
+            <div v-if="!wo.kitting.length || (!hasBom && !materialKittingOps.length)" class="empty-state-notice">
               <i class="el-icon-box" />
-              <span>本工单未配置工艺路线或制造 BOM，暂无法按工序测算物料齐套率</span>
+              <span>{{ hasBom ? '暂无工序物料齐套数据' : workOrderBomText }}</span>
             </div>
 
             <template v-else>
@@ -815,7 +854,7 @@
                           </td>
                           <td class="col-mat-act">
                             <el-button
-                              v-if="m.can_order && $can('production.work_order.create')"
+                              v-if="wo.can_create_semi_order && m.can_order"
                               type="text"
                               size="mini"
                               class="btn-make-semi"
@@ -850,15 +889,17 @@
 
             <!-- 关联半成品工单、仓库配送、采购需求、退料记录分组面板 -->
             <div
-              v-if="(wo.child_work_orders && wo.child_work_orders.length) || (wo.material_deliveries && wo.material_deliveries.length) || (wo.purchase_demands && wo.purchase_demands.length) || (wo.material_returns && wo.material_returns.length)"
+              v-if="showSemiOrders || (wo.material_deliveries && wo.material_deliveries.length) || (wo.purchase_demands && wo.purchase_demands.length) || (wo.material_returns && wo.material_returns.length)"
               class="kitting-related-docs"
             >
-              <div v-if="wo.child_work_orders && wo.child_work_orders.length" class="related-doc-block">
+              <div v-if="showSemiOrders" class="related-doc-block semi-orders">
                 <div class="related-doc-head">
-                  <span class="related-doc-title"><i class="el-icon-s-operation" /> 关联半成品工单（{{ wo.child_work_orders.length }}）</span>
+                  <span class="related-doc-title"><i class="el-icon-s-operation" /> 关联半成品工单（{{ childOrders.length }}）</span>
+                  <el-button v-if="wo.can_create_semi_order" class="btn-theme-create" type="success" icon="el-icon-plus" size="mini" :disabled="saving" @click="makeSemi()">开半成品子工单</el-button>
                 </div>
-                <div class="related-doc-list">
-                  <div v-for="c in wo.child_work_orders" :key="c.id" class="related-doc-row">
+                <p v-if="!childOrders.length" class="semi-empty">暂无子工单。选择自制半成品并上传图纸，即可开单。</p>
+                <div v-else class="related-doc-list">
+                  <div v-for="c in childOrders" :key="c.id" class="related-doc-row">
                     <div class="related-doc-main">
                       <span class="mat-name">
                         {{ c.is_rework ? '返工工单' : '半成品工单' }} <b class="code-mono lk-text" @click="openWorkOrder(c.id)">{{ c.work_order_no }}</b> · {{ c.item_name }}
@@ -867,7 +908,13 @@
                       <span v-if="c.is_rework" class="mat-qty-inline code-mono">返工完 {{ qty(c.completed_qty) }} / {{ qty(c.planned_qty) }} {{ c.unit_name || '' }}</span>
                       <span v-else class="mat-qty-inline code-mono">入库 {{ qty(c.stored_qty) }} / {{ qty(c.planned_qty) }} {{ c.unit_name || '' }}</span>
                     </div>
-                    <el-tag size="mini" type="info" effect="plain">{{ c.status_label }}</el-tag>
+                    <div class="semi-tags">
+                      <el-tag size="mini" :type="c.drawing_count ? 'success' : 'info'" effect="plain">图纸 {{ c.drawing_count || 0 }} 份</el-tag>
+                      <el-tag size="mini" :type="!c.has_bom ? 'info' : c.bom_type === 'temporary' ? 'warning' : 'success'" effect="plain">
+                        {{ !c.has_bom ? '无 BOM' : c.bom_type === 'temporary' ? '临时 BOM' : '标准 BOM' }}
+                      </el-tag>
+                      <el-tag size="mini" type="info" effect="plain">{{ c.status_label }}</el-tag>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1136,15 +1183,18 @@
       :operation-name="returnDialog.opName"
       @done="load"
     />
+    <semi-work-order-dialog v-if="wo" :key="wo.id" ref="semiDialog" :wo="wo" @created="applyWorkOrder" />
     <entity-detail-dialog-host entity="drawing-files" ref="drawingFile" />
   </div>
 </template>
 
 <script>
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
-import { getWorkOrder, getWorkOrderOptions, updateWorkOrder, releaseWorkOrder, pauseWorkOrder, resumeWorkOrder, cancelWorkOrder, createSemiWorkOrder, receiveOperationMaterials, getOperationSerialOptions, swapUnitComponents, assignUnitComponent, settleWorkOrderScrap, cancelMaterialReturn, materialDeliveryAction, taskAction, listTaskPeople, updateWorkOrderOperationSupervisorNote } from '../../../api/erp/production'
+import { getWorkOrder, getWorkOrderOptions, updateWorkOrder, releaseWorkOrder, pauseWorkOrder, resumeWorkOrder, cancelWorkOrder, uploadWorkOrderDrawings, deleteWorkOrderDrawing, receiveOperationMaterials, getOperationSerialOptions, swapUnitComponents, assignUnitComponent, settleWorkOrderScrap, cancelMaterialReturn, materialDeliveryAction, taskAction, listTaskPeople, updateWorkOrderOperationSupervisorNote } from '../../../api/erp/production'
 import { HERO_PILL, qty, money, shortDate, bomLabel, errorText, isCancel, searchProductionUsers } from './mfg-helpers'
 import WorkOrderCuttingPanel from './WorkOrderCuttingPanel.vue'
+import WorkOrderDrawingFiles from './WorkOrderDrawingFiles.vue'
+import SemiWorkOrderDialog from './SemiWorkOrderDialog.vue'
 import CancellationDispositions from '@/components/production/CancellationDispositions.vue'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import MaterialReturnDialog from './MaterialReturnDialog.vue'
@@ -1163,11 +1213,12 @@ const STEPS = [
 
 export default {
   name: 'WorkOrderDetail',
-  components: { EntityDetailDialogHost, CancellationDispositions, SystemRecordPicker, WorkOrderCuttingPanel, MaterialReturnDialog, ShortagePurchaseDialog, TechnicalDrawingSourcePanel },
+  components: { EntityDetailDialogHost, CancellationDispositions, SystemRecordPicker, WorkOrderCuttingPanel, MaterialReturnDialog, ShortagePurchaseDialog, TechnicalDrawingSourcePanel, WorkOrderDrawingFiles, SemiWorkOrderDialog },
   mixins: [unitOptionsMixin],
   data: () => ({
     loading: false,
     saving: false,
+    drawingBusy: false,
     wo: null,
     supervisorNote: { visible: false, saving: false, workOrderId: null, operationId: null, operationName: '', salesContent: '', content: '' },
     owners: [],
@@ -1197,6 +1248,15 @@ export default {
     }
   }),
   computed: {
+    orderDrawings() { return this.wo?.work_order_drawings || [] },
+    additionalTechDrawings() {
+      const directIds = new Set(this.orderDrawings.map(drawing => drawing.id))
+      return (this.wo?.tech?.drawings || []).filter(drawing => !directIds.has(drawing.id))
+    },
+    canManageDrawings() { return this.wo?.can_manage_drawings && this.canAdjust },
+    canDeleteDrawings() { return this.wo?.can_delete_drawings && this.canAdjust },
+    childOrders() { return this.wo?.child_work_orders || [] },
+    showSemiOrders() { return this.wo?.can_create_semi_order || this.childOrders.length > 0 },
     canEditSupervisorNotes() {
       return !!this.wo && !['completed', 'closed', 'cancelled'].includes(this.wo.status) && this.$can('production.work_order.edit')
     },
@@ -1259,6 +1319,15 @@ export default {
     },
     productName() {
       return this.wo ? (this.wo.product_name || this.wo.item_name) : ''
+    },
+    hasBom() {
+      return Boolean(this.wo && (this.wo.has_bom || this.wo.bom))
+    },
+    workOrderBomText() {
+      if (!this.hasBom) return '暂无 BOM（可在生产配料中按订单选料自动补录临时 BOM）'
+      // 历史独立定制工单只有用料快照，没有关联 BOM 主档。
+      const bom = this.wo.bom
+      return bom ? bomLabel(bom.bom_name, bom.bom_no, bom.version) : '定制用料快照'
     },
     workOrderSpecText() {
       if (!this.wo) return '—'
@@ -1337,6 +1406,31 @@ export default {
       } finally { form.saving = false }
     },
     openDrawing(event, drawing) { if (drawing.technical_drawing) { event.preventDefault(); this.$refs.drawingFile.open(drawing) } },
+    async uploadDrawings(files, replaceId) {
+      if (this.saving || !this.canManageDrawings || !files.length || Number(this.wo.id) !== Number(this.$route.params.id)) return
+      const form = new FormData()
+      files.forEach(file => form.append('files[]', file))
+      if (replaceId) form.append('replace_drawing_id', replaceId)
+      this.drawingBusy = true
+      try {
+        await this.run(() => uploadWorkOrderDrawings(this.wo.id, form), replaceId ? '图纸已替换' : '图纸已上传')
+      } finally {
+        this.drawingBusy = false
+      }
+    },
+    async deleteDrawing(drawing) {
+      if (this.saving || !this.canDeleteDrawings) return
+      const id = this.wo.id
+      try {
+        await this.$confirm(`确定删除图纸「${drawing.drawing_name} V${drawing.version_no}」？`, '删除图纸', {
+          type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
+        })
+      } catch {
+        return
+      }
+      if (this.saving || !this.canDeleteDrawings || Number(id) !== Number(this.$route.params.id)) return
+      await this.run(() => deleteWorkOrderDrawing(id, drawing.id), '图纸已删除')
+    },
     qty,
     money,
     shortDate,
@@ -1385,15 +1479,20 @@ export default {
         this.saving = false
       }
     },
+    applyWorkOrder(result) {
+      // 上传或开单时可能已切换工单，迟到的结果不能覆盖当前工单。
+      if (!this._isDestroyed && Number(result.data?.id) === Number(this.$route.params.id)) this.wo = result.data
+    },
     async load() {
       this.loading = true
+      const id = this.$route.params.id
       try {
-        const { data } = await getWorkOrder(this.$route.params.id)
-        this.wo = data.data
+        const { data } = await getWorkOrder(id)
+        this.applyWorkOrder(data)
       } catch (e) {
-        this.$message.error(errorText(e, '工单详情加载失败'))
+        if (id === this.$route.params.id) this.$message.error(errorText(e, '工单详情加载失败'))
       } finally {
-        this.loading = false
+        if (id === this.$route.params.id) this.loading = false
       }
     },
     unitStatusType(status) {
@@ -1501,24 +1600,9 @@ export default {
     openPurchaseRequest(d) {
       if (d.purchase_request_id && d.request_status !== 'deleted' && this.$can('purchase.request')) this.$router.push(`/purchase/requests/${d.purchase_request_id}/detail`)
     },
-    async makeSemi(m) {
-      if (!m.can_order || this.saving) return
-      let value
-      try {
-        const res = await this.$prompt(`${m.component_item_name} 缺料，给下料组开半成品工单，做完入半成品仓后总装再收料。开多少？`, '开半成品工单', {
-          inputValue: String(m.make_qty),
-          inputValidator: v => Number(v) > 0 || '数量必须大于 0'
-        })
-        value = Number(res.value)
-      } catch (e) {
-        if (isCancel(e)) return
-      }
-      if (value > 0) {
-        const operation = (this.wo.kitting || []).find(k => k.operation_key === m.operation_key)
-        const material = operation && operation.materials.find(row => row.id === m.id)
-        if (!material || !material.can_order) return this.$message.warning('请先接下使用该半成品的工序，再开半成品工单。')
-        await this.run(() => createSemiWorkOrder(this.wo.id, { component_item_id: m.component_item_id, material_id: m.id, operation_id: Number(String(m.operation_key).replace(/^o/, '')), qty: value }), '半成品工单已开')
-      }
+    makeSemi(row) {
+      if (this.saving || !this.wo.can_create_semi_order || (row && !row.can_order)) return
+      if (Number(this.wo.id) === Number(this.$route.params.id)) this.$refs.semiDialog.open(row)
     },
     receiveMaterials(k) { this.openSerialReceive(k, false) },
     loadReceiveUnitOptions(params) { return getOperationSerialOptions(this.wo.id, this.serialReceive.opId, { ...params, scope: 'units' }) },
@@ -1630,7 +1714,7 @@ export default {
       this.saving = true
       try {
         const { data } = await fn()
-        this.wo = data.data
+        this.applyWorkOrder(data)
         this.$message.success(data.message || okText)
         return true
       } catch (e) {
@@ -2163,6 +2247,7 @@ export default {
 
 /* 详情卡片通用 */
 .detail-card {
+  min-width: 0;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -2559,10 +2644,16 @@ export default {
 
 .kitting-mat-table {
   width: 100%;
-  min-width: 760px;
+  min-width: 510px;
   border-collapse: collapse;
   font-size: 12px;
   table-layout: fixed;
+  overflow-wrap: anywhere;
+}
+
+.kitting-mat-table th,
+.kitting-mat-table td {
+  box-sizing: border-box;
 }
 
 .kitting-mat-table thead th {
@@ -2597,10 +2688,6 @@ export default {
   background: #fff5f5;
 }
 
-.kitting-mat-table .col-mat-name {
-  width: 40%;
-}
-
 .mat-name-wrap {
   display: flex;
   align-items: center;
@@ -2615,6 +2702,8 @@ export default {
 
 .mat-spec-sub {
   display: inline-flex;
+  max-width: 100%;
+  box-sizing: border-box;
   align-items: center;
   gap: 5px;
   margin-top: 3px;
@@ -2638,7 +2727,7 @@ export default {
 
 .kitting-mat-table .col-mat-qty {
   width: 22%;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .kitting-mat-table .col-mat-state {
@@ -2646,7 +2735,7 @@ export default {
 }
 
 .kitting-mat-table .col-mat-act {
-  width: 14%;
+  width: max(100px, 14%);
   text-align: right;
   white-space: nowrap;
 }
@@ -2659,6 +2748,8 @@ export default {
 .mat-alt-qty { margin-top: 2px; font-size: 12px; }
 .mat-qty-badge {
   display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 1px 7px;
   border-radius: 4px;
   font-size: 12px;
@@ -2707,6 +2798,7 @@ export default {
 .btn-make-semi {
   padding: 0 !important;
   font-size: 11px !important;
+  color: #008b4b;
 }
 
 /* 免领料工序紧凑汇总条 */
@@ -2755,11 +2847,13 @@ export default {
   padding-top: 12px;
   border-top: 1px solid #e2e8f0;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
   gap: 10px;
 }
 
 .related-doc-block {
+  min-width: 0;
+  box-sizing: border-box;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
@@ -2838,6 +2932,92 @@ export default {
   flex-shrink: 0;
 }
 
+.semi-orders,
+.semi-orders *,
+.order-drawings,
+.order-drawings * {
+  box-sizing: border-box;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.semi-orders {
+  grid-column: 1 / -1;
+}
+
+.semi-orders .related-doc-head,
+.semi-tags,
+.order-drawing,
+.drawing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.semi-orders .related-doc-head,
+.order-drawing {
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+}
+
+.semi-orders .related-doc-list {
+  max-height: 240px;
+}
+
+.semi-orders .related-doc-main {
+  flex: 1 1 310px;
+}
+
+.semi-orders .related-doc-row,
+.order-drawing {
+  padding: 6px 0;
+}
+
+.semi-orders .related-doc-row + .related-doc-row,
+.order-drawing + .order-drawing {
+  border-top: 1px solid #e2e8f0;
+}
+
+.semi-empty,
+.drawing-note,
+.drawing-empty,
+.drawing-meta {
+  margin: 0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.drawing-note {
+  background: #f0fdf4;
+  color: #00763f;
+  border-radius: 6px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+}
+
+.drawing-info {
+  flex: 1 1 170px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.drawing-meta {
+  display: block;
+}
+
+.drawing-actions {
+  gap: 12px;
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.delete-drawing {
+  color: #b42318;
+}
+
 /* 成本与日志卡片 */
 .cost-stat-box {
   background: #f8fafc;
@@ -2897,6 +3077,8 @@ export default {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .log-operator {
@@ -2939,6 +3121,20 @@ export default {
   flex: 1;
   min-width: 0;
   word-break: break-all;
+}
+
+.bom-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  line-height: 1.6;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.bom-value > span {
+  min-width: 0;
 }
 
 .alert-notice-box {

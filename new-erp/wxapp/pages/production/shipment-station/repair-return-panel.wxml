@@ -10,7 +10,7 @@
     </view>
     <scroll-view scroll-y class="packing-dialog-body">
       <view class="packing-info-banner">
-        <text class="mono" style="font-weight:700;color:#1f2329;">{{repairReturnSerial.serial_no}}</text> 已在车间完成返修。确认返回后将先入成品库位，再自动移转至当前发货单待发区重新试水。
+        <text class="mono" style="font-weight:700;color:#1f2329;">{{repairReturnSerial.serial_no}}</text> 已在车间完成返修。确认返回后将先入成品库位，再自动移转至当前发货单待发区{{station === 'pack' ? '按路线重新作业' : '重新试水'}}。
       </view>
       <view class="packing-select-card" bindtap="openFinishedLocator">
         <view class="packing-select-left">
