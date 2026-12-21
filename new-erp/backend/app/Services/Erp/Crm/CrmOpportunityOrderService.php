@@ -6,6 +6,7 @@ use App\Models\Erp\CrmOpportunity;
 use App\Models\Erp\CrmOpportunityOrder;
 use App\Models\Erp\SalesCustomer;
 use App\Models\Erp\SalesOrder;
+use App\Services\Erp\ErpUserDirectoryService;
 use App\Services\Erp\SalesAmountVisibilityService;
 use App\Services\Erp\SalesOrderVisibilityService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -30,10 +31,17 @@ final class CrmOpportunityOrderService
             ->when($opportunity->contact_id, fn ($q) => $q->whereKey($opportunity->contact_id))
             ->orderByDesc('is_default')->orderBy('id')->first();
         $tradeType = $opportunity->trade_type ?: data_get($opportunity->source_snapshot, 'trade_type') ?: CrmNineStepCatalog::tradeType($opportunity->department_legacy_id);
+        // 默认值沿用订单销售选择器的有效档案和指派范围，代开锁定仍由商机授权独立决定。
+        $owner = app(ErpUserDirectoryService::class)->users([
+            'scope' => 'sales', 'ids' => [(int) $opportunity->owner_legacy_id],
+        ], $actor)->first();
+        $ownerSalesUser = $owner ? ['id' => (int) $owner->id, 'nickname' => $owner->nickname ?: $owner->username] : null;
+        $delegated = $this->opportunities->hasOrderDelegation($opportunity, $actor);
         return [
             'opportunity_id' => $opportunity->id,
             'opportunity' => $opportunity->only(['id', 'opportunity_no', 'name']),
-            'delegated_sales_user' => $this->opportunities->hasOrderDelegation($opportunity, $actor) ? $this->salesUser($opportunity) : null,
+            'owner_sales_user' => $ownerSalesUser,
+            'delegated_sales_user' => $delegated ? ($ownerSalesUser ?? $this->salesUser($opportunity)) : null,
             'customer_id' => $customer->id,
             'customer' => $customer->only(['id', 'customer_code', 'customer_name', 'customer_kind']),
             'customer_name' => $customer->customer_name, 'customer_kind' => $customer->customer_kind,

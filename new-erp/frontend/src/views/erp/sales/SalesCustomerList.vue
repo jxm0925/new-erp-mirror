@@ -115,6 +115,7 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import CrmProgressControls from '@/components/crm/CrmProgressControls.vue'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
@@ -134,6 +135,7 @@ const blankQuery = (perPage = 10, tab = 'mine') => ({ tab, keyword: '', industry
 export default {
   inject: ['currentMenuTitle'],
   name: 'SalesCustomerList',
+  mixins: [cachedPageRoute],
   components: { EntityDetailDialogHost, CrmProgressControls, CustomerDrawer, CrmListViewControls, CrmCustomerListExpansion },
   data: () => ({
     columnGroups: customerColumnGroups,
@@ -154,6 +156,7 @@ export default {
   }),
   async mounted() {
     const configuration = await this.$refs.views.initialize()
+    if (this._isDestroyed) return
     if (configuration) this.applyView(configuration, false)
     this.readRouteQuery()
     this.load()
@@ -162,12 +165,7 @@ export default {
   },
   beforeDestroy() { this.sequence += 1 },
   watch: {
-    viewTableKey() { this.expandedCustomerRows = [] },
-    '$route.query'() {
-      if (this.$route.path !== '/sales/customers') return
-      this.readRouteQuery(true)
-      this.load()
-    }
+    viewTableKey() { this.expandedCustomerRows = [] }
   },
   computed: {
     pools() { return poolNames(this.poolMetadata, 'customer', this.query.customer_pool) },
@@ -178,9 +176,10 @@ export default {
     viewFilterOptions() { return { tab: { mine: '我负责的', collab: '我协作的', all: '全部可见' }, status: { enabled: '启用', potential: '潜在', disabled: '停用', blacklisted: '黑名单' } } }
   },
   methods: {
-    readRouteQuery(reset = false) {
-      const route = this.$route.query
-      if (!reset && !Object.keys(route).length) return
+    // 仅在按 fullPath 新建实例时应用入口参数，避免回切触发 load 清空展开行。
+    readRouteQuery() {
+      const route = this.pageRoute.query
+      if (!Object.keys(route).length) return
       const query = blankQuery(10, 'all')
       Object.keys(query).forEach(key => { if (typeof route[key] === 'string') query[key] = route[key] })
       query.page = Math.max(1, Number.parseInt(query.page, 10) || 1)

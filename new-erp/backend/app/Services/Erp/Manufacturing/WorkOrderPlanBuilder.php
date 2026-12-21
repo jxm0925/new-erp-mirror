@@ -30,12 +30,12 @@ final class WorkOrderPlanBuilder
     /**
      * @return array{bom: ?array, routing: ?array, operations: array, materials: array, block_reasons: array, non_material_block_reasons: array, bom_selection_error: ?string}
      */
-    public function build(Item $item, ?int $productId, ?int $skuId, ?array $configuration, float $qty, ?int $bomId = null, ?int $routingId = null, ?array $bomSnapshot = null, ?array $routingSnapshot = null, bool $allowAnyActiveRouting = false, bool $skipAutoMatch = false): array
+    public function build(Item $item, ?int $productId, ?int $skuId, ?array $configuration, float $qty, ?int $bomId = null, ?int $routingId = null, ?array $bomSnapshot = null, ?array $routingSnapshot = null, bool $allowAnyActiveRouting = false, bool $skipAutoMatch = false, bool $standardOnly = false): array
     {
         $blocks = [];
         // 已保存工单的用量依据来自自身快照，换路线不能重新解析已修改的 BOM 主档。
         if ($item->isPhantom()) $blocks[] = '这个物料是虚拟件，不单独建工单，用料会在上级工单里直接展开';
-        $bom = $bomSnapshot ?? ($skipAutoMatch && $bomId === null ? null : $this->bom($item, $productId, $skuId, $configuration, $bomId, $blocks));
+        $bom = $bomSnapshot ?? ($skipAutoMatch && $bomId === null ? null : $this->bom($item, $productId, $skuId, $configuration, $bomId, $blocks, $standardOnly));
         if ($bom && $bomSnapshot === null) {
             $bom = $this->freezeBom($bom, (int) $item->id, $bomId && DB::transactionLevel() > 0);
         }
@@ -187,7 +187,7 @@ final class WorkOrderPlanBuilder
         return round($total / $qty, 2);
     }
 
-    private function bom(Item $item, ?int $productId, ?int $skuId, ?array $configuration, ?int $bomId, array &$blocks): ?array
+    private function bom(Item $item, ?int $productId, ?int $skuId, ?array $configuration, ?int $bomId, array &$blocks, bool $standardOnly): ?array
     {
         if ($bomId) {
             // 换版事务锁定所选 BOM、用料与工序绑定，避免重建期间被主档编辑切到另一份依据。
@@ -203,23 +203,17 @@ final class WorkOrderPlanBuilder
                 $blocks['bom_selection'] = '临时 BOM 仅供所属工单使用，不能手动套用。';
                 return null;
             }
-            return $this->bomArray($bom, $this->explosion->lines($bom, $configuration)->all());
+            return $this->explosion->snapshot($bom, $configuration) + ['bom_type' => $bom->bom_type];
         }
-        $match = $this->bomMatcher->match($productId, $skuId, $item->id, $configuration, requireMaterials: true);
+        $match = $this->bomMatcher->match($productId, $skuId, $item->id, $configuration, requireMaterials: true, standardOnly: $standardOnly);
         // 历史空版本不提供任何可执行用料。只有明确指定版本时才要求它有有效明细。
         if (in_array($match['status'], ['missing', 'empty_materials'], true)) return null;
         if ($match['status'] !== 'matched') {
             $blocks[] = $match['status'] === 'conflict' ? '有多个可用 BOM 且没有唯一默认版本，请指定 BOM' : $match['block_reason'];
             return null;
         }
-        $bom = Bom::query()->find($match['bom_id']);
-        return $this->bomArray($bom, $match['bom_snapshot']['items']);
-    }
-
-    private function bomArray(Bom $bom, array $items): array
-    {
-        return ['id' => (int) $bom->id, 'bom_no' => $bom->bom_no, 'bom_name' => $bom->bom_name, 'bom_type' => $bom->bom_type,
-            'version' => $bom->version, 'is_default' => (bool) $bom->is_default, 'items' => $items];
+        // 已匹配时仅有唯一候选。保留同一次求值的选配和命中规则，不再回查主档重拼明细。
+        return $match['bom_snapshot'] + $match['candidates'][0];
     }
 
     /**

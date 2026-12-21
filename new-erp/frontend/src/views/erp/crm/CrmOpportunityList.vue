@@ -33,6 +33,7 @@
   </div>
 </template>
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import { poolNames, stageOptions, stageLabel } from '@/utils/crmProgress'
 import { crmDepartmentTree } from '@/utils/crmDepartmentTree'
@@ -49,6 +50,7 @@ import '@/styles/crm.css'
 const blank = (perPage = 10, tab = 'all') => ({tab,keyword:'',business_line:'',customer_pool:'',status:'',stage:'',department_legacy_id:'',page:1,per_page:perPage})
 export default {
   name:'CrmOpportunityList',
+  mixins: [cachedPageRoute],
   components: { EntityDetailDialogHost, CrmProgressControls, CrmListViewControls, CrmOpportunityFormDialog, CrmFollowupDialog },
   data:() => ({
     columnWidths: {
@@ -79,24 +81,20 @@ export default {
       const {data} = await getCrmOpportunityMetadata()
       this.metadata = data.data || data
       await this.$nextTick()
+      if (this._isDestroyed) return
       const configuration = await this.$refs.views.initialize()
+      if (this._isDestroyed) return
       if (configuration) this.applyView(configuration, false)
       this.readRouteQuery()
       await this.load()
     } catch(error) { this.error = crmError(error,'商机中心加载失败') }
   },
   beforeDestroy() { this.sequence += 1 },
-  watch: {
-    '$route.query'() {
-      if (this.$route.path !== '/sales/opportunities') return
-      this.readRouteQuery(true)
-      this.load()
-    }
-  },
   methods:{
-    readRouteQuery(reset = false) {
-      const route = this.$route.query
-      if (!reset && !Object.keys(route).length) return
+    // 业务参数变化会按 fullPath 新建实例，回切时不能再用地址覆盖手动筛选。
+    readRouteQuery() {
+      const route = this.pageRoute.query
+      if (!Object.keys(route).length) return
       const query = blank(10)
       Object.keys(query).forEach(key => { if (typeof route[key] === 'string') query[key] = route[key] })
       query.page = Math.max(1, Number.parseInt(query.page, 10) || 1)

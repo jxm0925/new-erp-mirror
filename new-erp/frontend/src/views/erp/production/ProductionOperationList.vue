@@ -120,7 +120,7 @@
 
     </div>
 
-    <el-dialog title="工序详情" :visible="!!selected" width="min(860px, calc(100vw - 32px))" custom-class="operation-detail-dialog" append-to-body @close="closeDetail">
+    <el-dialog title="工序详情" :visible="isPageRouteActive && !!selected" width="min(860px, calc(100vw - 32px))" custom-class="operation-detail-dialog" append-to-body @close="isPageRouteActive && closeDetail()">
       <div v-loading="detailLoading" class="operation-detail-body">
         <template v-if="selected">
           <dl class="operation-facts">
@@ -167,7 +167,7 @@
     </el-dialog>
 
     <!-- 新增 / 编辑工序弹窗 -->
-    <el-dialog class="operation-create-shell" :title="dialogMode==='edit'?'编辑工序':'新增工序'" :visible.sync="createDialog" width="min(540px, calc(100vw - 32px))" append-to-body custom-class="operation-create-dialog" :close-on-click-modal="false" :close-on-press-escape="!createSaving" :show-close="!createSaving" @close="closeCreate">
+    <el-dialog class="operation-create-shell" :title="dialogMode==='edit'?'编辑工序':'新增工序'" :visible="isPageRouteActive && createDialog" @update:visible="createDialog = $event" width="min(540px, calc(100vw - 32px))" append-to-body custom-class="operation-create-dialog" :close-on-click-modal="false" :close-on-press-escape="!createSaving" :show-close="!createSaving" @close="isPageRouteActive && closeCreate()">
       <div v-loading="createLoading || createSaving" class="operation-create-body">
         <el-form :key="createFormKey" ref="createForm" :model="createForm" :rules="createRules" label-position="top" size="small">
           <div class="operation-create-grid">
@@ -207,6 +207,7 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { erpDateTime } from '../../../utils/dateTime'
 import { listProductionOperations, getProductionOperation, createProductionOperation, updateProductionOperation, enableProductionOperation, disableProductionOperation, deleteProductionOperation, getOperationReferences, getOperationWorkers, saveOperationWorkers } from '../../../api/erp/production'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
@@ -218,6 +219,7 @@ const blankCreateForm = () => ({ operation_no: '', operation_name: '', sort: 0, 
 
 export default {
   name: 'ProductionOperationList',
+  mixins: [cachedPageRoute],
   components: { SystemRecordPicker },
   data: () => ({
     loading: false, loadSerial: 0, detailLoading: false, detailSerial: 0,
@@ -236,10 +238,7 @@ export default {
     statusLockReason() { return this.dialogMode === 'edit' && !this.createForm.status_editable ? this.createForm.status_lock_reason || '当前工序状态不可修改' : '' }
   },
   watch: {
-    '$route.query.create'(value) { if (value === '1' && this.$can('production.operation.create')) this.openCreate() },
-    '$route.query.edit'(value) { if (value && this.$can('production.operation.edit')) this.openEdit({ id: value }) },
-    '$route.query.view'(value) {
-      if (this.$route.path !== '/production/operations') return
+    'pageRoute.query.view'(value) {
       if (!value) {
         if (this.selected) this.closeDetail()
       } else if (Number(this.selected && this.selected.id) !== Number(value)) {
@@ -247,10 +246,18 @@ export default {
       }
     }
   },
-  created() { this.load(); if (this.$route.query.create === '1' && this.$can('production.operation.create')) this.$nextTick(this.openCreate); else if (this.$route.query.edit && this.$can('production.operation.edit')) this.$nextTick(() => this.openEdit({ id: this.$route.query.edit })) },
+  created() { this.load(false) },
+  mounted() {
+    // 只有 view 被排除在实例键外。初次按地址打开，避免列表迟到时弹出已切走的工序。
+    const { create, edit, view } = this.pageRoute.query
+    if (create === '1' && this.$can('production.operation.create')) this.openCreate()
+    else if (edit && this.$can('production.operation.edit')) this.openEdit({ id: edit })
+    if (view) this.selectRow({ id: Number(view) })
+  },
   beforeDestroy() {
     this.detailSerial++
     this.loadSerial++
+    this.formSerial++
   },
   methods: {
     async load(refreshDetail = true) {
@@ -261,7 +268,7 @@ export default {
         if (serial !== this.loadSerial) return
         this.rows = response.data.data || []
         this.total = response.data.total || 0
-        const selectedId = this.$route.query.view || (this.selected && this.selected.id)
+        const selectedId = this.pageRoute.query.view || (this.selected && this.selected.id)
         if (refreshDetail !== false && selectedId) await this.selectRow(this.rows.find(row => Number(row.id) === Number(selectedId)) || { id: Number(selectedId) })
       } catch (error) { if (serial === this.loadSerial) this.$message.error(error.userMessage || '工序加载失败') } finally { if (serial === this.loadSerial) this.loading = false }
     },
@@ -279,7 +286,10 @@ export default {
         const response = await getProductionOperation(requestedId)
         if (serial === this.detailSerial && this.selected) {
           this.selected = response.data.data
-          if (Number(this.$route.query.view) !== requestedId) this.$router.replace({ path: this.$route.path, hash: this.$route.hash, query: { ...this.$route.query, view: String(requestedId) } }).catch(() => {})
+          if (this.isPageRouteActive && Number(this.pageRoute.query.view) !== requestedId) {
+            const { path, hash, query } = this.pageRoute
+            this.$router.replace({ path, hash, query: { ...query, view: String(requestedId) } }).catch(() => {})
+          }
         }
       } catch (error) {
         if (serial === this.detailSerial) {
@@ -294,10 +304,10 @@ export default {
       this.workerDialog = false
       this.selected = null
       this.workers = []
-      if (this.$route.path === '/production/operations' && this.$route.query.view) {
-        const query = { ...this.$route.query }
+      if (this.isPageRouteActive && this.pageRoute.query.view) {
+        const query = { ...this.pageRoute.query }
         delete query.view
-        this.$router.replace({ path: this.$route.path, hash: this.$route.hash, query }).catch(() => {})
+        this.$router.replace({ path: this.pageRoute.path, hash: this.pageRoute.hash, query }).catch(() => {})
       }
     },
     async loadReferencePage(page) {
@@ -436,8 +446,8 @@ export default {
       this.createLoading = false
       this.createDialog = false
       if (this.workerTarget === 'form') this.workerDialog = false
-      if (this.$route.query.create === '1' || this.$route.query.edit) {
-        const query = { ...this.$route.query }
+      if (this.isPageRouteActive && (this.pageRoute.query.create === '1' || this.pageRoute.query.edit)) {
+        const query = { ...this.pageRoute.query }
         delete query.create
         delete query.edit
         this.$router.replace({ path: '/production/operations', query }).catch(() => {})

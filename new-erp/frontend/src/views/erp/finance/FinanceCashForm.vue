@@ -435,6 +435,7 @@
 
 <script>
 import { formatMoney as displayMoney, settlementAmount } from '../../../utils/money.js'
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listFinanceAccounts, listPaymentMethods, getCashDocument, createCashDocument, updateCashDocument, confirmCashDocument, resolveFinanceSource, uploadFinanceAttachment, previewFinanceAttachment, deleteFinanceAttachment } from '../../../api/erp/finance'
 import { listEntity } from '../../../api/erp/master'
@@ -489,6 +490,7 @@ const blank = () => ({
 })
 
 export default {
+  mixins: [cachedPageRoute],
   components: { PagedRecordSelect,
     FinanceAllocation, FinanceSourcePicker, FinancePendingAllocations,
     PurchasePaymentLinks: () => import('../../../components/finance/PurchasePaymentLinks.vue'),
@@ -506,7 +508,6 @@ export default {
     purchaseOrderContext: null,
     purchaseLinkDialogVisible: false,
     initRevision: 0,
-    savedNavigationId: null,
     doc: blank(),
     accounts: [],
     parties: [],
@@ -543,7 +544,7 @@ export default {
   }),
   computed: {
     id() {
-      return Number(this.$route.params.id || 0)
+      return Number(this.pageRoute.params.id || 0)
     },
     isNew() {
       return !this.id
@@ -613,10 +614,6 @@ export default {
     direction() {
       this.init()
     },
-    "$route.fullPath"() {
-      if (this.savedNavigationId && this.id === this.savedNavigationId) { this.savedNavigationId = null; return }
-      this.init()
-    },
   },
   created() {
     this.init()
@@ -678,7 +675,7 @@ export default {
     async init() {
       const revision = ++this.initRevision
       const id = this.id
-      const query = { ...this.$route.query }
+      const query = { ...this.pageRoute.query }
       this.loading = true
       this.doc = blank()
       this.doc.party_type = this.direction === 'receipt' ? 'customer' : 'supplier'
@@ -862,6 +859,7 @@ export default {
       return true
     },
     async persistDraft(revision, { navigate = true } = {}) {
+      if (revision !== this.initRevision || !this.isPageRouteActive) return false
       const creating = !this.doc.id
       const payload = {
         ...this.doc,
@@ -879,15 +877,18 @@ export default {
       } else response = await updateCashDocument(this.doc.id, { ...payload, expected_lock_version: this.doc.lock_version })
       if (revision !== this.initRevision) return false
       this.doc = cashForm({ ...this.doc, ...response.data.data })
-      if (creating && navigate) {
-        this.savedNavigationId = Number(this.doc.id)
-        await this.$router.replace(`${this.basePath}/${this.doc.id}`)
-      }
+      if (creating && navigate) await this.finishCreate()
       return true
+    },
+    finishCreate() {
+      // 等待保存时用户可能已切走。新增页已消耗单号，只关闭原标签，避免重复新建。
+      if (!this.isPageRouteActive) return this.$emit('form-finished', this.$vnode.key)
+      return this.$router.replace(`${this.basePath}/${this.doc.id}`)
     },
     async refreshConflict(revision) {
       if (revision !== this.initRevision) return
       this.$message.warning('单据内容或金额已变更，请核对最新单据后再操作')
+      if (!this.isPageRouteActive) return
       // 保存并确认的新单已有正式 ID，先切至详情让路由重新加载，不能在新增页再次预占单号。
       if (this.isNew && this.doc.id) return this.$router.replace(`${this.basePath}/${this.doc.id}`)
       if (!this.isNew) await this.init()
@@ -953,10 +954,7 @@ export default {
         }
       } finally {
         this.saving = false
-        if (creating && this.isNew && this.doc.id && revision === this.initRevision) {
-          this.savedNavigationId = Number(this.doc.id)
-          await this.$router.replace(`${this.basePath}/${this.doc.id}`)
-        }
+        if (creating && this.isNew && this.doc.id && revision === this.initRevision) await this.finishCreate()
       }
     },
     async allocationChanged(document) {
@@ -984,7 +982,7 @@ export default {
       const revision = this.initRevision
       try {
         const r = await previewFinanceAttachment(row.id)
-        if (revision !== this.initRevision) return
+        if (revision !== this.initRevision || !this.isPageRouteActive) return
         this.previewUrl = URL.createObjectURL(r.data)
         this.previewImage = String(row.mime_type || "").startsWith("image/")
         this.previewVisible = true

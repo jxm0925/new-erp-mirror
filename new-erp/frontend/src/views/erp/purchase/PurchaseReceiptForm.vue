@@ -9,7 +9,7 @@
             <el-tag size="mini" :type="confirmStatusTag" effect="light">{{ confirmStatusText }}</el-tag>
             <el-tag size="mini" :type="form.management_scope === 'office' ? 'info' : 'success'">{{ scopeLabel(form.management_scope) }}</el-tag>
             <span class="doc-no-pill">{{ form.receipt_no || '系统预占生成' }}</span>
-            <el-tag v-if="isEdit" size="mini" type="info">ID: {{ $route.params.id }}</el-tag>
+            <el-tag v-if="isEdit" size="mini" type="info">ID: {{ pageRoute.params.id }}</el-tag>
           </div>
         </div>
       </div>
@@ -254,7 +254,7 @@
       class="receipt-attachment-panel"
       title="到货附件"
       document-type="receipt"
-      :document-id="$route.params.id || null"
+      :document-id="pageRoute.params.id || null"
       :draft-token="attachmentDraftToken"
       :editable="attachmentDraft && $can(['purchase.receipt.create', 'purchase.receipt.edit'])"
       :can-delete="canDeleteAttachment"
@@ -299,6 +299,7 @@
 
 <script>
 import { formatMoney as displayMoney } from '../../../utils/money.js'
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listEntity, listItemPurchaseConversionOptions } from '@/api/erp/master'
 import { generateReceiptSerials, getPurchase, savePurchaseReceipt } from '@/api/erp/purchase'
@@ -311,11 +312,13 @@ import { roundInvoiceAmount, sumInvoiceAmounts } from '@/utils/financeInvoiceAmo
 import { purchaseLineAmount, purchaseUnitPrice, purchaseShare, purchaseTaxParts, purchaseDecimal, purchasePriceText } from '@/utils/purchaseLineAmount'
 
 export default {
+  mixins: [cachedPageRoute],
   components: { PagedRecordSelect, PurchaseItemPicker, PurchaseAttachmentPanel, ReceiptPhysicalEntries },
   data: () => ({
     form: { management_scope: 'factory', receipt_no: '', supplier_id: null, receipt_date: '', confirm_status: 'draft', stock_post_status: 'pending', remark: '', items: [] },
     items: [], suppliers: [], warehouses: [], locations: [], activeIndex: 0, reservation: null, saving: false, pickerTarget: null, attachmentDraftToken: '',
     documentRevision: 0, warehouseRevision: 0, scopeChanging: false, attachmentUploading: false,
+    uploadGuardBound: false,
     defaultWarehouseId: null,
     defaultLocationId: null,
     allocationDialog: { visible: false, line: null, rows: [] }
@@ -341,11 +344,11 @@ export default {
     scopeIssue() { return purchaseScopeIssue(this.form, this.items) },
     scopeLocked() { return this.scopeChanging || this.saving || purchaseSourceLocked(this.form) },
     scopedWarehouses() { return this.warehouses.filter(row => purchaseScopeMatches(row, this.form.management_scope)) },
-    isEdit() { return Boolean(this.$route.params.id) },
+    isEdit() { return Boolean(this.pageRoute.params.id) },
     isReplacement() { return this.form.settlement_mode === 'replacement_no_charge' },
     fromOrder() { return Boolean(this.form.order_id) && !this.isReplacement },
     remarkRequired() { return !this.isReplacement && !this.form.order_id },
-    documentReady() { return this.isEdit ? Number(this.form.id) === Number(this.$route.params.id) : Boolean(this.attachmentDraftToken) },
+    documentReady() { return this.isEdit ? Number(this.form.id) === Number(this.pageRoute.params.id) : Boolean(this.attachmentDraftToken) },
     attachmentDraft() {
       if (!this.documentReady) return false
       if (!this.isEdit) return !this.form.id
@@ -393,19 +396,30 @@ export default {
     }
   },
   watch: {
-    '$route.fullPath'(next, previous) { if (next !== previous) this.initializeDocument() },
     activeIndex(index) {
       if (index >= 0) this.$nextTick(() => this.$refs.lineEditor?.scrollIntoView({ block: 'nearest' }))
     }
   },
   async mounted() {
-    window.addEventListener('beforeunload', this.preventUploadInterruption)
+    this.setUploadGuard(true)
     await this.initializeDocument()
   },
-  beforeDestroy() { window.removeEventListener('beforeunload', this.preventUploadInterruption) },
+  activated() { this.setUploadGuard(true) },
+  deactivated() { this.setUploadGuard(false) },
+  beforeDestroy() {
+    this.setUploadGuard(false)
+    this.documentRevision++
+    this.warehouseRevision++
+  },
   beforeRouteLeave(to, from, next) { this.leaveAfterUpload(next) },
   beforeRouteUpdate(to, from, next) { this.leaveAfterUpload(next) },
   methods: {
+    setUploadGuard(active) {
+      if (this.uploadGuardBound === active) return
+      this.uploadGuardBound = active
+      if (active) window.addEventListener('beforeunload', this.preventUploadInterruption)
+      else window.removeEventListener('beforeunload', this.preventUploadInterruption)
+    },
     preventUploadInterruption(event) {
       if (!this.attachmentUploading) return
       event.preventDefault()
@@ -475,10 +489,10 @@ export default {
       if (this.isEdit) { await this.loadExisting(); if (revision === this.documentRevision) await this.loadScopedWarehouses(); return }
       this.attachmentDraftToken = this.newDraftToken()
       const today = new Date().toISOString().slice(0, 10)
-      this.form = { management_scope: validPurchaseScope(this.$route.query?.management_scope) ? this.$route.query.management_scope : 'factory', receipt_no: '', supplier_id: null, receipt_date: today, confirm_status: 'draft', stock_post_status: 'pending', remark: '', items: [], attachments: [] }
+      this.form = { management_scope: validPurchaseScope(this.pageRoute.query.management_scope) ? this.pageRoute.query.management_scope : 'factory', receipt_no: '', supplier_id: null, receipt_date: today, confirm_status: 'draft', stock_post_status: 'pending', remark: '', items: [], attachments: [] }
       this.form.items.push(this.blankLine())
       try {
-        const reservation = await reserveForCreatePage('purchase_receipt', this.$route.path)
+        const reservation = await reserveForCreatePage('purchase_receipt', this.pageRoute.path)
         if (revision !== this.documentRevision) return
         this.reservation = reservation
         this.form.receipt_no = reservation.document_no
@@ -488,7 +502,7 @@ export default {
     async loadExisting() {
       const revision = this.documentRevision
       try {
-        const response = await getPurchase('receipts', this.$route.params.id)
+        const response = await getPurchase('receipts', this.pageRoute.params.id)
         if (revision !== this.documentRevision) return
         const data = response.data
         if (data.supplier) this.suppliers = [data.supplier]
@@ -1024,12 +1038,15 @@ export default {
       if (this.scopeIssue) return this.$message.error(this.scopeIssue)
       const message = this.validate(!draft)
       if (message) return this.$message.error(message)
+      const revision = this.documentRevision
       this.saving = true
       try {
         const response = await savePurchaseReceipt(this.payload())
         if (!this.isEdit && this.reservation) clearCreatePageReservation(this.reservation)
+        if (revision !== this.documentRevision) return
         this.$message.success(draft ? '到货单草稿已保存' : '到货单已保存')
-        this.$router.push('/purchase/receipts')
+        if (this.isPageRouteActive) this.$router.push('/purchase/receipts')
+        else this.$emit('form-finished', this.$vnode.key)
         return response
       } catch (error) { this.$message.error(error.userMessage || '保存失败') } finally { this.saving = false }
     },

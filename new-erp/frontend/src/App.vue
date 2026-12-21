@@ -12,7 +12,7 @@
           <span>ERP系统</span>
         </div>
 
-        <router-link class="console-link" :aria-label="homeTitle" :class="{ active: $route.path.startsWith('/console') }" to="/console">
+        <router-link class="console-link" :aria-label="homeTitle" :class="{ active: $route.path.startsWith('/console') }" :to="tagDestination('/console')">
           <i class="el-icon-s-home" />
           <span>{{ homeTitle }}</span>
         </router-link>
@@ -43,7 +43,7 @@
                   <router-link
                     v-for="child in visibleItems(item.children)"
                     :key="child.to"
-                    :to="child.to"
+                    :to="tagDestination(child.to)"
                     :class="{ 'router-link-active': isItemActive(child) }"
                   >
                     <i :class="child.icon || 'el-icon-menu'" class="sub-menu-icon" />
@@ -53,7 +53,7 @@
                 <router-link
                   v-else
                   :key="item.to"
-                  :to="item.to"
+                  :to="tagDestination(item.to)"
                   :class="{ 'router-link-active': isItemActive(item) }"
                 >
                   <i :class="item.icon || 'el-icon-menu'" class="sub-menu-icon" />
@@ -72,7 +72,7 @@
       </aside>
 
       <main class="erp-shell">
-        <header class="erp-topbar" @click.capture="markShellNavigation">
+        <header class="erp-topbar">
           <div class="topbar-left">
             <button
               class="sidebar-toggle-btn"
@@ -89,7 +89,7 @@
                   :key="'bc-' + bcIdx"
                   class="bc-item"
                   :class="{ 'is-link': !!bc.path && !bc.active, active: !!bc.active }"
-                  @click="bc.path && !bc.active && $router.push(bc.path)"
+                  @click="bc.path && !bc.active && navigateToTag(tagDestination(bc.path))"
                 >
                   <i v-if="bc.icon" :class="bc.icon" />
                   {{ bc.title }}
@@ -102,7 +102,7 @@
             <global-search-bar
               v-if="!loggingOut && notificationSession"
               :key="notificationGeneration"
-              @navigate="markShellNavigation"
+              @navigate="shellDestination = $event"
               @refresh="refreshCurrentView"
             />
           </div>
@@ -164,7 +164,7 @@
         </header>
 
         <!-- 多标签页导航 TagsView -->
-        <nav class="erp-tags-bar" aria-label="页面标签导航" @click.capture="markShellNavigation">
+        <nav class="erp-tags-bar" aria-label="页面标签导航">
           <div ref="tagsContainer" class="tags-scroll-container">
             <div
               v-for="(tag, index) in visitedViews"
@@ -198,7 +198,9 @@
         </nav>
 
         <section class="erp-content-container">
-          <router-view v-if="isRouterAlive" :key="routeViewKey" />
+          <tab-keep-alive :active-keys="cachedViewKeys" :max="20" @evict="forgetScroll">
+            <router-view v-if="isRouterAlive" :key="routeViewKey" @form-finished="closeSavedBackgroundTag" />
+          </tab-keep-alive>
         </section>
       </main>
     </template>
@@ -207,6 +209,7 @@
 
 <script>
 import GlobalSearchBar from './components/common/GlobalSearchBar.vue'
+import TabKeepAlive from './components/common/TabKeepAlive'
 import { buildMenuSections } from './utils/menuNav'
 import { canAccessRoute } from './utils/routeAccess'
 import { logout as apiLogout, me as getCurrentSession } from './api/erp/auth'
@@ -219,11 +222,15 @@ function storedSession() {
   const user = JSON.parse(localStorage.getItem('erp_user') || '{}') || {}
   // 审批私有频道使用 legacy_id，不能把用户表主键当成频道号。
   const userId = user.legacy_id
-  return { user, userId, key: token && `${token}:${userId || ''}` }
+  return { user, userId, key: token && `${token}:${userId || user.id || ''}` }
+}
+
+function isTabRoute(route) {
+  return route && route.matched.length && route.path !== '/login' && !(route.meta.public && route.meta.fullscreen)
 }
 
 export default {
-  components: { GlobalSearchBar },
+  components: { GlobalSearchBar, TabKeepAlive },
   provide() {
     return { currentMenuTitle: () => this.getMenuNameForPath(this.$route.path) }
   },
@@ -251,22 +258,18 @@ export default {
     shellNotices: new Set(),
     loggingOut: false,
     visitedViews: [],
-    shellNavigationAt: 0,
+    shellDestination: null,
+    cacheSessionKey: storedSession().key,
+    sessionCacheEpoch: 0,
+    tagRefreshSeq: {},
+    scrollPositions: new Map(),
     isRouterAlive: true
   }),
   computed: {
     homeTitle() { return this.$router.resolve('/console').route.meta.title },
-    routeViewKey() {
-      const { path, query, hash, fullPath, meta } = this.$route
-      if (meta.viewKey === 'path') return path
-      if (meta.viewKey === 'bom-form') return 'bom-form'
-      // 关键词仍按登录会话隔离，但弹窗参数不应参与列表实例的标识。
-      const prefix = query.keyword ? `${this.notificationGeneration}:` : ''
-      const ignored = meta.viewKeyIgnoredQuery || []
-      if (!ignored.length) return prefix + fullPath
-      const viewQuery = { ...query }
-      ignored.forEach(key => { delete viewQuery[key] })
-      return prefix + this.$router.resolve({ path, query: viewQuery, hash }).route.fullPath
+    routeViewKey() { return this.computeRouteViewKey(this.$route) },
+    cachedViewKeys() {
+      return this.isRouterAlive && isTabRoute(this.$route) ? this.visitedViews.map(view => view.viewKey) : []
     },
     isPublicDisplay() { return this.$route.meta.public === true && this.$route.meta.fullscreen === true },
     totalNotificationCount() { return this.inventoryAlertCount + this.approvalNotificationCount },
@@ -316,8 +319,6 @@ export default {
   },
   created() {
     this.refreshSession()
-    this.loadVisitedViews()
-    this.addVisitedView(this.$route)
     window.addEventListener('erp:inventory-alert-read', this.refreshInventoryAlerts)
     window.addEventListener('erp:menus-updated', this.refreshSession)
     window.addEventListener('erp:session-cleared', this.syncStoredSession)
@@ -334,6 +335,8 @@ export default {
     '$route': {
       immediate: true,
       handler(to, from) {
+        if (!from) this.loadVisitedViews()
+        this.isRouterAlive = true
         if (to.meta.public === true && to.meta.fullscreen === true) {
           document.title = `${this.titleForRoute(to)} - 简谈ERP`
           this.resetNotifications()
@@ -353,25 +356,69 @@ export default {
           this.moveToCurrentTag()
         }
       }
+    },
+    routeViewKey(next, previous) {
+      // styles.css 中正文仅设 min-height 和 overflow-x: clip，纵向滚动属于文档。
+      // 切换前记录窗口位置，等新页 DOM 接入后再恢复，侧栏和标签栏独立滚动。
+      if (this.cachedViewKeys.includes(previous)) {
+        this.scrollPositions.set(previous, { x: window.scrollX, y: window.scrollY })
+      }
+      this.$nextTick(() => {
+        if (!this.isRouterAlive || this.routeViewKey !== next || !isTabRoute(this.$route)) return
+        const position = this.scrollPositions.get(next)
+        window.scrollTo(position?.x || 0, position?.y || 0)
+      })
     }
   },
   methods: {
+    forgetScroll(key) { this.scrollPositions.delete(key) },
+    computeRouteViewKey(route) {
+      const { path, query, hash, meta } = route
+      let base = route.fullPath
+      if (meta.viewKey === 'path') {
+        base = path
+      } else if (meta.viewKey === 'bom-form') {
+        // BOM 内部 tab 切换沿用表单，不同单据及新增页仍各自拥有实例。
+        base = `bom-form:${path}`
+      } else if (meta.viewKeyIgnoredQuery?.length) {
+        const viewQuery = { ...query }
+        meta.viewKeyIgnoredQuery.forEach(key => { delete viewQuery[key] })
+        base = this.$router.resolve({ path, query: viewQuery, hash }).route.fullPath
+      }
+      return `${this.sessionCacheEpoch}:${base}#r${this.tagRefreshSeq[path] || 0}`
+    },
+    resetSessionCache(key) {
+      this.cacheSessionKey = key
+      this.shellDestination = null
+      this.sessionCacheEpoch++
+      this.tagRefreshSeq = {}
+      this.scrollPositions.clear()
+      this.visitedViews = [this.createTag(this.$router.resolve('/console').route)]
+      try { sessionStorage.removeItem('erp_visited_views') } catch {}
+    },
+    leavePreviousSession() {
+      if (!isTabRoute(this.$route)) return
+      const destination = this.cacheSessionKey ? '/console' : '/login'
+      if (this.$route.fullPath === destination) return
+      // 先卸载旧会话页面，避免用新账号短暂重挂旧单据，或被旧页上传守卫拦住。
+      this.isRouterAlive = false
+      const epoch = this.sessionCacheEpoch
+      this.$nextTick(() => {
+        if (epoch === this.sessionCacheEpoch) this.$router.replace(destination).catch(() => {})
+      })
+    },
     syncStoredSession(event) {
       if (event?.key && !['erp_token', 'erp_user', 'erp_me', 'erp_permissions', 'erp_menus'].includes(event.key)) return
       const session = storedSession()
-      const changed = this.notificationSession && this.notificationSession.key !== session.key
+      const changed = this.cacheSessionKey !== session.key
       this.currentUser = session.user
       this.permissions = JSON.parse(localStorage.getItem('erp_permissions') || '[]')
       this.menus = JSON.parse(localStorage.getItem('erp_menus') || '[]')
       this.profile = JSON.parse(localStorage.getItem('erp_me') || '{}')
       this.syncNotifications(session)
       if (changed) {
-        // 其它标签页也可能切换账号，不能从标签历史恢复上个账号搜过的电话和单号。
-        this.visitedViews = [{ title: this.homeTitle, path: '/console', fullPath: '/console', affix: true }]
-        this.saveVisitedViews()
-        if (event && this.$route.query.keyword) {
-          this.$router.replace(session.key ? '/console' : '/login').catch(() => {})
-        }
+        this.resetSessionCache(session.key)
+        if (event) this.leavePreviousSession()
       }
     },
     resetNotifications() {
@@ -535,49 +582,44 @@ export default {
       const { path, meta } = this.$route
       return path === item.path || meta.parentPath === item.path || path.startsWith(item.path + '/')
     },
-    addVisitedView(route) {
-      if (!route || !route.path || route.path === '/login' || (route.path === '/display/assembly' && route.meta && route.meta.public === true)) return
-      const path = route.path
-      const fullPath = route.fullPath || route.path
-      const title = this.computePageTitle(route)
-      const existing = this.visitedViews.find(v => v.path === path)
-      if (existing) {
-        existing.fullPath = fullPath
-        existing.title = title
-        existing.query = route.query
-      } else {
-        this.visitedViews.push({
-          title,
-          path,
-          fullPath,
-          query: route.query,
-          affix: path === '/console'
-        })
+    createTag(route) {
+      return {
+        title: this.computePageTitle(route),
+        path: route.path,
+        fullPath: route.fullPath,
+        affix: route.path === '/console',
+        viewKey: this.computeRouteViewKey(route)
       }
+    },
+    addVisitedView(route) {
+      if (!isTabRoute(route)) return
+      const existing = this.visitedViews.find(view => view.path === route.path)
+      const tag = this.createTag(route)
+      if (existing) Object.assign(existing, tag)
+      else this.visitedViews.push(tag)
       this.saveVisitedViews()
     },
     saveVisitedViews() {
       try {
-        sessionStorage.setItem('erp_visited_views', JSON.stringify(this.visitedViews))
+        const views = this.visitedViews.map(({ path, fullPath, title, affix }) => ({ path, fullPath, title, affix }))
+        sessionStorage.setItem('erp_visited_views', JSON.stringify(views))
       } catch {}
     },
     loadVisitedViews() {
+      const tags = new Map()
+      tags.set('/console', this.createTag(this.$router.resolve('/console').route))
       try {
-        const cached = sessionStorage.getItem('erp_visited_views')
-        if (cached) {
-          const parsed = JSON.parse(cached)
-          if (Array.isArray(parsed) && parsed.length) {
-            this.visitedViews = parsed.filter(v => v && v.path && v.title && typeof v.title === 'string' && v.title.trim().length > 0 && v.title !== '页面' && v.title !== '业务页面')
-            if (!this.visitedViews.some(v => v.path === '/console')) {
-              this.visitedViews.unshift({ title: this.homeTitle, path: '/console', fullPath: '/console', affix: true })
-            }
-            return
-          }
+        const parsed = JSON.parse(sessionStorage.getItem('erp_visited_views') || '[]')
+        if (this.cacheSessionKey && Array.isArray(parsed)) {
+          parsed.forEach(view => {
+            if (!view?.path || typeof (view.fullPath || view.path) !== 'string') return
+            const route = this.$router.resolve(view.fullPath || view.path).route
+            if (route.path !== view.path || !isTabRoute(route) || !canAccessRoute(route, this)) return
+            tags.set(route.path, this.createTag(route))
+          })
         }
       } catch {}
-      this.visitedViews = [
-        { title: this.homeTitle, path: '/console', fullPath: '/console', affix: true }
-      ]
+      this.visitedViews = Array.from(tags.values())
     },
     moveToCurrentTag() {
       this.$nextTick(() => {
@@ -602,59 +644,79 @@ export default {
     isTagActive(tag) {
       return this.$route.path === tag.path
     },
-    handleTagClick(tag) {
-      if (this.$route.fullPath !== tag.fullPath) {
-        this.$router.push(tag.fullPath).catch(() => {})
+    tagDestination(path) {
+      // 纯路径的菜单和面包屑回到原标签。入口显式带参数时仍按新业务目标导航。
+      return this.visitedViews.find(view => view.path === path)?.fullPath || path
+    },
+    handleTagClick(tag) { this.navigateToTag(tag.fullPath) },
+    navigateToTag(fullPath, onComplete) {
+      if (this.$route.fullPath === fullPath) {
+        if (onComplete) onComplete()
+        return
       }
+      this.$router.push(fullPath, route => {
+        this.shellDestination = route.fullPath
+        if (onComplete) onComplete()
+      }, () => {})
+    },
+    markMenuNavigation(event) {
+      const link = event.target.closest('a')
+      if (!link || !link.hash || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+      // 沿用 router-link 的地址与组合键行为，只有成功的当前窗口导航才标记为切标签。
+      event.preventDefault()
+      this.navigateToTag(link.hash.slice(1))
     },
     closeFinishedFormTag(to, from) {
-      if (!to || !from || !from.path) return
-      // 通过菜单、标签或面包屑主动切换页面时，表单可能还有未保存内容，不自动关闭。
-      if (Date.now() - this.shellNavigationAt < 1500) return
+      // 只豁免这次外壳导航。固定时间窗会误伤快速保存，也会漏掉慢导航。
+      const shellNavigation = to.fullPath === this.shellDestination
+      this.shellDestination = null
+      if (!from || from.path === to.path || shellNavigation) return
       const match = from.path.match(/^(.*?)\/(?:create|new|\d+\/edit)$/)
       if (!match) return
       const listPath = match[1]
       if (to.path !== listPath && !to.path.startsWith(listPath + '/')) return
-      const index = this.visitedViews.findIndex(v => v.path === from.path)
-      if (index > -1 && !this.visitedViews[index].affix) {
-        this.visitedViews.splice(index, 1)
-        this.saveVisitedViews()
-      }
+      this.removeTag(this.visitedViews.find(view => view.path === from.path))
     },
-    markMenuNavigation(event) {
-      if (event.target.closest('a')) this.markShellNavigation()
+    closeSavedBackgroundTag(key) {
+      if (key !== this.routeViewKey) this.removeTag(this.visitedViews.find(view => view.viewKey === key))
     },
-    markShellNavigation() { this.shellNavigationAt = Date.now() },
+    removeTag(tag) {
+      const index = this.visitedViews.indexOf(tag)
+      if (index < 0 || tag.affix) return
+      this.visitedViews.splice(index, 1)
+      this.$delete(this.tagRefreshSeq, tag.path)
+      this.saveVisitedViews()
+    },
     closeTag(tag, index) {
       if (tag.affix) return
-      this.visitedViews.splice(index, 1)
+      if (!this.isTagActive(tag)) return this.removeTag(tag)
+      // 采购附件上传中可以拒绝离开，导航确认后才能删除当前标签及缓存。
+      const nextTag = this.visitedViews[index + 1] || this.visitedViews[index - 1]
+      this.navigateToTag(nextTag?.fullPath || '/console', () => this.removeTag(tag))
+    },
+    closeOtherTags() {
+      this.visitedViews = this.visitedViews.filter(tag => {
+        if (tag.affix || this.isTagActive(tag)) return true
+        this.$delete(this.tagRefreshSeq, tag.path)
+        return false
+      })
       this.saveVisitedViews()
-      if (this.isTagActive(tag)) {
-        const nextTag = this.visitedViews[index] || this.visitedViews[index - 1] || this.visitedViews[0]
-        if (nextTag) {
-          this.$router.push(nextTag.fullPath).catch(() => {})
-        } else {
-          this.$router.push('/console').catch(() => {})
-        }
-      }
     },
     handleTagAction(command) {
       if (command === 'closeOthers') {
-        this.visitedViews = this.visitedViews.filter(v => v.affix || this.isTagActive(v))
-        this.saveVisitedViews()
+        this.closeOtherTags()
       } else if (command === 'closeAll') {
-        this.visitedViews = this.visitedViews.filter(v => v.affix)
-        this.saveVisitedViews()
-        this.$router.push('/console').catch(() => {})
+        this.navigateToTag(this.tagDestination('/console'), this.closeOtherTags)
       } else if (command === 'refreshCurrent') {
         this.refreshCurrentView()
       }
     },
     refreshCurrentView() {
-      this.isRouterAlive = false
-      this.$nextTick(() => {
-        this.isRouterAlive = true
-      })
+      const { path } = this.$route
+      const tag = this.visitedViews.find(view => view.path === path)
+      if (!tag) return
+      this.$set(this.tagRefreshSeq, path, (this.tagRefreshSeq[path] || 0) + 1)
+      tag.viewKey = this.computeRouteViewKey(this.$route)
     },
     computePageTitle(route) { return this.titleForRoute(route) },
     getMenuNameForPath(path) {
@@ -688,6 +750,7 @@ export default {
         const currentToken = localStorage.getItem('erp_token')
         if (currentToken && currentToken !== token) {
           this.syncStoredSession()
+          this.leavePreviousSession()
           return
         }
         localStorage.removeItem('erp_token')
@@ -695,10 +758,8 @@ export default {
         localStorage.removeItem('erp_me')
         localStorage.removeItem('erp_permissions')
         localStorage.removeItem('erp_menus')
-        // 页面标签属于当前账号，换账号登录后不能残留上一个人打开过的单据页面。
-        try { sessionStorage.removeItem('erp_visited_views') } catch {}
-        this.visitedViews = [{ title: this.homeTitle, path: '/console', fullPath: '/console', affix: true }]
-        this.$router.replace('/login')
+        this.resetSessionCache(null)
+        this.leavePreviousSession()
       }
     },
     titleForRoute(route) {

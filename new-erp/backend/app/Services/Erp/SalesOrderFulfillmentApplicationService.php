@@ -27,6 +27,7 @@ class SalesOrderFulfillmentApplicationService
         private readonly InventoryReservationService $inventoryReservations,
         private readonly SalesOrderFundingGateService $fundingGates,
         private readonly SalesOrderSnapshotService $snapshots,
+        private readonly SalesOrderOptionValidator $options,
     ) {}
 
     public function confirmOrder(int $orderId, string $operatorName, ?object $actor = null): SalesOrder
@@ -53,6 +54,7 @@ class SalesOrderFulfillmentApplicationService
             foreach ($order->lines as $line) {
                 $priceProblem = SalesOrderFulfillmentPolicy::priceMessage($line->line_type, $line->unit_price, $line->line_no);
                 if ($priceProblem !== null) throw ValidationException::withMessages(['unit_price' => $priceProblem.'。']);
+                abort_if(!$line->sku, 422, "第 {$line->line_no} 行的 SKU 已不存在");
                 // Service and no-delivery identities do not require a physical
                 // SKU-Item relation, even if a historical SKU defaults to physical.
                 $requirement = $this->isPhysicalLine($line)
@@ -71,7 +73,7 @@ class SalesOrderFulfillmentApplicationService
                     'item_base_required_qty' => $requirement['base_qty'],
                     'fulfillment_strategy' => $item->isPurchaseFulfilledItem() ? 'purchase' : 'production',
                 ] : null;
-                $line->update([
+                $line->fill([
                     'item_id' => $item?->id,
                     'item_name' => $item?->item_name,
                     'item_match_status' => $item ? 'matched' : 'not_required',
@@ -86,6 +88,12 @@ class SalesOrderFulfillmentApplicationService
                     'fulfillment_type' => 'pending_confirmation',
                     'line_status' => 'confirmed_pending_fulfillment',
                 ]);
+            }
+
+            // 草稿期间 SKU 可能已换绑物料。按本次锁定的关系批量复核选配并一并落库，旧确认入口也不能跳过。
+            $options = $this->options->prepare($order->lines);
+            foreach ($order->lines as $index => $line) {
+                $line->update($options[$index]);
             }
 
             SalesOrderFulfillment::where('sales_order_id', $order->id)->delete();

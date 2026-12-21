@@ -395,12 +395,12 @@
         <div class="dialog-banner-text">
           <template v-if="versionDialog.target === 'other'">
             <span class="dialog-banner-title">跨物料复制，为目标物料创建草稿</span>
-            <span class="dialog-banner-desc">保留用料结构、下料要求、适用的用料工序和图纸关联。</span>
+            <span class="dialog-banner-desc">保留用料结构、选配条件与用料规则、下料要求、适用的用料工序和图纸关联。</span>
             <span class="dialog-banner-desc">清空关联商品 / SKU、默认路线、工时、提成参数和失效日期。</span>
           </template>
           <template v-else>
             <span class="dialog-banner-title">同物料创建新版本草稿</span>
-            <span class="dialog-banner-desc">保留关联商品 / SKU、用料结构、下料要求、适用的用料工序、图纸关联、默认路线、工时和提成参数。</span>
+            <span class="dialog-banner-desc">保留关联商品 / SKU、用料结构、选配条件与用料规则、下料要求、适用的用料工序、图纸关联、默认路线、工时和提成参数。</span>
             <span class="dialog-banner-desc">清空失效日期。</span>
           </template>
           <span class="dialog-banner-desc">新草稿不设为默认版本，原方案不变。</span>
@@ -666,6 +666,12 @@
               </div>
             </el-tab-pane>
 
+            <el-tab-pane label="选配条件与用料规则" name="rules" lazy>
+              <div class="detail-pane-content">
+                <bom-detail :bom="detailDialog.data" />
+              </div>
+            </el-tab-pane>
+
             <el-tab-pane label="工艺与工时提成" name="standards">
               <div class="detail-pane-content">
                 <div class="detail-grid-section">
@@ -893,6 +899,7 @@
 
 <script>
 import { routeSearchKeyword } from '../../../utils/routeAccess'
+import BomDetail from './BomDetail.vue'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import TechnicalDrawingSourcePanel from '@/components/technical-drawings/TechnicalDrawingSourcePanel.vue'
 import { listBoms, getBom, deleteBom, restoreBom, submitBom, activateBom, deactivateBom, setDefaultBom, copyBomVersion, exportBomOperationStandards, batchPreviewBomOperationStandards, batchApplyBomOperationStandards, importPreviewBomOperationStandards, importApplyBomOperationStandards } from '@/api/erp/bom'
@@ -906,7 +913,7 @@ const createBatchDialog = (visible = false) => ({
 })
 
 export default {
-  components: { PagedRecordSelect, TechnicalDrawingSourcePanel },
+  components: { PagedRecordSelect, TechnicalDrawingSourcePanel, BomDetail },
   name: 'BomList',
   data: () => ({
     loading: false,

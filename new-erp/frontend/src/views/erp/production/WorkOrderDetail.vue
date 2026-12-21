@@ -1200,6 +1200,7 @@ import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import MaterialReturnDialog from './MaterialReturnDialog.vue'
 import ShortagePurchaseDialog from '../purchase/ShortagePurchaseDialog.vue'
 import unitOptionsMixin from './unit-options-mixin'
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import TechnicalDrawingSourcePanel from '@/components/technical-drawings/TechnicalDrawingSourcePanel.vue'
 
 
@@ -1214,7 +1215,7 @@ const STEPS = [
 export default {
   name: 'WorkOrderDetail',
   components: { EntityDetailDialogHost, CancellationDispositions, SystemRecordPicker, WorkOrderCuttingPanel, MaterialReturnDialog, ShortagePurchaseDialog, TechnicalDrawingSourcePanel, WorkOrderDrawingFiles, SemiWorkOrderDialog },
-  mixins: [unitOptionsMixin],
+  mixins: [unitOptionsMixin, cachedPageRoute],
   data: () => ({
     loading: false,
     saving: false,
@@ -1377,10 +1378,6 @@ export default {
   watch: {
     'wo.kitting'(kitting) {
       this.ensureUnitOptions((kitting || []).flatMap(k => (k.materials || []).map(m => m.component_item_id)))
-    },
-    '$route.params.id'() {
-      this.supervisorNote.visible = false
-      this.load()
     }
   },
   created() {
@@ -1393,21 +1390,21 @@ export default {
     },
     async saveSupervisorNote() {
       const form = this.supervisorNote
-      if (form.saving || !this.canEditSupervisorNotes || form.workOrderId !== this.wo.id || Number(form.workOrderId) !== Number(this.$route.params.id)) return
+      if (form.saving || !this.isPageRouteActive || !this.canEditSupervisorNotes || form.workOrderId !== this.wo.id || Number(form.workOrderId) !== Number(this.pageRoute.params.id)) return
       form.saving = true
       try {
         await updateWorkOrderOperationSupervisorNote(form.workOrderId, form.operationId, { content: form.content.trim() || null })
-        if (this._isDestroyed || Number(form.workOrderId) !== Number(this.$route.params.id)) return
+        if (this._isDestroyed || Number(form.workOrderId) !== Number(this.pageRoute.params.id)) return
         form.visible = false
-        this.$message.success('主管备注已保存')
+        if (this.isPageRouteActive) this.$message.success('主管备注已保存')
         await this.load()
       } catch (error) {
-        if (!this._isDestroyed && Number(form.workOrderId) === Number(this.$route.params.id)) this.$message.error(errorText(error, '主管备注保存失败'))
+        if (!this._isDestroyed && this.isPageRouteActive && Number(form.workOrderId) === Number(this.pageRoute.params.id)) this.$message.error(errorText(error, '主管备注保存失败'))
       } finally { form.saving = false }
     },
     openDrawing(event, drawing) { if (drawing.technical_drawing) { event.preventDefault(); this.$refs.drawingFile.open(drawing) } },
     async uploadDrawings(files, replaceId) {
-      if (this.saving || !this.canManageDrawings || !files.length || Number(this.wo.id) !== Number(this.$route.params.id)) return
+      if (this.saving || !this.isPageRouteActive || !this.canManageDrawings || !files.length || Number(this.wo.id) !== Number(this.pageRoute.params.id)) return
       const form = new FormData()
       files.forEach(file => form.append('files[]', file))
       if (replaceId) form.append('replace_drawing_id', replaceId)
@@ -1428,7 +1425,7 @@ export default {
       } catch {
         return
       }
-      if (this.saving || !this.canDeleteDrawings || Number(id) !== Number(this.$route.params.id)) return
+      if (this._isDestroyed || this.saving || !this.isPageRouteActive || !this.canDeleteDrawings || Number(id) !== Number(this.pageRoute.params.id)) return
       await this.run(() => deleteWorkOrderDrawing(id, drawing.id), '图纸已删除')
     },
     qty,
@@ -1480,19 +1477,20 @@ export default {
       }
     },
     applyWorkOrder(result) {
-      // 上传或开单时可能已切换工单，迟到的结果不能覆盖当前工单。
-      if (!this._isDestroyed && Number(result.data?.id) === Number(this.$route.params.id)) this.wo = result.data
+      // 工单 ID 属于标签路径。切走后仍可回填本单，但不能拿当前激活页的 ID 判断归属。
+      if (!this._isDestroyed && Number(result.data?.id) === Number(this.pageRoute.params.id)) this.wo = result.data
     },
     async load() {
+      if (this._isDestroyed) return
       this.loading = true
-      const id = this.$route.params.id
+      const id = this.pageRoute.params.id
       try {
         const { data } = await getWorkOrder(id)
         this.applyWorkOrder(data)
       } catch (e) {
-        if (id === this.$route.params.id) this.$message.error(errorText(e, '工单详情加载失败'))
+        if (!this._isDestroyed && this.isPageRouteActive) this.$message.error(errorText(e, '工单详情加载失败'))
       } finally {
-        if (id === this.$route.params.id) this.loading = false
+        this.loading = false
       }
     },
     unitStatusType(status) {
@@ -1602,7 +1600,7 @@ export default {
     },
     makeSemi(row) {
       if (this.saving || !this.wo.can_create_semi_order || (row && !row.can_order)) return
-      if (Number(this.wo.id) === Number(this.$route.params.id)) this.$refs.semiDialog.open(row)
+      if (this.isPageRouteActive && Number(this.wo.id) === Number(this.pageRoute.params.id)) this.$refs.semiDialog.open(row)
     },
     receiveMaterials(k) { this.openSerialReceive(k, false) },
     loadReceiveUnitOptions(params) { return getOperationSerialOptions(this.wo.id, this.serialReceive.opId, { ...params, scope: 'units' }) },

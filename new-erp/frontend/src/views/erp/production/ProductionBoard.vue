@@ -538,15 +538,26 @@ export default {
   },
   created() {
     this.load(false)
-    this.timer = setInterval(() => {
-      if (!this.loading && !this.assign.visible && !this.receipt.visible) this.load(true)
-    }, 30000)
+    this.startPolling()
   },
+  activated() { this.startPolling() },
+  deactivated() { this.stopPolling() },
   beforeDestroy() {
-    clearInterval(this.timer)
+    this.stopPolling()
     this.loadSerial++
   },
   methods: {
+    startPolling() {
+      if (this.timer !== null) return
+      this.timer = setInterval(() => {
+        if (!this.loading && !this.assign.visible && !this.receipt.visible) this.load(true)
+      }, 30000)
+    },
+    stopPolling() {
+      if (this.timer === null) return
+      clearInterval(this.timer)
+      this.timer = null
+    },
     shortDate,
     qtyText: qty,
     mediaDuration(seconds) {

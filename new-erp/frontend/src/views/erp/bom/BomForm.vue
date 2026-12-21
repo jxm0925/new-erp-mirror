@@ -361,6 +361,18 @@
             </div>
           </section>
         </el-tab-pane>
+        <el-tab-pane name="rules" lazy>
+          <span slot="label" :class="{ 'tab-needs-attention': validationIssue && validationIssue.tab === 'rules' }">
+            条件规则 <span class="rules-count">{{ form.condition_rules.length }}</span>
+          </span>
+          <bom-condition-rules
+            v-if="canEdit"
+            :bom="form"
+            :operations="lineOperationOptions"
+            :cut-previews="cutPreviews"
+          />
+          <bom-detail v-else-if="pageReady" :bom="form" />
+        </el-tab-pane>
         <el-tab-pane name="routing">
           <span slot="label" :class="{ 'tab-needs-attention': validationIssue && validationIssue.tab === 'routing' }">工艺路线与工时提成</span>
           <!-- 卡片 2.5: 工艺路线与工时提成 -->
@@ -620,6 +632,11 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
+import { safeUuid } from '@/utils/id'
+import BomConditionRules from '@/components/bom/BomConditionRules.vue'
+import { rulePayload, ruleIssue } from '@/components/bom/conditionRules'
+import BomDetail from './BomDetail.vue'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import BomItemPicker, { createBomItemPicker } from '@/components/bom/BomItemPicker.vue'
 import ProductionRoutingForm from '@/views/erp/production/ProductionRoutingForm.vue'
@@ -631,7 +648,7 @@ import { clearCreatePageReservation, reserveForCreatePage } from '@/utils/docume
 import { cuttingUnitKind, cuttingQuantityBasis, previewCuttingQuantity, totalLengthMetres, totalLengthMillimetres } from '@/utils/cutting-quantity.mjs'
 import { executeProductionDecision, pendingProductionDecision } from '@/api/erp/production-decisions'
 
-const formTabs = ['basic', 'materials', 'routing', 'drawings']
+const formTabs = ['basic', 'materials', 'rules', 'routing', 'drawings']
 
 const emptyLine = i => ({
   line_no: i + 1,
@@ -661,10 +678,12 @@ const emptyLine = i => ({
 })
 
 export default {
-  components: { PagedRecordSelect, BomItemPicker, TechnicalDrawingSourcePanel, ProductionRoutingForm },
+  mixins: [cachedPageRoute],
+  components: { PagedRecordSelect, BomItemPicker, TechnicalDrawingSourcePanel, ProductionRoutingForm, BomConditionRules, BomDetail },
   name: 'BomForm',
   data: () => ({
     activeTab: 'basic',
+    pendingPicker: false,
     routingDialog: { visible: false, create: true, key: 0 },
     initializing: false,
     pageReady: false,
@@ -701,6 +720,8 @@ export default {
       remark: '',
       status: 'draft',
       submitted_at: null,
+      option_definitions: [],
+      condition_rules: [],
       items: [emptyLine(0)]
     },
     units: [],
@@ -720,11 +741,9 @@ export default {
     pickers: { output: createBomItemPicker('output'), component: createBomItemPicker('component') }
   }),
   watch: {
-    $route(to, from) {
-      if (to.meta.viewKey !== 'bom-form') return
-      this.activeTab = formTabs.includes(to.query.tab) ? to.query.tab : 'basic'
-      // 首次保存只改地址；打开另一张 BOM 或返回新建页时必须重载，不能串用上一张单据。
-      if (to.path !== from.path && Number(to.params.id || 0) !== Number(this.form.id || 0)) this.initializePage()
+    // 每张 BOM 独立缓存，只有本页显式改变的有效 tab 才能覆盖用户当前的页签。
+    'pageRoute.query.tab'(tab, previous) {
+      if (tab !== previous && formTabs.includes(tab)) this.activeTab = tab
     },
     // 用料工序候选来自产出物料的适用工艺路线；换产出物料时，原绑定不在新路线里的行改回按路线规则。
     'form.output_item_id'(value, oldValue) {
@@ -735,7 +754,7 @@ export default {
   },
   computed: {
     isEdit() {
-      return Boolean(this.form.id || this.$route.params.id)
+      return Boolean(this.form.id || this.pageRoute.params.id)
     },
     hasEditPermission() { return this.$can(this.isEdit ? 'bom.manage.edit' : 'bom.manage.create') },
     canEdit() {
@@ -820,6 +839,8 @@ export default {
         if (!Number.isFinite(Number(quantity)) || !(Number(quantity) > 0)) return issue('materials', `${prefix}定额用量必须大于 0`)
         if (Number(quantity) > 9999999999.9999) return issue('materials', `${prefix}定额用量超出可记录范围`)
       }
+      const ruleError = ruleIssue(this.form, this.lineOperationOptions)
+      if (ruleError) return issue('rules', ruleError)
       if (this.standardsLoading) return issue('routing', '正在加载工艺路线节点，请稍候保存')
       const standardsError = this.standardsValidationError()
       return standardsError ? issue('routing', standardsError) : null
@@ -891,6 +912,9 @@ export default {
   created() {
     this.initializePage()
   },
+  activated() {
+    if (this.pendingPicker) this.openRoutePicker()
+  },
   beforeDestroy() {
     this.pageLoadSeq += 1
     this.routingLoadSeq += 1
@@ -900,10 +924,9 @@ export default {
   },
   methods: {
     async initializePage() {
-      const sequences = Object.fromEntries(['pageLoadSeq', 'routingLoadSeq', 'routingCheckSeq', 'operationOptionsSeq', 'skuLinkSeq'].map(key => [key, this[key] + 1]))
-      Object.assign(this.$data, this.$options.data.call(this), sequences, { initializing: true })
-      const seq = this.pageLoadSeq
-      const { params, query } = this.$route
+      this.initializing = true
+      const seq = ++this.pageLoadSeq
+      const { params, query } = this.pageRoute
       this.activeTab = formTabs.includes(query.tab) ? query.tab : 'basic'
       this.performancePermissions = { view: this.$can('master.bom.performance.view'), edit: this.$can('master.bom.performance.edit') }
       try {
@@ -917,13 +940,18 @@ export default {
         if (seq === this.pageLoadSeq) this.initializing = false
       }
       if (seq !== this.pageLoadSeq) return
-      if (query.openPicker) {
-        this.openPicker(query.pickerMode === 'output' ? 'output' : 'component', Number(query.pickerIndex || 0), query)
-      }
+      // 编号或详情返回时可能已切走，避免在其他标签上弹出选料窗口。
+      if (query.openPicker) this.openRoutePicker()
+    },
+    openRoutePicker() {
+      this.pendingPicker = !this.isPageRouteActive
+      const { query } = this.pageRoute
+      if (this.pendingPicker || !query.openPicker) return
+      this.openPicker(query.pickerMode === 'output' ? 'output' : 'component', Number(query.pickerIndex || 0), query)
     },
     syncTabQuery() {
-      if (this.$route.meta.viewKey !== 'bom-form' || this.$route.query.tab === this.activeTab) return
-      this.$router.replace({ path: this.$route.path, query: { ...this.$route.query, tab: this.activeTab } })
+      if (!this.isPageRouteActive || this.pageRoute.query.tab === this.activeTab) return
+      this.$router.replace({ path: this.pageRoute.path, query: { ...this.pageRoute.query, tab: this.activeTab } })
     },
     showValidationTab() {
       if (!this.canEdit || !this.validationIssue) return
@@ -1287,7 +1315,7 @@ export default {
     },
     requestBoms: listBoms,
     bomLabel(row) { return [row.bom_no, row.bom_name, row.version].filter(Boolean).join(' / ') },
-    async loadDetail(id = this.form.id || this.$route.params.id) {
+    async loadDetail(id = this.form.id || this.pageRoute.params.id) {
       const seq = this.pageLoadSeq
       const { data } = await getBom(id)
       if (seq !== this.pageLoadSeq) return
@@ -1302,8 +1330,11 @@ export default {
       this.rememberOperations((data.items || []).map(item => item.operation_binding && item.operation_binding.operation).filter(Boolean))
       this.form = {
         ...data,
+        option_definitions: data.option_definitions || [],
+        condition_rules: data.condition_rules || [],
         items: (data.items || []).map((item, index) => ({
           ...item,
+          position_uid: item.position_uid || safeUuid(),
           operation_id: item.operation_binding ? Number(item.operation_binding.operation_id) : null,
           component_item_spec: (item.component_item && item.component_item.spec) || '',
           line_no: index + 1,
@@ -1357,6 +1388,7 @@ export default {
     removeLine(index) {
       if (!this.canEdit || !this.form.items[index]) return
       if (this.form.items.length === 1) return this.$message.warning('至少保留一行物料明细')
+      this.clearRuleTarget(this.form.items[index].position_uid)
       this.form.items.splice(index, 1)
       this.posPerfStale = true
       this.form.items.forEach((line, idx) => { line.line_no = idx + 1 })
@@ -1414,9 +1446,19 @@ export default {
       })
       this.picker.visible = false
     },
+    clearRuleTarget(uid) {
+      if (!uid) return
+      // 换料和删除都会使原位置失效，不能让规则悄悄作用在同一行号的新物料上。
+      const affected = this.form.condition_rules.flatMap(rule => rule.actions_json).filter(action => action.target_position_uid === uid)
+      affected.forEach(action => { action.target_position_uid = null })
+      if (affected.length) this.$message.warning(`原用料关联了 ${affected.length} 个动作，请在条件规则中重选用料行`)
+    },
     applyComponentItem(row, item) {
       const wasEmpty = !row.component_item_id
-      if (Number(row.component_item_id) !== Number(item.id)) this.$set(row, 'position_uid', null)
+      if (Number(row.component_item_id) !== Number(item.id)) {
+        this.clearRuleTarget(row.position_uid)
+        this.$set(row, 'position_uid', safeUuid())
+      }
       this.$set(row, 'component_item_id', item.id)
       this.$set(row, 'component_item', item)
       this.$set(row, 'child_bom_id', null)
@@ -1445,6 +1487,7 @@ export default {
       const fields = ['id', 'bom_no', 'bom_name', 'product_id', 'sku_id', 'output_item_id', 'routing_id', 'bom_type', 'version', 'effective_date', 'expire_date', 'source_product_id', 'source_sku_id', 'source_standard_bom_id', 'custom_description', 'remark']
       const payload = {
         ...Object.fromEntries(fields.map(field => [field, this.form[field]])),
+        ...rulePayload(this.form),
         submit_after_save: Boolean(andSubmit),
         set_default: Boolean(andSubmit && !this.isTemporaryBom && this.setDefaultOnEnable && this.$can('bom.manage.toggle_status')),
         items: this.form.items.map((line, index) => {
@@ -1513,14 +1556,19 @@ export default {
         if (pageSeq !== this.pageLoadSeq) return
         this.$message.success(data.message || 'BOM 草稿已保存')
         if (andSubmit) {
+          if (!this.isPageRouteActive) return this.$emit('form-finished', this.$vnode.key)
           this.$router.push({ path: '/bom/boms', query: { view_id: savedId } })
           return
         }
         // 先接纳保存成功的身份和完整响应；随后刷新失败也不能再次创建或误报保存失败。
         await this.applyDetail(data.data)
+        if (pageSeq !== this.pageLoadSeq) return
         try {
-          if (wasNew) await this.$router.replace({ path: `/bom/${savedId}/edit`, query: { tab: this.activeTab } })
-          await this.loadDetail(savedId)
+          // 新建转编辑后由新路径实例读取详情，原地保存才在本实例刷新。
+          if (wasNew) {
+            if (!this.isPageRouteActive) return this.$emit('form-finished', this.$vnode.key)
+            await this.$router.replace({ path: `/bom/${savedId}/edit`, query: { tab: this.activeTab } })
+          } else await this.loadDetail(savedId)
         } catch (error) {
           if (pageSeq === this.pageLoadSeq) this.$message.warning(error.userMessage || '草稿已保存，最新详情刷新失败，请刷新当前页重试')
         }
@@ -1618,6 +1666,16 @@ export default {
 
 .bom-form-tabs ::v-deep .el-tabs__active-bar {
   background: #008b4b;
+}
+
+.rules-count {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: #f0fdf4;
+  color: #00763f;
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .bom-form-tabs ::v-deep .el-tabs__nav-wrap::after {

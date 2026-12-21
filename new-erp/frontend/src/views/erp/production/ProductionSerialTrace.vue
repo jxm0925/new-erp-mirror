@@ -486,11 +486,13 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { lookupSerial } from '../../../api/erp/production'
 import { bomLabel, errorText } from './mfg-helpers'
 
 export default {
   name: 'ProductionSerialTrace',
+  mixins: [cachedPageRoute],
   data: () => ({
     keyword: '',
     loading: false,
@@ -538,8 +540,7 @@ export default {
     }
   },
   watch: {
-    '$route.query.sn'(v) {
-      if (this.$route.path !== '/production/serials') return
+    'pageRoute.query.sn'(v) {
       const sn = String(v || '').trim()
       if (!sn) this.reset()
       else if (sn !== this.keyword) {
@@ -549,8 +550,8 @@ export default {
     }
   },
   created() {
-    if (this.$route.query.sn) {
-      this.keyword = String(this.$route.query.sn).trim()
+    if (this.pageRoute.query.sn) {
+      this.keyword = String(this.pageRoute.query.sn).trim()
       this.search()
     }
   },
@@ -570,8 +571,10 @@ export default {
         this.result = data.data
         this.message = data.data ? '' : (data.message || '未检索到匹配的序列号档案，请核对输入是否准确。')
         this.suggestions = data.data ? [] : Array.from(new Set(data.suggestions || []))
-        if (this.$route.query.sn !== sn) {
-          this.$router.replace({ query: { sn } }).catch(() => {})
+        // 追溯结果可能在切换标签后才返回，只更新本页数据，不能改写别的标签地址。
+        if (this.isPageRouteActive && this.pageRoute.query.sn !== sn) {
+          const { path, hash, query } = this.pageRoute
+          this.$router.replace({ path, hash, query: { ...query, sn } }).catch(() => {})
         }
       } catch (e) {
         if (serial !== this.searchSerial) return
@@ -601,8 +604,10 @@ export default {
       this.result = null
       this.message = ''
       this.suggestions = []
-      if (this.$route.query.sn) {
-        this.$router.replace({ query: {} }).catch(() => {})
+      if (this.isPageRouteActive && this.pageRoute.query.sn) {
+        const query = { ...this.pageRoute.query }
+        delete query.sn
+        this.$router.replace({ path: this.pageRoute.path, hash: this.pageRoute.hash, query }).catch(() => {})
       }
     },
     openSerialNo(sn) {

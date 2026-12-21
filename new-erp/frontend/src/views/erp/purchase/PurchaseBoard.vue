@@ -111,8 +111,8 @@
 
     <!-- 详情居中弹窗：根据 2026-09-24 规则替代贴边侧页，四周留边按视口自适应，长内容内部滚动 -->
     <el-dialog
-      :visible="!!selected"
-      @close="selected && dismissDetail()"
+      :visible="isPageRouteActive && !!selected"
+      @close="isPageRouteActive && selected && dismissDetail()"
       width="1180px"
       top="5vh"
       append-to-body
@@ -537,6 +537,7 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import PurchaseSalesDemands from '@/components/purchase/PurchaseSalesDemands.vue'
 import PurchaseSalesCustomContext from '@/components/purchase/PurchaseSalesCustomContext.vue'
 import { sumInvoiceAmounts } from '@/utils/financeInvoiceAmount'
@@ -606,6 +607,7 @@ const metaMap = {
 }
 
 export default {
+  mixins: [cachedPageRoute],
   inject: ['currentMenuTitle'],
   components: { PurchaseSalesDemands, PurchaseSalesCustomContext, PurchaseAttachmentPanel, PurchasePaymentPlanDialog: () => import('@/components/finance/PurchasePaymentPlanDialog.vue') },
   props: { mode: { type: String, required: true } },
@@ -696,12 +698,6 @@ export default {
   mounted() { this.bootstrap() },
   beforeDestroy() { this.listRevision++; this.detailRevision++ },
   watch: {
-    '$route.query.keyword'(value) {
-      if (value && String(value) !== this.filters.keyword) { this.filters.keyword = String(value); this.page = 1; this.load() }
-    },
-    '$route.query.receipt_id'(id) {
-      if (this.mode === 'receipts') this.openReceiptTarget(id)
-    },
     mode() { this.boardView = 'documents'; this.listRevision++; this.closeDetail(); this.page = 1; this.paymentPlanVisible = false; this.paymentPlanOrderId = 0; this.bootstrap() }
   },
   methods: {
@@ -723,10 +719,10 @@ export default {
     dismissDetail() {
       this.closeDetail()
       // 标签页会记住完整地址。关掉目标后保留单号筛选，避免切回时再次自动打开。
-      if (this.mode === 'receipts' && this.$route.query.receipt_id != null) {
-        const query = { ...this.$route.query }
+      if (this.isPageRouteActive && this.mode === 'receipts' && this.pageRoute.query.receipt_id != null) {
+        const query = { ...this.pageRoute.query }
         delete query.receipt_id
-        this.$router.replace({ path: this.$route.path, query })
+        this.$router.replace({ path: this.pageRoute.path, query })
       }
     },
     openPaymentPlan(row) {
@@ -823,9 +819,10 @@ export default {
     },
     bootstrap() {
       // 从订单详情“业务进度”等处带单号跳转时，直接按单号筛选。
-      if (this.$route.query.keyword) this.filters.keyword = String(this.$route.query.keyword)
+      const { keyword, receipt_id } = this.pageRoute.query
+      if (keyword) this.filters.keyword = String(keyword)
       this.load()
-      if (this.mode === 'receipts' && this.$route.query.receipt_id != null) this.openReceiptTarget(this.$route.query.receipt_id)
+      if (this.mode === 'receipts' && receipt_id != null) this.openReceiptTarget(receipt_id)
     },
     openReceiptTarget(id) {
       this.closeDetail()

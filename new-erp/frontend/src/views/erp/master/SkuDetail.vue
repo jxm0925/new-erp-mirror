@@ -138,24 +138,16 @@
           </div>
         </section>
 
-        <!-- 订单属性支持卡片 -->
         <section class="detail-card">
           <div class="card-header">
             <div class="header-title">
               <i class="el-icon-s-operation" />
-              <h2>销售订单属性规则</h2>
+              <h2>订单默认电气配置</h2>
             </div>
           </div>
-          <el-table :data="attrs" size="small" border class="attr-table">
-            <el-table-column prop="name" label="属性名称" width="130" />
-            <el-table-column prop="support" label="订单行显示" width="110" align="center" />
-            <el-table-column prop="required" label="是否必填" width="100" align="center">
-              <template slot-scope="{ row }">
-                <span :class="{ 'text-danger font-medium': row.required === '是' }">{{ row.required }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="values" label="控制说明" min-width="180" />
-          </el-table>
+          <p class="order-config">
+            继承自所属商品：工作电压（{{ modeText(sku.product_electric_mode) }}）、原水泵控制（{{ modeText(sku.product_need_pump_mode) }}）
+          </p>
         </section>
 
         <!-- 定制与交付要求卡片 -->
@@ -216,13 +208,13 @@
             <span class="lbl">订单备注</span>
             <span class="val text-muted">可填可选</span>
           </div>
-          <div v-if="sku.electric_mode !== 'hidden'" class="preview-row">
-            <span class="lbl">电压 <em v-if="sku.electric_mode === 'required'">*</em></span>
-            <span class="val">{{ modeText(sku.electric_mode) }}</span>
+          <div v-if="sku.product_electric_mode !== 'hidden'" class="preview-row">
+            <span class="lbl">工作电压 <em v-if="sku.product_electric_mode === 'required'">*</em></span>
+            <span class="val">{{ modeText(sku.product_electric_mode) }}</span>
           </div>
-          <div v-if="sku.need_pump_mode !== 'hidden'" class="preview-row">
-            <span class="lbl">原水泵控制 <em v-if="sku.need_pump_mode === 'required'">*</em></span>
-            <span class="val">{{ modeText(sku.need_pump_mode) }}</span>
+          <div v-if="sku.product_need_pump_mode !== 'hidden'" class="preview-row">
+            <span class="lbl">原水泵控制 <em v-if="sku.product_need_pump_mode === 'required'">*</em></span>
+            <span class="val">{{ modeText(sku.product_need_pump_mode) }}</span>
           </div>
           <div v-if="sku.delivery_inspection_required" class="preview-row">
             <span class="lbl">交付前检验</span>
@@ -232,7 +224,7 @@
 
         <div class="preview-footer-tip">
           <i class="el-icon-info" />
-          <span>此预览与客户下单行保持 1:1 结构映射，业务人员开立销售订单时将按此规格约束录入。</span>
+          <span>电气配置按商品默认值预览，已配置 BOM 条件规则时以规则为准。</span>
         </div>
       </aside>
     </section>
@@ -292,20 +284,6 @@ export default {
         : this.valid
           ? '当前 SKU 已成功绑定有效默认物料，可正常投入采购、销售下单、BOM 分解与工单排产。'
           : '当前实物 SKU 尚未绑定有效默认物料，暂不可在销售订单中履约排产。'
-    },
-    attrs () {
-      const map = value => ({
-        hidden: ['不显示', '否', '订单行不展示该参数字段'],
-        optional: ['显示', '否', '订单行展示该字段，由业务按需填写'],
-        required: ['显示', '是', '订单确认提交前必须输入有效值']
-      })[value] || ['不显示', '否', '—']
-
-      const electric = map(this.sku.electric_mode)
-      const pump = map(this.sku.need_pump_mode)
-      return [
-        { name: '电压', support: electric[0], required: electric[1], values: electric[2] },
-        { name: '原水泵控制', support: pump[0], required: pump[1], values: this.sku.need_pump_mode === 'hidden' ? '—' : '需要 / 不需要' }
-      ]
     }
   },
   async created () {
@@ -332,7 +310,7 @@ export default {
       return ({ physical: '实物', service: '服务', no_delivery: '无需发货', deduction: '扣减项' })[value] || value || '—'
     },
     modeText (value) {
-      return value === 'required' ? '必填' : '可选'
+      return ({ hidden: '不启用', optional: '可选', required: '必填' })[value] || '—'
     },
     statusText (value) {
       return ({ draft: '草稿', enabled: '启用', disabled: '停用' })[value] || value || '—'
@@ -666,8 +644,14 @@ export default {
   overflow-x: auto;
 }
 
-.relation-table ::v-deep th,
-.attr-table ::v-deep th {
+.order-config {
+  margin: 0;
+  line-height: 1.6;
+  font-size: 13px;
+  color: #475569;
+}
+
+.relation-table ::v-deep th {
   background: #f8fafc !important;
   font-size: 12px;
 }

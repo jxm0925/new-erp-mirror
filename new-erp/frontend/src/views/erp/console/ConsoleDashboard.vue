@@ -129,7 +129,7 @@ import { consoleTime, consoleWait, consoleTrend, consoleAmounts, consoleQuantiti
 
 export default {
   name: 'ConsoleDashboard',
-  data: () => ({ loading: false, loadError: '', dashboard: null, appliedFilters: null, todoTab: 'todo', todoType: '', todoPage: 1, warningTab: '全部', loadVersion: 0 }),
+  data: () => ({ loading: false, loadError: '', dashboard: null, appliedFilters: null, todoTab: 'todo', todoType: '', todoPage: 1, warningTab: '全部', loadVersion: 0, resumeOnActivation: false }),
   computed: {
     todayText() { return new Intl.DateTimeFormat('zh-CN', { timeZone: this.timezone, year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }).format(new Date()) },
     timezone() { return this.dashboard?.timezone || 'Asia/Shanghai' },
@@ -177,8 +177,18 @@ export default {
     }
   },
   created() { this.load() },
-  activated() { this.refresh() },
   mounted() { window.addEventListener('focus', this.refresh) },
+  activated() {
+    // 仅从后台恢复时补绑焦点事件。首次挂载已经由 created 发起查询。
+    if (!this.resumeOnActivation) return
+    this.resumeOnActivation = false
+    window.addEventListener('focus', this.refresh)
+    this.refresh()
+  },
+  deactivated() {
+    this.resumeOnActivation = true
+    window.removeEventListener('focus', this.refresh)
+  },
   beforeDestroy() { this.loadVersion++; window.removeEventListener('focus', this.refresh) },
   methods: {
     canOpen(path) {

@@ -381,6 +381,7 @@ Route::prefix('v1/erp/inventory')->group(function () {
     Route::post('material-lots/{id}/length', [InventoryMeasureController::class, 'updateLotLength'])->whereNumber('id');
 });
 
+Route::post('v1/erp/boms/preview-rules', [BomController::class, 'previewRules']);
 Route::prefix('v1/erp/bom')->group(function () {
     Route::get('boms', [BomController::class, 'index']);
     Route::post('boms', [BomController::class, 'store']);

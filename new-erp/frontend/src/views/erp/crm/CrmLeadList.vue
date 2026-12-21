@@ -433,6 +433,7 @@ import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { getCrmLeadMetadata, listCrmLeads, crmError, crmDate } from '@/api/erp/crm'
 import { poolNames, stageLabel } from '@/utils/crmProgress'
 import { crmDepartmentTree } from '@/utils/crmDepartmentTree'
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { copyPlainText } from '@/utils/clipboard'
 import CrmLeadFormDialog from '@/components/crm/CrmLeadFormDialog.vue'
 
@@ -488,6 +489,7 @@ const ACTION_META = [
 ]
 
 export default {
+  mixins: [cachedPageRoute],
   name: 'CrmLeadList',
   components: { EntityDetailDialogHost, CrmProgressControls, CrmListViewControls, CrmLeadFormDialog, CrmLeadActionDialog, CrmFollowupDialog, CrmIdentityReviewDialog, CrmOpportunityFormDialog },
   data: () => ({
@@ -614,6 +616,7 @@ export default {
         getCrmLeadMetadata(),
         this.$refs.views ? this.$refs.views.initialize() : Promise.resolve(null)
       ])
+      if (this._isDestroyed) return
       this.metadata = data.data || data
       this.metadataReady = true
       if (configuration) this.applyView(configuration, false)
@@ -626,8 +629,8 @@ export default {
   },
   beforeDestroy() { this.sequence += 1 },
   watch: {
-    '$route.query'() {
-      if (!this.metadataReady || this.$route.path !== '/sales/leads') return
+    'pageRoute.fullPath'() {
+      if (!this.metadataReady || !this.isPageRouteActive) return
       const previous = this.query
       this.readRouteQuery()
       if (Object.keys(this.query).every(key => String(previous[key] || '') === String(this.query[key] || ''))) return
@@ -707,7 +710,7 @@ export default {
     },
     clearCustomerFilter() { this.query.customer_id = ''; this.search() },
     readRouteQuery(preserveCurrent = false) {
-      const route = this.$route.query
+      const route = this.pageRoute.query
       const query = preserveCurrent ? { ...this.query } : blankQuery(10, this.abilities.assign && !this.currentUser.is_sales ? 'all' : 'mine')
       Object.keys(query).forEach(key => {
         if (typeof route[key] === 'string') query[key] = route[key]
@@ -719,11 +722,12 @@ export default {
       this.query = query
     },
     syncRouteQuery() {
+      if (!this.isPageRouteActive || this._isDestroyed) return
       const query = {}
       Object.entries(this.query).forEach(([key, value]) => {
         if (value !== '' && value !== null && value !== undefined) query[key] = String(value)
       })
-      const current = this.$route.query
+      const current = this.pageRoute.query
       if (Object.keys(query).length === Object.keys(current).length && Object.keys(query).every(key => current[key] === query[key])) return
       this.$router.replace({ path: '/sales/leads', query }).catch(() => {})
     },

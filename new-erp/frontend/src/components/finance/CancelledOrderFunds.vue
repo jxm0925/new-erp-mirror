@@ -31,7 +31,7 @@ import api from '@/api/erp/master'
 export default {
   data: () => ({ rows: [], page: 1, total: 0, loading: false, revision: 0, error: '', includeSettled: false, dialog: false, selected: null, retained: '0', note: '', saving: false }),
   created() { this.load() },
-  activated() { this.load() },
+  activated() { if (!this.loading) this.load() },
   methods: {
     settlementAmount,
     search() { this.page = 1; this.load() },

@@ -27,6 +27,7 @@ use App\Models\Erp\Warehouse;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\BomMatcher;
 use App\Services\Erp\ProductionMasterDataService;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use App\Services\Erp\SalesOrderFundingGateService;
 
@@ -312,10 +313,10 @@ final class WorkOrderQueryService
         $kitting = $this->plans->kitting($plan['materials'], $operations);
         $compIds = collect($kitting)->flatMap(fn ($op) => collect($op['materials'])->pluck('component_item_id'))->unique()->values();
         $compItems = Item::query()->whereIn('id', $compIds)->get(['id', 'spec', 'model', 'material_grade'])->keyBy('id');
-        $bomLines = collect(data_get($plan, 'bom.items', []))->keyBy('id');
+        $bomLines = self::materialPositions($plan['bom']);
         foreach ($kitting as &$op) {
             foreach ($op['materials'] as &$m) {
-                $m = array_merge($m, self::materialSpecInfo($compItems->get($m['component_item_id']), $bomLines->get($m['bom_item_id'] ?? null)));
+                $m = array_merge($m, self::materialSpecInfo($compItems->get($m['component_item_id']), $bomLines->get($m['bom_item_id'] ?? $m['position_path'] ?? null)));
             }
             unset($m);
         }
@@ -626,7 +627,7 @@ final class WorkOrderQueryService
     {
         $ids = collect($kitting)->flatMap(fn ($op) => collect($op['materials'])->pluck('component_item_id'))->unique()->values();
         $items = Item::query()->whereIn('id', $ids)->get()->keyBy('id');
-        $bomLines = collect(data_get($wo->bom_snapshot, 'items', []))->keyBy('id');
+        $bomLines = self::materialPositions($wo->bom_snapshot);
         $openQuantities = $wo->id ? MaterialIssueService::openChildQuantities((int) $wo->id) : ['by_item' => [], 'by_bom' => []];
         $open = $openQuantities['by_item'];
         $openByBom = $openQuantities['by_bom'];
@@ -635,7 +636,7 @@ final class WorkOrderQueryService
         $childBomIds = [];
         $versionKey = function (array $material) use ($bomLines, $items, &$childBomIds): string {
             $itemId = (int) $material['component_item_id'];
-            $line = $bomLines->get($material['bom_item_id'] ?? null);
+            $line = $bomLines->get($material['bom_item_id'] ?? $material['position_path'] ?? null);
             $bomId = (int) ($line['child_bom_id'] ?? 0);
             if (! $bomId && $line && ($item = $items->get($itemId)) && WorkOrderService::isChildOrderItem($item)) {
                 if (! array_key_exists($itemId, $childBomIds)) $childBomIds[$itemId] = app(\App\Services\Erp\BomExplosionEngine::class)->resolveChild($line, $item)['bom']?->id;
@@ -652,7 +653,7 @@ final class WorkOrderQueryService
             foreach ($op['materials'] as &$m) {
                 $item = $items->get($m['component_item_id']);
                 $m['issue_mode'] = in_array($m['cutting_mode'] ?? null, ['sheet', 'length'], true) ? 'cutting' : ($m['issue_mode'] ?? 'receive');
-                $m = array_merge($m, self::materialSpecInfo($item, $bomLines->get($m['bom_item_id'] ?? null)));
+                $m = array_merge($m, self::materialSpecInfo($item, $bomLines->get($m['bom_item_id'] ?? $m['position_path'] ?? null)));
                 $m['can_make'] = $openWo && $item?->status === 'enabled' && (int) $item->id !== (int) $wo->item_id
                     && WorkOrderService::isChildOrderItem($item);
                 $version = $versionKey($m);
@@ -746,6 +747,7 @@ final class WorkOrderQueryService
     {
         return [
             'id' => $m->id, 'bom_item_id' => $m->bom_item_id ? (int) $m->bom_item_id : null,
+            'position_path' => $m->position_path,
             'operation_key' => $m->work_order_operation_id ? 'o'.$m->work_order_operation_id : null,
             'component_item_id' => (int) $m->component_item_id, 'component_item_code' => $m->component_item_code, 'component_item_name' => $m->component_item_name,
             'unit_name' => $m->unit_name, 'unit_qty' => (float) $m->unit_qty, 'required_qty' => (float) $m->required_qty, 'issued_qty' => (float) $m->issued_qty,
@@ -796,6 +798,12 @@ final class WorkOrderQueryService
             if ($l) return '下料 '.$l.'mm'.($c ? ' × '.$c.'件' : '');
         }
         return null;
+    }
+
+    /** 沿用历史明细 ID。规则新增的多项物料均无 ID，按冻结路径取规格与子版本，避免互相覆盖。 */
+    public static function materialPositions(?array $snapshot): Collection
+    {
+        return collect($snapshot['items'] ?? [])->keyBy(fn ($line) => $line['id'] ?? $line['position_path'] ?? $line['position_uid'] ?? null);
     }
 
     /** 统一提取工序用料的规格型号、材质、下料尺寸。 */

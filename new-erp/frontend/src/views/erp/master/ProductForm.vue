@@ -101,7 +101,28 @@
         </div>
       </section>
 
-      <!-- 模块二：商品主图与媒体资料 -->
+      <section class="form-card order-config">
+        <div class="card-header">
+          <div class="header-main">
+            <span class="card-icon-badge"><i class="el-icon-s-operation" /></span>
+            <div>
+              <h2 class="card-title">订单默认电气配置（无 BOM 时兜底）</h2>
+              <span class="card-subtitle">仅当商品对应 SKU 未配置 BOM 条件规则时生效；若 BOM 已配条件规则，以 BOM 规则为准</span>
+            </div>
+          </div>
+        </div>
+        <div class="order-grid">
+          <el-form-item v-for="(label, field) in orderFields" :key="field" :label="label" :prop="field">
+            <el-radio-group v-model="form[field]" size="small" class="status-radio-group">
+              <el-radio-button label="hidden">不启用</el-radio-button>
+              <el-radio-button label="optional">可选</el-radio-button>
+              <el-radio-button label="required">必填</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+        </div>
+      </section>
+
+      <!-- 商品主图与媒体资料 -->
       <section class="form-card media-card">
         <div class="card-header">
           <div class="header-main">
@@ -345,6 +366,8 @@ const empty = () => ({
   origin: '',
   image: '',
   description: '',
+  electric_mode: 'hidden',
+  need_pump_mode: 'hidden',
   status: 'enabled'
 })
 
@@ -357,6 +380,7 @@ export default {
       loading: false,
       reservation: null,
       form: empty(),
+      orderFields: { electric_mode: '工作电压', need_pump_mode: '原水泵控制' },
       categories: [],
       units: [],
       matrix: {
@@ -633,6 +657,25 @@ export default {
   gap: 8px 20px;
 }
 
+.order-config,
+.order-config .header-main,
+.order-grid > .el-form-item {
+  min-width: 0;
+  box-sizing: border-box;
+  margin-bottom: 0;
+}
+
+.order-config .card-subtitle {
+  margin-top: 4px;
+  line-height: 1.5;
+}
+
+.order-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 20px;
+}
+
 .full-col {
   grid-column: 1 / -1;
 }
@@ -670,6 +713,10 @@ export default {
 
 ::v-deep .el-radio-button__inner:hover {
   color: #008b4b;
+}
+
+::v-deep .el-radio-button:focus:not(.is-focus):not(:active):not(.is-disabled) {
+  box-shadow: 0 0 0 2px #008b4b;
 }
 
 /* 媒体图片卡片 */
@@ -1135,12 +1182,13 @@ export default {
   }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 780px) {
   .product-form-page {
     padding: 12px 14px 76px;
   }
-  .fields-grid {
-    grid-template-columns: 1fr;
+  .fields-grid,
+  .order-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
   .dimension-edit-card {
     flex-direction: column;

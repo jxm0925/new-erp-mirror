@@ -126,7 +126,7 @@
 
     <aftersales-case-form ref="caseForm" :order="row.order" @saved="load" />
 
-    <el-dialog :visible.sync="actionDialog" :title="`添加处理 · ${row.case_no}`" width="640px" top="6vh" class="action-dialog" :close-on-click-modal="false" append-to-body>
+    <el-dialog :visible="isPageRouteActive && actionDialog" @update:visible="actionDialog = $event" :title="`添加处理 · ${row.case_no}`" width="640px" top="6vh" class="action-dialog" :close-on-click-modal="false" append-to-body>
       <div v-if="actionErrors.length" class="as-errors"><div v-for="(e, i) in actionErrors" :key="i" class="as-errors-line">{{ e }}</div></div>
       <div class="fi full" style="margin-bottom:12px"><label>处理方式<b>*</b></label>
         <div class="chips">
@@ -299,12 +299,14 @@ import AftersalesAttachmentMedia from './AftersalesAttachmentMedia.vue'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { getAftersalesCase, acceptAftersalesCase, cancelAftersalesCase, closeAftersalesCase, addAftersalesAction, cancelAftersalesAction, createAftersalesClaim, updateAftersalesClaim, uploadAftersalesAttachment, deleteAftersalesAttachment, getReshipStockOptions, shipReship, problemAttachments, listClaimSuppliers } from '@/api/erp/aftersales'
 import { erpDateTime } from '@/utils/dateTime'
+import cachedPageRoute from '@/utils/cachedPageRoute'
 
 const BLANK_ACTION = () => ({ action_type: 'refund', return_method: 'customer_ship', freight_payer: 'company', freight_amount: null, planned_disposition: 'defective', reship_timing: 'return_first', ship_first_reason: '', compensation_amount: null, compensation_method: 'wechat', compensated_at: '', compensation_payee: '', record_content: '', remark: '' })
 const ISSUE_TYPES = { quality: '质量故障', transport_damage: '运输破损', wrong_shipment: '错发漏发', installation: '安装问题', consultation: '使用咨询', other: '其他' }
 
 export default {
   name: 'AftersalesDetail',
+  mixins: [cachedPageRoute],
   props: { embeddedCaseId: { type: [Number, String], default: null } },
   components: { AftersalesCaseForm, AftersalesAttachmentMedia, PagedRecordSelect },
   data() {
@@ -347,7 +349,8 @@ export default {
   created() { this.load() },
   watch: {
     'actionForm.action_type'() { this.actionErrors = [] },
-    '$route.query.action'() { if (!this.loading && this.row.id) this.consumeAction() }
+    // 加载中切走时 action 仍留在本单地址，回到本单后才允许打开处理弹窗并清除参数。
+    pageRoute() { if (!this.loading && this.row.id) this.consumeAction() }
   },
   methods: {
     listClaimSuppliers,
@@ -358,15 +361,15 @@ export default {
       const sequence = ++this.loadSequence
       this.loading = true
       try {
-        const { data } = await getAftersalesCase(this.embeddedCaseId || this.$route.params.id)
+        const { data } = await getAftersalesCase(this.embeddedCaseId || this.pageRoute.params.id)
         if (this._isDestroyed || sequence !== this.loadSequence) return
         this.row = data.data || {}
         this.consumeAction()
       } finally { if (sequence === this.loadSequence) this.loading = false }
     },
     consumeAction() {
-      const { path, query, hash } = this.$route
-      if (this.embeddedCaseId || !query.action || path !== `/sales/aftersales/${this.row.id}/detail`) return
+      const { path, query, hash } = this.pageRoute
+      if (this.embeddedCaseId || !this.isPageRouteActive || !query.action || path !== `/sales/aftersales/${this.row.id}/detail`) return
       const { action, ...remaining } = query
       if (this.canAct && ['refund', 'exchange', 'reship', 'record', 'compensation'].includes(action)) this.openAction(action)
       this.$router.replace({ path, query: remaining, hash }).catch(() => {})

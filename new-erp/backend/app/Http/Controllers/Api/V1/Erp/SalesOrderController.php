@@ -18,11 +18,13 @@ use App\Models\Erp\SalesChannel;
 use App\Models\Erp\SalesFundingPolicy;
 use App\Models\Erp\PaymentMethod;
 use App\Models\Erp\Sku;
+use App\Models\Erp\SkuItemRelation;
 use App\Services\Erp\AftersalesCaseApplicationService;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\InventoryAvailabilityService;
 use App\Services\Erp\ItemCategoryApplicationService;
 use App\Services\Erp\SalesOrderDraftService;
+use App\Services\Erp\SalesOrderOptionService;
 use App\Services\Erp\SalesOrderAttachmentService;
 use App\Services\Erp\SalesOrderFundingGateService;
 use App\Services\Erp\SalesOrderPlatformPaymentService;
@@ -296,13 +298,13 @@ class SalesOrderController extends Controller
             $relation = $relations->count() === 1 ? $relations->first() : null;
             $factor = $relation && (float) $relation->qty > 0 ? (float) $relation->qty : null;
             $baseUnit = $conversions->canonicalUnit($relation?->item?->unit);
-            $availableBase = $factor !== null ? (float) ($availability[$relation->item_id] ?? 0) : null;
-            $sku->setAttribute('available_stock', $availableBase === null ? null : floor(($availableBase / $factor) * 100000000) / 100000000);
+            $sku->setAttribute('available_stock', $this->availableSalesQuantity($availability, $relation?->item_id, $factor));
             $sku->setAttribute('fulfillment_factor_preview', $factor);
             $sku->setAttribute('item_base_unit_name_preview', $baseUnit?->unit_name);
             $sku->setAttribute('default_fulfillment_relation_id', $factor !== null ? (int) $relation->id : null);
             $sku->setAttribute('default_item_id', $factor !== null ? (int) $relation->item_id : null);
             $sku->setAttribute('default_item_name', $factor !== null ? $relation->item?->item_name : null);
+            $sku->setAttribute('default_item_code', $factor !== null ? $relation->item?->item_code : null);
             $sku->setAttribute('is_purchase_fulfilled', $factor !== null && $relation->item->isPurchaseFulfilledItem());
             $sku->setAttribute('default_price', $sku->sale_price === null ? null : (float) $sku->sale_price);
             $sku->setAttribute('default_tax_rate', (float) ($sku->default_tax_rate ?? 0));
@@ -311,7 +313,19 @@ class SalesOrderController extends Controller
             // 销售行继承服务商品类型；数组投影避免被 SKU 的全局 line_type accessor 改回旧值。
             return [...$sku->toArray(), 'line_type' => $lineType];
         });
+        $options = app(SalesOrderOptionService::class)->forSkus($page->getCollection());
+        $page->getCollection()->transform(fn (array $row) => [
+            ...$row, ...$options[$row['id']],
+            'electric_mode' => $options[$row['id']]['product_electric_mode'],
+            'need_pump_mode' => $options[$row['id']]['product_need_pump_mode'],
+        ]);
         return response()->json($page);
+    }
+
+    private function availableSalesQuantity(array $availability, ?int $itemId, ?float $factor): ?float
+    {
+        if (!$itemId || $factor === null || $factor <= 0) return null;
+        return floor(((float) ($availability[$itemId] ?? 0) / $factor) * 100000000) / 100000000;
     }
 
     public function destroyDraft(Request $request, int $id)
@@ -338,15 +352,18 @@ class SalesOrderController extends Controller
             $result['can_edit'] = $this->orderAllowedActions($request, $order)['edit_draft'];
             // 检查未通过属于业务校验失败，返回 422；data.checks 保留逐项结果供页面展示。
             return response()->json([
-                'message' => $result['message'],
+                'message' => collect($result['checks'])->firstWhere('status', 'blocked')['message'] ?? $result['message'],
                 'data' => $result,
             ], 422);
         }
 
-        if ($order->confirm_status !== 'pending_confirmation') {
-            $service->submitForConfirmation($order, $this->operatorName($request), app(AuthContextService::class)->currentUser($request));
-        }
-        $confirmed = $this->performFormalConfirm($request, $id);
+        // 正式确认会按锁定后的 SKU 主关联复核选配。若此时物料已换绑，连同待确认状态一起回滚，草稿可继续修改。
+        $confirmed = DB::transaction(function () use ($order, $service, $request, $id) {
+            if ($order->confirm_status !== 'pending_confirmation') {
+                $service->submitForConfirmation($order, $this->operatorName($request), app(AuthContextService::class)->currentUser($request));
+            }
+            return $this->performFormalConfirm($request, $id);
+        }, 5);
         $confirmed->setAttribute('allowed_actions', $this->orderAllowedActions($request, $confirmed));
         $result['order'] = $confirmed;
         $result['confirmed'] = true;
@@ -687,6 +704,8 @@ class SalesOrderController extends Controller
             ]);
             $order->makeHidden('legacy_payload');
             $order->lines->each(fn ($line) => $line->makeHidden(['commercial_snapshot', 'item_match_snapshot']));
+        } else {
+            $this->decorateOrderLineHints($order);
         }
         $this->decorateOrderPeople([$order]);
         $order->setAttribute('share_users', array_values(app(ErpUserProjectionService::class)->many(explode(',', (string) $order->share_user))));
@@ -750,6 +769,35 @@ class SalesOrderController extends Controller
         return response()->json($payload);
     }
 
+    private function decorateOrderLineHints(SalesOrder $order): void
+    {
+        $lines = $order->lines;
+        $itemIds = $lines->pluck('item_id')->filter()->unique()->all();
+        $availability = app(InventoryAvailabilityService::class)->availableBaseQuantities($itemIds);
+        $options = app(SalesOrderOptionService::class)->forLines($lines);
+
+        // 只有缺少有效快照的行才回查当前主关联。SKU 换绑后不能拿新物料的比例折算原行库存。
+        $skuIds = $lines->filter(fn ($line) => (float) $line->fulfillment_factor_snapshot <= 0 && $line->item?->status === 'enabled')
+            ->pluck('sku_id')->filter()->unique()->all();
+        $relations = $skuIds ? SkuItemRelation::query()->whereIn('sku_id', $skuIds)
+            ->where('status', 'active')->where('is_primary', true)
+            ->get(['sku_id', 'item_id', 'qty'])->keyBy('sku_id') : collect();
+
+        foreach ($lines as $key => $line) {
+            $factor = (float) $line->fulfillment_factor_snapshot;
+            $relation = $relations->get($line->sku_id);
+            if ($factor <= 0 && $relation && (int) $relation->item_id === (int) $line->item_id) {
+                $factor = (float) $relation->qty;
+            }
+            $line->setAttribute('available_stock_hint', $this->availableSalesQuantity($availability, $line->item_id, $factor));
+            $line->setAttribute('reference_price_hint', $line->sku?->sale_price !== null ? (float) $line->sku->sale_price : null);
+            foreach ($options[$key] as $name => $value) {
+                $line->setAttribute($name, $value);
+            }
+            if (filled($line->bom_snapshot['name'] ?? null)) $line->setAttribute('default_bom_name', null);
+        }
+    }
+
     public function legacyHistory(Request $request, int $id, \App\Services\Erp\Sales\LegacyOrderHistoryQueryService $history)
     {
         $this->abortUnlessPermission($request, 'sales_order.view');
@@ -792,7 +840,6 @@ class SalesOrderController extends Controller
             foreach ($order->lines as $line) {
                 $priceProblem = SalesOrderFulfillmentPolicy::priceMessage($line->line_type, $line->unit_price, $line->line_no);
                 abort_if($priceProblem !== null, 422, '提交确认前，'.$priceProblem);
-                $this->assertLineOrderAttributes($line);
             }
             $operator = app(AuthContextService::class)->currentUser($request);
             abort_unless($operator, 401, '请先登录 ERP');
@@ -1228,6 +1275,7 @@ class SalesOrderController extends Controller
             'lines.*.sort_order' => 'nullable|integer|min:0',
             'lines.*.customization_description' => 'nullable|string|max:2000',
             'lines.*.configuration_snapshot' => 'nullable|array',
+            'lines.*.configuration_snapshot.bom_options' => 'nullable|array',
             'lines.*.configuration_snapshot.need_pump' => 'nullable|boolean',
             'lines.*.configuration_snapshot.electric' => 'nullable|string|max:80',
             'lines.*.configuration_snapshot.is_customized' => 'nullable|boolean',
@@ -1546,24 +1594,6 @@ class SalesOrderController extends Controller
         }
 
         return $payload;
-    }
-
-    private function assertLineOrderAttributes(SalesOrderLine $line): void
-    {
-        $sku = $line->sku ?: Sku::find($line->sku_id);
-        if (!$sku) return;
-
-        $electric = trim((string) ($line->electric ?? ''));
-        if ($sku->supports_electric && $sku->electric_required && $electric === '') {
-            abort(422, "订单行 {$line->line_no} 的 SKU 要求填写电压");
-        }
-        if ($sku->supports_electric && $electric !== '' && !empty($sku->electric_options)
-            && !in_array($electric, $sku->electric_options, true)) {
-            abort(422, "订单行 {$line->line_no} 的电压不在 SKU 允许范围内");
-        }
-        if ($sku->supports_need_pump && $sku->need_pump_required && is_null($line->need_pump)) {
-            abort(422, "订单行 {$line->line_no} 的 SKU 要求选择原水泵控制");
-        }
     }
 
     private function normalizeLineType(?string $lineType, ?string $legacyGoodsType, ?Sku $sku, ?Product $product = null): string

@@ -481,11 +481,13 @@ import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listCashDocuments, confirmCashDocument, voidCashDocument, listFinanceAccounts, resolveFinanceSource, getCashDocument } from '../../../api/erp/finance'
 import FinanceAllocation from './FinanceAllocation.vue'
 import CancelledOrderFunds from '@/components/finance/CancelledOrderFunds.vue'
+import cachedPageRoute from '@/utils/cachedPageRoute'
 
 const blankQuery = () => ({ keyword: '', party_keyword: '', finance_account_id: '', status: '', allocation_status: '', date_range: [] })
 const positiveId = value => /^\d+$/.test(String(value || '')) && Number(value) > 0 ? Number(value) : null
 
 export default {
+  mixins: [cachedPageRoute],
   components: { CancelledOrderFunds, PagedRecordSelect, FinanceAllocation, PurchasePaymentLinkDialog: () => import('../../../components/finance/PurchasePaymentLinkDialog.vue') },
   props: { direction: { type: String, required: true } },
   data: () => ({
@@ -501,8 +503,7 @@ export default {
     createPermission() { return 'finance.' + this.direction + '.create' },
     confirmPermission() { return 'finance.' + this.direction + '.confirm' },
     voidPermission() { return 'finance.' + this.direction + '.void' },
-    routeContextKey() { return JSON.stringify([this.direction, this.$route.query]) },
-    hasSourceReference() { return !!(this.$route.query.source_id || this.$route.query.source_type) },
+    hasSourceReference() { return !!(this.pageRoute.query.source_id || this.pageRoute.query.source_type) },
     allocationSource() { return this.sourceContext ? { type: this.sourceContext.type, id: this.sourceContext.id } : null },
     pageTipText() {
       return this.direction === 'receipt'
@@ -511,9 +512,9 @@ export default {
     }
   },
   watch: {
-    routeContextKey: { immediate: true, handler() { this.initializeFromRoute() } },
     detailDialogVisible(value) { if (!value) this.detailRevision++ },
   },
+  created() { this.initializeFromRoute() },
   beforeDestroy() { this.contextRevision++; this.loadRevision++; this.detailRevision++ },
   methods: {
     listAccounts: listFinanceAccounts,
@@ -550,7 +551,7 @@ export default {
       this.sourceContext = null
       this.sourceError = ''
       this.query = blankQuery()
-      const routeQuery = this.$route.query
+      const routeQuery = this.pageRoute.query
       this.query.allocation_status = ['pending', 'settled'].includes(routeQuery.allocation_status) ? routeQuery.allocation_status : ''
       // 从账户估值“查看”进入时按该账户筛选流水
       if (positiveId(routeQuery.finance_account_id)) this.query.finance_account_id = positiveId(routeQuery.finance_account_id)
@@ -736,7 +737,7 @@ export default {
       return this.load()
     },
     returnToPayables() {
-      const sourceId = this.sourceContext?.id || positiveId(this.$route.query.source_id)
+      const sourceId = this.sourceContext?.id || positiveId(this.pageRoute.query.source_id)
       this.$router.push({ path: '/finance/payables', query: { view: 'documents', ...(sourceId ? { source_id: sourceId } : {}) } })
     },
     async confirm(row) {

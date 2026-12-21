@@ -148,7 +148,8 @@ final class BomPositionPerformanceService
     {
         $bomPath = $this->explosion->enterPath((int) $bom->output_item_id, $bom->bom_name ?: $bom->bom_no, $bomPath);
         $out = [];
-        $resolved = $this->explosion->lines($bom)->keyBy('id');
+        // 此树维护标准用料位置的提成。默认选配临时移除或替换的行仍须可编辑，避免保存时误删其提成。
+        $resolved = app(LengthCutRequirementService::class)->resolveBomLines($bom, null)->keyBy('id');
         foreach ($bom->items as $line) {
             $component = $line->componentItem;
             if (! $component || ! in_array($component->item_type, self::MADE_TYPES, true) || ! $line->position_uid) continue;

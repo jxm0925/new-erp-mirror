@@ -22,6 +22,8 @@ class Bom extends MasterModel
     public function sourceSku() { return $this->belongsTo(Sku::class, 'source_sku_id'); }
     public function sourceStandardBom() { return $this->belongsTo(self::class, 'source_standard_bom_id')->withTrashed(); }
     public function items() { return $this->hasMany(BomItem::class, 'bom_id')->orderBy('line_no'); }
+    public function optionDefinitions() { return $this->hasMany(BomOptionDefinition::class, 'bom_id')->orderBy('sort_order')->orderBy('id'); }
+    public function conditionRules() { return $this->hasMany(BomConditionRule::class, 'bom_id')->orderBy('priority')->orderBy('id'); }
     public function logs() { return $this->hasMany(BomLog::class, 'bom_id')->latest(); }
     public function routing() { return $this->belongsTo(ProductionRouting::class, 'routing_id'); }
     public function operationStandards() { return $this->hasMany(BomOperationStandard::class, 'bom_id'); }

@@ -1097,7 +1097,12 @@ export default {
     await this.loadPage()
   },
   activated() {
-    if (this.pageHasSaved) this.loadPage()
+    // 编辑保存后可能留在原页继续修改，只有已用掉预占编号的新增页需要重新初始化。
+    if (this.pageHasSaved && !this.isEdit) this.loadPage()
+  },
+  beforeDestroy() {
+    this.pageLoadVersion++
+    this.optionsVersion++
   },
   watch: {
     'pageRoute.params.id'() {
@@ -1419,6 +1424,7 @@ export default {
           const scope = routeMaterialScope(this.pageRoute)
           const { data } = await saveItemIntegratedForm(this.form.id, payload, this.isEdit && scope ? { management_scope: scope } : undefined)
           if (!this.isEdit) clearCreatePageReservation(this.reservation)
+          if (this._isDestroyed) return
           this.form = { ...this.form, ...data.data }
           if (activate && Array.isArray(data.data.material_policies)) {
             this.history = data.data.material_policies.filter(row => ['active', 'historical'].includes(row.status))
@@ -1430,6 +1436,10 @@ export default {
           this.originalStorageLocationIds = [...this.form.storage_location_ids]
           this.pageHasSaved = true
           this.$message.success(data.message || '保存成功')
+          if (!this.isPageRouteActive) {
+            if (!this.isEdit) this.$emit('form-finished', this.$vnode.key)
+            return
+          }
           const savedScope = data.data.management_scope || this.managementScope
           const listPath = materialListPath(savedScope)
           if (!canEditItemForm(this.$can)) {
@@ -1440,6 +1450,7 @@ export default {
           const savedPath = `${listPath}/${data.data.id}/edit`
           if (this.pageRoute.path !== savedPath || scope) this.$router.push(savedPath)
         } catch (e) {
+          if (this._isDestroyed) return
           if (!this.isEdit && this.reservation && e.response?.status === 422 && e.response?.data?.errors?.['item.item_code']) {
             clearCreatePageReservation(this.reservation)
             await this.reserveCode()

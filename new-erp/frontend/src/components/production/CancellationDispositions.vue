@@ -68,7 +68,7 @@ export default {
   },
   watch: { workOrderId() { this.page=1; this.load() }, salesOrderId() { this.page=1; this.load() } },
   created() { this.load() },
-  activated() { this.load() },
+  activated() { if (!this.loading) this.load() },
   methods: {
     date(v) { return v ? new Date(v).toLocaleString('zh-CN',{hour12:false}) : '-' },
     actionsFor(row) { return (row.allowed_actions || []).filter(action => this.actionLabels[action]) },

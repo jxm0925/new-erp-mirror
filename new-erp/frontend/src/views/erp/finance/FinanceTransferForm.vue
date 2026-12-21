@@ -462,6 +462,7 @@
 
 <script>
 import { amountUnits } from '@/utils/financeCashAllocation'
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { formatMoney as displayMoney, settlementAmount } from '../../../utils/money.js'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
@@ -480,12 +481,14 @@ const blank = () => ({
 })
 
 export default {
+  mixins: [cachedPageRoute],
   components: { PagedRecordSelect },
   data: () => ({
     loading: false,
     saving: false,
     previewing: false,
     previewTimer: null,
+    previewPending: false,
     previewRequestId: 0,
     previewData: null,
     accounts: [],
@@ -503,7 +506,7 @@ export default {
   }),
   computed: {
     docId() {
-      return this.$route.params.id
+      return this.pageRoute.params.id
     },
     confirmed() {
       return this.status === 'confirmed' || this.status === 'voided'
@@ -568,17 +571,19 @@ export default {
       return '—'
     }
   },
-  watch: {
-    '$route.fullPath'() {
-      this.bootstrap()
-    }
-  },
   created() {
     this.bootstrap()
+  },
+  activated() {
+    if (this.previewPending) this.schedulePreview()
+  },
+  deactivated() {
+    clearTimeout(this.previewTimer)
   },
   beforeDestroy() {
     clearTimeout(this.previewTimer)
     this.previewRequestId += 1
+    if (this.previewUrl) URL.revokeObjectURL(this.previewUrl)
   },
   methods: {
     normalizeAmount(field) { this.form[field] = settlementAmount(this.form[field]) || this.form[field]; this.recalculate() },
@@ -591,6 +596,7 @@ export default {
       this.loading = true
       try {
         const r = await listFinanceAccounts({ page: 1, per_page: 10 })
+        if (this._isDestroyed) return
         this.accounts = r.data.data || []
         if (this.docId) {
           await this.loadDetail()
@@ -613,6 +619,7 @@ export default {
     },
     async loadDetail() {
       const r = await getFinanceTransfer(this.docId)
+      if (this._isDestroyed) return
       this.detail = r.data.data || {}
       this.accounts = [...this.accounts.filter(row => ![this.detail.source_account_id, this.detail.target_account_id].some(id => Number(id) === Number(row.id))), ...[this.detail.source_account, this.detail.target_account].filter(Boolean)]
       this.status = this.detail.status
@@ -646,11 +653,17 @@ export default {
     },
     schedulePreview() {
       clearTimeout(this.previewTimer)
+      this.previewPending = false
       this.previewRequestId += 1
       this.previewData = null
       this.previewing = false
       if (!this.form.source_account_id || !this.form.target_account_id || !this.form.business_date || !(amountUnits(this.form.source_amount) > 0) || !(amountUnits(this.form.target_amount) > 0)) return
-      this.previewTimer = setTimeout(() => this.loadPreview(), 300)
+      this.previewPending = true
+      if (!this.isPageRouteActive) return
+      this.previewTimer = setTimeout(() => {
+        this.previewPending = false
+        this.loadPreview()
+      }, 300)
     },
     async loadPreview(payload = this.payload()) {
       const requestId = ++this.previewRequestId
@@ -703,6 +716,7 @@ export default {
       let savedId
       this.saving = true
       clearTimeout(this.previewTimer)
+      this.previewPending = false
       this.previewRequestId += 1
       this.previewData = null
       this.previewing = false
@@ -719,11 +733,13 @@ export default {
           if (existingId) await this.loadDetail()
           return
         }
+        if (!this.isPageRouteActive) return this.$message.info('已保留转账草稿，尚未入账')
         const preview = await this.loadPreview(payload)
         if (!preview || !preview.preview_token || this._isDestroyed) return
+        if (!this.isPageRouteActive) return this.$message.info('已保留转账草稿，尚未入账')
         const message = `确认转出 ${this.money(preview.source_amount)} ${preview.source_currency}，实际到账 ${this.money(preview.net_target_amount)} ${preview.target_currency}？入账后不可直接修改。`
         await this.$confirm(message, '确认入账', { type: 'warning' })
-        if (this._isDestroyed || this.previewData !== preview) return
+        if (this._isDestroyed || !this.isPageRouteActive || this.previewData !== preview) return
         await confirmFinanceTransfer(savedId, preview.preview_token)
         this.status = 'confirmed'
         this.previewData = null
@@ -738,8 +754,11 @@ export default {
         }
       } finally {
         this.saving = false
-        // 路由切换会销毁新建页。预览失败或取消确认也必须进入已保存的草稿，避免下次重复新建。
-        if (savedId && !existingId && !this._isDestroyed) await this.$router.replace(`/finance/transfers/${savedId}`)
+        // 预览失败或取消确认也已保存草稿，不能让后台新增页留在缓存里重复创建。
+        if (savedId && !existingId && !this._isDestroyed) {
+          if (this.isPageRouteActive) await this.$router.replace(`/finance/transfers/${savedId}`)
+          else this.$emit('form-finished', this.$vnode.key)
+        }
       }
     },
     async voidDoc() {
@@ -784,6 +803,8 @@ export default {
     async previewAttachment(a) {
       try {
         const r = await previewFinanceAttachment(a.id)
+        if (this._isDestroyed || !this.isPageRouteActive) return
+        if (this.previewUrl) URL.revokeObjectURL(this.previewUrl)
         this.previewUrl = URL.createObjectURL(r.data)
         this.previewVisible = true
       } catch (e) {

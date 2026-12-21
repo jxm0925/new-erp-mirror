@@ -64,13 +64,14 @@ final class WorkOrderService
             $item = Item::query()->find($fulfillment->item_id ?: $line?->item_id);
             if (! $line || ! $item) continue;
             $qty = (float) ($fulfillment->item_base_qty ?: $fulfillment->fulfillment_qty);
+            $configuration = $line->bomConfiguration();
             $wo = $this->newWorkOrder([
                 'source_type' => 'sales_order', 'sales_order_id' => $order->id, 'sales_order_no' => $order->sales_order_no,
                 'sales_order_line_id' => $line->id, 'sales_order_line_no' => $line->line_no, 'sales_fulfillment_id' => $fulfillment->id,
                 'customer_name' => $order->customer_name_snapshot ?: $order->customer_name,
                 'product_id' => $line->product_id, 'product_name' => $line->product_name, 'sku_id' => $line->sku_id,
                 'sku_code' => $line->sku?->sku_code, 'sku_name' => $line->sku_name,
-                'configuration_snapshot' => $line->configuration_snapshot,
+                'configuration_snapshot' => $configuration,
                 'special_requirement' => $this->specialRequirement($line),
                 'is_urgent' => (int) $order->priority <= \App\Services\Erp\SalesOrderPriorityService::URGENT, 'priority' => \App\Services\Erp\SalesOrderPriorityService::normalize($order->priority ?: \App\Services\Erp\SalesOrderPriorityService::fromFlags((bool) $order->is_urgent, (bool) ($order->is_delay || $order->delay))),
                 'required_date' => $order->required_delivery_date,
@@ -80,7 +81,7 @@ final class WorkOrderService
             $snapshot = data_get($fulfillment->match_snapshot, 'production_bom');
             $plan = $confirmedPlans[$fulfillment->id] ?? null;
             if (is_array($snapshot) && $plan === null) {
-                $plan = $this->plans->build($item, $line->product_id, $line->sku_id, $line->configuration_snapshot, $qty, null, null, $snapshot);
+                $plan = $this->plans->build($item, $line->product_id, $line->sku_id, $configuration, $qty, null, null, $snapshot);
             }
             $this->applyPlan($wo, $item, null, null, false, false, $plan);
             // 先按确认后的物料冻结路线、图纸和计酬，再为本工单独立存档，不回写标准版本。
@@ -713,12 +714,12 @@ final class WorkOrderService
         $routingSnapshot = $routingId && is_array($wo->routing_snapshot) && (int) ($wo->routing_snapshot['routing_id'] ?? 0) === $routingId
             && collect($wo->routing_snapshot['operations'] ?? [])->contains(fn ($op) => ($op['execution_context'] ?? null) === 'production') ? $wo->routing_snapshot : null;
         $plan = $this->plans->build($item, $wo->product_id, $wo->sku_id, $wo->configuration_snapshot, (float) $wo->planned_qty,
-            $bomId, $routingId, $snapshot, $routingSnapshot, $allowAnyActiveRouting);
+            $bomId, $routingId, $snapshot, $routingSnapshot, $allowAnyActiveRouting, standardOnly: $wo->source_type === 'sales_order');
         // 旧 BOM 可能绑了纯发货路线；它不能锁死生产重试，仍按既有唯一默认规则寻找真正的生产路线。
         if (! $custom && ! $routingId && ! collect($plan['operations'])->contains(fn ($op) => ($op['execution_context'] ?? null) === 'production')) {
             $matches = app(\App\Services\Erp\ProductionMasterDataService::class)->defaultRoutingMatches((int) $item->id, $wo->product_id, $wo->sku_id);
             if ($matches->count() === 1) $plan = $this->plans->build($item, $wo->product_id, $wo->sku_id, $wo->configuration_snapshot,
-                (float) $wo->planned_qty, $bomId, (int) $matches->first()->id, $plan['bom']);
+                (float) $wo->planned_qty, $bomId, (int) $matches->first()->id, $plan['bom'], standardOnly: $wo->source_type === 'sales_order');
         }
         $performancePlan = $wo->performance_plan;
         $this->applyPlan($wo, $item, $bomId, $routingId, true, false, $plan, $allowAnyActiveRouting);
@@ -1366,7 +1367,7 @@ final class WorkOrderService
             && $bomId === null && $wo->bom_id === null && $wo->bom_snapshot === null;
         // 同次销售确认沿用锁内生成的路线和用料，不能在建工单时再次匹配主档。
         $plan = $confirmedPlan ?? $this->plans->build($item, $wo->product_id, $wo->sku_id, $wo->configuration_snapshot, (float) $wo->planned_qty,
-            $bomId, $routingId, $bomSnapshot, null, $allowAnyActiveRouting, $keepEmpty);
+            $bomId, $routingId, $bomSnapshot, null, $allowAnyActiveRouting, $keepEmpty, standardOnly: $wo->source_type === 'sales_order');
         if (! empty($plan['bom_selection_error'])) $this->fail('bom_unavailable', $plan['bom_selection_error']);
         if ($routingId && in_array($wo->source_type, ['stock', 'work_order'], true)
             && (! $plan['routing'] || ! collect($plan['operations'])->contains('execution_context', 'production'))) {

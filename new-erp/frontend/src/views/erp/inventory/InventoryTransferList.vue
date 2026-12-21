@@ -232,7 +232,7 @@
       </span>
     </el-dialog>
 
-    <el-dialog :title="detail ? `调拨单详情 · ${detail.transfer_no}` : '调拨单详情'" :visible.sync="detailVisible" :width="dialogWidth('1020px')" append-to-body :close-on-click-modal="false">
+    <el-dialog :title="detail ? `调拨单详情 · ${detail.transfer_no}` : '调拨单详情'" :visible="isPageRouteActive && detailVisible" @update:visible="detailVisible = $event" :width="dialogWidth('1020px')" append-to-body :close-on-click-modal="false">
       <div v-if="detail">
         <div class="detail-meta-strip">
           <div class="meta-kv">
@@ -326,11 +326,13 @@ import { pendingWarehouseCommands, submitWarehouseCommand } from '@/api/erp/ware
 import { erpDateTime } from '@/utils/dateTime'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { getItemCategoryTree } from '@/api/erp/master'
+import cachedPageRoute from '@/utils/cachedPageRoute'
 
 const emptyLine = () => ({ inventory_balance_id: null, target_location_id: null, quantity: undefined, serial_ids: [], remark: '' })
 
 export default {
   name: 'InventoryTransferList',
+  mixins: [cachedPageRoute],
   components: { PagedRecordSelect },
   data() {
     return {
@@ -390,14 +392,11 @@ export default {
     this.loadOptions()
     this.load()
     this.refreshPending()
-    if (Number(this.$route.query.id) > 0) this.openDetail(Number(this.$route.query.id))
+    if (Number(this.pageRoute.query.id) > 0) this.openDetail(Number(this.pageRoute.query.id))
     window.addEventListener('resize', this.onResize)
   },
   beforeDestroy() {
     window.removeEventListener('resize', this.onResize)
-  },
-  watch: {
-    '$route.fullPath'() { if (this.$route.path === '/inventory/transfers' && Number(this.$route.query.id) > 0) this.openDetail(Number(this.$route.query.id)) }
   },
   methods: {
     dateTime: erpDateTime,

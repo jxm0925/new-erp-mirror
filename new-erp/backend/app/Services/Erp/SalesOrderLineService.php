@@ -18,6 +18,7 @@ class SalesOrderLineService
         private readonly SalesOrderAttachmentService $attachments,
         private readonly UnitConversionDomainService $conversions,
         private readonly LengthCutRequirementService $lengthCutRequirements,
+        private readonly SalesOrderOptionValidator $options,
     ) {
     }
 
@@ -36,6 +37,7 @@ class SalesOrderLineService
         $drawings = app(SalesOrderConfirmedDrawingService::class);
         $confirmedDrawingSelections ??= $drawings->prepare($order, $lines, $actor);
 
+        $pending = $configurable = [];
         foreach (array_values($lines) as $index => $line) {
             $line = app(SalesCostVisibilityService::class)->redact($line);
             $existing = !empty($line['id'])
@@ -53,7 +55,14 @@ class SalesOrderLineService
                     : $this->payload($order, $line, $index, $existing));
             $drawingSource = $existing ?: ($splitSource && (int) $splitSource->sku_id === (int) $line['sku_id'] ? $splitSource : null);
             $data['drawing_snapshot'] = $drawings->snapshot($order, $line, $drawingSource, $actor, $confirmedDrawingSelections, $index);
+            $pending[$index] = [$existing, $data];
+            if (isset($data['configuration_snapshot'])) $configurable[$index] = $data;
+        }
 
+        // 只按服务端已解析的实际物料批量取选配。仅改价或增量的保留行不能按当前 BOM 重算。
+        $options = $this->options->prepare($configurable, $order->order_status !== 'draft');
+        foreach ($pending as $index => [$existing, $data]) {
+            $data = array_replace($data, $options[$index] ?? []);
             if ($existing) {
                 $data = app(SalesCostVisibilityService::class)->preserveStoredCosts($data, $existing->attributesToArray());
                 $existing->update($data);
@@ -170,7 +179,12 @@ class SalesOrderLineService
             : ['item' => null, 'factor' => null, 'base_qty' => 0.0];
         $item = $requirement['item'];
 
-        $configuration = $this->configurationSnapshot($line, $existing?->configuration_snapshot);
+        $previous = $existing?->configuration_snapshot;
+        if ($previous && (int) $existing->sku_id !== (int) $sku->id) {
+            // 换 SKU 不得继承旧版用料选项和电气值，报价有效期等其他配置仍沿用原合并规则。
+            unset($previous['bom_options'], $previous['bom_option_labels'], $previous['electric'], $previous['need_pump']);
+        }
+        $configuration = $this->configurationSnapshot($line, $previous);
         $isCustomized = $configuration['is_customized'];
         $isSpecialCustomized = $configuration['is_special_customized'];
         abort_if(!SalesOrderFulfillmentPolicy::isPhysical($lineType)
@@ -255,7 +269,7 @@ class SalesOrderLineService
             'sku_snapshot' => $sku->only([
                 'id', 'product_id', 'sku_code', 'sku_name', 'spec_text', 'order_line_type',
                 'fulfillment_type', 'production_policy', 'is_need_bom', 'is_need_production',
-                'electric_mode', 'need_pump_mode', 'allow_customized', 'allow_special_customized',
+                'allow_customized', 'allow_special_customized',
                 'special_custom_drawing_required', 'special_custom_agreement_required',
                 'special_custom_description_required', 'delivery_inspection_required', 'image',
             ]),
@@ -278,8 +292,6 @@ class SalesOrderLineService
                 'fulfillment_factor' => $requirement['factor'],
                 'item_base_required_qty' => $requirement['base_qty'],
             ] : null,
-            'bom_snapshot' => null,
-            'routing_snapshot' => null,
             'drawing_snapshot' => $line['drawing_snapshot'] ?? $existing?->drawing_snapshot,
             'technical_attachment_snapshot' => $line['technical_attachment_snapshot'] ?? $existing?->technical_attachment_snapshot,
             'inspection_snapshot' => ['delivery_inspection_required' => (bool) $sku->delivery_inspection_required],
@@ -293,9 +305,23 @@ class SalesOrderLineService
     public function configurationSnapshot(array $line, ?array $storedConfiguration = null): array
     {
         $incoming = is_array($line['configuration_snapshot'] ?? null) ? $line['configuration_snapshot'] : [];
+        // 显式提交整组选配时，同步列不能把刚被清空的选项从旧快照补回来。
+        if (array_key_exists('bom_options', $incoming)) {
+            foreach (['electric', 'need_pump'] as $code) {
+                if (isset($storedConfiguration['bom_options'][$code]) && blank($incoming['bom_options'][$code] ?? null)) {
+                    unset($storedConfiguration[$code]);
+                }
+            }
+        }
         $configuration = array_key_exists('configuration_snapshot', $line) && $line['configuration_snapshot'] === null
             ? []
             : array_replace($storedConfiguration ?? [], $incoming);
+        unset($configuration['bom_option_labels']);
+        if (is_array($configuration['bom_options'] ?? null)) {
+            $configuration['bom_options'] = array_filter($configuration['bom_options'],
+                static fn ($value) => $value !== null && (!is_string($value) || trim($value) !== ''));
+            if (!$configuration['bom_options']) unset($configuration['bom_options']);
+        }
         $value = fn (string $field, mixed $default = null) => array_key_exists($field, $line)
             ? $line[$field]
             : ($configuration[$field] ?? $default);

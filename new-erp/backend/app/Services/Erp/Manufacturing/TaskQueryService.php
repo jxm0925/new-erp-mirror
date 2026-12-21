@@ -234,7 +234,7 @@ final class TaskQueryService
             ->map(fn ($c) => $this->workOrderBrief($c))->values()->all();
         $opMaterials = MfgWorkOrderMaterial::query()->where('work_order_operation_id', $op->id)->orderBy('id')->get();
         $compItems = Item::query()->whereIn('id', $opMaterials->pluck('component_item_id')->unique()->all() ?: [0])->get(['id', 'spec', 'model', 'material_grade'])->keyBy('id');
-        $bomLines = collect(data_get($wo->bom_snapshot, 'items', []))->keyBy('id');
+        $bomLines = WorkOrderQueryService::materialPositions($wo->bom_snapshot);
         $noteSvc = app(\App\Services\Erp\OperationNoteService::class);
         $noteBatch = $noteSvc->batchForWorkOrders(collect([$wo]));
         $curSalesNote = $noteSvc->matchSalesNoteForMfgOp($noteBatch, (int) $wo->id, $op);
@@ -344,7 +344,7 @@ final class TaskQueryService
             'drawings' => $drawings,
             'drawings_updated_at' => $tech?->drawings_updated_at && $myLast && $tech->drawings_updated_at->gt($myLast) ? $tech->drawings_updated_at->toDateTimeString() : null,
             'materials' => $opMaterials->map(function ($m) use ($compItems, $bomLines) {
-                $ms = WorkOrderQueryService::materialSpecInfo($compItems->get($m->component_item_id), $bomLines->get($m->bom_item_id));
+                $ms = WorkOrderQueryService::materialSpecInfo($compItems->get($m->component_item_id), $bomLines->get($m->bom_item_id ?? $m->position_path));
                 return [
                     'id' => $m->id,
                     'component_item_id' => (int) $m->component_item_id,

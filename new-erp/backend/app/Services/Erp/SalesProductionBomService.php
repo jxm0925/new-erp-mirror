@@ -175,18 +175,21 @@ final class SalesProductionBomService
 
     private function resolve(SalesOrderLine $line, float $baseQty, bool $lock = false): array
     {
-        $match = $this->matcher->match($line->product_id, $line->sku_id, $line->item_id, $line->configuration_snapshot, lock: $lock, requireMaterials: true);
+        $configuration = $line->bomConfiguration();
+        $match = $this->matcher->match($line->product_id, $line->sku_id, $line->item_id, $configuration,
+            lock: $lock, requireMaterials: true, standardOnly: true);
         if ($line->item && in_array($match['status'], ['missing', 'empty_materials'], true)) {
             // 无清单也可直接排产，冻结本次锁内解析的路线，避免建单时再次自动匹配。
-            $plan = $lock ? $this->plans->build($line->item, $line->product_id, $line->sku_id, $line->configuration_snapshot, $baseQty, skipAutoMatch: true) : null;
+            $plan = $lock ? $this->plans->build($line->item, $line->product_id, $line->sku_id, $configuration, $baseQty, skipAutoMatch: true) : null;
             return ['snapshot' => null, 'plan' => $plan, 'block_reason' => null];
         }
         if (! $line->item || $match['status'] !== 'matched') return ['snapshot' => null, 'plan' => null, 'block_reason' => $match['block_reason']];
 
         $snapshot = $this->plans->freezeBom($match['bom_snapshot'], (int) $line->item_id, $lock);
-        $plan = $this->plans->build($line->item, $line->product_id, $line->sku_id, $line->configuration_snapshot, $baseQty, null, null, $snapshot);
+        $plan = $this->plans->build($line->item, $line->product_id, $line->sku_id, $configuration, $baseQty, null, null, $snapshot);
         $operationNames = collect($plan['operations'])->pluck('operation_name', 'key');
-        $materialOperations = collect($plan['materials'])->groupBy('bom_item_id');
+        // 规则新增用料没有标准明细 ID，按展开路径区分，避免多项新增物料串用彼此的工序。
+        $materialOperations = collect($plan['materials'])->groupBy(fn ($row) => $row['position_path'] ?? $row['bom_item_id']);
         $items = Item::query()->with('unit.standardUnit')->whereKey(array_values(array_unique(array_column($snapshot['items'], 'component_item_id'))))
             ->when($lock, fn ($q) => $q->with(['unit' => fn ($unit) => $unit->lockForUpdate(), 'unit.standardUnit' => fn ($unit) => $unit->lockForUpdate()]))
             ->orderBy('id')->when($lock, fn ($q) => $q->lockForUpdate())->get()->keyBy('id');
@@ -209,7 +212,7 @@ final class SalesProductionBomService
                 'item_name' => $position['component_item_name'], 'spec' => null, 'unit_name' => $bomUnit?->unit_name,
             ];
             $position['sales_unit_id'] = $unit?->id;
-            $position['sales_operation_name'] = $materialOperations->get($position['id'], collect())
+            $position['sales_operation_name'] = $materialOperations->get($position['position_path'] ?? $position['position_uid'] ?? $position['id'], collect())
                 ->map(fn (array $row) => $operationNames->get($row['operation_key']))->filter()->unique()->implode('、') ?: null;
             $position['replacement_block_reason'] = match (true) {
                 $removalBlock !== null => $removalBlock,
@@ -245,6 +248,7 @@ final class SalesProductionBomService
             'loss_rate' => (float) ($position['loss_rate'] ?? 0), 'fixed_qty' => (float) ($position['fixed_qty'] ?? 0),
             'total_required_qty' => $baseQty > 0 ? WorkOrderPlanBuilder::requiredQuantity($position, $baseQty) : 0,
             'operation_name' => $position['sales_operation_name'],
+            'rule_source' => $position['rule_source'] ?? null,
             'can_replace' => ! $historical && $position['replacement_block_reason'] === null,
             'replacement_block_reason' => $position['replacement_block_reason'],
             'can_remove' => ! $historical && ($position['removal_block_reason'] ?? null) === null,
@@ -255,6 +259,9 @@ final class SalesProductionBomService
             'id' => (int) $snapshot['id'], 'bom_no' => $snapshot['bom_no'], 'version' => $snapshot['version'],
             'revision' => data_get($snapshot, 'sales_confirmation.revision'),
             'production_base_qty' => $baseQty,
+            'applied_rules' => $snapshot['applied_rules'] ?? [],
+            'resolved_bom_options' => $snapshot['resolved_bom_options'] ?? [],
+            'bom_option_labels' => $snapshot['bom_option_labels'] ?? [],
             'adjustment_reason' => data_get($snapshot, 'sales_confirmation.adjustment_reason'),
             'block_reason' => implode('；', $snapshot['phantom_expansion_block_reasons'] ?? []) ?: null,
             'items' => array_map($display, $snapshot['items']),

@@ -610,12 +610,6 @@ const emptyConversion = () => ({
   remark: ''
 })
 
-const scopeCountsCache = {
-  all: 0,
-  factory: 0,
-  office: 0
-}
-
 export default {
   mixins: [cachedPageRoute],
   name: 'ItemList',
@@ -654,7 +648,8 @@ export default {
       categoryLoadError: '',
       units: [],
       suppliers: [],
-      scopeCounts: { ...scopeCountsCache },
+      // 计数随标签实例保留，不能在新会话挂载时沿用上一账号的汇总。
+      scopeCounts: { all: 0, factory: 0, office: 0 },
       scopeTabs: [
         { value: '', label: '全部物料', icon: 'el-icon-collection' },
         { value: 'factory', label: '工厂物料', icon: 'el-icon-office-building' },
@@ -790,10 +785,8 @@ export default {
     }
   },
   activated () {
-    if (this.listLoaded) {
-      this.load()
-      this.loadOptions()
-    }
+    // 回切时按现有筛选刷新物料。重建分类树会丢失展开状态，分类变更由管理弹窗主动刷新。
+    if (this.listLoaded && !this.loading) this.load()
   },
   methods: {
     ossImageThumbUrl,
@@ -828,7 +821,6 @@ export default {
         if (!this.hasSearchFilters) {
           this.$set(this.scopeCounts, currentScope, this.total)
         }
-        Object.assign(scopeCountsCache, this.scopeCounts)
         this.listLoaded = true
       } catch (e) {
         if (version === this.loadVersion) this.$message.error(e.userMessage || '物料列表加载失败')
@@ -846,17 +838,14 @@ export default {
         if (factoryRes.status === 'fulfilled' && factoryRes.value && factoryRes.value.data) {
           const factoryCount = Number(factoryRes.value.data.total || 0)
           this.$set(this.scopeCounts, 'factory', factoryCount)
-          scopeCountsCache.factory = factoryCount
         }
         if (officeRes.status === 'fulfilled' && officeRes.value && officeRes.value.data) {
           const officeCount = Number(officeRes.value.data.total || 0)
           this.$set(this.scopeCounts, 'office', officeCount)
-          scopeCountsCache.office = officeCount
         }
         if (!this.scopeCounts.all) {
           const total = (this.scopeCounts.factory || 0) + (this.scopeCounts.office || 0)
           this.$set(this.scopeCounts, 'all', total)
-          scopeCountsCache.all = total
         }
       } catch (_) {}
     },

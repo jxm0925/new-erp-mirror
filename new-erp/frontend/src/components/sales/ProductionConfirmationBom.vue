@@ -18,6 +18,11 @@
         {{ expanded ? '收起BOM' : '展开BOM' }} <i :class="expanded ? 'el-icon-arrow-up' : 'el-icon-arrow-down'" />
       </el-button>
     </div>
+    <div v-if="options.length || rules.length" class="bom-rules">
+      <strong>生效选配与命中规则</strong>
+      <span v-for="option in options" :key="'option-' + option.code" class="bom-option">{{ option.name }}：{{ option.value }}</span>
+      <span v-for="rule in rules" :key="'rule-' + rule.id" class="bom-rule">命中规则：{{ rule.rule_name }}</span>
+    </div>
     <div v-if="historical && !bom" class="bom-note">未记录本批BOM</div>
     <div v-if="conflict" class="bom-conflict" role="status">
       <span>{{ conflict }}</span>
@@ -43,6 +48,7 @@
               <td>
                 <b>{{ item.standard.item_name }}</b><span v-if="item.standard.spec"> / {{ item.standard.spec }}</span>
                 <small v-if="item.standard.item_code" class="bom-code">{{ item.standard.item_code }}</small>
+                <small v-if="item.rule_source" class="bom-source">{{ item.rule_source.action_label || '规则' }} · {{ item.rule_source.rule_name }}</small>
               </td>
               <td class="material-qty" :data-label="baseUnit ? `每${baseUnit}用量` : '单位用量'">{{ number(item.qty) }} {{ item.standard.unit_name }}</td>
               <td class="material-qty" data-label="本次用量" :title="quantityTitle(item)">
@@ -136,6 +142,15 @@ export default {
     return { expanded: !!this.draft || this.pending }
   },
   computed: {
+    options () {
+      const labels = this.bom?.bom_option_labels || {}
+      return Object.entries(this.bom?.resolved_bom_options || {}).map(([code, value]) => ({
+        code, value, name: labels[code] || code
+      }))
+    },
+    rules () {
+      return this.bom?.applied_rules || []
+    },
     canEdit () {
       return this.editable && !this.historical && !this.pending && !this.conflict
     },
@@ -252,6 +267,35 @@ button.replacement-chip:hover {
 }
 .bom-toggle {
   margin-left: auto;
+}
+.bom-rules {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 7px;
+  padding: 0 5px 8px;
+  color: #475569;
+  line-height: 1.5;
+}
+.bom-rules span {
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 10px;
+}
+.bom-option {
+  color: #006334;
+  background: #e8f8ee;
+}
+.bom-rule {
+  color: #92400e;
+  background: #fef3d9;
+}
+.bom-source {
+  display: block;
+  margin-top: 2px;
+  color: #00763f;
+  font-size: 11px;
+  line-height: 1.4;
 }
 .bom-table-wrap {
   container-type: inline-size;

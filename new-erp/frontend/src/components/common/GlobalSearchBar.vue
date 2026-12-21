@@ -175,12 +175,11 @@ export default {
     navigate(path) {
       this.close()
       this.$refs.input.blur()
-      this.$emit('navigate')
       if (this.$router.resolve(path).route.fullPath === this.$route.fullPath) {
         this.$emit('refresh')
         return
       }
-      this.$router.push(path).catch(error => {
+      this.$router.push(path, route => this.$emit('navigate', route.fullPath), error => {
         if (!VueRouter.isNavigationFailure(error)) this.$message.error('页面打开失败，请重试')
       })
     }

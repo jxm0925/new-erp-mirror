@@ -29,7 +29,7 @@
               限定供应商：{{ activeSupplierText }}
             </el-tag>
             <el-tag
-              v-if="$route.query.source_id"
+              v-if="pageRoute.query.source_id"
               size="small"
               type="info"
               effect="plain"
@@ -496,6 +496,7 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { formatMoney as displayMoney, settlementAmount } from '../../../utils/money.js'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listFinancePayables } from '../../../api/erp/finance'
@@ -512,6 +513,7 @@ const blankFilters = () => ({
 })
 
 export default {
+  mixins: [cachedPageRoute],
   components: { PagedRecordSelect, FinanceSupplierLedgerList, PurchaseActualAmountDialog },
   data: () => ({
     rows: [],
@@ -533,14 +535,14 @@ export default {
   }),
   computed: {
     sourceFilterText() {
-      const id = Number(this.$route.query.source_id)
+      const id = Number(this.pageRoute.query.source_id)
       const row = this.rows.find(item => Number(item.id) === id)
       return row ? `${row.source_document_no}${row.purchase_order_no ? `（订单 ${row.purchase_order_no}）` : ''}` : `来源 #${id}`
     },
     canViewDocuments() { return this.$can('finance.payable.view') },
     canViewSuppliers() { return this.$can('finance.supplier-ledger.view') },
     activeView() {
-      const requested = this.$route.query.view === 'suppliers' ? 'suppliers' : 'documents'
+      const requested = this.pageRoute.query.view === 'suppliers' ? 'suppliers' : 'documents'
       if (requested === 'documents' && this.canViewDocuments) return 'documents'
       if (requested === 'suppliers' && this.canViewSuppliers) return 'suppliers'
       return this.canViewDocuments ? 'documents' : this.canViewSuppliers ? 'suppliers' : ''
@@ -553,11 +555,12 @@ export default {
     },
   },
   created() {
-    this.syncRoute(this.$route)
+    this.syncRoute(this.pageRoute)
   },
   watch: {
-    $route(to, from) {
-      this.syncRoute(to, from)
+    pageRoute(to, from) {
+      // 应付单据与供应商往来共用路径，只比较该标签上一次的地址。
+      if (to.fullPath !== from.fullPath) this.syncRoute(to, from)
     },
   },
   methods: {
@@ -572,7 +575,7 @@ export default {
         business_date_end: this.dateRange?.[1] || '',
         page: this.page,
         per_page: this.perPage,
-        source_id: this.$route.query.source_id || '',
+        source_id: this.pageRoute.query.source_id || '',
       }
     },
     syncRoute(to, from) {
@@ -598,7 +601,7 @@ export default {
       const view = tab.name
       if ((view === 'documents' && !this.canViewDocuments) || (view === 'suppliers' && !this.canViewSuppliers)) return
       if (view === this.activeView) return
-      return this.$router.push({ path: '/finance/payables', query: { ...this.$route.query, view } })
+      return this.$router.push({ path: '/finance/payables', query: { ...this.pageRoute.query, view } })
     },
     async load() {
       if (!this.canViewDocuments) return
@@ -625,8 +628,8 @@ export default {
       this.filters = blankFilters()
       this.dateRange = []
       this.page = 1
-      if (this.$route.query.supplier_id || this.$route.query.source_id) {
-        const query = { ...this.$route.query, view: 'documents' }
+      if (this.pageRoute.query.supplier_id || this.pageRoute.query.source_id) {
+        const query = { ...this.pageRoute.query, view: 'documents' }
         delete query.supplier_id
         delete query.source_id
         return this.$router.replace({ path: '/finance/payables', query })
@@ -635,16 +638,16 @@ export default {
     },
     clearSupplierFilter() {
       this.filters.supplier_id = null
-      if (this.$route.query.supplier_id) {
-        const query = { ...this.$route.query }
+      if (this.pageRoute.query.supplier_id) {
+        const query = { ...this.pageRoute.query }
         delete query.supplier_id
         return this.$router.replace({ path: '/finance/payables', query })
       }
       return this.search()
     },
     clearSourceFilter() {
-      if (this.$route.query.source_id) {
-        const query = { ...this.$route.query }
+      if (this.pageRoute.query.source_id) {
+        const query = { ...this.pageRoute.query }
         delete query.source_id
         return this.$router.replace({ path: '/finance/payables', query })
       }
@@ -653,7 +656,7 @@ export default {
       if (this.activeView === 'documents') {
         this.load()
       } else {
-        this.syncRoute(this.$route)
+        this.syncRoute(this.pageRoute)
       }
     },
     viewSupplier(row) {

@@ -27,6 +27,7 @@ class BomApplicationService
                 'created_by' => $actor->legacy_id, 'updated_by' => $actor->legacy_id,
             ]);
             $this->saveItems($bom, $payload['items']);
+            app(BomConditionRuleService::class)->save($bom, $payload);
             $this->standards()->save($bom, $payload['operation_standards'] ?? [], $canEditRate, $actor);
             if (isset($payload['position_performance'])) $this->positionPerformance()->save($bom->fresh('items'), $payload['position_performance'], $canEditRate, $actor);
             $this->assertNoCycle($bom->fresh('items.componentItem'));
@@ -58,6 +59,7 @@ class BomApplicationService
             // 旧明细可能已被下料产出引用，仅软删并以新行保存当前明细。
             BomItem::where('bom_id', $bom->id)->delete();
             $this->saveItems($bom, $payload['items']);
+            app(BomConditionRuleService::class)->save($bom, $payload);
             $this->standards()->save($bom, $payload['operation_standards'] ?? [], $canEditRate, $actor);
             if (isset($payload['position_performance'])) $this->positionPerformance()->save($bom->fresh('items'), $payload['position_performance'], $canEditRate, $actor, $previousPositions);
             $this->assertNoCycle($bom->fresh('items.componentItem'));
@@ -233,6 +235,7 @@ class BomApplicationService
         }
         $this->standards()->assertRouting($bom->routing_id, (int) $bom->output_item_id);
         app(BomOperationBindingService::class)->assertBomBindings($bom);
+        app(BomConditionRuleService::class)->assertReady($bom);
         $this->assertNoCycle($bom, true);
     }
 
@@ -464,9 +467,9 @@ class BomApplicationService
 
     private function assertNoCycle(Bom $bom, bool $strict = false): void
     {
-        app(BomExplosionEngine::class)->assertGraph((int) $bom->output_item_id,
-            $bom->loadMissing('items')->items->map(fn ($line) => $line->only(['component_item_id', 'child_bom_id']))->all(),
-            $strict, true);
+        $lines = $bom->loadMissing('items')->items->map(fn ($line) => $line->only(['component_item_id', 'child_bom_id']))->all();
+        $additional = app(BomConditionRuleService::class)->additionalComponents($bom);
+        app(BomExplosionEngine::class)->assertGraph((int) $bom->output_item_id, array_merge($lines, $additional), $strict, true);
     }
 
     public function assertNoCycleForCandidate(int $outputItemId, array $items, ?int $ignoreBomId = null): void

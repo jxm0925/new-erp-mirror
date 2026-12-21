@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Erp;
 use App\Http\Controllers\Controller;
 use App\Models\Erp\{Bom, BomItem, BomItemOperation, BomLog, InventoryBalance, Item, Sku};
 use App\Services\Erp\AuthContextService;
+use App\Services\Erp\BomConditionRuleService;
 use App\Services\Erp\BomExplosionEngine;
 use App\Services\Erp\BomLifecycleApplicationService;
 use App\Services\Erp\DocumentNumberService;
@@ -102,6 +103,29 @@ class BomController extends Controller
         $bom = $query->findOrFail($id);
         $bom->setAttribute('version_history', $this->versionHistory($bom));
         return response()->json($this->withStandards($request, $bom));
+    }
+
+    public function previewRules(Request $request, BomConditionRuleService $rules)
+    {
+        $this->authorizePermission($request, ['bom.manage.view', 'bom.manage']);
+        $data = $request->validate([
+            'bom_id' => 'nullable|integer|min:1',
+            'output_item_id' => 'nullable|integer|exists:erp_items,id',
+            'routing_id' => 'nullable|integer|min:1',
+            'items' => 'required_without:bom_id|array|list',
+            'items.*.position_uid' => 'nullable|string|max:64',
+            'items.*.line_no' => 'nullable|integer|min:1',
+            'items.*.component_item_id' => 'required|integer|min:1',
+            'items.*.qty' => 'required|numeric|min:0',
+            'items.*.fixed_qty' => 'nullable|numeric|min:0',
+            'items.*.loss_rate' => 'nullable|numeric|between:0,100',
+            'items.*.operation_id' => 'nullable|integer|min:1',
+            'items.*.remark' => 'nullable|string',
+            'option_definitions' => 'sometimes|array|list',
+            'condition_rules' => 'sometimes|array|list',
+            'selected_options' => 'sometimes|array',
+        ]);
+        return response()->json(['data' => $rules->preview($data)]);
     }
 
     public function update(Request $request, int $id)
@@ -222,6 +246,7 @@ class BomController extends Controller
                     $unbound[] = $line->component_item_name;
                 }
             }
+            app(BomConditionRuleService::class)->copy($source, $copy, $uidMap);
             if (! $crossItem) {
                 $this->standards()->copy($source, $copy);
                 $this->positionPerformance()->copy($source, $copy, $uidMap);
@@ -458,8 +483,10 @@ class BomController extends Controller
             'custom_description' => 'nullable|string',
             'remark' => 'nullable|string',
             'items' => 'required|array|min:1',
+            'option_definitions' => 'sometimes|array|list',
+            'condition_rules' => 'sometimes|array|list',
             'items.*.line_no' => 'nullable|integer|min:1',
-            'items.*.position_uid' => 'nullable|string|uuid',
+            'items.*.position_uid' => 'nullable|string|uuid'.($request->filled('condition_rules') ? '|distinct:ignore_case' : ''),
             'items.*.child_bom_id' => ['nullable', 'integer', Rule::exists('erp_boms', 'id')->whereNull('deleted_at')],
             'items.*.component_item_id' => 'required|exists:erp_items,id',
             'items.*.cutting_quantity_basis' => 'nullable|in:dimensions_pieces,total_length',
@@ -544,6 +571,7 @@ class BomController extends Controller
 
     private function withStandards(Request $request, Bom $bom): Bom
     {
+        app(BomConditionRuleService::class)->describe($bom);
         // 子 BOM 仅投影编号/版本；一次读取全部显式引用，避免逐物料行查询。
         $childBoms = Bom::withTrashed()->whereIn('id', $bom->items->pluck('child_bom_id')->filter()->unique())
             ->get(['id', 'bom_no', 'version'])->keyBy('id');

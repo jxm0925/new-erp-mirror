@@ -406,8 +406,15 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
                 <div class="expand-kv"><span class="lbl">库存物料</span><span class="val">{{ lineItem(row).item_name || '-' }} <small v-if="lineItem(row).item_code" class="text-muted font-mono">({{ lineItem(row).item_code }})</small></span></div>
                 <div class="expand-kv"><span class="lbl">换算</span><span class="val font-mono">{{ row.item_base_unit_name_snapshot && row.fulfillment_factor_snapshot ? `1 ${row.unit_name_snapshot || ''} = ${Number(row.fulfillment_factor_snapshot)} ${row.item_base_unit_name_snapshot}` : '无需换算' }}</span></div>
                 <div class="expand-kv"><span class="lbl">定制类型</span><span class="val">{{ row.is_special_customized ? '特殊定制' : (row.is_customized ? '普通定制' : '标准配置') }}</span></div>
-                <div class="expand-kv"><span class="lbl">工作电压</span><span class="val">{{ row.electric || '未选' }}</span></div>
-                <div class="expand-kv"><span class="lbl">原水泵</span><span class="val">{{ row.need_pump === true ? '需要' : (row.need_pump === false ? '不需要' : '未配置') }}</span></div>
+                <template v-if="lineBomOptions[row.id].length">
+                  <div v-for="option in lineBomOptions[row.id]" :key="option.code" class="expand-kv">
+                    <span class="lbl">{{ option.name }}</span><span class="val">{{ option.text }}</span>
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="expand-kv"><span class="lbl">工作电压</span><span class="val">{{ row.electric || '未选' }}</span></div>
+                  <div class="expand-kv"><span class="lbl">原水泵</span><span class="val">{{ row.need_pump === true ? '需要' : (row.need_pump === false ? '不需要' : '未配置') }}</span></div>
+                </template>
                 <div class="expand-kv"><span class="lbl">报价有效期</span><span class="val">{{ (row.configuration_snapshot && row.configuration_snapshot.valid_days) ? `${row.configuration_snapshot.valid_days} 天` : '未设定' }}</span></div>
                 <div class="expand-kv"><span class="lbl">库存余额</span><span class="val">{{ lineLockQuantities(row).requires_delivery ? `${numberText(lineLockQuantities(row).inventory_on_hand_qty)} ${row.unit_name_snapshot || ''}` : '—' }}</span></div>
                 <div class="expand-kv"><span class="lbl">行备注</span><span class="val" :class="{ 'text-muted': !row.remark }">{{ row.remark || '无' }}</span></div>
@@ -509,11 +516,16 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
             <div class="config-tags-cell">
               <el-tag v-if="row.is_customized" size="mini" effect="plain">定制</el-tag>
               <el-tag v-if="row.is_special_customized" size="mini" type="danger" effect="plain">特殊定制</el-tag>
-              <el-tag v-if="row.electric" size="mini" type="info" effect="plain">{{ row.electric }}</el-tag>
-              <el-tag v-if="row.need_pump === true" size="mini" type="success" effect="plain">原水泵: 需要</el-tag>
-              <el-tag v-else-if="row.need_pump === false" size="mini" type="info" effect="plain">原水泵: 不需要</el-tag>
+              <template v-if="lineBomOptions[row.id].length">
+                <span v-for="option in lineBomOptions[row.id]" :key="option.code" class="bom-option-tag">{{ option.name }}：{{ option.text }}</span>
+              </template>
+              <template v-else>
+                <el-tag v-if="row.electric" size="mini" type="info" effect="plain">{{ row.electric }}</el-tag>
+                <el-tag v-if="row.need_pump === true" size="mini" type="success" effect="plain">原水泵: 需要</el-tag>
+                <el-tag v-else-if="row.need_pump === false" size="mini" type="info" effect="plain">原水泵: 不需要</el-tag>
+              </template>
               <el-tag v-for="(cut,index) in ((row.configuration_snapshot || {}).cut_requirements || [])" :key="`${cut.component_item_id}-${index}`" size="mini" type="warning" effect="plain">{{ cut.component_item_name }} {{ Number(cut.cut_length_mm).toLocaleString('zh-CN') }}mm × {{ Number(cut.piece_qty).toLocaleString('zh-CN') }}段</el-tag>
-              <span v-if="!row.is_customized && !row.is_special_customized && !row.electric && !row.need_pump && row.need_pump !== false && !((row.configuration_snapshot || {}).cut_requirements || []).length" class="text-muted">标准配置</span>
+              <span v-if="!lineBomOptions[row.id].length && !row.is_customized && !row.is_special_customized && !row.electric && !row.need_pump && row.need_pump !== false && !((row.configuration_snapshot || {}).cut_requirements || []).length" class="text-muted">标准配置</span>
             </div>
           </template>
         </el-table-column>
@@ -878,6 +890,7 @@ import CancellationDispositions from '@/components/production/CancellationDispos
 import SalesOrderChangeLabor from '@/components/sales/SalesOrderChangeLabor.vue'
 import SalesOrderAttachmentPreviewDialog from '@/components/sales/SalesOrderAttachmentPreviewDialog.vue'
 import SalesOrderConfirmedDrawings from '@/components/sales/SalesOrderConfirmedDrawings.vue'
+import { selectedBomOptions } from '@/components/sales/orderLineOptions'
 import SalesOrderFinancePanel from '@/components/sales/SalesOrderFinancePanel.vue'
 import SalesOrderInvoicePanel from '@/components/sales/SalesOrderInvoicePanel.vue'
 import OrderProgress from './components/OrderProgress.vue'
@@ -925,9 +938,13 @@ export default {
     aftersales: { rows: [], loading: false, loaded: false },
     eligible: { rows: [], loading: false },
     loadSequence: 0,
+    orderPending: false,
     initialSectionOpened: false
   } },
   computed: {
+    lineBomOptions() {
+      return Object.fromEntries((this.order.lines || []).map(line => [line.id, selectedBomOptions(line)]))
+    },
     canViewOperationNotes() { return !!this.order.allowed_actions?.can_view_operation_notes },
     canEditOperationNotes() { return this.canViewOperationNotes && this.order.allowed_actions.can_edit_operation_notes },
     activeNoteLine() { return this.operationNotes.lines.find(line => line.sales_order_line_id === this.operationNotes.lineId) },
@@ -1071,13 +1088,16 @@ export default {
   async created() {
     await this.load()
   },
-  activated() { if (this.order.id) this.load() },
+  activated() {
+    // 首次加载由 created 负责，确认生产的入口由路由监听负责，普通回切只更新单据数据。
+    if (this.order.id && !this.orderPending && !this.changeLoading && this.pageRoute.query.confirm_production !== '1') this.load({ preserveView: true })
+  },
   beforeDestroy() { this.loadSequence += 1; this.operationNotesSequence += 1 },
   watch: {
     $route(route) {
       if (!this.embeddedOrderId && route.path === this.pageRoute.path) {
         this.pageRoute = route
-        if (route.query.confirm_production === '1') this.load()
+        if (route.query.confirm_production === '1' && !this.orderPending) this.load({ preserveView: !!this.order.id })
       }
     },
     'pageRoute.params.id'(next, previous) { if (next !== previous) { this.closeOperationNotes(); this.load() } },
@@ -1252,11 +1272,18 @@ export default {
       if (Number(quantities.pending_production_qty) === 0 && Number(quantities.pending_purchase_qty) === 0 && Number(quantities.production_replenished_qty) >= effectiveQty && Number(quantities.locked_inventory_qty) >= effectiveQty) return '生产已回补'
       return original
     },
-    async load() {
+    async load(options) {
       if (this._isDestroyed) return
+      const preserveView = options?.preserveView
       const sequence = ++this.loadSequence
       const id = this.pageRoute.params.id
-      const { data } = await getSalesOrder(id)
+      this.orderPending = true
+      let data
+      try {
+        data = (await getSalesOrder(id)).data
+      } finally {
+        if (sequence === this.loadSequence) this.orderPending = false
+      }
       if (sequence !== this.loadSequence) return
       this.invoiceAvailableFor = null
       if (this.$refs.invoicePanel?.orderId === data.id) this.$refs.invoicePanel.load()
@@ -1264,13 +1291,20 @@ export default {
       this.consumeProductionConfirmation()
       if (data.is_legacy_history && (['finance', 'aftersales'].includes(this.activeTab) || (this.activeTab === 'production' && !this.$can('production.work_order.view')))) this.activeTab = 'info'
       if (this.$refs.changeLabor) this.$refs.changeLabor.load()
-      if (this.contractFiles.length) this.attachmentsOpen = true
-      this.expandedLineRowKeys = (data.lines || [])
-        .filter(line => this.lineFiles(line).length > 0 && line.id != null)
-        .map(line => line.id)
+      if (!preserveView) {
+        if (this.contractFiles.length) this.attachmentsOpen = true
+        this.expandedLineRowKeys = (data.lines || [])
+          .filter(line => this.lineFiles(line).length > 0 && line.id != null)
+          .map(line => line.id)
+      }
       const progress = this.$refs.orderProgress
-      if (progress && progress.orderId === data.id) progress.loadTree()
-      await this.loadChanges(1)
+      if (progress && progress.orderId === data.id) {
+        // 重建进度树会退回第一个产品。回切时只刷新用户已经展开的工单列表。
+        if (!preserveView) progress.loadTree()
+        else if (progress.showWorkOrders) this.loadWorkOrders(sequence, true)
+      }
+      await this.loadChanges(preserveView ? this.changes.page : 1)
+      if (preserveView || sequence !== this.loadSequence) return
       if (this.embeddedOrderId && !this.initialSectionOpened && this.initialTab === 'delivery') {
         this.initialSectionOpened = true
         this.activeTab = 'info'
@@ -1285,9 +1319,10 @@ export default {
         this.scrollToChanges()
       }
     },
-    async loadWorkOrders(sequence) {
-      this.workOrders = []
-      if (!this.$can('sales_order.view')) return
+    async loadWorkOrders(sequence, preserveView = false) {
+      const canView = this.$can('sales_order.view')
+      if (!preserveView || !canView) this.workOrders = []
+      if (!canView) return
       this.workOrderLoading = true
       try {
         const { data } = await listSalesOrderWorkOrders(this.order.id)
@@ -1316,12 +1351,16 @@ export default {
         if (Number(this.order.id) === Number(orderId) && this.order.allowed_actions?.confirm_production) this.productionConfirmationVisible = true
         return
       }
-      const content = (result.checks || []).map(item => `<li class="${item.status}"><b>${item.status === 'passed' ? '通过' : '阻塞'}</b> ${item.message}</li>`).join('')
-      const fallback = '<li class="blocked"><b>阻塞</b> 服务端未返回逐项检查结果，请勿进入下一阶段。</li>'
+      // 检查结果含可维护的选配名称，按普通文本展示。
+      const h = this.$createElement
+      const items = (result.checks || []).map(item => h('li', { class: item.status }, [
+        h('b', item.status === 'passed' ? '通过' : '阻塞'), ` ${item.message}`
+      ]))
+      if (!items.length) items.push(h('li', { class: 'blocked' }, '服务端未返回逐项检查结果，请勿进入下一阶段。'))
+      const content = h('div', [h('p', result.message), h('ul', { class: 'sales-precheck-list' }, items)])
       const canEdit = result.can_edit && this.order.allowed_actions?.edit
       try {
-        await this.$alert(`<p>${result.message}</p><ul class="sales-precheck-list">${content || fallback}</ul>`, '订单暂不能确认', {
-          dangerouslyUseHTMLString: true,
+        await this.$alert(content, '订单暂不能确认', {
           confirmButtonText: canEdit ? '返回编辑' : '关闭'
         })
       } catch (error) {
@@ -1829,6 +1868,7 @@ export default {
 .line-expand-compact .lbl {
   flex: none;
   width: 84px;
+  overflow-wrap: anywhere;
   color: #64748b;
 }
 .line-expand-compact .val {
@@ -2100,6 +2140,18 @@ export default {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+}
+.bom-option-tag {
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: 5px;
+  color: #00763f;
+  background: #f0fdf4;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .drawing-count-badge {

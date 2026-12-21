@@ -124,8 +124,9 @@ final class SkuAggregateApplicationService
             }
         }
         if ($sku && blank($data['sku_code'])) $data['sku_code'] = $sku->sku_code;
-        $data['electric_mode'] = $data['electric_mode'] ?? 'hidden';
-        $data['need_pump_mode'] = $data['need_pump_mode'] ?? 'hidden';
+        // 新表单不再编辑这两项，历史商品回退仍依赖旧 SKU 的原始值。
+        $data['electric_mode'] ??= $sku?->electric_mode ?? 'hidden';
+        $data['need_pump_mode'] ??= $sku?->need_pump_mode ?? 'hidden';
         $data['is_customizable'] = (bool) ($data['allow_customized'] || $data['allow_special_customized']);
         if (!$data['allow_special_customized']) {
             $data['special_custom_drawing_required'] = false;

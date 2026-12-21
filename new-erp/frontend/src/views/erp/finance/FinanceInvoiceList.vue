@@ -397,6 +397,7 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { formatMoney as displayMoney, settlementAmount } from '../../../utils/money.js'
 import { routeSearchKeyword } from '../../../utils/routeAccess'
 import { globalSearch } from '../../../api/erp/globalSearch'
@@ -404,6 +405,7 @@ import { listFinanceInvoices, listSalesInvoiceRequests } from '../../../api/erp/
 import FinanceInvoiceRequestList from './FinanceInvoiceRequestList.vue'
 
 export default {
+  mixins: [cachedPageRoute],
   components: {
     FinanceInvoiceRequestList,
     AmountColumn: {
@@ -440,7 +442,7 @@ export default {
     }
   }),
   computed: {
-    searchKeyword() { return routeSearchKeyword(this.$route) },
+    searchKeyword() { return routeSearchKeyword(this.pageRoute) },
     isSales() {
       return this.tab === 'sales'
     },
@@ -449,11 +451,6 @@ export default {
     },
     canRequest() {
       return this.$can('finance.invoice_request.view')
-    }
-  },
-  watch: {
-    '$route.query.tab'() {
-      if (this.$route.path === '/finance/invoices' && !this.searchKeyword) this.applyRouteTab()
     }
   },
   created() {
@@ -508,7 +505,7 @@ export default {
       }
     },
     applyRouteTab() {
-      const q = this.$route.query.tab || (this.$route.query.invoice_direction === 'sales' ? 'sales' : '')
+      const q = this.pageRoute.query.tab || (this.pageRoute.query.invoice_direction === 'sales' ? 'sales' : '')
       const allowed = [...(this.canInvoice ? ['purchase', 'sales'] : []), ...(this.canRequest ? ['requests'] : [])]
       const next = allowed.includes(q) ? q : allowed[0] || 'purchase'
       const changed = next !== this.tab || !this.loadedOnce

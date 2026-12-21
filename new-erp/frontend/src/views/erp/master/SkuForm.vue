@@ -46,7 +46,7 @@
     </div>
     <div v-else class="erp-page-tip">
       <i class="el-icon-info" />
-      <span>维护 SKU 规格层级主档案。订单属性仅控制销售订单行显示与必填门禁，不影响 BOM 与工艺路线自动分解。</span>
+      <span>在此维护 SKU 规格、销售单位和默认物料。订单默认电气配置在所属商品中维护。</span>
     </div>
 
     <!-- 表单主体网格（左侧编辑，右侧实时订单行属性预览） -->
@@ -133,33 +133,15 @@
           </div>
         </section>
 
-        <!-- 订单属性支持 -->
-        <section class="panel attribute-panel">
+        <section class="panel">
           <div class="panel-header">
             <i class="el-icon-s-operation" />
-            <h2>订单属性支持</h2>
+            <h2>订单默认电气配置</h2>
           </div>
-          <p class="section-note">仅控制销售订单行表单中对应维度的输入门禁与显示，不影响生产物料配料。</p>
-          <div class="attribute-rows-wrap">
-            <div class="attribute-row">
-              <label>电压</label>
-              <el-select v-model="form.electric_mode" size="small" class="attr-select">
-                <el-option label="不显示" value="hidden" />
-                <el-option label="可选" value="optional" />
-                <el-option label="必填" value="required" />
-              </el-select>
-              <span class="attr-desc">设置销售订单行中“电压”参数是否展示；选择必填时未输入将拦截提交。</span>
-            </div>
-            <div class="attribute-row">
-              <label>原水泵控制</label>
-              <el-select v-model="form.need_pump_mode" size="small" class="attr-select">
-                <el-option label="不显示" value="hidden" />
-                <el-option label="可选" value="optional" />
-                <el-option label="必填" value="required" />
-              </el-select>
-              <span class="attr-desc">设置销售订单行中“原水泵控制”参数的录入模式，由业务人员按单据选配。</span>
-            </div>
-          </div>
+          <p v-if="product" class="order-config">
+            继承自所属商品：工作电压（{{ modeText(product.electric_mode) }}）、原水泵控制（{{ modeText(product.need_pump_mode) }}）
+          </p>
+          <p v-else class="order-config">选择所属商品后显示电气配置</p>
         </section>
 
         <!-- 定制与交付要求 -->
@@ -238,7 +220,7 @@
           <i class="el-icon-view" />
           <h3>销售订单行显示预览</h3>
         </div>
-        <p class="preview-help">此预览展示该 SKU 添加至销售订单行后的字段呈现与必填门禁效果。</p>
+        <p class="preview-help">电气配置按商品默认值预览，已配置 BOM 条件规则时以规则为准。</p>
         
         <div class="preview-card-body">
           <div class="preview-field">
@@ -257,13 +239,13 @@
             <span class="preview-lbl">单价 (CNY)</span>
             <div class="preview-val">{{ form.sale_price == null ? '录单时填写' : '¥ ' + $money(form.sale_price) }}</div>
           </div>
-          <div v-if="form.electric_mode !== 'hidden'" class="preview-field">
-            <span class="preview-lbl">电压 <i v-if="form.electric_mode === 'required'">*</i></span>
-            <div class="preview-val">请选择（{{ form.electric_mode === 'required' ? '必填' : '可选' }}）</div>
+          <div v-if="product && product.electric_mode !== 'hidden'" class="preview-field">
+            <span class="preview-lbl">工作电压 <i v-if="product.electric_mode === 'required'">*</i></span>
+            <div class="preview-val">请选择（{{ modeText(product.electric_mode) }}）</div>
           </div>
-          <div v-if="form.need_pump_mode !== 'hidden'" class="preview-field">
-            <span class="preview-lbl">原水泵控制 <i v-if="form.need_pump_mode === 'required'">*</i></span>
-            <div class="preview-val">请选择（{{ form.need_pump_mode === 'required' ? '必填' : '可选' }}）</div>
+          <div v-if="product && product.need_pump_mode !== 'hidden'" class="preview-field">
+            <span class="preview-lbl">原水泵控制 <i v-if="product.need_pump_mode === 'required'">*</i></span>
+            <div class="preview-val">请选择（{{ modeText(product.need_pump_mode) }}）</div>
           </div>
           <div v-if="form.delivery_inspection_required" class="preview-field">
             <span class="preview-lbl">交付前检验</span>
@@ -364,8 +346,6 @@ const empty = () => ({
   special_custom_agreement_required: false,
   special_custom_description_required: false,
   delivery_inspection_required: false,
-  electric_mode: 'hidden',
-  need_pump_mode: 'hidden',
   default_item_factor: 1,
   default_item_remark: '',
   status: 'draft'
@@ -379,7 +359,7 @@ export default {
       loading: false,
       reservation: null,
       form: empty(),
-      products: [],
+      product: null,
       units: [],
       savedLineType: null,
       defaultRelation: null,
@@ -392,7 +372,7 @@ export default {
   computed: {
     editing () { return !!this.$route.params.id },
     productText () {
-      const p = this.products.find(x => x.id === this.form.product_id)
+      const p = this.product
       return p ? `${p.product_code}｜${p.product_name}` : '—'
     },
     defaultItemText () {
@@ -430,6 +410,9 @@ export default {
   created () { this.init() },
   methods: {
     ossImageThumbUrl,
+    modeText (value) {
+      return ({ hidden: '不启用', optional: '可选', required: '必填' })[value] || '—'
+    },
     back () {
       this.$router.push(this.$route.query.from === 'product' ? '/master/products' : '/master/skus')
     },
@@ -452,8 +435,10 @@ export default {
             line_type: r.data.line_type || r.data.order_line_type,
             is_sellable: r.data.is_sellable
           }
-          if (r.data.product && !this.products.some(item => item.id === r.data.product.id)) {
-            this.products.push(r.data.product)
+          this.product = r.data.product && {
+            ...r.data.product,
+            electric_mode: r.data.product_electric_mode,
+            need_pump_mode: r.data.product_need_pump_mode
           }
           this.savedLineType = this.form.line_type
           this.defaultRelation = (this.form.item_relations || []).find(x => x.status === 'active' && x.is_primary && x.item && x.item.status === 'enabled') || null
@@ -461,13 +446,9 @@ export default {
         } else {
           const productId = Number(this.$route.query.product_id || 0)
           if (productId) {
-            let product = this.products.find(item => Number(item.id) === productId)
-            if (!product) {
-              const response = await getEntity('products', productId)
-              product = response.data
-              if (product && product.status === 'enabled') this.products.push(product)
-            }
+            const { data: product } = await getEntity('products', productId)
             if (product && product.status === 'enabled') {
+              this.product = product
               this.form.product_id = product.id
               if (product.unit_id) this.form.sales_unit_id = product.unit_id
             }
@@ -484,7 +465,7 @@ export default {
     selectProduct ({ mode, row }) {
       if (mode !== 'product') return
       this.form.product_id = row.id
-      if (!this.products.some(item => item.id === row.id)) this.products.push(row)
+      this.product = row
     },
     async loadItems () {
       const r = await listEntity('items', { ...this.itemQuery, status: 'enabled', management_scope: 'factory' })
@@ -549,8 +530,7 @@ export default {
       const selectedItemId = this.defaultRelation && this.defaultRelation.item && this.defaultRelation.item.id
       if (status === 'enabled') {
         if (!this.form.sales_unit_id) return this.$message.error('请先维护销售单位后再启用 SKU。')
-        const product = this.products.find(item => Number(item.id) === Number(this.form.product_id))
-        if (!product || product.status !== 'enabled') return this.$message.error('所属 Product 必须处于启用状态。')
+        if (!this.product || this.product.status !== 'enabled') return this.$message.error('所属 Product 必须处于启用状态。')
         if (!this.currentSalesUnit || this.currentSalesUnit.status !== 'enabled') return this.$message.error('销售单位必须处于启用状态。')
         if (this.form.line_type === 'physical' && (!selectedItemId || this.defaultRelation.item.status !== 'enabled')) {
           return this.$message.error('实物 SKU 保存并启用前必须绑定一个有效默认物料；可先保存草稿。')
@@ -567,6 +547,10 @@ export default {
           ...this.form,
           sale_price: this.form.sale_price ?? null,
           status
+        }
+        // 详情同时含旧 SKU 值和商品投影，均不属于 SKU 编辑载荷。
+        for (const key of ['product', 'electric_mode', 'need_pump_mode', 'product_electric_mode', 'product_need_pump_mode']) {
+          delete payload[key]
         }
         if (this.form.line_type === 'physical' && selectedItemId) {
           payload.default_item_id = selectedItemId
@@ -892,6 +876,18 @@ export default {
   border-color: #008b4b;
 }
 
+.form-row ::v-deep .el-radio-button__orig-radio:checked + .el-radio-button__inner {
+  background-color: #008b4b;
+  border-color: #008b4b;
+  box-shadow: -1px 0 0 0 #008b4b;
+  color: #fff;
+}
+
+.form-row ::v-deep .el-radio__inner:hover {
+  border-color: #008b4b;
+}
+
+.form-row ::v-deep .el-radio-button__inner:hover,
 .form-row ::v-deep .el-radio__input.is-checked + .el-radio__label,
 .image-actions ::v-deep .el-upload:focus {
   color: #008b4b;
@@ -1012,33 +1008,11 @@ export default {
   padding: 0 !important;
 }
 
-/* 属性设置 */
-.attribute-rows-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.attribute-row {
-  display: grid;
-  grid-template-columns: 100px 140px 1fr;
-  align-items: center;
-  gap: 12px;
-}
-
-.attribute-row label {
+.order-config {
+  margin: 0;
+  line-height: 1.6;
   font-size: 13px;
   color: #475569;
-  text-align: right;
-}
-
-.attr-select {
-  width: 100%;
-}
-
-.attr-desc {
-  font-size: 12px;
-  color: #64748b;
 }
 
 /* 定制设置网格 */
@@ -1283,10 +1257,6 @@ export default {
   .custom-grid {
     grid-template-columns: 1fr;
   }
-  .attribute-row {
-    grid-template-columns: 1fr;
-  }
-  .attribute-row label,
   .form-row label,
   .item-picker-line label {
     text-align: left;

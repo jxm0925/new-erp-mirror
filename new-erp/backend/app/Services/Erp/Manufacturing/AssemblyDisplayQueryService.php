@@ -575,9 +575,9 @@ final class AssemblyDisplayQueryService
         }
 
         // 2. 本工单用料与缺料情况（对齐小程序“缺 X 项”）
-        $bomLines = collect(data_get($wo->bom_snapshot, 'items', []))->keyBy('id');
+        $bomLines = WorkOrderQueryService::materialPositions($wo->bom_snapshot);
         $materialsList = $wo->materials->map(function ($m) use ($compItems, $bomLines) {
-            $ms = WorkOrderQueryService::materialSpecInfo($compItems->get($m->component_item_id), $bomLines->get($m->bom_item_id));
+            $ms = WorkOrderQueryService::materialSpecInfo($compItems->get($m->component_item_id), $bomLines->get($m->bom_item_id ?? $m->position_path));
             $req = (float) $m->required_qty;
             $iss = (float) $m->issued_qty;
             $isShort = $m->participates_in_kitting && ! in_array($m->supply_mode, MaterialDeliveryService::NOT_DELIVERED, true)

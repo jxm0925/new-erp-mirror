@@ -28,7 +28,7 @@
       <div class="shipment-pager"><el-pagination background :current-page="query.page" :page-size="query.per_page" :total="total" layout="total, sizes, prev, pager, next, jumper" @current-change="changePage" @size-change="changeSize" /></div>
     </div>
 
-    <el-dialog title="发货单详情" :visible.sync="detailOpen" append-to-body width="min(1180px, calc(100vw - 32px))" top="5vh" custom-class="sales-shipment-dialog" :close-on-click-modal="false">
+    <el-dialog title="发货单详情" :visible="isPageRouteActive && detailOpen" @update:visible="detailOpen = $event" append-to-body width="min(1180px, calc(100vw - 32px))" top="5vh" custom-class="sales-shipment-dialog" :close-on-click-modal="false">
       <div v-loading="detailLoading">
         <div class="shipment-detail-head"><div><h2>{{ detail.shipment_no }}</h2><div>{{ detail.order && detail.order.sales_order_no }} / {{ detail.order && detail.order.customer_name }}</div></div><el-tag>{{ isAwaitingGoods(detail) ? '待备货' : statusText(detail.shipment_progress_status || detail.shipment_status) }}</el-tag></div>
         <div class="shipment-kv"><div>承运商：{{ detail.carrier_name_snapshot || '—' }}</div><div>运单号：{{ trackingText(detail) }}</div><div>确认时间：{{ time(detail.confirmed_at) }}</div><div>移入待发：{{ time(detail.staged_at) }}</div><div>正式出库：{{ time(detail.outbound_posted_at) }}</div><div>发货时间：{{ time(detail.shipped_at) }}</div></div>
@@ -174,6 +174,7 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { erpDateTime } from '../../../utils/dateTime'
 import ShipmentPackingPanel from './ShipmentPackingPanel.vue'
 import ShipmentOutboundReviewDialog from './ShipmentOutboundReviewDialog.vue'
@@ -185,6 +186,7 @@ import { pendingProductionDecision } from '@/api/erp/production-decisions'
 export default {
   inject: ['currentMenuTitle'],
   name: 'SalesShipmentBoard',
+  mixins: [cachedPageRoute],
   components: { ShipmentPackingPanel, ShipmentOutboundReviewDialog, SystemRecordPicker, StocktakeFreezeAlert },
   data: () => ({ loading: false, busy: false, error: '', rows: [], total: 0, query: { keyword: '', shipment_status: '', sales_order_id: '', page: 1, per_page: 10 },
     states: [{ value: 'draft', label: '草稿' }, { value: 'pending_outbound', label: '待移待发区' }, { value: 'prepared', label: '待发作业' }, { value: 'partially_shipped', label: '部分发货' }, { value: 'outbound_posted', label: '已出库待发货' }, { value: 'shipped', label: '已发货' }, { value: 'cancelled', label: '已取消' }],
@@ -214,16 +216,14 @@ export default {
         : (row.location_id ? [{ id: row.location_id, location_name: row.location_name }] : [])
     }
   },
-  watch: {
-    '$route.query.shipment_id': {
-      immediate: true,
-      handler (value) {
-        const id = Number(value)
-        if (Number.isSafeInteger(id) && id > 0 && this.$can('sales_order.shipment.view')) this.openDetail(id)
-      }
-    }
+  created () {
+    // 发货单和订单参数均参与实例键，已关闭的详情在标签回切时不应再次弹出。
+    const { sales_order_id, shipment_id } = this.pageRoute.query
+    this.query.sales_order_id = sales_order_id || ''
+    const id = Number(shipment_id)
+    if (Number.isSafeInteger(id) && id > 0 && this.$can('sales_order.shipment.view')) this.openDetail(id)
+    this.load()
   },
-  created () { this.query.sales_order_id = this.$route.query.sales_order_id || ''; this.load() },
   beforeDestroy () { this.loadSequence++; this.serialSequence++; this.detailSequence++ },
   methods: {
     qty (value) { return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 8 }) },

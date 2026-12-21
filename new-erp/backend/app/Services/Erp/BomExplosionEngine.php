@@ -11,7 +11,10 @@ use Illuminate\Support\Collection;
 /** BOM 选版、路径展开和用量计算的唯一入口；只读取主档，不改写历史快照。 */
 final class BomExplosionEngine
 {
-    public function __construct(private readonly LengthCutRequirementService $lengthCut) {}
+    public function __construct(
+        private readonly LengthCutRequirementService $lengthCut,
+        private readonly BomConditionRuleEvaluator $conditions,
+    ) {}
 
     public function eligibleQuery(?string $businessDate = null, bool $includeTemporary = false): Builder
     {
@@ -24,10 +27,14 @@ final class BomExplosionEngine
     }
 
     /** 顶层沿用销售/工单的适用范围和唯一默认规则；子行显式版本只校验指定产出，不跨版回退。 */
-    public function select(?int $productId, ?int $skuId, int $itemId, ?int $pinnedBomId = null, ?string $businessDate = null, bool $lock = false, bool $requireMaterials = false, bool $matchScope = true): array
+    public function select(?int $productId, ?int $skuId, int $itemId, ?int $pinnedBomId = null, ?string $businessDate = null, bool $lock = false, bool $requireMaterials = false, bool $matchScope = true, bool $standardOnly = false): array
     {
         $query = $this->eligibleQuery($businessDate, $pinnedBomId !== null)->where('output_item_id', $itemId)
-            ->when($lock, fn ($q) => $q->lockForUpdate())->withExists('items');
+            ->when($standardOnly, fn ($q) => $q->where('bom_type', 'standard'))
+            ->when($lock, fn ($q) => $q->lockForUpdate())
+            // 仅有选配、尚未配置条件规则时也需要冻结实际选值。
+            ->withExists(['items', 'conditionRules' => fn ($q) => $q->when($lock, fn ($q) => $q->lockForUpdate()),
+                'optionDefinitions' => fn ($q) => $q->when($lock, fn ($q) => $q->lockForUpdate())]);
         if ($pinnedBomId !== null) $query->whereKey($pinnedBomId);
         if ($matchScope || $pinnedBomId === null) {
             if ($productId === null && $skuId === null) $query->whereNull('product_id')->whereNull('sku_id');
@@ -46,14 +53,44 @@ final class BomExplosionEngine
             $matches = $matches->where('items_exists', true)->values();
             if ($matches->isEmpty()) return $this->selection('empty_materials', self::emptyMaterialsMessage($first->bom_no));
         }
-        if ($matches->count() > 1 && $matches->where('is_default', true)->count() !== 1) {
+        $bom = $this->uniqueVersion($matches);
+        if (! $bom) {
             return $this->selection('conflict', '存在多个可用 BOM，且默认 BOM 不唯一', null, $matches->all());
         }
-        $bom = $matches->where('is_default', true)->first() ?: $matches->first();
         if ($lock) $this->loadLockedLines($bom);
         else $bom->loadMissing(['items.componentItem.unit.standardUnit', 'items.unit.standardUnit', 'items.operationBinding', 'outputItem.unit']);
         if ($requireMaterials && $bom->items->isEmpty()) return $this->selection('empty_materials', self::emptyMaterialsMessage($bom->bom_no));
         return $this->selection('matched', null, $bom, [$bom]);
+    }
+
+    private function uniqueVersion(Collection $matches): ?Bom
+    {
+        if ($matches->count() <= 1) return $matches->first();
+        $defaults = $matches->where('is_default', true);
+        return $defaults->count() === 1 ? $defaults->first() : null;
+    }
+
+    /**
+     * 仅投影销售可用的选配，不加载整套用料。按行保留键，同一物料可能对应多个 SKU 和不同版本。
+     * 与 select(requireMaterials: true, standardOnly: true) 一致，冲突时不能擅自取最新版本。
+     */
+    public function salesVersions(Collection $scopes): Collection
+    {
+        $itemIds = $scopes->pluck('item_id')->filter()->unique();
+        if ($itemIds->isEmpty()) return collect();
+        $candidates = $this->eligibleQuery()->where('bom_type', 'standard')->whereIn('output_item_id', $itemIds)
+            ->whereHas('items')->get(['id', 'output_item_id', 'product_id', 'sku_id', 'is_default', 'bom_name'])
+            ->groupBy('output_item_id');
+        $versions = $scopes->map(function (array $scope) use ($candidates) {
+            // 销售匹配只接受商品及 SKU 同时适用的版本，或两者都未限定的通用版本。
+            $matches = $candidates->get($scope['item_id'], collect())->filter(fn (Bom $bom) =>
+                ($bom->product_id === null && $bom->sku_id === null)
+                || ((int) $bom->product_id === $scope['product_id'] && (int) $bom->sku_id === $scope['sku_id']));
+            return $this->uniqueVersion($matches);
+        })->filter();
+        // 多行命中同一版本时复用同一模型和已加载的定义。
+        (new \Illuminate\Database\Eloquent\Collection($versions->all()))->unique()->load('optionDefinitions');
+        return $versions;
     }
 
     public function child(array $line, ?string $businessDate = null, bool $lock = false, bool $requireMaterials = true): array
@@ -96,8 +133,12 @@ final class BomExplosionEngine
                 continue;
             }
             $child = $match['bom'];
-            $this->assertGraph($itemId, $child->items->map(fn ($row) => $row->only(['component_item_id', 'child_bom_id']))->all(),
-                $strict, $lock, $businessDate, $path, $items->get($itemId)?->item_name ?: $child->bom_no);
+            // 检查所有可能启用的子件，不能只按默认选配展开，否则切换选配后才会暴露循环。
+            $children = $child->items->map(fn ($row) => $row->only(['component_item_id', 'child_bom_id']))->all();
+            if ($child->condition_rules_exists) {
+                $children = array_merge($children, app(BomConditionRuleService::class)->additionalComponents($child));
+            }
+            $this->assertGraph($itemId, $children, $strict, $lock, $businessDate, $path, $items->get($itemId)?->item_name ?: $child->bom_no);
         }
     }
 
@@ -114,19 +155,37 @@ final class BomExplosionEngine
     public function loadLockedLines(Bom $bom): void
     {
         // 与主档编辑共用当前读；事务内不能复用此前普通查询加载的明细和工序绑定。
-        $bom->load(['items' => fn ($q) => $q->lockForUpdate(), 'items.componentItem.unit.standardUnit', 'items.unit.standardUnit',
-            'items.operationBinding' => fn ($q) => $q->lockForUpdate()]);
+        $relations = ['items' => fn ($q) => $q->lockForUpdate(), 'items.componentItem.unit.standardUnit', 'items.unit.standardUnit',
+            'items.operationBinding' => fn ($q) => $q->lockForUpdate()];
+        if ($bom->condition_rules_exists !== false) $relations['conditionRules'] = fn ($q) => $q->lockForUpdate();
+        if ($bom->option_definitions_exists !== false) $relations['optionDefinitions'] = fn ($q) => $q->lockForUpdate();
+        $bom->load($relations);
     }
 
     public function lines(Bom $bom, ?array $configuration = null): Collection
     {
-        return $this->lengthCut->resolveBomLines($bom, $configuration);
+        return $this->evaluate($bom, $configuration)['lines'];
+    }
+
+    private function evaluate(Bom $bom, ?array $configuration): array
+    {
+        $base = $this->lengthCut->resolveBomLines($bom, $configuration);
+        return $this->conditions->evaluate($bom, $base, $configuration);
     }
 
     public function snapshot(Bom $bom, ?array $configuration = null): array
     {
-        return ['id' => (int) $bom->id, 'bom_no' => $bom->bom_no, 'bom_name' => $bom->bom_name, 'version' => $bom->version,
-            'is_default' => (bool) $bom->is_default, 'items' => $this->lines($bom, $configuration)->all()];
+        $result = $this->evaluate($bom, $configuration);
+        $snapshot = ['id' => (int) $bom->id, 'bom_no' => $bom->bom_no, 'bom_name' => $bom->bom_name, 'version' => $bom->version,
+            'is_default' => (bool) $bom->is_default, 'items' => $result['lines']->all()];
+        if ($result['matched_rules'] || $result['resolved_options']) {
+            $snapshot['applied_rules'] = $result['matched_rules'];
+            $snapshot['resolved_bom_options'] = $result['resolved_options'];
+            // 名称与实际选值一起冻结，读取历史批次时无需再访问可能已改名或停用的选配定义。
+            $snapshot['bom_option_labels'] = $bom->optionDefinitions->pluck('option_name', 'option_code')
+                ->only(array_keys($result['resolved_options']))->all();
+        }
+        return $snapshot;
     }
 
     /** 实际用料行只回到父工单自己的冻结位置，不从今天的标准 BOM 重建其销售替代或定制依据。 */
@@ -179,16 +238,27 @@ final class BomExplosionEngine
         $tree = []; $aggregate = [];
         $planLines = collect($snapshot['items'])->keyBy(fn ($line) => $line['position_path'] ?? $line['position_uid'] ?? '');
         $models = $bom->items->keyBy('id');
-        foreach ($this->lines($bom) as $line) {
+        $lines = $this->lines($bom);
+        // 替换行仍具有原明细 ID，新增行没有明细 ID。必须依据实际物料选择子 BOM，不能沿用原行的制造策略。
+        $components = null;
+        if ($bom->relationLoaded('conditionRules') && $bom->conditionRules->isNotEmpty()) {
+            $components = $bom->items->pluck('componentItem')->filter()->keyBy('id');
+            $missingIds = $lines->pluck('component_item_id')->unique()->diff($components->keys());
+            if ($missingIds->isNotEmpty()) {
+                $components = $components->union(Item::query()->whereIn('id', $missingIds)->get()->keyBy('id'));
+            }
+        }
+        foreach ($lines as $line) {
             $model = $models->get($line['id']);
-            $componentLabel = $line['component_item_name'] ?: $model?->componentItem?->item_name ?: $line['component_item_code'];
+            $component = $components ? $components->get($line['component_item_id']) : $model?->componentItem;
+            $componentLabel = $line['component_item_name'] ?: $component?->item_name ?: $line['component_item_code'];
             $pathLabel = implode(' → ', [...array_values($path), $componentLabel]);
             $position = trim($prefix.'/'.($line['position_uid'] ?? ''), '/');
             // 虚拟件按工单冻结后的仿射用量算，避免逐层四舍五入与正式配料产生尾差。
             $planLine = $position !== '' ? $planLines->get($position) : null;
             $quantityLine = $planLine ?: $line;
             $quantityPlanQty = $planLine ? $planQty : $plannedQty;
-            $match = $this->resolveChild($quantityLine, $model?->componentItem, $businessDate);
+            $match = $this->resolveChild($quantityLine, $component, $businessDate);
             if (! in_array($match['status'], ['matched', 'leaf'], true)) {
                 throw new WorkOrderDomainException('bom_child_unavailable', $componentLabel.'：'.$match['block_reason']);
             }
@@ -201,7 +271,7 @@ final class BomExplosionEngine
                 'total_length_mm' => $totalLength ? $calculation['total_length_mm'] : null,
                 'required_total_length_mm' => $totalLength ? bcmul((string) $calculation['total_length_mm'], (string) $quantityPlanQty, 8) : null,
                 'component_item_id' => $line['component_item_id'], 'component_item_code' => $line['component_item_code'],
-                'component_item_name' => $componentLabel, 'unit_name' => $model?->unit?->unit_name ?: $model?->componentItem?->unit?->unit_name,
+                'component_item_name' => $componentLabel, 'unit_name' => $line['unit_name'] ?? ($model?->unit?->unit_name ?: $model?->componentItem?->unit?->unit_name),
                 'unit_qty' => (float) ($calculation['theoretical_qty'] ?? $quantityLine['qty']),
                 'cut_length_mm' => $line['cut_length_mm'] === null ? null : (float) $line['cut_length_mm'],
                 'cut_width_mm' => $line['cut_width_mm'] === null ? null : (float) $line['cut_width_mm'],
@@ -214,7 +284,7 @@ final class BomExplosionEngine
             $tree[] = $facts + ['level' => $level + 1, 'path' => $pathLabel, 'parent_bom_id' => $bom->id, 'parent_bom_no' => $bom->bom_no,
                 'is_leaf' => ! $child, 'child_bom_id' => $child?->id, 'child_bom_no' => $child?->bom_no];
             if ($child) {
-                if ($model?->componentItem?->isPhantom()) {
+                if ($component?->isPhantom()) {
                     $expanded = $this->expandTree($child, $demandQty, $businessDate, $snapshot, $planQty, $position, $path, $level + 1);
                 } else {
                     $childSnapshot = $quantityLine['child_bom_snapshot'] ?? $this->snapshot($child);
@@ -303,6 +373,7 @@ final class BomExplosionEngine
             $child['operation_id'] = $line['operation_id'] ?? null;
             if (! empty($line['target_routing_operation_id'])) $child['target_routing_operation_id'] = $line['target_routing_operation_id'];
         }
+        if (isset($line['rule_source'])) $child['rule_source'] ??= $line['rule_source'];
         $child['phantom_item_id'] = (int) $phantom->id;
         $child['phantom_item_name'] = trim(($child['phantom_item_name'] ?? '') ? $phantom->item_name.' / '.$child['phantom_item_name'] : $phantom->item_name);
         return $child;

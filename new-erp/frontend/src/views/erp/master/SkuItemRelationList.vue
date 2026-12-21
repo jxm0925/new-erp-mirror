@@ -270,7 +270,8 @@
     <!-- 弹窗 1：更换 / 设置默认物料弹窗 -->
     <el-dialog
       :title="setModal.isChange ? '更换默认物料' : '设置默认物料'"
-      :visible.sync="setModal.visible"
+      :visible="isPageRouteActive && setModal.visible"
+      @update:visible="setModal.visible = $event"
       width="780px"
       custom-class="relation-modal"
       :close-on-click-modal="false"
@@ -519,7 +520,8 @@
          在关闭重建时可导致渲染进程卡死。保留组件实例，数据由 openHistoryModal 每次重置并重取。 -->
     <el-dialog
       title="销售规格的默认物料关系历史与审计日志"
-      :visible.sync="historyModal.visible"
+      :visible="isPageRouteActive && historyModal.visible"
+      @update:visible="historyModal.visible = $event"
       width="900px"
       custom-class="relation-modal"
     >
@@ -661,7 +663,8 @@
     <!-- 弹窗 3：关系完整性检查弹窗 -->
     <el-dialog
       title="销售规格与默认物料关系完整性检查"
-      :visible.sync="integrityModal.visible"
+      :visible="isPageRouteActive && integrityModal.visible"
+      @update:visible="integrityModal.visible = $event"
       width="1040px"
       custom-class="relation-modal"
       destroy-on-close
@@ -791,6 +794,7 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
 import { materialListPath, materialRecordScope } from '../../../utils/materialManagementScope.mjs'
@@ -800,6 +804,7 @@ import { listDefaultSkuItemRelations, getDefaultSkuItemRelation, getSkuItemRelat
 export default {
   components: { PagedRecordSelect },
   name: 'SkuItemRelationList',
+  mixins: [cachedPageRoute],
   data () {
     return {
       loading: false,
@@ -915,12 +920,15 @@ export default {
       return list.filter(x => x.status === 'active' && x.is_primary)
     }
   },
-  async created () {
-    await this.load()
+  created () {
+    this.load()
+  },
+  mounted () {
+    // 弹窗按独立的 SKU ID 读取，不等待列表响应，以免响应回来时已切到别的标签。
     this.consumeRouteModalIntent()
   },
   watch: {
-    '$route.query' () {
+    'pageRoute.fullPath' () {
       this.consumeRouteModalIntent()
     }
   },
@@ -1010,8 +1018,8 @@ export default {
       return Number(val || 0).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')
     },
     consumeRouteModalIntent () {
-      if (this._isDestroyed || this.$route.path !== '/master/sku-item-relations') return
-      const q = this.$route.query || {}
+      if (this._isDestroyed || !this.isPageRouteActive) return
+      const q = this.pageRoute.query
       if (q.integrity === '1' && this.canAudit && !this.integrityModal.visible) {
         this.openIntegrityModal()
       } else if (Number.isSafeInteger(Number(q.set_sku_id)) && Number(q.set_sku_id) > 0 && !this.setModal.visible) {
@@ -1020,7 +1028,11 @@ export default {
         this.openHistoryModal({ id: Number(q.history_sku_id) })
       }
       if (q.integrity || q.set_sku_id || q.history_sku_id) {
-        this.$router.replace({ path: '/master/sku-item-relations' }).catch(() => {})
+        const query = { ...q }
+        delete query.integrity
+        delete query.set_sku_id
+        delete query.history_sku_id
+        this.$router.replace({ path: this.pageRoute.path, hash: this.pageRoute.hash, query }).catch(() => {})
       }
     },
     canSet (r) {

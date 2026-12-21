@@ -12,6 +12,7 @@ use App\Services\Erp\MasterDataSummaryService;
 use App\Services\Erp\ItemManagementScopeService;
 use App\Services\Erp\ItemCategoryApplicationService;
 use App\Services\Erp\ProductMatrixApplicationService;
+use App\Services\Erp\ProductOrderConfigService;
 use App\Services\Erp\SkuAggregateApplicationService;
 use App\Services\Erp\ThirdPartyServiceConfigService;
 use App\Services\Erp\UploadStorage;
@@ -252,6 +253,11 @@ class MasterDataController extends Controller
         // 稳定的次级排序保证更新时间相同的记录不会跨页重复或遗漏。
         $perPage = isset($selected) ? count($selected['ids']) : min(100, max(5, (int) $request->input('per_page', 10)));
         $data = $query->latest('updated_at')->orderByDesc('id')->paginate($perPage);
+        if ($model === Product::class) {
+            $products = $data->getCollection();
+            $modes = app(ProductOrderConfigService::class)->resolveForProducts($products->modelKeys());
+            foreach ($products as $product) $product->fill($modes[$product->id]);
+        }
         if ($request->route('entity') === 'items') {
             $data->getCollection()->transform(function (Item $item): Item {
                 $relationSupplier = $item->activeDefaultSupplierRelation?->supplier;
@@ -291,8 +297,14 @@ class MasterDataController extends Controller
             }
             app(ItemManagementScopeService::class)->exposeCategoryScope($record);
         }
+        if ($record instanceof Product) {
+            $this->exposeProductOrderConfig($record);
+        }
         if ($record instanceof Sku) {
             $record->setAttribute('sales_unit_locked', $this->skuSalesUnitLocked((int) $record->id));
+            $config = app(ProductOrderConfigService::class)->resolveForProducts([$record->product_id])[$record->product_id];
+            $record->setAttribute('product_electric_mode', $config['electric_mode']);
+            $record->setAttribute('product_need_pump_mode', $config['need_pump_mode']);
         }
         return response()->json($record);
     }
@@ -322,12 +334,7 @@ class MasterDataController extends Controller
             ]));
         }
         $this->enforceUnitBaseRule($request, $data);
-        if ($request->route('entity') === 'products' && $request->has('sku_matrix')) {
-            app(MasterDataAccessService::class)->authorize($request, 'skus', 'create');
-            $matrix = $request->validate(['sku_matrix' => 'required|array|min:1|max:500']);
-            $record = app(ProductMatrixApplicationService::class)->save(null, $data, $matrix['sku_matrix'], app(AuthContextService::class)->currentUser($request)?->legacy_id);
-            return response()->json(['message' => '商品与规格已保存', 'data' => $record], 201);
-        }
+        if ($model === Product::class) return $this->saveProduct($request, $service, $data);
         $record = $service->create(
             (string) $request->route('entity'),
             $model,
@@ -360,12 +367,7 @@ class MasterDataController extends Controller
         }
         if ($request->route('entity') === 'units') unset($data[$code]);
         $this->enforceUnitBaseRule($request, $data, $id);
-        if ($request->route('entity') === 'products' && $request->has('sku_matrix')) {
-            app(MasterDataAccessService::class)->authorize($request, 'skus', 'create');
-            $matrix = $request->validate(['sku_matrix' => 'required|array|min:1|max:500']);
-            $record = app(ProductMatrixApplicationService::class)->save($id, $data, $matrix['sku_matrix'], app(AuthContextService::class)->currentUser($request)?->legacy_id);
-            return response()->json(['message' => '商品与规格已保存', 'data' => $record], 200);
-        }
+        if ($record instanceof Product) return $this->saveProduct($request, $service, $data, $record);
         $record = $service->update(
             (string) $request->route('entity'),
             $record,
@@ -374,6 +376,28 @@ class MasterDataController extends Controller
             $record instanceof Item ? app(ItemManagementScopeService::class)->requestScope($request) : null
         );
         return response()->json(['message' => '保存成功', 'data' => $record]);
+    }
+
+    private function saveProduct(Request $request, MasterDataApplicationService $service, array $data, ?Product $product = null)
+    {
+        $operatorId = app(AuthContextService::class)->currentUser($request)?->legacy_id;
+        $withMatrix = $request->has('sku_matrix');
+        if ($withMatrix) {
+            app(MasterDataAccessService::class)->authorize($request, 'skus', 'create');
+            $matrix = $request->validate(['sku_matrix' => 'required|array|min:1|max:500']);
+            $record = app(ProductMatrixApplicationService::class)->save($product?->id, $data, $matrix['sku_matrix'], $operatorId);
+        } else {
+            $record = $product
+                ? $service->update('products', $product, $data, $operatorId)
+                : $service->create('products', Product::class, $data, $operatorId);
+        }
+        $this->exposeProductOrderConfig($record);
+        return response()->json(['message' => $withMatrix ? '商品与规格已保存' : '保存成功', 'data' => $record], $product ? 200 : 201);
+    }
+
+    private function exposeProductOrderConfig(Product $product): void
+    {
+        $product->fill(app(ProductOrderConfigService::class)->resolveForProducts([$product->id])[$product->id]);
     }
 
     private function protectHiddenCosts(Request $request, array &$data): void
@@ -649,6 +673,7 @@ class MasterDataController extends Controller
         $historicalBundle = $entity === 'products' && $id && Product::whereKey($id)->where('product_type', 'bundle')->exists();
         return match ($entity) {
             'products' => [
+                ...ProductOrderConfigService::RULES,
                 'product_code' => $unique('erp_products', 'product_code'), 'product_name' => 'required|string|max:160',
                 'product_type' => ['required', 'string', 'max:40', ...($historicalBundle ? [] : [Rule::notIn(['bundle'])])],
                 'category_id' => ['nullable', Rule::exists('erp_item_categories', 'id')->where('category_type', 'product')],

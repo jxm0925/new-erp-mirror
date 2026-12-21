@@ -506,6 +506,7 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { erpDateTime } from '../../../utils/dateTime'
 import { systemFormCommand } from "@/utils/systemManagement";
 import { approvalDecisionCommand, batchDecideApprovalTasks, decideApprovalTask, getApprovalLaunchOptions, getApprovalSummary, launchApprovalFlow, listApprovalLaunchRecords, listApprovalTasks } from "@/api/erp/approval";
@@ -527,6 +528,7 @@ const blankLaunch = () => ({
 });
 export default {
   name: "ApprovalWorkbench",
+  mixins: [cachedPageRoute],
   inject: ["currentMenuTitle"],
   data: () => ({
     loading: false,
@@ -619,42 +621,29 @@ export default {
           }`;
     },
   },
-  watch: {
-    "$route.query.scope"() {
-      const next = this.routeScope();
-      if (next === this.activeScope) return;
-      this.activeScope = next;
-      this.page = 1;
-      this.selected = [];
-      this.loadRows();
-    },
-  },
   created() {
     this.activeScope = this.routeScope();
     this.load();
   },
   methods: {
     routeScope() {
-      const legacyScope = this.$route.path === "/approvals/processed"
+      const legacyScope = this.pageRoute.path === "/approvals/processed"
         ? "processed"
-        : this.$route.path === "/approvals/all"
+        : this.pageRoute.path === "/approvals/all"
         ? "all"
         : "";
-      const requested = String(this.$route.query.scope || legacyScope || "todo");
+      const requested = String(this.pageRoute.query.scope || legacyScope || "todo");
       if (!["todo", "processed", "initiated", "all"].includes(requested)) return "todo";
       return requested === "all" && !this.$can("approval.all") ? "todo" : requested;
     },
-    async switchScope(scope) {
+    switchScope(scope) {
       if (scope === this.activeScope) return;
       if (scope === "all" && !this.canViewAll) return;
-      this.activeScope = scope;
-      this.page = 1;
-      this.selected = [];
-      const query = { ...this.$route.query };
+      // scope 参与实例键，导航成功后由新实例加载一次，旧实例不再发请求。
+      const query = { ...this.pageRoute.query };
       if (scope === "todo") delete query.scope;
       else query.scope = scope;
-      await this.$router.replace({ path: "/approvals/tasks", query });
-      await this.loadRows();
+      return this.$router.replace({ path: "/approvals/tasks", query });
     },
     async load() {
       this.loading = true;

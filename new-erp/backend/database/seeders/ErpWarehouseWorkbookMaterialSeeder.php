@@ -3,15 +3,11 @@
 namespace Database\Seeders;
 
 use App\Models\Erp\{Item, ItemCategory, Location, Unit, Warehouse};
-use App\Services\Erp\{ItemCategoryApplicationService, MasterDataApplicationService, MaterialPolicyApplicationService, ThirdPartyServiceConfigService};
+use App\Services\Erp\{ItemCategoryApplicationService, MasterDataApplicationService, MaterialPolicyApplicationService};
 use Database\Seeders\Support\SeedSafety;
 use Illuminate\Database\Seeder;
-use Illuminate\Filesystem\FilesystemAdapter;
-use Illuminate\Support\Facades\{DB, Storage, Validator};
-use League\Flysystem\UnableToReadFile;
-use OSS\Core\OssException;
+use Illuminate\Support\Facades\{DB, Validator};
 use RuntimeException;
-use ZipArchive;
 
 /** 最终确认的物料、分类和摆放清单；不删除旧档案、不重编已有档案、不写库存数量或成本。 */
 class ErpWarehouseWorkbookMaterialSeeder extends Seeder
@@ -19,10 +15,10 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
     private array $manifest;
     private array $rows;
     private array $categoryRows;
-    private array $imageUrls = [];
     private array $plannedRetirements = [];
+    private array $mergedItems = [];
 
-    /** 只准备正式仓库、库位和所选原图，不创建物料。 */
+    /** 只准备正式仓库和库位。物料图片已在发布清单时上传至 OSS。 */
     public function prepareAssets(): array
     {
         $summary = $this->preflight(true);
@@ -31,16 +27,13 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             $warehouse = $this->warehouse(true);
             foreach ($this->manifest['locations'] as $row) $this->location($row, $warehouse, true);
         });
-        $this->uploadPhotos();
         return $summary;
     }
 
     public function run(): void
     {
         $summary = $this->preflight();
-        $this->uploadPhotos();
         $this->plannedRetirements = [];
-        // 图片按内容寻址；数据库失败时保留已核验原图，重跑不会重复上传或删除共享对象。
         DB::transaction(function (): void {
             $this->reserveCounters(['warehouse', 'location', 'item_category', 'item']);
             $warehouse = $this->warehouse(true);
@@ -57,6 +50,7 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
                 // 默认摆放关联不是库存事实；先补新版目标，再仅移除已锁定且在旧清单中明确列出的组合。
                 foreach ($retired as $placement) DB::table('erp_item_storage_locations')->where('item_id', $placement['item_id'])->where('location_id', $placement['location_id'])->delete();
             }
+            $this->mergeOpenedPumps($warehouse, true);
         });
         $this->command?->info('已补齐 '.$summary['materials'].' 种原材料、'.$summary['placements'].' 项摆放关联；未写库存数量和成本。');
         $this->command?->info('已移除 '.count($this->plannedRetirements).' 项旧默认摆放关联；原库位、库存及历史单据保持原位。');
@@ -94,8 +88,9 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             'materials.*.category_code' => 'required|string',
             'materials.*.location_codes' => 'required|array|min:1', 'materials.*.location_codes.*' => 'required|string',
             'materials.*.source_rows' => 'required|array|min:1',
+            'materials.*.source_rows.*.merged_from_item_code' => 'sometimes|distinct|regex:/^ITEM\d{8}$/D',
             'materials.*.photos' => 'present|array|max:1',
-            'materials.*.photos.*.archive_path' => ['required', 'regex:~^xl/media/[^/\\\\]+\.(?:jpe?g|png|gif|webp)$~iD'],
+            'materials.*.photos.*.url' => 'required|string|max:1024|url:https',
             'materials.*.photos.*.sha256' => 'required|regex:/^[a-f0-9]{64}$/D',
             'materials.*.photos.*.size_bytes' => 'required|integer|min:1|max:5242880',
             'materials.*.previous_identity' => 'sometimes|array:item_name,spec,brand',
@@ -142,6 +137,9 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             $names[$identity] = true;
             $placements += count($row['location_codes']);
             foreach ($row['photos'] as $photo) {
+                if (!preg_match('~^https://media\.sdjiantan\.com/erp/master/item-images/warehouse-workbook/'.$photo['sha256'].'\.(?:jpe?g|png|gif|webp)$~D', $photo['url'])) {
+                    throw new RuntimeException('物料图片地址与已发布的原图指纹不符：'.$row['item_code']);
+                }
                 if (isset($photos[$photo['sha256']]) && $photos[$photo['sha256']] !== $photo['size_bytes']) throw new RuntimeException('相同图片哈希的文件大小不一致。');
                 $photos[$photo['sha256']] = $photo['size_bytes'];
             }
@@ -150,6 +148,19 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             || count($locationCodes) !== $this->manifest['totals']['locations']
             || array_sum(array_map(fn ($row) => count($row['source_rows']), $this->rows)) !== $this->manifest['totals']['source_rows']) throw new RuntimeException('物料、库位、来源行或摆放关联数与清单汇总不符。');
         $materialRows = array_column($this->rows, null, 'item_code');
+        $this->mergedItems = [];
+        foreach ($this->rows as $row) {
+            foreach ($row['source_rows'] as $source) {
+                $oldCode = $source['merged_from_item_code'] ?? null;
+                if ($oldCode === null) continue;
+                if (isset($materialRows[$oldCode]) || $source['source_sheet'] !== '过道拆封水泵'
+                    || $source['location_code'] !== 'LOC000026' || !in_array('LOC000026', $row['location_codes'], true)
+                    || $row['brand'] !== '新界' || $source['source_name'].' 220V' !== '新界'.$row['spec']) {
+                    throw new RuntimeException('拆封水泵的型号、过道或合并编号不一致：'.$oldCode);
+                }
+                $this->mergedItems[$oldCode] = ['name' => $source['source_name'], 'target' => $row['item_code']];
+            }
+        }
         $retiredKeys = [];
         foreach ($this->manifest['retired_placements'] as $placement) {
             $row = $materialRows[$placement['item_code']] ?? null;
@@ -161,6 +172,7 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
         $warehouse = $this->warehouse(false);
         foreach ($this->manifest['locations'] as $row) $this->location($row, $warehouse, false);
         $this->reserveCounters($assetsOnly ? ['warehouse', 'location'] : ['warehouse', 'location', 'item_category', 'item'], false);
+        $merges = [];
         if (!$assetsOnly) {
             $unit = $this->unit(false);
             $categories = $this->categories(false);
@@ -170,12 +182,10 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
                 $item = $this->item($row, $warehouse, $category, $unit, false);
                 if ($item) $this->retiringPlacements($row, $item, $warehouse, false);
             }
+            $merges = $this->mergeOpenedPumps($warehouse, false);
         }
-        $config = config('filesystems.disks.oss', []);
-        if (($config['driver'] ?? null) !== 'oss') throw new RuntimeException('本批图片必须使用真实 OSS 存储。');
-        foreach (['access_key_id', 'access_key_secret', 'bucket', 'endpoint'] as $field) if (blank($config[$field] ?? null)) throw new RuntimeException('OSS 配置不完整：'.$field);
-        $this->transferDisk();
         return ['materials' => count($this->rows), 'placements' => $placements, 'locations' => count($locationCodes), 'categories' => count($this->categoryRows), 'unique_photos' => count($photos),
+            'planned_item_merges' => $merges,
             'planned_retired_placement_count' => count($this->plannedRetirements),
             'retired_placements_with_nonzero_balance_count' => count(array_filter($this->plannedRetirements, fn ($placement) => $placement['has_nonzero_balance'])),
             'planned_retired_placements' => array_values($this->plannedRetirements)];
@@ -272,8 +282,7 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
         });
         $matches = $write ? $query->lockForUpdate()->get() : $query->get();
         if ($matches->count() > 1) throw new RuntimeException('物料编码和名称指向不同档案，请先完成旧档案整理：'.$row['item_code']);
-        $photo = $row['photos'][0] ?? null;
-        $url = $photo === null ? null : ($this->imageUrls[$photo['sha256']] ?? Storage::disk('oss')->url($this->photoPath($photo)));
+        $url = $row['photos'][0]['url'] ?? null;
         $expected = ['item_code' => $row['item_code'], 'item_name' => $row['item_name'], 'spec' => $row['spec'] ?? null,
             'item_type' => 'raw_material', 'management_scope' => 'factory', 'status' => 'enabled', 'unit_id' => $unit?->id,
             'category_id' => $category?->id, 'brand' => $row['brand'] ?? null, 'default_warehouse_id' => $warehouse?->id,
@@ -304,6 +313,39 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             elseif ($write) app(MaterialPolicyApplicationService::class)->activate($record, $this->policyParameters(), null);
         }
         return $record;
+    }
+
+    /** 正式编号已绑定货架和过道，再撤销旧过道绑定并停用独立档案。 */
+    private function mergeOpenedPumps(?Warehouse $warehouse, bool $write): array
+    {
+        $planned = [];
+        foreach ($this->mergedItems as $oldCode => $merge) {
+            $old = Item::where('item_code', $oldCode)->when($write, fn ($q) => $q->lockForUpdate())->first();
+            if (!$old) continue;
+            $this->assertFields($old, ['item_name' => $merge['name'], 'spec' => null, 'item_type' => 'raw_material',
+                'management_scope' => 'factory', 'default_warehouse_id' => $warehouse?->id], '拆封水泵 '.$oldCode);
+            $aisle = Location::where('warehouse_id', $warehouse?->id)->where('location_code', 'LOC000026')->value('id');
+            $bindings = DB::table('erp_item_storage_locations')->where('item_id', $old->id)
+                ->when($write, fn ($q) => $q->lockForUpdate())->pluck('location_id');
+            if ($old->status === 'disabled' && $bindings->isEmpty()) continue;
+            if (!in_array($old->brand, [null, '', '新界'], true) || !$aisle || $bindings->diff([$aisle])->isNotEmpty()) {
+                throw new RuntimeException('旧拆封水泵的品牌或摆放位置有变化，请先核对：'.$oldCode);
+            }
+            foreach (['erp_inventory_balances', 'erp_inventory_location_balances', 'erp_inventory_stocktake_lines',
+                'erp_inventory_reservations', 'erp_inventory_serials', 'erp_sku_item_relations',
+                'erp_purchase_request_items', 'erp_purchase_plan_items', 'erp_purchase_order_items', 'erp_purchase_receipt_items',
+                'erp_supplier_item_relations', 'erp_bom_items'] as $table) {
+                $column = $table === 'erp_bom_items' ? 'component_item_id' : 'item_id';
+                if (DB::table($table)->where($column, $old->id)->when($write, fn ($q) => $q->lockForUpdate())->exists()) {
+                    throw new RuntimeException('旧编号已有库存或业务引用，请核对后再合并：'.$oldCode.' '.$table);
+                }
+            }
+            $planned[$oldCode] = $merge['target'];
+            if (!$write) continue;
+            DB::table('erp_item_storage_locations')->where('item_id', $old->id)->where('location_id', $aisle)->delete();
+            if ($old->status !== 'disabled') app(MasterDataApplicationService::class)->setStatus($old, 'disabled');
+        }
+        return $planned;
     }
 
     private function retiringPlacements(array $row, Item $item, ?Warehouse $warehouse, bool $lock): array
@@ -370,78 +412,6 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
                 if (preg_match('/^'.preg_quote($prefix, '/').'(\d+)$/D', $code, $match)) $minimum = max($minimum, (int) $match[1]);
             }
             SeedSafety::restoreCounterMinimum(['document_type' => $type, 'prefix' => $prefix, 'date_format' => '', 'reset_cycle' => 'none', 'number_date' => '1970-01-01', 'minimum_sequence' => $minimum]);
-        }
-    }
-
-    private function photoPath(array $photo): string
-    {
-        return 'erp/master/item-images/warehouse-workbook/'.$photo['sha256'].'.'.strtolower(pathinfo($photo['archive_path'], PATHINFO_EXTENSION));
-    }
-
-    private function transferDisk(): FilesystemAdapter
-    {
-        $runtime = config('filesystems.disks.oss', []);
-        if (empty($runtime['is_cname'])) return Storage::disk('oss');
-        $origin = trim((string) (app(ThirdPartyServiceConfigService::class)->getAliyunOssConfig()['config']['endpoint'] ?? ''));
-        $originHost = parse_url(str_contains($origin, '://') ? $origin : 'https://'.$origin, PHP_URL_HOST);
-        $runtimeEndpoint = (string) ($runtime['endpoint'] ?? '');
-        $runtimeHost = parse_url(str_contains($runtimeEndpoint, '://') ? $runtimeEndpoint : 'https://'.$runtimeEndpoint, PHP_URL_HOST);
-        if (!$originHost || !preg_match('/^oss-[a-z0-9-]+\.aliyuncs\.com$/D', $originHost) || $originHost === $runtimeHost) {
-            throw new RuntimeException('OSS 自定义域名模式缺少可确认的官方源站 Endpoint，停止图片传输。');
-        }
-        // CDN 可能缓存缺失响应；传输及哈希核对直连源站，展示链接仍沿用正式 OSS 磁盘。
-        return Storage::build(array_replace($runtime, ['endpoint' => $originHost, 'domain' => null, 'is_cname' => false, 'throw' => true]));
-    }
-
-    private function uploadPhotos(): void
-    {
-        $publicDisk = Storage::disk('oss');
-        $disk = $this->transferDisk();
-        $zip = null;
-        $this->imageUrls = [];
-        try {
-            foreach ($this->rows as $row) foreach ($row['photos'] as $photo) {
-                if (isset($this->imageUrls[$photo['sha256']])) continue;
-                $path = $this->photoPath($photo);
-                try {
-                    $remoteBytes = $disk->getDriver()->read($path);
-                } catch (UnableToReadFile $exception) {
-                    $cause = $exception->getPrevious();
-                    while ($cause && !($cause instanceof OssException)) $cause = $cause->getPrevious();
-                    // 使用普通 GET 保留 OSS 错误响应体；流式 GET 会丢失 NoSuchKey，HEAD 又可能返回 403。
-                    if (!($cause instanceof OssException) || (int) $cause->getHTTPStatus() !== 404 || $cause->getErrorCode() !== 'NoSuchKey') throw $exception;
-                    $remoteBytes = null;
-                }
-                if ($remoteBytes === null) {
-                    if ($zip === null) {
-                        $source = getenv('ERP_WAREHOUSE_WORKBOOK') ?: ($this->manifest['source']['path'] ?? 'D:/desktop/'.$this->manifest['source']['file_name']);
-                        if (!is_file($source) || hash_file('sha256', $source) !== $this->manifest['source']['sha256']) {
-                            throw new RuntimeException('OSS 缺少原图，需要与清单 SHA256 一致的原始工作簿：'.$source);
-                        }
-                        $zip = new ZipArchive();
-                        if ($zip->open($source) !== true) throw new RuntimeException('无法读取原始工作簿压缩包。');
-                    }
-                    $bytes = $zip->getFromName($photo['archive_path']);
-                    $mime = $bytes === false ? null : ((getimagesizefromstring($bytes) ?: [])['mime'] ?? null);
-                    if ($bytes === false || strlen($bytes) !== $photo['size_bytes'] || hash('sha256', $bytes) !== $photo['sha256']
-                        || !in_array($mime, ['image/jpeg', 'image/png', 'image/gif', 'image/webp'], true)) {
-                        throw new RuntimeException('工作簿原图的大小、哈希或格式不符：'.$photo['archive_path']);
-                    }
-                    if (!$disk->put($path, $bytes, ['visibility' => 'public', 'headers' => ['Content-Type' => $mime, 'x-oss-forbid-overwrite' => 'true']])) {
-                        throw new RuntimeException('OSS 原图上传失败：'.$path);
-                    }
-                    $remoteBytes = $disk->getDriver()->read($path);
-                }
-                if (strlen($remoteBytes) !== $photo['size_bytes'] || hash('sha256', $remoteBytes) !== $photo['sha256']) {
-                    throw new RuntimeException('OSS 原图哈希不符；保留既有对象并停止：'.$path);
-                }
-                $url = $publicDisk->url($path);
-                if (!filter_var($url, FILTER_VALIDATE_URL) || !in_array(parse_url($url, PHP_URL_SCHEME), ['http', 'https'], true)
-                    || mb_strlen($url) > 1024) throw new RuntimeException('OSS 原图访问地址无效。');
-                $this->imageUrls[$photo['sha256']] = $url;
-            }
-        } finally {
-            $zip?->close();
         }
     }
 }

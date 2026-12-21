@@ -19,6 +19,7 @@ class SalesOrderDraftService
         private readonly SalesOrderAttachmentService $attachments,
         private readonly SalesOrderAmountService $amounts,
         private readonly SalesOrderStateCoordinator $orderStates,
+        private readonly SalesOrderOptionValidator $options,
     ) {
     }
 
@@ -197,37 +198,6 @@ class SalesOrderDraftService
 
     public function submitForConfirmation(SalesOrder $order, string $operator, ?object $actor = null): SalesOrder
     {
-        abort_if($order->order_status !== 'draft', 422, '只有草稿订单可以提交确认');
-        abort_if($order->confirm_status === 'pending_confirmation', 422, '订单已提交确认，请勿重复提交');
-        $order->load(['lines.sku', 'lines.attachments']);
-        abort_if($order->lines->isEmpty(), 422, '销售订单至少需要一行明细');
-        SalesOrderFulfillmentPolicy::assertConfirmationRequirements($order);
-
-        foreach ($order->lines as $line) {
-            $priceProblem = SalesOrderFulfillmentPolicy::priceMessage($line->line_type, $line->unit_price, $line->line_no);
-            abort_if($priceProblem !== null, 422, (string) $priceProblem);
-            $sku = $line->sku;
-            abort_if(!$sku, 422, "订单行 {$line->line_no} 的 SKU 已不存在");
-            abort_if(
-                $sku->electric_mode === 'required' && blank($line->electric),
-                422,
-                "订单行 {$line->line_no} 必须填写电压"
-            );
-            abort_if(
-                $sku->need_pump_mode === 'required' && is_null($line->need_pump),
-                422,
-                "订单行 {$line->line_no} 必须选择原水泵控制"
-            );
-            if ($line->is_special_customized) {
-                // 销售确认只要求说明，协议和图纸可后续补充。
-                abort_if(
-                    blank($line->customization_description),
-                    422,
-                    "订单行 {$line->line_no} 缺少特殊定制说明"
-                );
-            }
-        }
-
         return DB::transaction(function () use ($order, $operator, $actor) {
             $order = SalesOrder::query()->lockForUpdate()->findOrFail($order->id);
             $this->assertDraftConfirmationGate($order);
@@ -280,11 +250,10 @@ class SalesOrderDraftService
             $sku = $line->sku;
             $add($prefix.'SKU_EXISTS', (bool) $sku, "第 {$line->line_no} 行 SKU 有效", "第 {$line->line_no} 行 SKU 无效或已停用", "lines.{$line->line_no}.sku_id");
             if (!$sku) continue;
-            $add($prefix.'ELECTRIC', $sku->electric_mode !== 'required' || filled($line->electric), "第 {$line->line_no} 行电压配置符合 SKU 要求", "第 {$line->line_no} 行必须填写电压", "lines.{$line->line_no}.electric");
-            $add($prefix.'PUMP', $sku->need_pump_mode !== 'required' || !is_null($line->need_pump), "第 {$line->line_no} 行原水泵控制配置符合 SKU 要求", "第 {$line->line_no} 行必须选择原水泵控制", "lines.{$line->line_no}.need_pump");
             if (!$line->is_special_customized) continue;
             $add($prefix.'DESCRIPTION', filled($line->customization_description), "第 {$line->line_no} 行特殊定制说明已填写", "第 {$line->line_no} 行缺少特殊定制说明", "lines.{$line->line_no}.customization_description");
         }
+        $this->options->prepare($order->lines->filter(fn ($line) => $line->sku), precheck: $add);
         return ['passed' => collect($checks)->every(fn (array $check) => $check['status'] === 'passed'), 'checks' => $checks, 'downstream_created' => false, 'message' => '当前仅进行确认前检查，不改变订单状态，不生成下游单据。'];
     }
 
@@ -304,22 +273,18 @@ class SalesOrderDraftService
     private function assertDraftConfirmationGate(SalesOrder $order): void
     {
         $order->assertCurrentBusiness();
-        abort_if($order->order_status !== 'draft', 422, 'Only draft orders can be submitted.');
-        abort_if($order->confirm_status === 'pending_confirmation', 422, 'Order has already been submitted.');
+        abort_if($order->order_status !== 'draft', 422, '只有草稿订单可以提交确认');
+        abort_if($order->confirm_status === 'pending_confirmation', 422, '订单已提交确认，请勿重复提交');
         $order->load(['lines.sku', 'lines.attachments']);
-        abort_if($order->lines->isEmpty(), 422, 'At least one order line is required.');
+        abort_if($order->lines->isEmpty(), 422, '销售订单至少需要一行明细');
         SalesOrderFulfillmentPolicy::assertConfirmationRequirements($order);
 
         foreach ($order->lines as $line) {
             $priceProblem = SalesOrderFulfillmentPolicy::priceMessage($line->line_type, $line->unit_price, $line->line_no);
             abort_if($priceProblem !== null, 422, (string) $priceProblem);
-            $sku = $line->sku;
-            abort_if(!$sku, 422, "Order line {$line->line_no} SKU no longer exists.");
-            abort_if($sku->electric_mode === 'required' && blank($line->electric), 422, "Order line {$line->line_no} requires electric voltage.");
-            abort_if($sku->need_pump_mode === 'required' && is_null($line->need_pump), 422, "Order line {$line->line_no} requires pump-control selection.");
-            if (!$line->is_special_customized) continue;
-            abort_if(blank($line->customization_description), 422, "订单行 {$line->line_no} 缺少特殊定制说明");
+            abort_if(!$line->sku, 422, "订单行 {$line->line_no} 的 SKU 已不存在");
         }
+        $this->options->prepare($order->lines);
     }
 
 

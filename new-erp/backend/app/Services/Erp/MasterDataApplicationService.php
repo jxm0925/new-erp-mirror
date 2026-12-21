@@ -4,6 +4,7 @@ namespace App\Services\Erp;
 
 use App\Models\Erp\{Item, ItemCategory, Location, Product, Sku, Warehouse};
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
@@ -40,7 +41,9 @@ class MasterDataApplicationService
             unset($data['category_ids'], $data['expected_category_ids'], $data['reservation_token'], $data['creation_session_id']);
 
             /** @var Model $record */
-            $record = $modelClass::create($data);
+            // 单商品与批量规格建档共用此事务，电气开关只写入商品扩展表。
+            $record = $modelClass::create($entity === 'products' ? Arr::except($data, array_keys(ProductOrderConfigService::RULES)) : $data);
+            if ($record instanceof Product) $this->saveProductOrderConfig($record, $data);
 
             if ($entity === 'suppliers') {
                 $this->supplierCapabilities->syncCategories(
@@ -134,6 +137,10 @@ class MasterDataApplicationService
             $categoryIds = $data['category_ids'] ?? null;
             $expectedCategoryIds = $data['expected_category_ids'] ?? null;
             unset($data['category_ids'], $data['expected_category_ids'], $data['reservation_token'], $data['creation_session_id']);
+            if ($record instanceof Product) {
+                $this->saveProductOrderConfig($record, $data);
+                $data = Arr::except($data, array_keys(ProductOrderConfigService::RULES));
+            }
             $record->update($data);
 
             if ($entity === 'suppliers' && is_array($categoryIds)) {
@@ -299,6 +306,13 @@ class MasterDataApplicationService
             $locked->update(['status' => $status]);
             return $locked->fresh();
         });
+    }
+
+    private function saveProductOrderConfig(Product $product, array $data): void
+    {
+        app(ProductOrderConfigService::class)->saveForProduct(
+            (int) $product->id, $data['electric_mode'] ?? null, $data['need_pump_mode'] ?? null
+        );
     }
 
     private function assertProductData(array $data, ?Product $product = null): void
@@ -494,6 +508,9 @@ class MasterDataApplicationService
         );
 
         foreach ($references as $reference) {
+            // 订单默认值是商品自身的扩展字段，随商品级联删除。其他配置及业务引用仍须全部拦截。
+            if ($record instanceof Product && $reference->child_table === 'erp_product_order_configs'
+                && $reference->child_column === 'product_id') continue;
             if (DB::table($reference->child_table)
                 ->where($reference->child_column, $record->getKey())->exists()) {
                 abort(422, '该主数据已被配置或业务事实引用，只能停用，不能删除。');

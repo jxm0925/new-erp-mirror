@@ -284,305 +284,240 @@ Do not change layout without approval.
       >
         <div class="panel-header">
           <div class="panel-title-wrap">
-            <h3>订单行明细 <span class="count-pill is-emerald">{{ form.lines.length }} 行</span></h3>
+            <h3>订单行明细 <span class="count-pill">{{ form.lines.length }} 行</span></h3>
           </div>
-          <div class="panel-actions">
-            <el-button size="small" icon="el-icon-document-copy" @click="copyLine">复制当前行</el-button>
-            <el-button size="small" type="success" class="btn-emerald-primary" icon="el-icon-plus" @click="addLine">添加订单行</el-button>
+          <div v-if="canEditOrder" class="panel-actions">
+            <el-button size="small" icon="el-icon-document-copy" :disabled="!form.lines.length" @click="copyLine">复制当前行</el-button>
+            <el-button size="small" type="success" icon="el-icon-plus" @click="addLine">添加订单行</el-button>
           </div>
         </div>
-        <el-table
-          ref="lineTable"
-          :data="form.lines"
-          row-key="line_uuid"
-          :expand-row-keys="expandedLineKeys"
-          :cell-style="orderLineCellStyle"
-          border
-          size="small"
-          class="sales-order-table"
-          highlight-current-row
-          @current-change="selectLine"
-          @expand-change="handleLineExpand"
-        >
-          <el-table-column type="expand" width="42" align="center">
-            <template slot-scope="{row, $index}">
-              <div class="order-line-detail">
-                <div class="line-detail-head">
-                  <span class="row-badge">行 {{ $index + 1 }} 配置工作台</span>
-                  <strong class="line-detail-title">{{ row.product_name || '未选产品' }} · {{ row.sku_name || '未选规格' }}</strong>
-                  <span v-if="lineNeedsItem(row)" class="line-detail-conversion">
-                    （库存换算：1 {{ salesUnitName(row) }} = {{ fulfillmentFactor(row) }} {{ itemBaseUnitName(row) }} · 基本需求量 <strong>{{ itemBaseRequiredQty(row) }}</strong> {{ itemBaseUnitName(row) }}）
-                  </span>
-                  <span class="line-detail-amount">本行小计：{{ lineAmountText(row) }}</span>
-                  <el-button type="text" size="mini" icon="el-icon-arrow-up" class="collapse-up-btn" @click="expandedLineKeys = []">收起面板</el-button>
+        <div class="order-line-strips">
+          <article
+            v-for="(row, $index) in form.lines"
+            :key="lineKey(row)"
+            class="order-line-strip"
+            :class="{ 'is-selected': selectedLine === row, 'is-expanded': isLineExpanded(row) }"
+            :data-line-uuid="lineKey(row)"
+            @click="selectLine(row)"
+          >
+            <div class="strip-main">
+              <div class="strip-product">
+                <span class="strip-index">{{ String($index + 1).padStart(2, '0') }}</span>
+                <template v-if="row.product_name">
+                  <div class="strip-thumbnail">
+                    <el-image v-if="lineSnapshotImage(row)" :src="ossImageThumbUrl(lineSnapshotImage(row), { width: 96 })" :preview-src-list="[legacyMediaUrl(lineSnapshotImage(row))]" fit="contain" :alt="row.product_name">
+                      <span slot="placeholder" class="product-image-state"><i class="el-icon-loading" aria-label="图片加载中" /></span>
+                      <span slot="error" class="product-image-state"><i class="el-icon-box" aria-label="图片加载失败" /></span>
+                    </el-image>
+                    <i v-else class="el-icon-box" />
+                  </div>
+                  <div class="strip-identity">
+                    <div class="strip-name">
+                      <button type="button" :title="row.product_name" :disabled="!canEditOrder" @click="openProductPicker(row)">{{ row.product_name }}</button>
+                      <span v-if="row.product_code_snapshot" class="strip-code" :title="row.product_code_snapshot">{{ row.product_code_snapshot }}</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="strip-spec"
+                      :class="{ 'sku-prompt': !row.sku_name }"
+                      :title="[row.sku_name, row.spec_text_snapshot].filter(Boolean).join(' · ') || '选择规格'"
+                      :disabled="!canEditOrder"
+                      @click="openSkuPicker(row)"
+                    >
+                      {{ stripSkuName(row) }}
+                      <span v-if="row.sku_id && lineNeedsItem(row)" class="strip-item" :title="lineItemTitle(row)">· {{ row.item_match_status === 'matched' ? row.item_code_preview || row.item_name : '待匹配' }}</span>
+                      <span v-if="row.is_customized || row.is_special_customized" class="strip-tag is-custom">定制</span>
+                      <span v-for="option in lineOptionTags(row)" :key="option.code" class="strip-tag is-electric" :title="option.name ? option.name + '：' + option.text : option.text">{{ option.short }}</span>
+                    </button>
+                  </div>
+                </template>
+                <div v-else class="strip-draft">
+                  <button type="button" :disabled="!canEditOrder" @click="openProductPicker(row)">+ 选择产品</button>
+                  <button type="button" :disabled="!canEditOrder" @click="openSkuPicker(row)">+ 选择规格</button>
                 </div>
+              </div>
 
-                <div class="line-detail-grid">
-                  <div class="detail-block">
-                    <div class="block-title-bar">
-                      <span class="block-title"><i class="block-dot" />产品与物料快照</span>
-                      <span class="code-badge">{{ row.product_code_snapshot || '未分配编码' }}</span>
-                    </div>
-                    <div class="product-brief">
-                      <div class="product-img">
-                        <el-image v-if="lineSnapshotImage(row)" :src="ossImageThumbUrl(lineSnapshotImage(row), { width: 160 })" :preview-src-list="[legacyMediaUrl(lineSnapshotImage(row))]" fit="contain" alt="产品图片">
-                          <span slot="placeholder" class="product-image-state"><i class="el-icon-loading" aria-label="图片加载中" /></span>
-                          <span slot="error" class="product-image-state"><i class="el-icon-box" aria-label="图片加载失败" /></span>
-                        </el-image>
-                        <i v-else class="el-icon-box" />
-                      </div>
-                      <div class="product-brief-meta">
-                        <div class="meta-line"><span>匹配物料</span><strong>{{ row.item_name || '待系统匹配' }}</strong></div>
-                        <div class="meta-line"><span>规格参数</span>{{ row.spec_text_snapshot || '—' }}</div>
-                        <div class="meta-line">
-                          <span>BOM状态</span>
-                          <em v-if="!lineNeedsItem(row) || row.is_purchase_fulfilled" class="meta-em is-muted">无需生产 BOM</em>
-                          <em v-else-if="row.bom_snapshot && row.bom_snapshot.name" class="meta-em is-ok">标准生产 BOM 已就绪</em>
-                          <em v-else class="meta-em is-info">后续由工单维护</em>
-                        </div>
-                      </div>
-                    </div>
-                    <div class="block-actions">
-                      <el-button size="mini" plain icon="el-icon-edit-outline" @click="openProductPicker(row)">更换产品</el-button>
-                      <el-button size="mini" plain icon="el-icon-edit-outline" @click="openSkuPicker(row)">更换规格 (SKU)</el-button>
-                    </div>
-                  </div>
-
-                  <div class="detail-block">
-                    <div class="block-title-bar">
-                      <span class="block-title"><i class="block-dot" />数量、单价与行备注</span>
-                      <span v-if="row.line_type === 'deduction'" class="muted-text">填正数自动减钱</span>
-                    </div>
-                    <div class="field-grid grid-cols-2 compact">
-                      <div class="field">
-                        <label class="required">销售数量</label>
-                        <div class="input-addon">
-                          <el-input-number v-model="row.order_qty" size="small" :min="Math.max(0.0001, Number(row.edit_protected_qty || 0))" :precision="4" :controls="false" @change="recalc" />
-                          <span class="addon">{{ salesUnitName(row) }}</span>
-                        </div>
-                      </div>
-                      <div class="field">
-                        <label class="required">{{ row.line_type === 'deduction' ? '扣减金额' : '销售单价' }}</label>
-                        <div class="input-addon">
-                          <span class="addon">¥</span>
-                          <erp-money-input number-control v-model="row.unit_price" :class="{ 'ai-review-field': aiPrefill && row.unit_price == null }" size="small" :min="0" :precision="2" :controls="false" placeholder="请填写单价" @change="recalc" />
-                        </div>
-                      </div>
-                      <div class="field">
-                        <label>报价有效期</label>
-                        <el-input v-model="row.configuration_snapshot.valid_days" size="small" placeholder="如 60 天" />
-                      </div>
-                      <div class="field">
-                        <label>履约类型</label>
-                        <div class="tag-holder"><el-tag size="small" :type="lineTypeTag(row.line_type)" effect="light">{{ lineTypeText(row) }}</el-tag></div>
-                      </div>
-                      <div class="field span-full">
-                        <label>行备注</label>
-                        <el-input v-model="row.remark" size="small" placeholder="本行特殊包装、备货或交付要求" />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="detail-block line-customization">
-                    <div class="block-title-bar">
-                      <span class="block-title"><i class="block-dot" />定制、电气与检验配置</span>
-                      <el-tag v-if="lineCapabilities(row).delivery_inspection_required" size="mini" type="warning" effect="plain">需要交付前检验</el-tag>
-                    </div>
-                    <div class="field-grid grid-cols-2 compact">
-                      <div class="field span-full">
-                        <div class="inline-switch-box">
-                          <span>定制</span>
-                          <span v-if="row.is_special_customized" class="chip chip-amber">历史记录</span>
-                          <el-switch v-else v-model="row.is_customized" :disabled="!canEditOrder || !isPhysicalLine(row)" active-color="#008b4b" @change="changeCustomization(row)" />
-                        </div>
-                      </div>
-                      <div v-if="row.is_customized || row.is_special_customized" class="field span-full">
-                        <label>定制说明{{ row.is_special_customized ? (legacyDescriptionLocked(row) ? '（只读）' : '（历史记录待补充）') : '（选填）' }}</label>
-                        <el-input
-                          :value="row.customization_description"
-                          size="small"
-                          type="textarea"
-                          :autosize="{ minRows: 2, maxRows: 5 }"
-                          :maxlength="2000"
-                          :readonly="legacyDescriptionLocked(row)"
-                          :disabled="!canEditOrder || !isPhysicalLine(row)"
-                          placeholder="填写客户的定制要求"
-                          @input="setCustomizationDescription(row, $event)"
-                        />
-                      </div>
-                      <div class="field">
-                        <label :class="{ required: lineElectricRequired(row) }">工作电压</label>
-                        <el-select v-model="row.electric" size="small" clearable :disabled="!lineSupportsElectric(row)" :placeholder="lineSupportsElectric(row) ? '请选择电压' : '无需配置'">
-                          <el-option v-for="option in lineElectricOptions(row)" :key="option" :label="option" :value="option" />
-                        </el-select>
-                      </div>
-                      <div class="field">
-                        <label :class="{ required: lineNeedPumpRequired(row) }">原水泵控制</label>
-                        <el-select v-model="row.need_pump" size="small" clearable :disabled="!lineSupportsNeedPump(row)" :placeholder="lineSupportsNeedPump(row) ? '请选择' : '无需配置'">
-                          <el-option label="需要控制水泵" :value="true" />
-                          <el-option label="不需要控制水泵" :value="false" />
-                        </el-select>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="detail-block drawing-subcard">
-                  <sales-order-confirmed-drawings :line="row" :order-id="form.id" :customer-id="form.customer_id" :opportunity-id="form.opportunity_id" :editable="canEditOrder" :frozen-sources="frozenDrawingSources" @change="setConfirmedDrawings(row, $event)" />
-                  <div class="drawing-subcard-head">
-                    <div class="drawing-head-left">
-                      <i class="el-icon-folder-opened drawing-head-icon" />
-                      <span class="block-title">本行设计图纸与技术资料</span>
-                      <span class="count-pill">{{ files(row).length }} 份</span>
-                    </div>
-                    <div v-if="canUploadAttachment" class="drawing-head-actions">
-                      <el-select v-model="fileCategory" size="small" class="category-select">
-                        <el-option label="设计图纸" value="设计图纸" />
-                        <el-option label="客户图纸" value="客户图纸" />
-                        <el-option label="技术协议" value="技术协议" />
-                        <el-option label="配置说明" value="配置说明" />
-                        <el-option label="其他技术附件" value="其他技术附件" />
-                      </el-select>
-                      <el-upload action="#" :auto-upload="false" :show-file-list="false" :on-change="addLineFile">
-                        <el-button size="small" type="success" icon="el-icon-upload2" class="btn-emerald-primary">上传图纸 / 文件</el-button>
-                      </el-upload>
-                    </div>
-                  </div>
-                  <div v-if="files(row).length" class="drawing-file-grid">
-                    <div v-for="(file, fileIdx) in files(row)" :key="file.uid || fileIdx" class="drawing-file-card">
-                      <div class="drawing-file-info">
-                        <span class="drawing-ext-tag">{{ file.file_type || '图纸' }}</span>
-                        <span class="drawing-file-name" :title="file.file_name">{{ file.file_name }}</span>
-                        <span v-if="file.is_main" class="main-file-pill">主图纸</span>
-                        <span class="drawing-file-ver">V{{ fileIdx + 1 }}.0</span>
-                      </div>
-                      <div class="drawing-file-ops">
-                        <el-button v-if="file.can_preview === true" type="text" size="mini" @click.stop="previewAttachment(file)">预览</el-button>
-                        <el-button v-if="file.can_download !== false" type="text" size="mini" @click.stop="downloadAttachment(file)">下载</el-button>
-                        <el-button v-if="!file.is_main" type="text" size="mini" @click.stop="setMainFile(row, file)">设为主图</el-button>
-                        <el-button v-if="canDeleteAttachment(file)" type="text" size="mini" class="danger-link" :disabled="deletingFiles.includes(file) || saving" @click.stop="removeLineFile(row, file)">删除</el-button>
-                      </div>
-                    </div>
-                  </div>
-                  <div v-else class="drawing-empty-bar">
-                    <span>暂无本行图纸或技术附件</span>
+              <div v-if="row.sku_id || row.product_id" class="strip-signals">
+                <div v-for="signal in lineSignals(row)" :key="signal.label" class="strip-signal">
+                    <span>{{ signal.label }}</span>
+                  <div class="signal-value" :class="signal.tone">
+                    <strong :class="{ 'with-dot': signal.dot }" :title="signal.title">{{ signal.text }}</strong>
+                    <small v-if="signal.note">{{ signal.note }}</small>
+                    <button
+                      v-if="signal.price > 0"
+                      type="button"
+                      class="signal-price"
+                      :disabled="!canEditOrder"
+                      :title="canEditOrder ? '点击套用指导价' : '指导价'"
+                      @click="applyReferencePrice(row)"
+                    >指导 ¥{{ money(signal.price) }}</button>
                   </div>
                 </div>
               </div>
-            </template>
-          </el-table-column>
+              <div v-else class="strip-signals is-empty">选品后自动带出可用库存、履约建议与参考价</div>
 
-          <el-table-column label="#" width="44" align="center">
-            <template slot-scope="{$index}">
-              <span class="row-index">{{ $index + 1 }}</span>
-            </template>
-          </el-table-column>
-
-          <el-table-column label="产品" min-width="150">
-            <template slot-scope="{row}">
-              <div class="cell-picker" :class="{ 'has-value': !!row.product_name }" title="点击选择或更换产品" @click="openProductPicker(row)">
-                <div class="cell-main">{{ row.product_name || '选择产品' }}</div>
-                <div v-if="row.product_code_snapshot" class="cell-sub">{{ row.product_code_snapshot }}</div>
+              <div class="strip-math">
+                <div class="strip-input">
+                  <el-input
+                    v-model="row.order_qty"
+                    size="small"
+                    inputmode="decimal"
+                    aria-label="销售数量"
+                    :disabled="!canEditOrder"
+                    @focus="selectLine(row)"
+                    @input="recalc"
+                    @change="normalizeLineQuantity(row)"
+                  />
+                  <span class="strip-unit" :title="salesUnitName(row)">{{ salesUnitName(row) }}</span>
+                </div>
+                <span class="strip-symbol">×</span>
+                <div class="strip-input" :title="row.line_type === 'deduction' ? '扣减金额，填正数自动减钱' : '销售单价'">
+                  <span class="strip-currency">¥</span>
+                  <erp-money-input
+                    v-model="row.unit_price"
+                    size="small"
+                    inputmode="decimal"
+                    :aria-label="row.line_type === 'deduction' ? '扣减金额' : '销售单价'"
+                    :class="{ 'ai-review-field': aiPrefill && linePriceEmpty(row) }"
+                    :disabled="!canEditOrder"
+                    placeholder="填写单价"
+                    @focusin.native="selectLine(row)"
+                    @input="recalc"
+                    @change="normalizeLinePrice(row)"
+                  />
+                </div>
+                <span class="strip-symbol">→</span>
+                <strong class="strip-subtotal" :class="{ 'is-pending': linePriceEmpty(row), 'is-deduction': row.line_type === 'deduction' }" :title="lineAmountText(row)">{{ lineAmountText(row) }}</strong>
               </div>
-            </template>
-          </el-table-column>
 
-          <el-table-column label="规格（SKU）" min-width="150">
-            <template slot-scope="{row}">
-              <div class="cell-picker" :class="{ 'has-value': !!row.sku_name }" title="点击选择或更换规格" @click="openSkuPicker(row)">
-                <div class="cell-main">{{ row.sku_name || '选择规格' }}</div>
-                <div v-if="row.spec_text_snapshot" class="cell-sub">{{ row.spec_text_snapshot }}</div>
+              <div class="strip-ops">
+                <button type="button" class="strip-drawing-count" :class="{ 'has-files': totalLineDrawingCount(row) }" title="展开图纸资料" @click="openLineDetail(row)">图纸 {{ totalLineDrawingCount(row) }}</button>
+                <button type="button" class="strip-toggle" :aria-expanded="String(isLineExpanded(row))" @click="toggleLineDetail(row)">{{ isLineExpanded(row) ? '收起' : '配置' }}</button>
+                <button type="button" class="strip-remove" title="删除订单行" aria-label="删除订单行" :disabled="!canEditOrder" @click.stop="removeLine($index)"><i class="el-icon-delete" /></button>
               </div>
-            </template>
-          </el-table-column>
+            </div>
 
-          <el-table-column label="匹配物料" min-width="120">
-            <template slot-scope="{row}">
-              <div class="match-cell" :class="{ 'is-matched': row.item_match_status === 'matched' }" :title="row.item_name">
-                <span class="match-dot" :class="row.item_match_status === 'matched' ? 'dot-green' : 'dot-gray'" />
-                <span class="match-name">{{ row.item_name || '待系统匹配' }}</span>
+            <div v-if="isLineExpanded(row)" class="strip-config">
+              <div class="strip-config-fields" :class="{ 'has-custom': row.is_customized || row.is_special_customized, 'has-options': row.bom_option_definitions_preview.length }">
+                <template v-if="row.bom_option_definitions_preview.length">
+                  <div v-for="option in row.bom_option_definitions_preview" :key="option.option_code" class="field">
+                    <label :class="{ required: option.is_required }">{{ option.option_name }}</label>
+                    <el-select
+                      :value="bomOptionValue(row, option)"
+                      size="small"
+                      :aria-label="option.option_name"
+                      :title="bomOptionValue(row, option)"
+                      :disabled="!canEditOrder"
+                      :clearable="!option.default_value"
+                      placeholder="请选择"
+                      popper-class="sales-bom-options"
+                      @input="configureBomOptions(row, { code: option.option_code, value: $event })"
+                    >
+                      <el-option v-for="value in option.option_values" :key="value" :label="value" :value="value" />
+                    </el-select>
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="field">
+                    <label :class="{ required: lineElectricRequired(row) }">工作电压</label>
+                    <el-select v-model="row.electric" size="small" clearable :disabled="!canEditOrder || !lineSupportsElectric(row)" :placeholder="lineSupportsElectric(row) ? '请选择电压' : '无需配置'" @change="configureBomOptions(row)">
+                      <el-option v-for="option in lineElectricOptions(row)" :key="option" :label="option" :value="option" />
+                    </el-select>
+                  </div>
+                  <div class="field">
+                    <label :class="{ required: lineNeedPumpRequired(row) }">原水泵控制</label>
+                    <el-select v-model="row.need_pump" size="small" clearable :disabled="!canEditOrder || !lineSupportsNeedPump(row)" :placeholder="lineSupportsNeedPump(row) ? '请选择' : '无需配置'" @change="configureBomOptions(row)">
+                      <el-option label="需要控制水泵" :value="true" />
+                      <el-option label="不需要控制水泵" :value="false" />
+                    </el-select>
+                  </div>
+                </template>
+                <div class="field">
+                  <label>报价有效期</label>
+                  <el-input v-model="row.configuration_snapshot.valid_days" size="small" :disabled="!canEditOrder" placeholder="如 60天" />
+                </div>
+                <div v-if="row.is_customized || row.is_special_customized" class="field">
+                  <label>定制说明{{ row.is_special_customized ? (legacyDescriptionLocked(row) ? '（只读）' : '（历史记录待补充）') : '' }}</label>
+                  <el-input
+                    :value="row.customization_description"
+                    size="small"
+                    type="textarea"
+                    :autosize="{ minRows: 1, maxRows: 5 }"
+                    :maxlength="2000"
+                    :readonly="legacyDescriptionLocked(row)"
+                    :disabled="!canEditOrder || !isPhysicalLine(row)"
+                    placeholder="填写客户的定制要求"
+                    @input="setCustomizationDescription(row, $event)"
+                  />
+                </div>
+                <div class="field strip-remark">
+                  <label>行备注</label>
+                  <el-input v-model="row.remark" size="small" :disabled="!canEditOrder" placeholder="包装、备货或交付要求" />
+                </div>
+                <div class="strip-custom">
+                  <span v-if="row.is_special_customized" class="strip-tag is-custom">历史记录</span>
+                  <template v-else>
+                    <span>定制: {{ row.is_customized ? '开' : '关' }}</span>
+                    <el-switch v-model="row.is_customized" :disabled="!canEditOrder || !isPhysicalLine(row)" active-color="#008b4b" aria-label="定制" @change="changeCustomization(row)" />
+                  </template>
+                  <span v-if="lineCapabilities(row).delivery_inspection_required" class="strip-tag is-custom">需交付前检验</span>
+                </div>
               </div>
-            </template>
-          </el-table-column>
-
-          <el-table-column label="数量" width="114">
-            <template slot-scope="{row}">
-              <div class="qty-cell">
-                <el-input v-model.number="row.order_qty" size="mini" class="inline-input text-right" @input="recalc" />
-                <span class="unit-text">{{ salesUnitName(row) }}</span>
+              <div v-if="lineNeedsItem(row) && row.item_match_status === 'matched' && Number(fulfillmentFactor(row)) > 0" class="strip-conversion">
+                库存换算：1 {{ salesUnitName(row) }} = {{ fulfillmentFactor(row).toLocaleString('zh-CN', { maximumFractionDigits: 6 }) }} {{ itemBaseUnitName(row) }} · 基本需求量 {{ itemBaseRequiredQty(row) }} {{ itemBaseUnitName(row) }}
               </div>
-            </template>
-          </el-table-column>
 
-          <el-table-column label="单价" width="110">
-            <template slot-scope="{row}">
-              <div class="price-cell">
-                <span class="unit-text">¥</span>
-                <erp-money-input v-model.number="row.unit_price" size="mini" class="inline-input text-right" :class="{ 'ai-review-field': aiPrefill && row.unit_price == null }" placeholder="请填写单价" @input="recalc" />
-              </div>
-            </template>
-          </el-table-column>
-
-          <el-table-column label="小计" class-name="line-subtotal" width="106" align="right">
-            <template slot-scope="{row}">
-              <span class="amount-cell" :class="{ 'amount-deduction': row.line_type === 'deduction' }">{{ lineAmountText(row) }}</span>
-            </template>
-          </el-table-column>
-
-          <el-table-column label="配置" width="110">
-            <template slot-scope="{row}">
-              <div class="chip-list">
-                <span v-if="row.is_customized || row.is_special_customized" class="chip chip-amber">定制</span>
-                <span v-if="row.electric" class="chip chip-electric">{{ row.electric }}</span>
-                <span v-if="row.need_pump === true" class="chip chip-green">原水泵</span>
-                <span v-else-if="row.need_pump === false" class="chip chip-gray">无水泵</span>
-                <span v-if="!row.is_customized && !row.is_special_customized && !row.electric && row.need_pump === null" class="muted-text">—</span>
-              </div>
-            </template>
-          </el-table-column>
-
-          <el-table-column label="履约" width="84" align="center">
-            <template slot-scope="{row}">
-              <el-tag size="mini" :type="lineTypeTag(row.line_type)" effect="light">{{ lineTypeText(row) }}</el-tag>
-            </template>
-          </el-table-column>
-
-          <el-table-column label="BOM" width="80" align="center">
-            <template slot-scope="{row}">
-              <span v-if="!lineNeedsItem(row) || row.is_purchase_fulfilled" class="muted-text">无需</span>
-              <el-tag v-else-if="row.bom_snapshot && row.bom_snapshot.name" size="mini" type="success" effect="plain">就绪</el-tag>
-              <el-tag v-else size="mini" type="info" effect="plain">工单维护</el-tag>
-            </template>
-          </el-table-column>
-
-          <el-table-column label="图纸" width="70" align="center">
-            <template slot-scope="{row}">
-              <el-upload v-if="canUploadAttachment" class="line-file-upload" action="#" :auto-upload="false" :show-file-list="false" :on-change="file => addLineFileForRow(file, row)">
-                <el-button size="mini" plain class="btn-file-count" :class="{ 'has-files': files(row).length > 0 }">
-                  <i class="el-icon-paperclip" /> {{ files(row).length }}
-                </el-button>
-              </el-upload>
-              <span v-else><i class="el-icon-paperclip" /> {{ files(row).length }}</span>
-            </template>
-          </el-table-column>
-
-          <el-table-column label="操作" width="96" align="center">
-            <template slot-scope="{$index, row}">
-              <el-button class="line-toggle-btn" type="text" size="mini" @click="toggleLineDetail(row)">{{ expandedLineKeys.includes(row.line_uuid) ? '收起' : '配置' }}</el-button>
-              <el-button type="text" size="mini" class="danger-link" @click="removeLine($index)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
+              <sales-order-confirmed-drawings
+                inline
+                class="strip-drawings-bar"
+                :line="row"
+                :order-id="form.id"
+                :customer-id="form.customer_id"
+                :opportunity-id="form.opportunity_id"
+                :editable="canEditOrder"
+                :frozen-sources="frozenDrawingSources"
+                @change="setConfirmedDrawings(row, $event)"
+              >
+                <strong slot="heading" class="strip-drawings-title"><i class="el-icon-paperclip" /> 图纸资料</strong>
+                <span v-if="!totalLineDrawingCount(row)" class="strip-drawings-empty">暂无图纸或技术资料</span>
+                <span v-for="(file, fileIdx) in files(row)" :key="'file-' + (file.uid || fileIdx)" class="drawing-pill">
+                  <span class="drawing-tag">{{ lineFileLabel(file) }}</span>
+                  <span class="drawing-name" :title="file.file_name">{{ file.file_name }}</span>
+                  <span v-if="file.is_main" class="drawing-tag is-confirmed">主图</span>
+                  <button v-if="file.can_preview === true" type="button" @click.stop="previewAttachment(file)">预览</button>
+                  <button v-if="file.can_download !== false" type="button" @click.stop="downloadAttachment(file)">下载</button>
+                  <button v-if="canEditOrder && !file.is_main" type="button" @click.stop="setMainFile(row, file)">设为主图</button>
+                  <button v-if="canDeleteAttachment(file)" type="button" class="drawing-remove" :disabled="deletingFiles.includes(file) || saving" @click.stop="removeLineFile(row, file)">删除</button>
+                </span>
+                <template slot="actions" slot-scope="{ openPicker }">
+                  <div v-if="canEditOrder" class="strip-drawing-actions">
+                    <el-select v-if="canUploadAttachment" v-model="fileCategory" class="strip-category" size="small" aria-label="图纸类型" :title="fileCategory">
+                      <el-option label="设计图纸" value="设计图纸" />
+                      <el-option label="客户图纸" value="客户图纸" />
+                      <el-option label="技术协议" value="技术协议" />
+                      <el-option label="配置说明" value="配置说明" />
+                      <el-option label="其他技术附件" value="其他技术附件" />
+                    </el-select>
+                    <el-button size="small" :disabled="!form.customer_id" :title="form.customer_id ? '关联客户确认版本' : '请先选择客户'" @click="openPicker">关联客户版</el-button>
+                    <el-upload v-if="canUploadAttachment" action="#" :auto-upload="false" :show-file-list="false" :on-change="file => addLineFileForRow(file, row)">
+                      <el-button size="small" type="success" icon="el-icon-plus">上传图纸</el-button>
+                    </el-upload>
+                  </div>
+                </template>
+              </sales-order-confirmed-drawings>
+            </div>
+          </article>
+        </div>
 
         <div class="line-total-bar">
-          <div class="total-chips">
-            <span class="total-chip">总数量 <strong>{{ totalQty }}</strong></span>
-            <span class="total-chip">需生产 <strong class="emerald-num">{{ productionLineCount }}</strong> 行</span>
-            <span class="total-chip">外购备货 <strong>{{ purchaseLineCount }}</strong> 行</span>
-            <span class="total-chip" :class="{ 'is-warning': form.is_customized || form.is_special_customized }">{{ form.is_customized || form.is_special_customized ? '包含定制' : '标准产品' }}</span>
-            <span class="total-chip" :class="missingDataCount ? 'is-warning' : 'is-ready'">待补资料 <strong>{{ missingDataCount }}</strong> 行</span>
+          <div class="line-metrics">
+            <span>总数量 <strong>{{ totalQty }}</strong></span>
+            <span>需生产 <strong>{{ productionLineCount }}</strong> 行</span>
+            <span>外购备货 <strong>{{ purchaseLineCount }}</strong> 行</span>
+            <span>{{ form.is_customized || form.is_special_customized ? '包含定制' : '标准产品' }}</span>
+            <span>待补资料 <strong>{{ missingDataCount }}</strong> 行</span>
           </div>
-          <div class="total-amount">订单总额 <strong>¥{{ money(totalAmount) }}</strong></div>
+          <div class="total-amount">订单应收总额 <strong>¥{{ money(totalAmount) }}</strong></div>
         </div>
       </section>
 
@@ -722,6 +657,7 @@ import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { erpDateTime } from '../../../utils/dateTime'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import ProductSkuPicker from '@/components/sales/ProductSkuPicker.vue'
+import { bomOptionValue, configureBomOptions, selectedBomOptions } from '@/components/sales/orderLineOptions'
 import SalesOrderAttachmentPreviewDialog from '@/components/sales/SalesOrderAttachmentPreviewDialog.vue'
 import SalesOrderConfirmedDrawings from '@/components/sales/SalesOrderConfirmedDrawings.vue'
 import OrderEditImpactDialog from '@/components/sales/OrderEditImpactDialog.vue'
@@ -752,7 +688,26 @@ const withoutInternalFreight = source => {
 // 旧单可能只在行字段或配置快照之一记录说明。载入时以销售行回显值为准，保存时两者保持一致。
 const customizationDescription = line => String(line?.customization_description || '').trim() || String(line?.configuration_snapshot?.special_custom_description || '').trim()
 
+const stockQuantity = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 8 })
+const emptyLineHints = {
+  product_electric_mode: null,
+  product_need_pump_mode: null,
+  bom_option_definitions_preview: [],
+  available_stock_hint: null,
+  reference_price_hint: null,
+  bom_preview_name: '',
+  item_code_preview: ''
+}
+
+// 编辑回显和选品提示只供录单参考，保存与变更预览都不能携带实时值。
+const withoutLineHints = line => {
+  const result = { ...line }
+  for (const key of Object.keys(emptyLineHints)) delete result[key]
+  return result
+}
+
 const emptyLine = () => ({
+  ...emptyLineHints,
   line_uuid: `line-${Date.now()}-${Math.random().toString(16).slice(2)}`,
   product_id: null,
   sku_id: null,
@@ -1125,7 +1080,6 @@ export default {
     }
     if (!this.isEdit) await this.defaultSalesUser()
     if (!this.selectedLine) this.selectedLine = this.form.lines[0]
-    if (!this.isEdit && this.form.lines[0]) this.expandedLineKeys = [this.form.lines[0].line_uuid]
     if (process.env.NODE_ENV !== 'production' && this.pageRoute.query.impact_preview === 'master') this.impactDialogVisible = true
     this.$nextTick(() => window.setTimeout(() => this.focusRequestedField(), 300))
   },
@@ -1141,7 +1095,7 @@ export default {
       }
     },
     selectedLine(row) {
-      if (!row || !this.expandedLineKeys.includes(row.line_uuid)) this.expandedLineKeys = []
+      if (!row || !this.isLineExpanded(row)) this.expandedLineKeys = []
     },
     'pageRoute.params.id': {
       async handler() {
@@ -1160,6 +1114,8 @@ export default {
     }
   },
   methods: {
+    bomOptionValue,
+    configureBomOptions,
     ossImageThumbUrl,
     legacyMediaUrl,
     lineSnapshotImage(row) {
@@ -1287,7 +1243,7 @@ export default {
       if (!form.lines.length) form.lines = [emptyLine()]
       if (!form.lines.includes(this.selectedLine)) {
         this.selectedLine = form.lines[0]
-        this.expandedLineKeys = [this.selectedLine.line_uuid]
+        this.expandedLineKeys = []
       }
       if (form.lines.some(line => aiPrefill.lines.has(line.line_uuid))) this.$message.info('已保留手动修改过的商品行')
       this.syncHeaderFlags()
@@ -1307,7 +1263,7 @@ export default {
       this.resetDeposit()
       this.loadedAgreedDeposit = null
       this.selectedLine = form.lines[0]
-      this.expandedLineKeys = form.lines[0] ? [form.lines[0].line_uuid] : []
+      this.expandedLineKeys = []
       await Promise.all([this.initializeSalesOrderNumber(), this.loadOpportunityContext()])
       if (this.form === form) await this.defaultSalesUser()
     },
@@ -1331,10 +1287,12 @@ export default {
         this.form.order_source = 'crm_clue'
         if (['domestic','foreign'].includes(context.trade_type)) this.form.trade_type = context.trade_type
         this.delegatedSalesUser = context.delegated_sales_user || null
-        if (this.delegatedSalesUser) {
-          this.salesUserPickerVisible = false
-          this.selectedSalesUser = this.delegatedSalesUser
-          this.form.sales_user_legacy_id = String(this.delegatedSalesUser.id)
+        if (this.delegatedSalesUser) this.salesUserPickerVisible = false
+        if (this.delegatedSalesUser || !form.sales_user_legacy_id) {
+          const salesUser = this.delegatedSalesUser || context.owner_sales_user
+          this.selectedSalesUser = salesUser || null
+          form.sales_user_legacy_id = salesUser ? String(salesUser.id) : ''
+          if (!salesUser) this.$message.warning('商机原负责销售当前不可选，请手动选择销售人员')
         }
       } catch (error) {
         if (this.form === form && !this.isEdit && String(this.pageRoute.query.opportunity_id) === String(id)) {
@@ -1456,19 +1414,22 @@ export default {
     async defaultSalesUser() {
       const form = this.form
       const token = localStorage.getItem('erp_token')
-      if (this.isEdit || this.salesUserLocked || form.sales_user_legacy_id || !token) return
+      // 仅直接新建可默认本人。商机加载失败或负责人不可选时也不能回退到登录人。
+      const canDefault = () => !this._isDestroyed && !this.isEdit && !this.customerLocked && !this.salesUserLocked &&
+        this.form === form && !form.sales_user_legacy_id && localStorage.getItem('erp_token') === token
+      if (!token || !canDefault()) return
       try {
         const actor = JSON.parse(localStorage.getItem('erp_user') || '{}')
         const actorId = Number(actor.legacy_id || actor.id || 0)
         if (!actorId) return
         const { data } = await listUsers({ scope: 'sales', ids: [actorId], page: 1, per_page: 10 })
-        if (this._isDestroyed || this.isEdit || this.salesUserLocked || this.form !== form || form.sales_user_legacy_id || localStorage.getItem('erp_token') !== token) return
+        if (!canDefault()) return
         const currentActor = JSON.parse(localStorage.getItem('erp_user') || '{}')
         if (Number(currentActor.legacy_id || currentActor.id || 0) !== actorId) return
         const user = (data.data || []).find(row => Number(row.id) === actorId)
         if (user) this.applySalesUser(user)
       } catch (error) {
-        if (!this._isDestroyed && !this.isEdit && !this.salesUserLocked && this.form === form && !form.sales_user_legacy_id && localStorage.getItem('erp_token') === token) {
+        if (canDefault()) {
           this.$message.warning(error.userMessage || '销售人员信息加载失败，请手动选择')
         }
       }
@@ -1514,12 +1475,17 @@ export default {
         shipping_snapshot: { is_self_pickup: false, customer_logistics_note: '', ...(data.shipping_snapshot || {}) },
         logistics_snapshot: { express_no: '', pcs: '', gw: '', vol: '', si_date: '', cy_date: '', cargo_ready_date: '', ...(data.logistics_snapshot || {}) },
         contract_attachment_snapshot: { files: this.mergeAttachmentFiles(this.parseContractAttachments(data.contract_attachments), (data.attachments || []).map(this.mapAttachment)) },
-        lines: (data.lines || []).map(line => ({
+        lines: (data.lines || []).map(({ default_bom_name: defaultBomName, bom_option_definitions: options, ...line }) => ({
           ...emptyLine(),
           ...line,
+          bom_option_definitions_preview: options || [],
+          available_stock_hint: line.available_stock_hint ?? null,
+          reference_price_hint: line.reference_price_hint ?? null,
+          bom_preview_name: line.bom_snapshot?.name || defaultBomName || '',
+          item_code_preview: line.item?.item_code || line.item_snapshot?.item_code || '',
           order_qty: Number(line.order_qty),
           unit_price: line.line_type === 'deduction' ? Math.abs(Number(line.unit_price)) : Number(line.unit_price),
-          item_name: line.item_name || '待系统匹配',
+          item_name: line.item_name || line.item_snapshot?.item_name || line.item?.item_name || '待匹配',
           product_code_snapshot: line.product_snapshot && line.product_snapshot.product_code,
           sku_code_snapshot: line.sku_snapshot && line.sku_snapshot.sku_code,
           spec_text_snapshot: line.sku_snapshot && line.sku_snapshot.spec_text,
@@ -1529,6 +1495,10 @@ export default {
           confirmed_drawing_revision_ids: ((line.drawing_snapshot && line.drawing_snapshot.confirmed_versions) || []).map(version => Number(version.request_revision_id)),
           technical_attachment_snapshot: { files: this.mergeAttachmentFiles((line.technical_attachment_snapshot && line.technical_attachment_snapshot.files) || [], (line.attachments || []).map(this.mapAttachment)) }
         }))
+      }
+      // 已确认订单只读回显原选择，避免仅打开变更页就把新版默认值带入生产变更。
+      if (data.order_status === 'draft' && this.canEditOrder) {
+        this.form.lines.forEach(line => configureBomOptions(line))
       }
       this.frozenDrawingSources = (data.lines || []).reduce((sources, line) => {
         ;((line.drawing_snapshot && line.drawing_snapshot.confirmed_versions) || []).forEach(version => { sources[version.request_revision_id] = line.id })
@@ -1572,6 +1542,7 @@ export default {
       const source = this.selectedLine || this.form.lines[0]
       const line = JSON.parse(JSON.stringify(source))
       delete line.id
+      configureBomOptions(line)
       // 复制得到的是新行，沿用说明但不能继承旧单的只读标记和确认要求。
       if (line.is_special_customized) {
         line.is_customized = true
@@ -1599,13 +1570,86 @@ export default {
     selectLine(row) {
       if (row) this.selectedLine = row
     },
-    orderLineCellStyle({ column }) {
-      // 容器放不下整行时，每个单元格沿用原列名，无需维护第二套表头和交互。
-      return column.label ? { '--order-line-label': JSON.stringify(column.label) } : null
+    lineKey(row) {
+      // 旧单可能没有 UUID，仅在视图中以已保存行的 ID 区分，不能改写附件关联键。
+      return row.line_uuid || `saved-${row.id}`
     },
-    handleLineExpand(row, expandedRows) {
-      if (expandedRows.includes(row)) this.openLineDetail(row)
-      else this.expandedLineKeys = []
+    isLineExpanded(row) {
+      return this.expandedLineKeys.includes(this.lineKey(row))
+    },
+    stripSkuName(row) {
+      const name = row.sku_name || ''
+      return (name.startsWith(row.product_name) && name.slice(row.product_name.length).trim()) || name || '+ 选择规格'
+    },
+    lineItemTitle(row) {
+      if (row.item_match_status !== 'matched') return '待匹配'
+      return [row.item_name, row.item_code_preview].filter(Boolean).join(' · ')
+    },
+    lineSignals(row) {
+      const physical = !row.sku_id || this.lineNeedsItem(row)
+      const purchase = row.is_purchase_fulfilled
+      const qty = Number(row.order_qty)
+      const available = row.available_stock_hint == null ? null : Math.max(0, Number(row.available_stock_hint))
+      const enough = available > 0 && available >= qty
+      const partial = available > 0 && available < qty
+      const stock = { label: '可用库存', text: physical ? '待匹配' : '无需库存' }
+      if (physical && available != null) {
+        stock.text = `${stockQuantity.format(available)} ${this.salesUnitName(row)}`
+        stock.tone = enough ? 'is-ready' : 'is-warn'
+        if (enough) stock.note = '充足'
+        else if (partial) stock.note = `缺 ${stockQuantity.format(qty - available)}`
+        else if (available === 0) stock.note = '无现货'
+      }
+
+      // 定制优先于现货建议。未匹配时库存未知，不能据此判断需要生产或采购。
+      const plan = { label: '预估履约', text: '待匹配', dot: physical }
+      if (!physical) {
+        plan.text = this.lineTypeText(row)
+      } else if (row.is_customized || row.is_special_customized) {
+        plan.text = purchase ? '外购定制' : '定制生产'
+        plan.tone = 'is-warn'
+      } else if (enough && qty > 0) {
+        plan.text = '现货直发'
+        plan.tone = 'is-ready'
+      } else if (partial) {
+        plan.text = purchase ? '现货+外购' : '现货+生产'
+        plan.tone = 'is-warn'
+      } else if (available === 0) {
+        plan.text = purchase ? '外购备货' : '排产制造'
+        plan.tone = purchase ? 'is-neutral' : 'is-make'
+      }
+
+      const bom = { label: 'BOM / 参考价', text: '无需BOM', price: row.reference_price_hint }
+      if (!row.sku_id) {
+        bom.text = '待匹配'
+      } else if (physical && !purchase && this.lineCapabilities(row).is_need_bom !== false) {
+        bom.title = row.bom_snapshot?.name || row.bom_preview_name
+        bom.text = bom.title ? 'BOM就绪' : '工单维护'
+        if (bom.title) bom.tone = 'is-ready'
+      }
+      return [stock, plan, bom]
+    },
+    applyReferencePrice(row) {
+      if (!this.canEditOrder || !(row.reference_price_hint > 0)) return
+      row.unit_price = Number(row.reference_price_hint)
+      this.recalc()
+    },
+    lineOptionTags(row) {
+      const selected = selectedBomOptions(row)
+      if (selected.length) return selected
+      const pump = row.need_pump === true ? '原水泵' : (row.need_pump === false ? '无水泵' : '')
+      const text = [row.electric, pump].filter(Boolean).join(' · ')
+      return text ? [{ code: 'electric', text, short: text }] : []
+    },
+    // Element 会同步回填输入框，逐键转数字会吞掉尚未输完的小数点。失焦后再应用原数量精度和保护下限。
+    normalizeLineQuantity(row) {
+      const qty = Number(row.order_qty)
+      if (!String(row.order_qty).trim() || !Number.isFinite(qty)) return
+      const min = Math.max(0.0001, Number(row.edit_protected_qty || 0))
+      row.order_qty = Math.max(min, Math.round(qty * 10000) / 10000)
+    },
+    normalizeLinePrice(row) {
+      if (!this.linePriceEmpty(row) && Number.isFinite(Number(row.unit_price))) row.unit_price = Number(row.unit_price)
     },
     showLineError(row, message) {
       this.openLineDetail(row)
@@ -1613,7 +1657,7 @@ export default {
     },
     toggleLineDetail(row) {
       if (!row) return
-      if (this.expandedLineKeys.includes(row.line_uuid)) {
+      if (this.isLineExpanded(row)) {
         this.expandedLineKeys = []
       } else {
         this.openLineDetail(row)
@@ -1622,11 +1666,11 @@ export default {
     openLineDetail(row) {
       if (!row) return
       this.selectedLine = row
-      this.expandedLineKeys = [row.line_uuid]
+      const key = this.lineKey(row)
+      this.expandedLineKeys = [key]
       this.$nextTick(() => {
-        const table = this.$refs.lineTable
-        if (table && table.bodyWrapper) table.bodyWrapper.scrollLeft = 0
-        const detail = table && table.$el.querySelector('.order-line-detail')
+        if (this._isDestroyed || !this.isPageRouteActive) return
+        const detail = this.$el.querySelector(`[data-line-uuid="${CSS.escape(key)}"] .strip-config`)
         if (detail) detail.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
       })
     },
@@ -1730,6 +1774,8 @@ export default {
         line.spec_text_snapshot = ''
         line.sku_snapshot = null
         line.configuration_snapshot = { special_custom_description: '' }
+        line.electric = ''
+        line.need_pump = null
         line.is_customized = false
         line.is_special_customized = false
         line.customization_description = ''
@@ -1743,7 +1789,7 @@ export default {
         line.fulfillment_factor_snapshot = null
         line.item_base_unit_name_preview = null
         line.item_base_unit_name_snapshot = null
-        line.available_stock_hint = null
+        Object.assign(line, emptyLineHints)
         line.item_name = '待系统匹配'
         line.item_match_status = 'pending'
         return
@@ -1782,7 +1828,13 @@ export default {
       line.unit_id = row.sales_unit_id || null
       line.unit_name_snapshot = row.sales_unit && row.sales_unit.unit_name
       line.unit_code_snapshot = row.sales_unit && row.sales_unit.unit_code
-      line.available_stock_hint = row.available_stock
+      line.available_stock_hint = row.available_stock ?? null
+      line.reference_price_hint = row.default_price ?? row.sale_price ?? null
+      line.bom_preview_name = row.default_bom_name || ''
+      line.bom_option_definitions_preview = row.bom_option_definitions || []
+      line.product_electric_mode = row.product_electric_mode ?? row.electric_mode
+      line.product_need_pump_mode = row.product_need_pump_mode ?? row.need_pump_mode
+      line.item_code_preview = row.default_item_code || ''
       line.line_type = row.line_type || (row.fulfillment_type === 'service' ? 'service' : (row.fulfillment_type === 'virtual' ? 'no_delivery' : 'physical'))
       if (changedSku || !this.isPhysicalLine(line)) {
         line.is_customized = false
@@ -1835,8 +1887,7 @@ export default {
         line.item_name = '无需 Item'
         line.item_match_status = 'not_required'
       }
-      line.electric = ''
-      line.need_pump = null
+      configureBomOptions(line, { reset: changedSku })
     },
     salesUnitName(line) {
       const snapshot = line && line.sku_snapshot
@@ -1849,13 +1900,19 @@ export default {
       return line.item_base_unit_name_preview || line.item_base_unit_name_snapshot || '-'
     },
     fulfillmentFactor(line) {
-      return Number(line.fulfillment_factor_preview || line.fulfillment_factor_snapshot || 0).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
+      return Number(line.fulfillment_factor_preview || line.fulfillment_factor_snapshot || 0)
     },
     itemBaseRequiredQty(line) {
       return (Number(line.order_qty || 0) * Number(line.fulfillment_factor_preview || line.fulfillment_factor_snapshot || 0)).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
     },
     files(line) {
       return (line.technical_attachment_snapshot && line.technical_attachment_snapshot.files) || []
+    },
+    totalLineDrawingCount(row) {
+      return this.files(row).length + (row.drawing_snapshot?.confirmed_versions?.length || 0)
+    },
+    lineFileLabel(file) {
+      return ({ design_drawing: '设计图纸', customer_drawing: '客户图纸', technical_agreement: '技术协议', configuration_note: '配置说明', other: '其他技术附件' })[file.file_type] || file.file_type || '图纸'
     },
     setConfirmedDrawings(line, versions) {
       this.$set(line, 'confirmed_drawing_revision_ids', versions.map(version => Number(version.request_revision_id)))
@@ -1916,13 +1973,11 @@ export default {
       else if (field === 'origin_order_no') selector = '#sales-original-order-no'
       else if (field === 'lines' || field.startsWith('lines.')) selector = '.order-lines'
       const lineMatch = field.match(/^lines\.(\d+)\./)
-      if (lineMatch) {
-        const line = this.form.lines[Number(lineMatch[1]) - 1]
-        if (line) this.openLineDetail(line)
-      }
+      const line = lineMatch && this.form.lines[Number(lineMatch[1]) - 1]
+      if (line) this.openLineDetail(line)
       const target = this.$el.querySelector(selector)
       if (target) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        if (!line) target.scrollIntoView({ behavior: 'smooth', block: 'center' })
         if (field === 'origin_order_no') target.focus({ preventScroll: true })
         target.classList.add('precheck-focus')
         window.setTimeout(() => target.classList.remove('precheck-focus'), 8000)
@@ -2008,21 +2063,15 @@ export default {
       }
       if (address) this.form.full_address = address
     },
-    addLineFileForRow(file, row) {
-      if (!this.canUploadAttachment) return false
-      this.openLineDetail(row)
-      return this.addLineFile(file)
-    },
-    async addLineFile(file) {
-      if (!this.canUploadAttachment) return false
-      const row = this.selectedLine
+    async addLineFileForRow(file, row) {
+      if (!this.canUploadAttachment || !this.form.lines.includes(row)) return false
+      // 文件选择和上传期间可以切换当前行，附件归属始终取触发上传的行。
       const fileCategory = this.fileCategory || '设计图纸'
-      if (!row) return
       if (!this.form.draft_token && !(this.isEdit && this.form.id)) {
         this.$message.warning('请先保存销售订单草稿，再上传订单行附件')
         return false
       }
-      if (!row.line_uuid) this.$set(row, 'line_uuid', `line-${Date.now()}-${Math.random().toString(16).slice(2)}`)
+      if (!row.id && !row.line_uuid) this.$set(row, 'line_uuid', `line-${Date.now()}-${Math.random().toString(16).slice(2)}`)
       const form = new FormData()
       form.append('file', file.raw)
       form.append('attachment_scope', 'line')
@@ -2221,22 +2270,31 @@ export default {
       return (line && (line.sku_snapshot || line.sku)) || {}
     },
     lineSupportsElectric(line) {
-      return ['optional', 'required'].includes(this.lineCapabilities(line).electric_mode)
+      return ['optional', 'required'].includes(line.product_electric_mode)
     },
     lineElectricRequired(line) {
-      return this.lineCapabilities(line).electric_mode === 'required'
+      return line.product_electric_mode === 'required'
     },
     lineElectricOptions(line) {
       const options = this.lineCapabilities(line).electric_options
       return Array.isArray(options) && options.length ? options : ['220V', '380V', '其他']
     },
     lineSupportsNeedPump(line) {
-      return ['optional', 'required'].includes(this.lineCapabilities(line).need_pump_mode)
+      return ['optional', 'required'].includes(line.product_need_pump_mode)
     },
     lineNeedPumpRequired(line) {
-      return this.lineCapabilities(line).need_pump_mode === 'required'
+      return line.product_need_pump_mode === 'required'
     },
-    lineAttributeMessage(line) {
+    lineAttributeMessage(line, requireComplete = true) {
+      if (line.bom_option_definitions_preview.length) {
+        for (const option of line.bom_option_definitions_preview) {
+          const value = bomOptionValue(line, option)
+          if (requireComplete && !value && option.is_required && !option.default_value) return `请选择${option.option_name}`
+          if (value && !option.option_values.includes(value)) return `${option.option_name}的选值已失效，请重新选择`
+        }
+        return ''
+      }
+      if (!requireComplete) return ''
       if (this.lineElectricRequired(line) && !String(line.electric || '').trim()) return '请填写电压'
       if (this.lineNeedPumpRequired(line) && (line.need_pump === null || line.need_pump === undefined || line.need_pump === '')) return '请选择原水泵控制'
       return ''
@@ -2396,13 +2454,19 @@ export default {
         !String(savedOrder.origin_order_no ?? '').trim() && originalOrderNo === salesOrderOriginalNo(savedOrder)
       if (originalOrderNoTooLong && !keepLegacyOriginalOrderNo) return this.$message.error('原始单号最多 120 个字符')
       if (!this.form.payment_method_id) return this.$message.error('请选择付款方式')
-      if (this.form.lines.some(line => !line.sku_id)) return this.$message.error('订单行必须通过全局搜索选择SKU')
-      if (this.form.lines.some(line => !line.product_id)) return this.$message.error('所选SKU缺少所属Product，请维护SKU主数据后重试')
+      const missingSku = this.form.lines.find(line => !line.sku_id)
+      if (missingSku) return this.showLineError(missingSku, '订单行必须通过全局搜索选择SKU')
+      const missingProduct = this.form.lines.find(line => !line.product_id)
+      if (missingProduct) return this.showLineError(missingProduct, '所选SKU缺少所属Product，请维护SKU主数据后重试')
       const badPrice = this.form.lines.find(line => this.linePriceMessage(line))
-      if (badPrice) return this.$message.error(this.linePriceMessage(badPrice))
+      if (badPrice) return this.showLineError(badPrice, this.linePriceMessage(badPrice))
       if (andConfirm && this.totalAmount + Number(this.form.freight_amount || 0) < 0) return this.$message.error('扣减项（红包、优惠）合计不能超过商品金额，订单金额不能小于 0')
-      const invalidAttribute = this.form.lines.find(line => this.lineAttributeMessage(line))
-      if (andConfirm && invalidAttribute) return this.showLineError(invalidAttribute, this.lineAttributeMessage(invalidAttribute))
+      for (const line of this.form.lines) {
+        // 已确认行仅改价时保留原选配，由变更预览区分是否需要按现行 BOM 复核。
+        if (this.isConfirmedEdit && line.id) continue
+        const problem = this.lineAttributeMessage(line, Boolean(andConfirm))
+        if (problem) return this.showLineError(line, problem)
+      }
       this.syncHeaderFlags()
       const carrier = this.selectedCarrier
       const payload = {
@@ -2427,7 +2491,7 @@ export default {
         },
         logistics_snapshot: withoutInternalFreight(this.form.logistics_snapshot),
         lines: this.form.lines.map((line, index) => ({
-          ...line,
+          ...withoutLineHints(line),
           line_no: index + 1,
           amount: this.lineAmount(line),
           configuration_snapshot: {
@@ -2564,8 +2628,11 @@ export default {
       const amount = Number(line.order_qty || 0) * Math.abs(Number(line.unit_price || 0))
       return line.line_type === 'deduction' ? -amount : Number(line.order_qty || 0) * Number(line.unit_price || 0)
     },
+    linePriceEmpty(line) {
+      return line.unit_price === null || line.unit_price === undefined || String(line.unit_price).trim() === ''
+    },
     lineAmountText(line) {
-      if (line.unit_price === null || line.unit_price === undefined || String(line.unit_price).trim() === '') return '待填写单价'
+      if (this.linePriceEmpty(line)) return '待填单价'
       const amount = this.lineAmount(line)
       if (line.line_type !== 'deduction' && line.product_id && !Number(line.unit_price || 0)) return '¥0.00 赠送'
       return `${amount < 0 ? '-' : ''}¥${this.money(Math.abs(amount))}`
@@ -2583,18 +2650,12 @@ export default {
     lineTypeText(line) {
       if (line.is_purchase_fulfilled) return '外购备货'
       return ({ physical: '实物备货', service: '服务项目', no_delivery: '无需发货', auxiliary: '辅助录入', fee: '费用', deduction: '扣减项' })[line.line_type] || line.line_type
-    },
-    lineTypeTag(v) {
-      return ({ physical: 'warning', service: 'info', no_delivery: 'success', auxiliary: '', deduction: 'danger' })[v] || ''
     }
   }
 }
 </script>
 
 <style scoped>
-.amount-cell.amount-deduction {
-  color: #dc2626;
-}
 /* ==========================================================================
    销售订单新增 / 编辑：高质感工业森林绿 (#008b4b) 四段式工作台
    ========================================================================== */
@@ -3443,558 +3504,628 @@ export default {
   color: #006334 !important;
 }
 
-/* 3. 中区：订单行明细表格 */
-.sales-order-table {
-  width: 100% !important;
-  min-width: 0;
-  max-width: 100%;
-  border-left: 0 !important;
-  border-right: 0 !important;
-  border-color: #e2e8f0 !important;
-}
-.sales-order-table ::v-deep .el-table__body-wrapper {
-  overflow-x: auto;
-}
-.sales-order-table ::v-deep th {
-  background: #f8fafc !important;
-  color: #475569 !important;
-  font-size: 12px !important;
-  font-weight: 700 !important;
-  padding: 8px 0 !important;
-}
-.sales-order-table ::v-deep td {
-  padding: 8px 0 !important;
-  font-size: 12px !important;
-}
-.sales-order-table ::v-deep .cell {
-  padding-left: 8px;
-  padding-right: 8px;
-}
-.sales-order-table ::v-deep .el-table__row:hover > td {
-  background-color: #f0fdf4 !important;
-}
-.sales-order-table ::v-deep .current-row > td {
-  background-color: #ecfdf5 !important;
-}
-.sales-order-table ::v-deep .el-table__expanded-cell {
-  padding: 0 !important;
-  background: #f8fafc !important;
-  border-bottom: 2px solid #bbf7d0 !important;
-}
-.sales-order-table ::v-deep .el-table__expanded-cell:hover {
-  background: #f8fafc !important;
-}
-.row-index {
-  font-size: 12px;
-  font-weight: 700;
-  color: #64748b;
-}
-.cell-picker {
-  padding: 5px 8px;
-  border: 1px dashed #cbd5e1;
-  border-radius: 6px;
-  background: #f8fafc;
-  cursor: pointer;
-  min-width: 0;
-  transition: all 0.15s ease;
-}
-.cell-picker:hover {
-  border-color: #008b4b;
-  background: #f0fdf4;
-}
-.cell-picker.has-value {
-  border-style: solid;
-  border-color: transparent;
-  background: #f8fafc;
-}
-.cell-picker.has-value:hover {
-  background: #ffffff;
-  border-color: #86efac;
-  box-shadow: 0 1px 3px rgba(0, 139, 75, 0.08);
-}
-.cell-main {
-  font-weight: 700;
-  color: #0f172a;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cell-picker:not(.has-value) .cell-main {
-  color: #008b4b;
-  font-weight: 600;
-}
-.cell-sub {
-  font-size: 11px;
-  color: #94a3b8;
-  font-family: Menlo, Consolas, monospace;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  margin-top: 1px;
-}
-.match-cell {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 3px 8px;
-  border-radius: 5px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-}
-.match-cell.is-matched {
-  background: #ecfdf5;
-  border-color: #bbf7d0;
-}
-.match-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-.dot-green {
-  background: #10b981;
-}
-.dot-gray {
-  background: #cbd5e1;
-}
-.match-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #334155;
-  font-weight: 500;
-}
-.qty-cell,
-.price-cell {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.inline-input {
-  flex: 1;
-  min-width: 0;
-}
-.inline-input ::v-deep .el-input__inner {
-  padding: 0 6px;
-  height: 28px;
-  line-height: 28px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  border-radius: 5px;
-}
-.inline-input.text-right ::v-deep .el-input__inner {
-  text-align: right;
-}
-.unit-text {
-  font-size: 12px;
-  color: #64748b;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.amount-cell {
-  font-weight: 800;
-  color: #0f172a;
-  font-variant-numeric: tabular-nums;
-}
-.chip-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.chip {
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 18px;
-  white-space: nowrap;
-}
-.chip-amber {
-  background: #fef3c7;
-  color: #92400e;
-}
-.chip-electric {
-  background: #f0fdf4;
-  color: #008b4b;
-}
-.chip-green {
-  background: #d1fae5;
-  color: #065f46;
-}
-.chip-gray {
-  background: #f1f5f9;
-  color: #64748b;
-}
-.btn-file-count {
-  padding: 4px 8px !important;
-  border-radius: 999px !important;
-}
-.btn-file-count.has-files {
-  background: #f0f9ff !important;
-  border-color: #bae6fd !important;
-  color: #0369a1 !important;
-  font-weight: 600;
-}
-
-/* 订单行展开区：嵌入式配置工作台 */
+/* 3. 订单行明细 */
 .order-lines {
   container-type: inline-size;
 }
-.order-line-detail {
-  position: sticky;
-  left: 0;
-  width: calc(100cqw - 2px);
-  box-sizing: border-box;
-  padding: 14px 18px 16px;
-  background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
-  border-left: 3px solid #008b4b;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+.order-lines > .panel-header {
+  background: #fff;
 }
-.line-detail-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-bottom: 8px;
-  border-bottom: 1px solid #e2e8f0;
-}
-.row-badge {
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: #008b4b;
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 700;
-}
-.line-detail-title {
-  font-size: 13px;
-  font-weight: 700;
-  color: #0f172a;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.line-detail-conversion {
-  font-size: 12px;
-  color: #64748b;
-}
-.line-detail-conversion strong {
-  color: #0f172a;
-}
-.line-detail-amount {
-  margin-left: auto;
-  font-size: 13px;
-  font-weight: 800;
-  color: #008b4b;
-  font-variant-numeric: tabular-nums;
-}
-.sales-order-table ::v-deep .el-table__expand-icon,
-.line-toggle-btn,
-.collapse-up-btn {
-  color: #008b4b;
-  font-weight: 600;
-}
-.line-detail-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  align-items: stretch;
-}
-.detail-block {
-  min-width: 0;
-  height: 100%;
-  box-sizing: border-box;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  padding: 12px 14px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-}
-.detail-block > .field-grid {
-  flex: 1;
-  align-content: space-between;
-}
-.block-title-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid #f1f5f9;
-}
-.block-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 700;
-  color: #1e293b;
-}
-.block-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #008b4b;
-}
-.product-brief {
-  display: flex;
-  gap: 12px;
-  min-width: 0;
-}
-.product-img {
-  width: 64px;
-  height: 64px;
-  flex-shrink: 0;
-  border-radius: 8px;
-  border: 1px solid #e2e8f0;
-  background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  color: #008b4b;
-  font-size: 24px;
-}
-.product-img .el-image {
-  width: 100%;
-  height: 100%;
-}
-.product-image-state {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-}
-.product-brief-meta {
-  min-width: 0;
-  display: grid;
-  gap: 4px;
-  font-size: 12px;
-  color: #334155;
-}
-.meta-line {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.meta-line span {
-  color: #94a3b8;
-  margin-right: 6px;
-}
-.meta-em {
-  font-style: normal;
-  font-weight: 600;
-}
-.meta-em.is-ok {
-  color: #00763f;
-}
-.meta-em.is-info {
-  color: #008b4b;
-}
-.meta-em.is-muted {
-  color: #94a3b8;
-}
-.code-badge {
-  display: inline-block;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: #f1f5f9;
-  color: #475569;
-  font-family: Menlo, Consolas, monospace;
-  font-size: 11px;
-  font-weight: 600;
-}
-.block-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid #f1f5f9;
-}
-.block-actions .el-button {
-  flex: 1;
-}
-.block-actions .el-button + .el-button {
-  margin-left: 0;
-}
-.tag-holder {
-  height: 32px;
-  display: flex;
-  align-items: center;
-}
-
-/* 工作台底栏：本行设计图纸与技术资料子卡 */
-.drawing-subcard {
-  gap: 10px;
-}
-.drawing-subcard-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-}
-.drawing-head-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.drawing-head-icon {
-  color: #008b4b;
+.order-lines h3 {
   font-size: 15px;
 }
-.drawing-head-actions {
-  display: flex;
-  flex-wrap: wrap;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
+.order-lines h3::before {
+  width: 3px;
+  background: #008b4b;
+  box-shadow: none;
 }
-.category-select {
-  width: 132px;
+.order-lines .count-pill {
+  color: #475569;
+  font-weight: 500;
 }
-.drawing-file-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+.order-lines .panel-actions {
+  margin-left: auto;
 }
-.drawing-file-card {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 7px 12px;
+.order-lines .el-button {
   border-radius: 6px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  min-width: 0;
+  font-weight: 600;
 }
-.drawing-file-info {
+.order-lines .el-button--default:not(.is-disabled) {
+  background: #fff;
+  border-color: #d8e0e8;
+  color: #334155;
+}
+.order-lines .el-button--default:not(.is-disabled):hover,
+.order-lines .el-button--default:not(.is-disabled):focus-visible {
+  border-color: #008b4b;
+  color: #00763f;
+}
+.order-lines .el-button--success {
+  background: #008b4b;
+  border-color: #008b4b;
+}
+.order-lines .el-button--success:hover,
+.order-lines .el-button--success:focus-visible {
+  background: #00763f;
+  border-color: #00763f;
+}
+.order-line-strips {
+  --signals-width: clamp(278px, 24cqw, 356px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 14px 16px;
+  background: #f8fafc;
+}
+.order-line-strips:has(.signal-price) {
+  --signals-width: clamp(334px, 16cqw + 154px, 416px);
+  --bom-column: minmax(149px, 1.9fr);
+}
+.order-line-strip {
+  position: relative;
+  min-width: 0;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+.order-line-strip.is-selected,
+.order-line-strip.is-expanded {
+  border-color: #86efac;
+  box-shadow: 0 2px 6px rgba(0, 139, 75, 0.07);
+}
+.order-line-strip.is-selected::before,
+.order-line-strip.is-expanded::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  border-radius: 9px 0 0 9px;
+  background: #008b4b;
+  pointer-events: none;
+}
+.strip-main,
+.strip-product,
+.strip-name,
+.strip-draft,
+.strip-input,
+.strip-custom,
+.strip-drawing-actions,
+.line-total-bar,
+.line-metrics {
   display: flex;
   align-items: center;
-  gap: 8px;
   min-width: 0;
-  flex: 1 1 200px;
 }
-.drawing-ext-tag {
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: #ecfdf5;
-  border: 1px solid #bbf7d0;
-  color: #00763f;
-  font-size: 11px;
-  font-weight: 700;
-  flex-shrink: 0;
+.strip-main {
+  padding: 9px 16px;
+  gap: clamp(10px, 5cqw - 46px, 18px);
 }
-.drawing-file-name {
-  font-size: 12px;
-  font-weight: 600;
-  color: #1e293b;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.strip-main button {
+  border: 0;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
   white-space: nowrap;
 }
-.main-file-pill {
+.order-line-strip ::v-deep button:focus-visible,
+.strip-drawing-actions ::v-deep .el-upload:focus-visible {
+  outline: 2px solid #008b4b;
+  outline-offset: 2px;
+}
+.strip-product {
+  flex: 1;
+  gap: 10px;
+}
+.strip-index {
+  flex: 0 0 26px;
+  text-align: center;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: #64748b;
+}
+.is-selected .strip-index,
+.is-expanded .strip-index {
+  color: #008b4b;
+  font-weight: 700;
+}
+.strip-thumbnail,
+.product-image-state {
+  display: grid;
+  place-items: center;
+  color: #91a89c;
+  font-size: 20px;
+}
+.strip-thumbnail {
+  flex: 0 0 44px;
+  height: 44px;
+  border-radius: 7px;
+  border: 1px solid #eef2f6;
+  background: #fff;
+}
+.strip-thumbnail .el-image,
+.product-image-state {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+.strip-identity {
+  flex: 1;
+  min-width: 0;
+}
+.strip-name {
+  gap: 6px;
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 17px;
+}
+.strip-identity .strip-spec {
+  display: block;
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin-top: 1px;
+  color: #475569;
+  font-size: 12px;
+  line-height: 15px;
+}
+.strip-name button {
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.strip-code,
+.strip-tag,
+.strip-unit {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.strip-identity button:hover,
+.strip-identity button:focus-visible,
+.strip-identity .sku-prompt {
+  color: #008b4b;
+}
+.strip-code {
+  max-width: 42%;
+  flex-shrink: 0;
   padding: 0 6px;
   border-radius: 4px;
-  background: #d1fae5;
-  color: #065f46;
-  font-size: 11px;
-  font-weight: 600;
-  flex-shrink: 0;
+  background: #f1f5f9;
+  color: #64748b;
+  font: 12px/18px Consolas, monospace;
 }
-.drawing-file-ver {
+.strip-item {
+  color: #64748b;
   font-size: 11px;
-  color: #94a3b8;
-  font-family: Menlo, Consolas, monospace;
-  flex-shrink: 0;
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: top;
 }
-.drawing-file-ops {
-  display: flex;
+.strip-spec .strip-tag {
+  display: inline-block;
+  margin-left: 3px;
+  line-height: 15px;
+  vertical-align: top;
+}
+.strip-tag {
+  flex-shrink: 0;
+  max-width: 100%;
+  padding: 0 7px;
+  color: #475569;
+  background: #f1f5f9;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+}
+.strip-tag.is-custom {
+  color: #92400e;
+  background: #fef3c7;
+}
+.strip-tag.is-electric {
+  color: #00763f;
+  background: #ecfdf5;
+}
+.strip-spec .is-electric {
+  max-width: calc(100% - 3px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.strip-draft {
   flex-wrap: wrap;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
-.drawing-file-ops .el-button + .el-button {
-  margin-left: 0;
+.strip-draft button {
+  height: 30px;
+  padding: 0 14px;
+  background: #f0fdf4;
+  border: 1px dashed #6ac899;
+  border-radius: 999px;
+  color: #008b4b;
+  font-size: 13px;
+  font-weight: 600;
 }
-.drawing-empty-bar {
-  padding: 8px 12px;
-  border-radius: 6px;
-  background: #f8fafc;
-  border: 1px dashed #cbd5e1;
-  color: #94a3b8;
-  font-size: 12px;
-  text-align: center;
+.strip-draft button:hover {
+  background: #dcfce7;
+  border-color: #008b4b;
 }
 
-/* 订单行底部汇总条 */
-.line-total-bar {
+/* 可用量、履约建议和 BOM 均为录单时的参考值。 */
+.strip-signals {
+  box-sizing: border-box;
+  flex: 0 0 var(--signals-width);
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(min-content, 1fr) 86px var(--bom-column, minmax(0, 1fr));
+  align-items: center;
+  background: #f8fafc;
+  border: 1px solid #edf2f7;
+  border-radius: 7px;
+  padding: 5px 12px;
+  font-size: 11px;
+  line-height: 14px;
+  color: #94a3b8;
+}
+.strip-signals.is-empty {
+  display: block;
+  background: transparent;
+  border-color: transparent;
+  text-align: center;
+  font-size: 12px;
+  line-height: 18px;
+}
+.strip-signal {
+  min-width: 0;
+  padding-right: 6px;
+}
+.strip-signal + .strip-signal {
+  border-left: 1px solid #e2e8f0;
+  padding-left: 7px;
+}
+.strip-signal:last-child {
+  padding-right: 0;
+}
+.signal-value {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 0 4px;
+  margin-top: 2px;
+  color: #64748b;
+  font: 700 12px/14px Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.signal-value strong {
+  min-width: 0;
+  font-weight: inherit;
+}
+.signal-value small {
+  font-size: 11px;
+  font-weight: 500;
+}
+.signal-value .with-dot::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  vertical-align: 2px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.signal-value.is-ready {
+  color: #008b4b;
+}
+.signal-value.is-warn {
+  color: #b45309;
+}
+.signal-value.is-make {
+  color: #006334;
+}
+.signal-value.is-neutral .with-dot::before {
+  background: #94a3b8;
+}
+.strip-main .signal-price {
+  min-width: 0;
+  font: 500 11px/14px Consolas, monospace;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: #64748b;
+}
+.strip-main .signal-price:disabled {
+  cursor: default;
+}
+.strip-main .signal-price:enabled:hover,
+.strip-main .signal-price:focus-visible {
+  color: #008b4b;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* 数量、单价和小计在所有订单行共用一组列宽。 */
+.strip-math {
+  display: grid;
+  grid-template-columns: 88px 14px 122px 14px 98px;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.strip-input {
+  height: 32px;
+  background: #fff;
+  border: 1px solid #d8e0e8;
+  border-radius: 7px;
+}
+.strip-input .el-input {
+  flex: 1;
+  min-width: 0;
+}
+.strip-input ::v-deep .el-input__inner {
+  height: 30px;
+  line-height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+.strip-input ::v-deep .el-input__inner::placeholder {
+  color: #94a3b8;
+}
+.strip-unit,
+.strip-currency {
+  padding: 0 8px;
+  color: #475569;
+  line-height: 16px;
+}
+.strip-unit {
+  max-width: 45%;
+  border-left: 1px solid #e2e8f0;
+}
+.strip-currency {
+  border-right: 1px solid #e2e8f0;
+}
+.strip-input:has(.ai-review-field) {
+  border-color: #fcd34d;
+  background: #fffbeb;
+}
+.strip-input:focus-within {
+  border-color: #008b4b;
+  box-shadow: 0 0 0 2px rgba(0, 139, 75, 0.1);
+}
+.strip-symbol {
+  color: #94a3b8;
+  font-size: 16px;
+  text-align: center;
+}
+.strip-subtotal {
+  min-width: 0;
+  text-align: right;
+  font-size: 14px;
+  color: #0f172a;
+  overflow-wrap: anywhere;
+}
+.strip-subtotal.is-deduction {
+  color: #dc2626;
+}
+.strip-subtotal.is-pending {
+  color: #94a3b8;
+  font-size: 13px;
+  font-weight: 400;
+}
+.strip-ops {
+  display: grid;
+  grid-template-columns: 68px 36px 26px;
+  align-items: center;
+  justify-items: center;
+  gap: 12px;
+  margin-left: clamp(0px, 12cqw - 130px, 48px);
+}
+.strip-ops .strip-drawing-count {
+  padding: 0 10px;
+  border-radius: 999px;
+  color: #64748b;
+  background: #f1f5f9;
+  line-height: 24px;
+  font-size: 12px;
+}
+.strip-ops .strip-drawing-count.has-files {
+  color: #00763f;
+  background: #dcfce7;
+}
+.strip-ops .strip-toggle {
+  color: #008b4b;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 30px;
+}
+.strip-ops .strip-drawing-count:hover,
+.strip-ops .strip-toggle:hover {
+  color: #006334;
+}
+.strip-ops .strip-remove {
+  width: 26px;
+  height: 30px;
+  font-size: 16px;
+  color: #94a3b8;
+}
+.strip-ops .strip-remove:hover {
+  color: #ef4444;
+}
+
+/* 配置和资料与主条共用卡片，不重复展示主条字段。 */
+.strip-config {
+  padding: 12px 16px 14px;
+  border-top: 1px solid #edf2f0;
+  border-radius: 0 0 10px 10px;
+  background: #f9fbfb;
+  scroll-margin-block: 90px 16px;
+}
+.strip-config-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 14%)) minmax(0, 1fr) auto;
+  gap: 10px 14px;
+  align-items: start;
+}
+.strip-config-fields.has-custom {
+  grid-template-columns: repeat(3, minmax(0, 14%)) repeat(2, minmax(0, 1fr)) auto;
+}
+/* 选配数量随 BOM 变化。留足水泵长选值的空间，多项时按当前卡片宽度折行。 */
+.strip-config-fields.has-options {
+  display: flex;
+  flex-wrap: wrap;
+}
+.strip-config-fields.has-options .field {
+  flex: 1 1 140px;
+}
+.strip-config-fields.has-options .strip-remark {
+  flex-grow: 2;
+}
+.strip-config-fields.has-options .strip-custom {
+  align-self: flex-end;
+  margin-top: 0;
+}
+.strip-config-fields .field {
+  gap: 4px;
+}
+.strip-config-fields .field > label {
+  font-size: 11px;
+  line-height: 15px;
+  color: #64748b;
+  font-weight: 500;
+}
+.strip-config ::v-deep .el-input__inner,
+.strip-config ::v-deep .el-textarea__inner {
+  height: 32px;
+  padding: 0 10px;
+  border-color: #d8e0e8;
+  border-radius: 6px;
+  line-height: 30px;
+}
+.strip-config ::v-deep .el-textarea__inner {
+  padding-block: 5px;
+  line-height: 20px;
+  resize: none;
+}
+.strip-config ::v-deep .el-select .el-input__inner {
+  padding-right: 28px;
+  text-overflow: ellipsis;
+}
+.strip-config ::v-deep .el-select .el-input.is-focus .el-input__inner {
+  border-color: #008b4b;
+}
+.strip-custom {
+  gap: 6px;
+  flex-wrap: wrap;
+  min-height: 32px;
+  margin-top: 19px;
+  color: #334155;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.strip-conversion {
+  margin-top: 6px;
+  color: #64748b;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.strip-drawings-bar {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #edf2f0;
+}
+.strip-drawings-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #334155;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.strip-drawings-title i {
+  font-size: 16px;
+}
+.strip-drawings-empty {
+  color: #94a3b8;
+}
+.strip-drawing-actions {
+  margin-left: auto;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.strip-drawing-actions .el-button {
+  height: 30px;
+  padding: 0 10px;
+}
+.strip-category {
+  width: 104px;
+}
+.strip-category ::v-deep .el-input__inner {
+  height: 30px;
+  font-size: 12px;
+}
+.strip-config .strip-category ::v-deep .el-input__inner {
+  padding: 0 24px 0 6px;
+}
+.strip-category ::v-deep .el-input__suffix {
+  right: 0;
+}
+.strip-category ::v-deep .el-input__icon {
+  line-height: 30px;
+}
+.strip-drawing-actions ::v-deep .el-upload:focus {
+  color: #00763f;
+  border-color: #008b4b;
+}
+
+.line-total-bar {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 16px;
+  background: #fff;
+  border-top: 1px solid #eef2f6;
   padding: 12px 18px;
-  background: #f8fafc;
-  border-top: 1px solid #e2e8f0;
-}
-.total-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.total-chip {
-  padding: 3px 12px;
-  border-radius: 999px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  font-size: 12px;
-  color: #64748b;
-}
-.total-chip strong {
-  color: #0f172a;
   font-variant-numeric: tabular-nums;
 }
-.total-chip .emerald-num {
-  color: #008b4b;
+.line-metrics {
+  flex-wrap: wrap;
+  gap: 8px 0;
+  color: #475569;
+  font-size: 12px;
 }
-.total-chip.is-warning {
-  background: #fffbeb;
-  border-color: #fde68a;
-  color: #92400e;
-  font-weight: 600;
+.line-metrics span {
+  padding-right: 14px;
+  line-height: 14px;
+  overflow-wrap: anywhere;
 }
-.total-chip.is-ready {
-  background: #ecfdf5;
-  border-color: #bbf7d0;
-  color: #00763f;
-  font-weight: 600;
+.line-metrics span + span {
+  padding-left: 14px;
+  border-left: 1px solid #e2e8f0;
+}
+.line-metrics strong {
+  color: #0f172a;
 }
 .total-amount {
+  min-width: 0;
+  margin-left: auto;
   font-size: 13px;
-  font-weight: 600;
-  color: #475569;
+  color: #64748b;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 .total-amount strong {
-  margin-left: 6px;
-  font-size: 20px;
-  font-weight: 800;
+  margin-left: 8px;
+  font-size: 22px;
+  line-height: 1.25;
+  font-weight: 700;
+  vertical-align: middle;
   color: #008b4b;
-  font-variant-numeric: tabular-nums;
 }
 
 /* 4. 下区：外贸物流、订单协同共享、合同附件 */
@@ -4165,63 +4296,263 @@ export default {
 }
 
 /* 响应式断点 */
-/* 原表 13 列共需 1276px。以实际内容区为准，窄时换成两排带列名的单元格，保留行选择和展开区。 */
-@container (max-width: 1278px) {
-  .sales-order-table ::v-deep .el-table__header-wrapper,
-  .sales-order-table ::v-deep .el-table__body > colgroup {
-    display: none;
+@container (width > 1120px) {
+  .strip-main:has(.strip-signal) {
+    min-height: 62px;
+    padding-block: 5px;
   }
-  .sales-order-table ::v-deep .el-table__body,
-  .sales-order-table ::v-deep .el-table__body > tbody,
-  .sales-order-table ::v-deep .el-table__body > tbody > tr:not(.el-table__row),
-  .sales-order-table ::v-deep .el-table__expanded-cell {
-    display: block;
-    width: 100% !important;
-    box-sizing: border-box;
+  /* 允许小数库存、差额各占一行，完整保留销售单位和换算精度。 */
+  .strip-signals:not(.is-empty) {
+    flex: none;
+    width: min-content;
+    min-width: var(--signals-width);
   }
-  .sales-order-table ::v-deep .el-table__row {
+  .strip-signal:first-child .signal-value > * {
+    white-space: nowrap;
+  }
+}
+@container (1120px < width <= 1320px) {
+  .order-line-strips,
+  .strip-main {
+    padding-inline: 10px;
+  }
+  .strip-main {
+    gap: clamp(8px, 5cqw - 48px, 16px);
+  }
+  .strip-product {
+    gap: 5px;
+  }
+  .strip-index {
+    flex-basis: 18px;
+  }
+  .strip-name {
+    gap: 4px;
+    font-size: 13px;
+  }
+  .strip-code {
+    padding-inline: 4px;
+    font-size: 11px;
+    line-height: 17px;
+  }
+  .strip-identity .strip-spec {
+    font-size: 11px;
+  }
+  .strip-identity .strip-spec:has(.is-electric),
+  .strip-spec .strip-tag {
+    margin-top: 0;
+    line-height: 13px;
+  }
+  .strip-tag {
+    padding-inline: 4px;
+  }
+  .strip-draft {
+    gap: 6px;
+  }
+  .strip-draft button {
+    padding-inline: 9px;
+  }
+  .strip-math {
+    grid-template-columns: 88px 14px 122px 14px 90px;
+    gap: 3px;
+  }
+  .strip-ops {
+    grid-template-columns: 56px 28px 26px;
+    gap: 4px;
+    margin-left: 0;
+  }
+  .strip-ops .strip-drawing-count {
+    padding-inline: 8px;
+  }
+}
+@container (max-width: 1120px) {
+  .strip-main {
     display: grid;
-    grid-template-columns: 48px 48px repeat(5, minmax(0, 1fr));
-    border-bottom: 2px solid #e2e8f0;
+    grid-template-columns: minmax(0, 1fr) 36px 26px;
+    gap: 9px 12px;
   }
-  .sales-order-table ::v-deep .el-table__row > .line-subtotal {
+  .strip-ops {
+    display: contents;
+  }
+  .strip-toggle {
+    grid-area: 1 / 2;
+  }
+  .strip-remove {
+    grid-area: 1 / 3;
+  }
+  .strip-signals {
+    grid-area: 2 / 1 / 3 / -1;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .strip-math {
+    grid-area: 3 / 1;
+  }
+  .strip-drawing-count {
+    grid-area: 3 / 2 / 4 / 4;
+    justify-self: center;
+  }
+  .strip-config-fields,
+  .strip-config-fields.has-custom {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .strip-config-fields:not(.has-custom) .strip-remark {
     grid-column: span 2;
   }
-  .sales-order-table ::v-deep .el-table__row > td {
-    min-width: 0;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-  .sales-order-table ::v-deep .el-table__row > td > .cell::before {
-    content: var(--order-line-label, none);
-    display: block;
-    color: #64748b;
-    font-size: 11px;
-    line-height: 18px;
-    margin-bottom: 3px;
-  }
-  .sales-order-table .match-cell {
-    box-sizing: border-box;
-  }
-  .sales-order-table .unit-text,
-  .sales-order-table .chip {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
 }
-@container (max-width: 600px) {
-  .sales-order-table ::v-deep .el-table__row {
+@container (max-width: 680px) {
+  .strip-config-fields,
+  .strip-config-fields.has-custom {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-}
-@container (max-width: 980px) {
-  .line-detail-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .strip-config-fields:not(.has-custom) .strip-remark {
+    grid-column: auto;
   }
-  .line-customization {
+  .strip-config-fields:not(.has-custom) .strip-custom {
+    grid-column: 1 / -1;
+    margin-top: 0;
+  }
+  .strip-drawing-actions {
+    margin-left: 0;
+  }
+  .order-lines > .panel-header,
+  .line-total-bar {
+    padding: 12px;
+  }
+  .order-line-strips {
+    padding: 10px;
+  }
+  .strip-main,
+  .strip-config {
+    padding-inline: 12px;
+  }
+  .line-metrics span {
+    padding-right: 8px;
+  }
+  .line-metrics span + span {
+    padding-left: 8px;
+  }
+}
+@container (max-width: 520px) {
+  .strip-main,
+  .strip-draft,
+  .strip-product {
+    gap: 6px;
+  }
+  .strip-index {
+    flex-basis: 20px;
+  }
+  .strip-name {
+    flex-wrap: wrap;
+    gap: 2px;
+  }
+  .strip-code {
+    max-width: 100%;
+  }
+  .strip-draft button,
+  .order-lines .panel-actions .el-button {
+    padding-inline: 8px;
+  }
+  .strip-math {
+    grid-template-columns: minmax(0, 0.9fr) 12px minmax(0, 1.28fr) 12px minmax(0, 1fr);
+    gap: 4px;
+  }
+  .strip-input ::v-deep .el-input__inner,
+  .strip-currency,
+  .strip-unit {
+    padding-inline: 4px;
+  }
+  .strip-subtotal {
+    font-size: 13px;
+  }
+  .strip-config-fields,
+  .strip-config-fields.has-custom {
+    gap: 8px;
+  }
+}
+@container (max-width: 420px) {
+  .strip-config-fields.has-options .field {
+    flex-basis: 100%;
+  }
+  .strip-signals {
+    padding-inline: 6px;
+  }
+  .strip-signal {
+    padding-right: 4px;
+  }
+  .strip-signal + .strip-signal {
+    padding-left: 4px;
+  }
+  .strip-main {
+    grid-template-columns: minmax(0, 1fr) 30px 26px;
+    column-gap: 4px;
+    padding-inline: 8px;
+  }
+  .order-line-strips {
+    padding-inline: 6px;
+  }
+  .strip-ops .strip-drawing-count {
+    padding-inline: 6px;
+  }
+  .strip-math {
+    gap: 2px;
+    grid-template-columns: minmax(0, 0.86fr) 10px minmax(0, 1.35fr) 12px minmax(0, 1fr);
+  }
+  .strip-input ::v-deep .el-input__inner,
+  .strip-currency,
+  .strip-unit,
+  .strip-subtotal.is-pending {
+    font-size: 12px;
+    padding-inline: 2px;
+  }
+  .strip-custom {
+    white-space: normal;
+  }
+}
+@container (max-width: 320px) {
+  .strip-main,
+  .strip-config {
+    padding-inline: 6px;
+  }
+  .strip-draft {
+    gap: 4px;
+  }
+  .strip-draft button {
+    padding-inline: 5px;
+    font-size: 12px;
+  }
+  .strip-subtotal.is-pending {
+    padding-inline: 0;
+  }
+  .strip-config-fields,
+  .strip-config-fields.has-custom {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .strip-custom {
+    margin-top: 0;
+  }
+}
+@container (max-width: 275px) {
+  .strip-product {
+    display: grid;
+    grid-template-columns: 20px 44px minmax(0, 1fr);
+  }
+  .strip-draft {
+    grid-column: 2 / -1;
+  }
+  .strip-identity {
+    display: contents;
+  }
+  .strip-spec {
     grid-column: 1 / -1;
   }
+  .strip-math {
+    grid-template-columns: minmax(0, 1fr) 12px minmax(0, 1.45fr);
+  }
+  .strip-subtotal {
+    grid-column: 2 / -1;
+    text-align: left;
+  }
 }
+
 @media (max-width: 1440px) {
   .toolbar-kpi-capsule {
     order: 3;
@@ -4241,9 +4572,6 @@ export default {
   }
 }
 @media (max-width: 1180px) {
-  .line-detail-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .top-grid,
   .extra-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -4263,18 +4591,8 @@ export default {
   .field-grid.grid-cols-4,
   .field-grid.grid-cols-3,
   .field-grid.grid-cols-2,
-  .field-grid.compact,
-  .drawing-file-grid {
+  .field-grid.compact {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .line-detail-grid {
-    grid-template-columns: 1fr;
-  }
-  .order-line-detail {
-    padding: 10px;
-  }
-  .line-detail-amount {
-    margin-left: 0;
   }
 }
 @media (max-width: 480px) {
@@ -4285,8 +4603,7 @@ export default {
   .field-grid.grid-cols-2,
   .field-grid.compact,
   .switch-card-pair,
-  .contract-upload-list,
-  .drawing-file-grid {
+  .contract-upload-list {
     grid-template-columns: 1fr;
   }
   .field.span-2 {
@@ -4302,5 +4619,22 @@ export default {
     width: 100%;
     text-align: right;
   }
+}
+</style>
+
+<style>
+/* 下拉面板挂在 body，长选值换行展示。 */
+.sales-bom-options.el-select-dropdown {
+  max-width: calc(100vw - 32px);
+}
+.sales-bom-options .el-select-dropdown__item {
+  height: auto;
+  padding-block: 7px;
+  line-height: 20px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sales-bom-options .el-select-dropdown__item.selected {
+  color: #008b4b;
 }
 </style>

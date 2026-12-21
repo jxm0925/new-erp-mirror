@@ -12,7 +12,7 @@
           <el-tag size="mini" :type="currentStatusTag" effect="light">{{ currentStatusLabel }}</el-tag>
           <el-tag size="mini" :type="form.management_scope === 'office' ? 'info' : 'success'">{{ scopeLabel(form.management_scope) }}</el-tag>
           <span class="doc-no-pill" :title="currentDocumentNo">{{ currentDocumentNo }}</span>
-          <el-tag v-if="$route.params.id" size="mini" type="info">ID: {{ $route.params.id }}</el-tag>
+          <el-tag v-if="pageRoute.params.id" size="mini" type="info">ID: {{ pageRoute.params.id }}</el-tag>
         </div>
       </div>
     </div>
@@ -478,7 +478,7 @@
     :key="documentRevision"
     title="采购附件"
     document-type="order"
-    :document-id="form.id || $route.params.id || null"
+    :document-id="form.id || pageRoute.params.id || null"
     :draft-token="attachmentDraftToken"
     :initial-attachments="form.attachments"
     :editable="canSaveDraft"
@@ -722,6 +722,7 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { purchaseLineAmount, purchaseTaxParts, purchaseCents, amountFromCents, purchaseDecimal, purchasePriceText, purchasePriceRatio, purchasePriceProduct } from '@/utils/purchaseLineAmount'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '@/utils/dateTime'
@@ -739,6 +740,7 @@ import PurchaseSupplierOverrideDialog from '@/components/purchase/PurchaseSuppli
 import purchaseDocumentLineMethods from '@/components/purchase/purchaseDocumentLineMethods'
 
 export default {
+  mixins: [cachedPageRoute],
   components: { PagedRecordSelect, PurchaseItemPicker, PurchaseAttachmentPanel, PurchaseDocumentLines, PurchaseSupplierOverrideDialog },
   props: { type: { type: String, required: true } },
   data: () => ({
@@ -777,12 +779,12 @@ export default {
   }),
   computed: {
     accessIssue() {
-      if (!this.$route.params.id) return this.$can(`purchase.${this.type}.create`) ? '' : '没有该采购单据的创建权限'
+      if (!this.pageRoute.params.id) return this.$can(`purchase.${this.type}.create`) ? '' : '没有该采购单据的创建权限'
       return this.canEditDocument() ? '' : '编辑该采购单据需要同时具备查看和编辑权限'
     },
     canSaveDraft() {
       if (this.documentIssue || this.accessIssue) return false
-      if (this.$route.params.id && Number(this.$route.params.id) !== Number(this.form.id)) return false
+      if (this.pageRoute.params.id && Number(this.pageRoute.params.id) !== Number(this.form.id)) return false
       return !this.form.id || (this.canEditDocument() && this.editableState(this.form))
     },
     canSubmitDocument() {
@@ -791,8 +793,8 @@ export default {
     canDeleteAttachment() {
       if (this.type !== 'order' || !this.$can('purchase.order.view')
         || !this.$can(['purchase.order.edit', 'purchase.order.delete'])) return false
-      if (!this.form.id) return !this.$route.params.id && !!this.attachmentDraftToken
-      return this.form.purchase_status === 'draft' && (!this.$route.params.id || Number(this.$route.params.id) === Number(this.form.id))
+      if (!this.form.id) return !this.pageRoute.params.id && !!this.attachmentDraftToken
+      return this.form.purchase_status === 'draft' && (!this.pageRoute.params.id || Number(this.pageRoute.params.id) === Number(this.form.id))
     },
     saveDisabled() { return !this.canSaveDraft || !!this.scopeIssue || this.scopeChanging || this.saving || this.attachmentUploading || this.loadingExisting },
     flowSteps() {
@@ -850,7 +852,7 @@ export default {
       if (!this.activeSplitRow) return 0
       return this.validPlanItems.indexOf(this.activeSplitRow)
     },
-    title() { return `${this.$route.params.id ? '编辑' : '新增'}${this.type === 'request' ? '采购需求' : this.type === 'plan' ? '采购计划' : '采购订单'}` },
+    title() { return `${this.pageRoute.params.id ? '编辑' : '新增'}${this.type === 'request' ? '采购需求' : this.type === 'plan' ? '采购计划' : '采购订单'}` },
     validSuppliers() {
       return this.suppliers.filter(s => s.supplier_name && s.status === 'enabled' &&
         (s.approval_status || 'approved') === 'approved' && !s.is_blacklisted &&
@@ -950,9 +952,6 @@ export default {
   watch: {
     type(newType, oldType) {
       if (newType !== oldType) this.initializeDocument()
-    },
-    '$route.fullPath'(newPath, oldPath) {
-      if (newPath !== oldPath) this.initializeDocument()
     },
     // 采购订单换供应商后，为未填单价的明细带出该供应商最近一次采购价。
     'form.supplier_id'(value, old) {
@@ -1225,7 +1224,7 @@ export default {
       this.recommendations = []
       this.reservation = null
       if (this.accessIssue) return
-      if (this.$route.params.id) {
+      if (this.pageRoute.params.id) {
         this.loadingExisting = true
         this.form = { management_scope: 'factory', items: [] }
         try { await this.loadExisting() }
@@ -1238,7 +1237,7 @@ export default {
       else {
         this.loadingExisting = false
         this.initBlank()
-        if (this.type === 'request' && this.$route.query.sales_demand_id) {
+        if (this.type === 'request' && this.pageRoute.query.sales_demand_id) {
           this.loadingExisting = true
           try { await this.applySalesDemand(revision) }
           catch (error) {
@@ -1254,7 +1253,7 @@ export default {
       if (revision === this.documentRevision && !this.documentIssue) await this.loadScopedWarehouses()
     },
     async applySalesDemand(revision) {
-      const { data } = await listPurchaseSalesDemands({ fulfillment_id: this.$route.query.sales_demand_id, per_page: 10 })
+      const { data } = await listPurchaseSalesDemands({ fulfillment_id: this.pageRoute.query.sales_demand_id, per_page: 10 })
       if (revision !== this.documentRevision) return
       const demand = (data.data || [])[0]
       if (!demand || !demand.item || Number(demand.pending_base_qty) <= 0) throw new Error('该销售需求已变化或已不在待采范围，请返回列表刷新')
@@ -1274,19 +1273,21 @@ export default {
     initBlank() {
       const today = new Date().toISOString().slice(0, 10)
       this.attachmentDraftToken = this.newDraftToken()
-      if (this.type === 'request') this.form = { management_scope: validPurchaseScope(this.$route.query?.management_scope) ? this.$route.query.management_scope : 'factory', request_no: '', request_date: today, source_type: 'manual', items: [{ item_id: null, spec_model: '', purchase_quantity: 1, expected_date: this.defaultExpectedDate || '', warehouse_id: this.defaultWarehouseId || null, priority: 'normal' }] }
-      if (this.type === 'plan') this.form = { management_scope: validPurchaseScope(this.$route.query?.management_scope) ? this.$route.query.management_scope : 'factory', plan_no: '', plan_date: today, items: [{ _rowKey: Date.now(), item_id: null, spec_model: '', unit_id: null, purchase_quantity: 1, expected_date: this.defaultExpectedDate || '', splits: [] }] }
-      if (this.type === 'order') this.form = { management_scope: validPurchaseScope(this.$route.query?.management_scope) ? this.$route.query.management_scope : 'factory', purchase_order_no: '', supplier_id: null, order_date: today, expected_arrival_date: '', currency: 'CNY', tax_mode: 'tax_included', freight_amount: 0, discount_amount: 0, items: [{ item_id: null, spec_model: '', qty: 1, unit_price: 0, amount: 0, tax_rate: 13, expected_arrival_date: '' }] }
+      const scope = this.pageRoute.query.management_scope
+      const managementScope = validPurchaseScope(scope) ? scope : 'factory'
+      if (this.type === 'request') this.form = { management_scope: managementScope, request_no: '', request_date: today, source_type: 'manual', items: [{ item_id: null, spec_model: '', purchase_quantity: 1, expected_date: this.defaultExpectedDate || '', warehouse_id: this.defaultWarehouseId || null, priority: 'normal' }] }
+      if (this.type === 'plan') this.form = { management_scope: managementScope, plan_no: '', plan_date: today, items: [{ _rowKey: Date.now(), item_id: null, spec_model: '', unit_id: null, purchase_quantity: 1, expected_date: this.defaultExpectedDate || '', splits: [] }] }
+      if (this.type === 'order') this.form = { management_scope: managementScope, purchase_order_no: '', supplier_id: null, order_date: today, expected_arrival_date: '', currency: 'CNY', tax_mode: 'tax_included', freight_amount: 0, discount_amount: 0, items: [{ item_id: null, spec_model: '', qty: 1, unit_price: 0, amount: 0, tax_rate: 13, expected_arrival_date: '' }] }
     },
     async reserveNumber() {
       const revision = this.documentRevision
       const type = this.type
-      const path = this.$route.path
+      const path = this.pageRoute.path
       const documentTypes = { request: 'purchase_request', plan: 'purchase_plan', order: 'purchase_order' }
       const fields = { request: 'request_no', plan: 'plan_no', order: 'purchase_order_no' }
       try {
         const reservation = await reserveForCreatePage(documentTypes[type], path)
-        if (revision !== this.documentRevision || path !== this.$route.path) return
+        if (revision !== this.documentRevision || path !== this.pageRoute.path) return
         this.reservation = reservation
         this.$set(this.form, fields[type], reservation.document_no)
       } catch (e) {
@@ -1296,7 +1297,7 @@ export default {
     async loadExisting() {
       const revision = this.documentRevision
       const map = { request: 'requests', plan: 'plans', order: 'orders' }
-      const res = await getPurchase(map[this.type], this.$route.params.id)
+      const res = await getPurchase(map[this.type], this.pageRoute.params.id)
       if (revision !== this.documentRevision) return
       const data = res.data
       if (!this.editableState(data)) {
@@ -1447,7 +1448,7 @@ export default {
           return { line_key: index, item_id: line.item_id, base_unit_price: purchasePriceRatio(line.unit_price, factor) }
         })
         if (!lines.length) return []
-        const res = await checkPurchasePrices({ supplier_id: this.form.supplier_id || null, exclude_order_id: this.$route.params.id ? Number(this.$route.params.id) : null, lines })
+        const res = await checkPurchasePrices({ supplier_id: this.form.supplier_id || null, exclude_order_id: this.pageRoute.params.id ? Number(this.pageRoute.params.id) : null, lines })
         return priceWarnings(res.data.data)
       } catch (e) { return [] }
     },
@@ -1880,7 +1881,7 @@ export default {
         target: row, itemName: this.itemName(item.item_id), recommendedName: name(row.recommended_supplier_id_snapshot),
         actualName: name(this.type === 'plan' ? row.supplier_id : this.form.supplier_id), remark: row.supplier_override_remark || ''
       }))
-      return this.$refs.recommendationOverrides.open(rowsToConfirm)
+      return this.isPageRouteActive && this.$refs.recommendationOverrides.open(rowsToConfirm)
     },
     payload() {
       let payload
@@ -1891,7 +1892,7 @@ export default {
       }) }
       else if (this.type === 'plan') payload = { ...this.form, items: this.form.items.map(i => ({ ...i, purchase_quantity: purchaseDecimal(i.purchase_quantity), expected_conversion_fingerprint: i._planningPreview?.conversion_fingerprint, splits: (i.splits || []).map(split => ({ ...split, purchase_quantity: purchaseDecimal(split.purchase_quantity), purchase_unit_price: purchaseDecimal(split.purchase_unit_price), expected_conversion_fingerprint: split._planningPreview?.conversion_fingerprint })) })) }
       else if (this.type === 'order') payload = { ...this.form, items: this.form.items.map(i => ({ ...i, order_qty: purchaseDecimal(i.qty), unit_price: purchaseDecimal(i.unit_price), expected_conversion_factor: this.effectiveConversionFactor(i) })) }
-      if (!this.$route.params.id && this.reservation) {
+      if (!this.pageRoute.params.id && this.reservation) {
         payload.reservation_token = this.reservation.reservation_token
         payload.creation_session_id = this.reservation.creation_session_id
       }
@@ -1946,6 +1947,7 @@ export default {
         const amount = this.type === 'order' ? `，含税金额 ¥${this.money(this.totalAmount)}` : ''
         // 采购价格预警：单价比历史采购价高出预警比例时，在确认框里逐项列出。
         const warnings = this.type === 'order' ? await this.priceWarningsForSubmit() : []
+        if (revision !== this.documentRevision || !this.isPageRouteActive) return
         const escape = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]))
         const approvalTip = this.type === 'order' ? '匹配已发布审核流程时进入审核，否则直接确认待到货。' : this.type === 'plan' ? '匹配已发布审核流程时进入审核，否则直接通过，可生成采购订单。' : ''
         const summary = `${supplier ? '供应商：' + supplier + '；' : ''}明细 ${this.form.items.length} 行${amount}。${approvalTip}提交后不能直接修改，是否继续？`
@@ -1954,7 +1956,7 @@ export default {
           await this.$confirm(`<p>${escape(summary)}</p>${warningHtml}`, warnings.length ? `${label}（有价格预警）` : label, { type: 'warning', dangerouslyUseHTMLString: true, confirmButtonText: warnings.length ? '确认价格无误并提交' : label, cancelButtonText: '再检查一下' })
         } catch (e) { return }
       }
-      if (revision !== this.documentRevision || document !== this.form || this.saving || this.attachmentUploading) return
+      if (revision !== this.documentRevision || !this.isPageRouteActive || document !== this.form || this.saving || this.attachmentUploading) return
       this.saving = true
       try {
         try {
@@ -1963,7 +1965,7 @@ export default {
           this.$message.error(e.userMessage || '供应商调整信息加载失败')
           return
         }
-        if (revision !== this.documentRevision || document !== this.form || this.scopeIssue) return
+        if (revision !== this.documentRevision || !this.isPageRouteActive || document !== this.form || this.scopeIssue) return
         // 确认价格或供应商调整期间权限可能变化，保存前复核两个请求，避免只完成第一步。
         const writable = document.id ? this.canEditDocument() : this.$can(`purchase.${this.type}.create`)
         if (!writable || (submit && !this.hasSubmitPermission())) return this.$message.warning('当前操作权限已变化，请刷新页面')
@@ -2020,19 +2022,24 @@ export default {
           // 保存后已是现有单据。保留版本冲突现场，其他失败只进入当前账号能读取的页面。
           if (created && !this.canEditDocument()) {
             this.$message.error(message)
-            if (this.$can(`purchase.${this.type}.view`)) await this.$router.replace(`/purchase/${this.type}s/${savedId}/detail`)
+            if (this.$can(`purchase.${this.type}.view`)) await this.openSavedDocument(savedId, 'detail')
             else this.documentIssue = message
             return
           }
           if (this.showOrderConflict(e, prefix)) return
           this.$message.error(message)
-          if (created) await this.$router.replace(`/purchase/${this.type}s/${savedId}/edit`)
+          if (created) await this.openSavedDocument(savedId, 'edit')
           return
         }
         if (revision !== this.documentRevision) return
         this.$message.success(submit && this.type === 'request' ? '需求已确认，已锁定需求，可转采购计划' : submit && ['plan', 'order'].includes(this.type) ? res.data.message || '单据已提交' : '保存成功')
+        if (!this.isPageRouteActive) return this.$emit('form-finished', this.$vnode.key)
         this.$router.push(this.type === 'request' ? '/purchase/requests' : this.type === 'plan' ? '/purchase/plans' : '/purchase/orders')
       } finally { this.saving = false }
+    },
+    openSavedDocument(id, action) {
+      if (!this.isPageRouteActive) return this.$emit('form-finished', this.$vnode.key)
+      return this.$router.replace(`/purchase/${this.type}s/${id}/${action}`)
     }
   }
 }

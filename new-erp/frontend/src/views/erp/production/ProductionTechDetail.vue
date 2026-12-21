@@ -450,6 +450,7 @@
 <script>
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import unitOptionsMixin from './unit-options-mixin'
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import BomItemPicker from '@/components/bom/BomItemPicker.vue'
 import { getItemCategoryTree } from '@/api/erp/master'
 import TechnicalDrawingSourcePanel from '@/components/technical-drawings/TechnicalDrawingSourcePanel.vue'
@@ -466,7 +467,7 @@ let uid = 0
 export default {
   name: 'ProductionTechDetail',
   components: { EntityDetailDialogHost, BomItemPicker, TechnicalDrawingSourcePanel, TechnicalDrawingRegisterDialog, TechnicalDrawingThumbnail },
-  mixins: [unitOptionsMixin],
+  mixins: [unitOptionsMixin, cachedPageRoute],
   data: () => ({
     CHANGE,
     loading: false,
@@ -490,7 +491,7 @@ export default {
     stdRows: []
   }),
   computed: {
-    fromWorkOrder() { return this.$route.query.from === 'work-order' },
+    fromWorkOrder() { return this.pageRoute.query.from === 'work-order' },
     wo() { return (this.d && this.d.work_order) || {} },
     tech() { return (this.d && this.d.tech) || {} },
     editable() { return !!(this.d && this.d.can_manage && this.tech.status === 'pending' && this.wo.status === 'planned') },
@@ -527,14 +528,6 @@ export default {
     }
   },
   watch: {
-    '$route.params.id'() {
-      this.bomDialog = false
-      this.editRows = []
-      this.editVersion = ''
-      this.d = null
-      this.remark = ''
-      this.load()
-    },
     bomDialog(visible) { if (!visible) { this.itemPicker.visible = false; this.itemPickerRow = null; this.itemPickerSequence += 1 } }
   },
   beforeDestroy() { this.itemPickerSequence += 1 },
@@ -544,26 +537,28 @@ export default {
     shortDate,
     bomLabel,
     goBack() {
-      if (this.fromWorkOrder) return this.$router.push(`/production/work-orders/${this.$route.params.id}`)
-      const { mode, status, keyword, page } = this.$route.query
+      if (this.fromWorkOrder) return this.$router.push(`/production/work-orders/${this.pageRoute.params.id}`)
+      const { mode, status, keyword, page } = this.pageRoute.query
       this.$router.push({ path: '/production/tech', query: { mode: mode === 'drawings' ? 'drawings' : 'workorders', status, keyword, page } })
     },
     openDrawing(event, drawing) { if (drawing.technical_drawing) { event.preventDefault(); this.$refs.drawingFile.open(drawing) } },
     registerDrawing(drawing) { this.$refs.drawingRegister.open({ source: {type:'work_order',id:this.wo.id,file_id:drawing.id,version:this.wo.business_version}, sourceLabel:'工单 · ' + this.wo.work_order_no, fileName:drawing.original_name || drawing.drawing_name }) },
     async load() {
+      if (this._isDestroyed) return
       this.loading = true
       try {
-        const { data } = await getProductionTech(this.$route.params.id)
+        const { data } = await getProductionTech(this.pageRoute.params.id)
         this.apply(data.data)
       } catch (e) {
-        this.$message.error(errorText(e, '定制工艺工单详情加载失败'))
+        if (!this._isDestroyed && this.isPageRouteActive) this.$message.error(errorText(e, '定制工艺工单详情加载失败'))
       } finally {
         this.loading = false
       }
     },
     apply(data) {
+      if (this._isDestroyed) return
       if (!data) return this.load()
-      if (Number(data.work_order.id) !== Number(this.$route.params.id)) return
+      if (Number(data.work_order.id) !== Number(this.pageRoute.params.id)) return
       // 在折叠、排序前固定位置，旧响应只带物料键时也能区分同料的多条工序行。
       const bomLines = (data.bom_lines || []).map((row, index) => ({
         ...row,

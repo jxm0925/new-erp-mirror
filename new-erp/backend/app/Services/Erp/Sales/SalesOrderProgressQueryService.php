@@ -4,6 +4,7 @@ namespace App\Services\Erp\Sales;
 
 use App\Models\Erp\{InventorySerial, Item, MfgCuttingRun, MfgCuttingRunAllocation, MfgMaterialIssue, MfgReceipt, MfgTaskParticipant, MfgUnitComponent, MfgUnitReport, MfgWorkOrder, MfgWorkOrderLog, MfgWorkOrderOperation, MfgWorkOrderUnit, SalesOrder, SalesOrderLine, SalesShipmentLine, ShipmentDispatch, ShipmentPackingContent, ShipmentPackingOperation, ShipmentRework, ShipmentSerialResult};
 use App\Services\Erp\Manufacturing\TaskCompletionService;
+use App\Services\Erp\Manufacturing\WorkOrderQueryService;
 use App\Services\Erp\Manufacturing\CancellationProductionService;
 use App\Services\Erp\Manufacturing\OrderChangeLaborService;
 use App\Models\Erp\CancellationProductionDisposition;
@@ -477,11 +478,11 @@ final class SalesOrderProgressQueryService
         $materials = $wo->materials()->orderBy('id')->get();
         $matItemIds = $materials->pluck('component_item_id')->unique()->filter();
         $matItems = Item::query()->whereIn('id', $matItemIds)->get(['id', 'spec', 'model', 'material_grade'])->keyBy('id');
-        $bomItems = is_array($wo->bom_snapshot) ? collect(data_get($wo->bom_snapshot, 'items', []))->keyBy('id') : collect();
+        $bomItems = WorkOrderQueryService::materialPositions($wo->bom_snapshot);
         $materialList = $materials->map(function ($m) use ($wo, $matItems, $bomItems) {
             $item = $matItems->get($m->component_item_id);
-            $bomLine = $bomItems->get($m->bom_item_id);
-            $specInfo = \App\Services\Erp\Manufacturing\WorkOrderQueryService::materialSpecInfo($item, $bomLine);
+            $bomLine = $bomItems->get($m->bom_item_id ?? $m->position_path);
+            $specInfo = WorkOrderQueryService::materialSpecInfo($item, $bomLine);
             $req = (float) $m->required_qty;
             $iss = (float) $m->issued_qty;
             $isComplete = $iss + 0.00001 >= $req;

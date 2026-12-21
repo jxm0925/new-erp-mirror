@@ -72,7 +72,7 @@ class SalesOrderEditImpactService
 
     /** 订单行配置里真正影响生产的键；报价有效期等其他键只作信息记录。 */
     private const PRODUCTION_CONFIG_KEYS = [
-        'need_pump', 'electric', 'is_customized', 'is_special_customized', 'special_custom_description', 'cut_requirements',
+        'need_pump', 'electric', 'bom_options', 'is_customized', 'is_special_customized', 'special_custom_description', 'cut_requirements',
     ];
 
     private const LABELS = [
