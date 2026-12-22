@@ -2,8 +2,8 @@
 
 namespace App\Services\Erp\Crm;
 
-use App\Models\Erp\{CrmAttachment, CrmDrawingRequest, CrmDrawingRequestRevision, CrmFollowup, CrmLead, CrmOpportunity, CrmOpportunityFile, SalesCustomer, TechnicalDrawingRevision, TechnicalDrawingUsage};
-use App\Services\Erp\{TechnicalDrawingApplicationService, TechnicalDrawingSourceService};
+use App\Models\Erp\{CrmAttachment, CrmDrawingRequest, CrmDrawingRequestRevision, CrmFollowup, CrmLead, CrmOpportunity, CrmOpportunityFile, SalesCustomer, SalesOrder, TechnicalDrawingRevision, TechnicalDrawingUsage};
+use App\Services\Erp\{AuthContextService, SalesOrderConfirmedDrawingService, SalesOrderVisibilityService, TechnicalDrawingApplicationService, TechnicalDrawingSourceService};
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\UploadedFile;
@@ -389,11 +389,75 @@ final class CrmDrawingRequestService
             if (!empty($filters['lead_id'])) $q->where('lead_id', $filters['lead_id']);
         });
         if (!empty($filters['ids'])) $query->whereIn('id', $filters['ids']);
-        if ($keyword = trim((string) ($filters['keyword'] ?? ''))) $query->whereHas('revision.drawing', fn ($q) => $q->where(fn ($w) => $w->where('drawing_no', 'like', '%'.$keyword.'%')->orWhere('drawing_name', 'like', '%'.$keyword.'%')));
+        $keyword = trim((string) ($filters['keyword'] ?? ''));
+        if ($keyword !== '') {
+            $like = '%'.$keyword.'%';
+            // 多文件按版本命中一次，所有搜索分支都要受外层客户、商机及可见范围约束。
+            $query->where(function ($q) use ($like) {
+                $q->whereHas('revision.drawing', fn ($drawing) => $drawing->where('drawing_no', 'like', $like)->orWhere('drawing_name', 'like', $like))
+                    ->orWhereHas('request', fn ($request) => $request->where('request_no', 'like', $like)->orWhere('title', 'like', $like))
+                    ->orWhereHas('revision', fn ($revision) => $revision->where('original_name', 'like', $like))
+                    ->orWhereExists(fn ($files) => $files->selectRaw('1')->from('erp_technical_drawing_revision_files as f')
+                        ->whereColumn('f.revision_id', 'erp_crm_drawing_request_revisions.revision_id')
+                        ->where('f.original_name', 'like', $like));
+            });
+        }
         $page = $query->orderByDesc('id')->paginate($filters['per_page'] ?? 10);
-        $contexts = $this->sourceContexts($page->getCollection()->pluck('request'), $actor);
-        $reviews = $this->reviewStates($page->getCollection()->pluck('request'), $actor);
-        return $page->through(fn ($row) => $this->revisionRow($row, $row->request, $actor, $contexts['drawing_request:'.$row->request_id], $reviews[$row->request_id]))->toArray();
+        $rows = $page->getCollection();
+        if ($rows->isEmpty()) return $page->toArray();
+        $contexts = $this->sourceContexts($rows->pluck('request'), $actor);
+        $reviews = $this->reviewStates($rows->pluck('request'), $actor, confirmedOnly: true);
+        $drawings = app(TechnicalDrawingApplicationService::class);
+        $batch = $drawings->revisionFilesById($rows->pluck('revision'));
+        $files = [];
+        foreach ($rows as $row) {
+            $files[$row->id] = $drawings->presentFiles($row->revision, (int) $row->usage_id, revisionFiles: $batch[$row->revision_id]);
+        }
+        $references = $this->candidateOrderReferences($filters, $actor, $files);
+        return $page->through(function ($row) use ($actor, $contexts, $reviews, $files, $references) {
+            $candidateFiles = $files[$row->id];
+            foreach ($candidateFiles as $index => $file) {
+                $candidateFiles[$index]['used_in_orders'] = array_values($references[$row->id][$file['id']] ?? []);
+            }
+            return $this->revisionRow($row, $row->request, $actor, $contexts['drawing_request:'.$row->request_id], $reviews[$row->request_id], $candidateFiles);
+        })->toArray();
+    }
+
+    private function candidateOrderReferences(array $filters, object $actor, array $files): array
+    {
+        // 能看到绘图需求不代表能看到销售订单。先对订单独立应用详情页的读取权限和共享范围。
+        if (!in_array('sales_order.view', app(AuthContextService::class)->permissionCodes($actor), true)) return [];
+        $orders = SalesOrder::query()->select(['id', 'sales_order_no', 'order_status'])
+            ->where('customer_id', $filters['customer_id'])->where('order_status', '!=', 'cancelled');
+        if (!empty($filters['exclude_order_id'])) $orders->where('id', '!=', $filters['exclude_order_id']);
+        app(SalesOrderVisibilityService::class)->apply($orders, $actor, true);
+        $lines = DB::table('erp_sales_order_lines as l')->joinSub($orders, 'o', 'o.id', '=', 'l.sales_order_id')
+            ->where('l.line_status', '!=', 'removed')
+            ->where(function ($matched) use ($files) {
+                // JSON_CONTAINS 区分数字和字符串。只取命中本页版本的订单行，同时兼容旧快照中的字符串 ID。
+                foreach (array_keys($files) as $id) {
+                    $matched->orWhereJsonContains('l.drawing_snapshot->confirmed_versions', ['request_revision_id' => (int) $id])
+                        ->orWhereJsonContains('l.drawing_snapshot->confirmed_versions', ['request_revision_id' => (string) $id]);
+                }
+            })
+            ->select(['l.sales_order_id', 'o.sales_order_no', 'o.order_status', 'l.id as line_id', 'l.line_no',
+                'l.product_name', 'l.sku_name', 'l.drawing_snapshot->confirmed_versions as versions'])
+            ->orderByDesc('l.sales_order_id')->orderBy('l.line_no')->cursor();
+
+        $references = [];
+        foreach ($lines as $line) {
+            $versions = json_decode($line->versions, true);
+            unset($line->versions);
+            foreach ((array) $versions as $version) {
+                $id = (int) ($version['request_revision_id'] ?? 0);
+                if (!isset($files[$id])) continue;
+                // 历史整版可能只冻结了首份文件名，须以本页原版文件清单匹配，不以快照中的 files 截断。
+                foreach (SalesOrderConfirmedDrawingService::filterRevisionFiles($version, $files[$id]) as $file) {
+                    $references[$id][$file['id']][$line->line_id] = (array) $line;
+                }
+            }
+        }
+        return $references;
     }
 
     public function references(array $filters, object $actor): array
@@ -452,7 +516,7 @@ final class CrmDrawingRequestService
         return $result;
     }
 
-    private function reviewStates(iterable $requests, object $actor): array
+    private function reviewStates(iterable $requests, object $actor, bool $confirmedOnly = false): array
     {
         $requests = collect($requests)->keyBy('id');
         if ($requests->isEmpty()) return [];
@@ -461,8 +525,10 @@ final class CrmDrawingRequestService
         $deliveredRequestIds = $rows->pluck('request_id')->flip();
         $currentVersions = TechnicalDrawingRevision::query()->whereIn('id', $rows->pluck('revision.drawing.current_revision_id')->filter()->unique())->pluck('version_no', 'id')->all();
         $states = [];
+        // 订单候选只读已确认版本，不逐需求查询线索或商机的办理权限。
         foreach ($requests as $request) $states[$request->id] = ['rows' => $rows->where('request_id', $request->id)->values(),
-            'abilities' => $this->abilities($request, $actor, $deliveredRequestIds->has($request->id)), 'returns' => [], 'resolutions' => [], 'pending_by_drawing' => [], 'latest_by_drawing' => [], 'current_versions' => $currentVersions];
+            'abilities' => $confirmedOnly ? ['confirm' => false, 'deliver' => false] : $this->abilities($request, $actor, $deliveredRequestIds->has($request->id)),
+            'returns' => [], 'resolutions' => [], 'pending_by_drawing' => [], 'latest_by_drawing' => [], 'current_versions' => $currentVersions];
         foreach ($rows as $row) $states[$row->request_id]['latest_by_drawing'][$row->revision->drawing_id] ??= (int) $row->id;
 
         $resolutions = [];
@@ -525,12 +591,12 @@ final class CrmDrawingRequestService
             'can_modify' => (bool) ($returned && !$resolved && $review['abilities']['deliver'])];
     }
 
-    private function revisionRow(CrmDrawingRequestRevision $row, CrmDrawingRequest $request, object $actor, ?array $sourceContext = null, ?array $review = null): array
+    private function revisionRow(CrmDrawingRequestRevision $row, CrmDrawingRequest $request, object $actor, ?array $sourceContext = null, ?array $review = null, ?array $files = null): array
     {
         $sourceContext ??= $this->sourceContexts([$request], $actor)['drawing_request:'.$request->id];
         $review ??= $this->reviewStates([$request], $actor)[$request->id];
         $revision = $row->revision; $drawing = $revision->drawing;
-        $files = app(TechnicalDrawingApplicationService::class)->presentFiles($revision, (int) $row->usage_id);
+        $files ??= app(TechnicalDrawingApplicationService::class)->presentFiles($revision, (int) $row->usage_id);
         return ['id' => $row->id, 'request_revision_id' => $row->id, 'request_id' => $request->id, 'revision_id' => $revision->id, 'usage_id' => $row->usage_id,
             'request_no' => $request->request_no, 'title' => $request->title, 'customer_id' => $request->customer_id,
             'lead_id' => $request->lead_id, 'opportunity_id' => $request->opportunity_id,

@@ -11,6 +11,7 @@ use App\Models\Erp\ShipmentPackingContent;
 use App\Models\Erp\ShipmentPackingLaborSession;
 use App\Models\Erp\ShipmentPackingOperation;
 use App\Services\Erp\Inventory\InventoryTransferService;
+use App\Services\Erp\Manufacturing\BomOptionDisplay;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -1071,6 +1072,7 @@ final class ShipmentWorkstationService
                 ->unique('id')->values()->all();
             $serialIds = $line->serial_snapshot['inventory_serial_ids'] ?? [];
             return ['shipment_line_id' => (int) $line->id, 'sales_order_line_id' => (int) $line->sales_order_line_id,
+                ...BomOptionDisplay::forLine($line->orderLine),
                 'item_name' => $line->orderLine?->product_name ?: $line->orderLine?->item_name,
                 'unit_name' => $line->orderLine?->item_base_unit_name_snapshot ?: ($line->orderLine?->unit_name_snapshot ?: '件'),
                 'base_qty' => (string) $line->base_qty, 'serial_ids' => $serialIds,
@@ -1085,7 +1087,9 @@ final class ShipmentWorkstationService
                 : ($facts ? $this->packing->listProjection($op->setRelation('shipment', $shipment), $actorId, $facts)
                 : $this->packing->projection($op->setRelation('shipment', $shipment), $actorId))
                 + ['outbound' => app(ShipmentOutboundApplicationService::class)->operationStatus($op, $actorId, $facts)])->all();
-        $orderInfo = app(\App\Services\Erp\Manufacturing\OrderBrief::class)->forSalesOrder((int) $shipment->sales_order_id);
+        $lineIds = collect($readyLines)->merge(collect($activePackOps)->flatMap(fn ($op) => $op['contents'] ?? []))
+            ->pluck('sales_order_line_id')->filter()->unique()->values()->all();
+        $orderInfo = app(\App\Services\Erp\Manufacturing\OrderBrief::class)->forSalesOrder((int) $shipment->sales_order_id, visibleLineIds: $lineIds);
         $firstPackOp = $activePackOps[0] ?? null;
         return ['shipment_id' => (int) $shipment->id, 'shipment_no' => $shipment->shipment_no,
             'business_version' => (int) $shipment->business_version, 'sales_order_id' => (int) $shipment->sales_order_id,
@@ -1209,6 +1213,8 @@ final class ShipmentWorkstationService
         $shipment->loadMissing('lines.item');
         $directLines = $this->directDispatchLines($shipment, $facts['sources'], $facts['scope'])
             ->map(fn ($line) => $this->deliveryLine($line, $serialNos))->values()->all();
+        $lineIds = collect($directLines)->merge(collect($packages)->flatMap(fn ($package) => $package['delivery_lines']))
+            ->pluck('sales_order_line_id')->filter()->unique()->values()->all();
 
         $loadingLabor = $this->loadingLaborProjection($shipment, array_column($packages, 'id'), $actorId);
         $laborSummary = $this->formatLaborSummary($loadingLabor['participants'] ?? [], $loadingLabor['my']['timing'] ?? false);
@@ -1230,7 +1236,7 @@ final class ShipmentWorkstationService
             'business_version' => (int) $shipment->business_version,
             'carrier_name' => $shipment->carrier_name_snapshot,
             'tracking_no' => $shipment->tracking_no,
-            'order_info' => $shipment->sales_order_id ? app(\App\Services\Erp\Manufacturing\OrderBrief::class)->forSalesOrder((int) $shipment->sales_order_id) : null,
+            'order_info' => $shipment->sales_order_id ? app(\App\Services\Erp\Manufacturing\OrderBrief::class)->forSalesOrder((int) $shipment->sales_order_id, visibleLineIds: $lineIds) : null,
             'operation_notes' => app(OperationNoteService::class)->forShipmentStation($shipment, 'loading'),
             'ready_packages' => $packages,
             'direct_lines' => $directLines,
@@ -1245,6 +1251,8 @@ final class ShipmentWorkstationService
         $source = $content ?? $line;
         return [
             'shipment_line_id' => (int) $line->id,
+            'sales_order_line_id' => (int) $line->sales_order_line_id,
+            ...BomOptionDisplay::forLine($line->orderLine),
             'item_name' => $line->orderLine?->product_name ?: $line->orderLine?->item_name,
             'item_code' => $line->item?->item_code,
             'batch_no' => $line->batch_no,

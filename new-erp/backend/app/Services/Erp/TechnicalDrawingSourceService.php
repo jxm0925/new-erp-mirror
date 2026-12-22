@@ -250,7 +250,10 @@ final class TechnicalDrawingSourceService
 
     public function forSource(string $type, int $id): array
     {
-        return TechnicalDrawingUsage::query()->with('revision.drawing')->where('source_type', $type)->where('source_id', $id)->where('active', true)->orderBy('id')->get()->map(fn ($usage) => $this->present($usage))->all();
+        $usages = TechnicalDrawingUsage::query()->with('revision.drawing')->where('source_type', $type)->where('source_id', $id)->where('active', true)->orderBy('id')->get();
+        $versions = $type === 'work_order' && $usages->isNotEmpty()
+            ? $this->confirmedVersionsForWorkOrder(MfgWorkOrder::query()->findOrFail($id, ['id', 'sales_order_id', 'sales_order_line_id'])) : [];
+        return $usages->map(fn ($usage) => $this->present($usage, $versions[$usage->revision_id] ?? null))->all();
     }
 
     /** 订单行已明确锁定的客户确认版；不追商机现有附件或图号最新版本，也不跨订单明细。 */
@@ -258,16 +261,42 @@ final class TechnicalDrawingSourceService
     {
         if (!$wo->sales_order_id || !$wo->sales_order_line_id) return [];
         $line = SalesOrderLine::query()->where('sales_order_id', $wo->sales_order_id)->find($wo->sales_order_line_id, ['id', 'drawing_snapshot']);
-        $versions = collect((array) data_get($line?->drawing_snapshot, 'confirmed_versions', []))
-            ->filter(fn ($version) => (int) ($version['revision_id'] ?? 0) > 0 && !empty($version['confirmed_at']))
-            ->keyBy('revision_id');
-        $existingIds = TechnicalDrawingRevision::query()->whereIn('id', $versions->keys())->pluck('id');
-        return $versions->only($existingIds->all())->all();
+        $versions = [];
+        foreach ((array) data_get($line?->drawing_snapshot, 'confirmed_versions', []) as $version) {
+            $id = (int) ($version['revision_id'] ?? 0);
+            if ($id < 1 || empty($version['confirmed_at'])) continue;
+            if (!isset($versions[$id])) {
+                $versions[$id] = $version;
+                continue;
+            }
+            // 同一行的多条需求可能沿用同一技术版本。任一旧引用代表整版，否则只合并本行已选文件。
+            $current = SalesOrderConfirmedDrawingService::allowedFileIds($versions[$id]);
+            $incoming = SalesOrderConfirmedDrawingService::allowedFileIds($version);
+            if ($current === null || $incoming === null) {
+                $versions[$id]['selected_file_ids'] = null;
+            } else {
+                $ids = array_values(array_unique([...$current, ...$incoming]));
+                sort($ids);
+                $versions[$id]['selected_file_ids'] = $ids;
+            }
+        }
+        if (!$versions) return [];
+        $existingIds = TechnicalDrawingRevision::query()->whereIn('id', array_keys($versions))->pluck('id');
+        return array_intersect_key($versions, array_flip($existingIds->all()));
+    }
+
+    /** 工单另有相同版本的技术引用时，usage_id 入口也受本行选图约束。 */
+    public function confirmedForUsage(TechnicalDrawingUsage $usage): ?array
+    {
+        if ($usage->source_type !== 'work_order') return null;
+        $wo = MfgWorkOrder::query()->findOrFail($usage->source_id, ['id', 'sales_order_id', 'sales_order_line_id']);
+        return $this->confirmedVersionsForWorkOrder($wo)[$usage->revision_id] ?? null;
     }
 
     public function confirmedWorkOrderRow(MfgWorkOrder $wo, TechnicalDrawingRevision $revision, array $version): array
     {
-        $files = app(TechnicalDrawingApplicationService::class)->presentFiles($revision);
+        $files = app(TechnicalDrawingApplicationService::class)->presentFiles($revision, version: $version);
+        if (!$files) return [];
         foreach ($files as &$file) {
             $base = '/api/v1/erp/production/technical-drawings/revisions/'.$revision->id;
             $query = '?work_order_id='.$wo->id.'&file_id='.$file['id'];
@@ -282,35 +311,46 @@ final class TechnicalDrawingSourceService
             'confirmed_at' => $version['confirmed_at'], 'status_label' => '客户确认 · 沿用版本', 'inherited_from_order' => true,
             'work_order_id' => (int) $wo->id, 'source_type' => 'work_order', 'source_id' => (int) $wo->id, 'source_no' => $wo->work_order_no,
             'can_download' => true, 'can_confirm' => false, 'files' => $files, 'file_count' => count($files),
-            'original_name' => $files[0]['original_name'], 'mime_type' => $files[0]['mime_type']];
+            'original_name' => $files[0]['original_name'], 'mime_type' => $files[0]['mime_type'], 'file_size' => $files[0]['file_size']];
     }
 
     public function workOrderDrawingCount(MfgWorkOrder $wo, ?int $excludedFileId = null): int
     {
         $files = MfgDrawing::query()->where('work_order_id', $wo->id)->where('status', 'active')
             ->when($excludedFileId, fn ($query) => $query->where('id', '!=', $excludedFileId))->pluck('id');
+        $confirmed = $this->confirmedVersionsForWorkOrder($wo);
+        if (!$confirmed) return $files->count();
+        // 工单自身也绑定了同版时只统计一次；已选文件全部失效不能满足技术下发条件。
         $represented = TechnicalDrawingUsage::query()->where('source_type', 'work_order')->where('source_id', $wo->id)
-            ->where('active', true)->whereIn('source_file_id', $files)->pluck('revision_id')->all();
-        return $files->count() + count(array_diff(array_keys($this->confirmedVersionsForWorkOrder($wo)), $represented));
+            ->where('active', true)->whereIn('source_file_id', $files)->whereIn('revision_id', array_keys($confirmed))->pluck('source_file_id');
+        $count = $files->diff($represented)->count();
+        $revisionFiles = DB::table('erp_technical_drawing_revision_files')->whereIn('revision_id', array_keys($confirmed))
+            ->get(['id', 'revision_id'])->map(fn ($file) => (array) $file)->groupBy('revision_id');
+        foreach ($confirmed as $id => $version) {
+            $count += count(SalesOrderConfirmedDrawingService::filterRevisionFiles($version, $revisionFiles->get($id)?->all() ?? [['id' => 0]]));
+        }
+        return $count;
     }
 
     public function forFile(string $type, int $fileId): ?array
     {
         $usage = TechnicalDrawingUsage::query()->with('revision.drawing')->where('source_type', $type)->where('source_file_id', $fileId)->orderByDesc('active')->orderByDesc('id')->first();
-        return $usage ? $this->present($usage) : null;
+        return $usage ? $this->present($usage, $this->confirmedForUsage($usage)) : null;
     }
 
-    private function present(TechnicalDrawingUsage $usage): array
+    private function present(TechnicalDrawingUsage $usage, ?array $version = null): array
     {
         $revision = $usage->revision;
-        $files = app(TechnicalDrawingApplicationService::class)->presentFiles($revision, (int) $usage->id);
+        $files = app(TechnicalDrawingApplicationService::class)->presentFiles($revision, (int) $usage->id, $version);
+        $primary = $files[0] ?? null;
         return ['usage_id' => $usage->id, 'drawing_id' => $usage->drawing_id, 'revision_id' => $usage->revision_id,
             'drawing_no' => $revision->drawing->drawing_no, 'drawing_name' => $revision->drawing->drawing_name, 'drawing_type' => $revision->drawing->drawing_type,
             'version_no' => $revision->version_no, 'designer_name' => $revision->designer_name, 'completed_date' => $revision->completed_date?->format('Y-m-d'),
             'confirmed_at' => $revision->confirmed_at?->toDateTimeString(), 'source_file_id' => $usage->source_file_id, 'position_uid' => $usage->position_uid,
-            'original_name' => $revision->original_name, 'mime_type' => $revision->mime_type, 'can_download' => true,
-            'files' => $files, 'file_count' => count($files), 'preview_url' => $files[0]['preview_url'],
-            'download_url' => $this->fileUrl($revision->id, $usage->id), 'url' => $this->fileUrl($revision->id, $usage->id)];
+            ...array_intersect_key($version ?? [], ['selected_file_ids' => true]),
+            'original_name' => $primary['original_name'] ?? null, 'mime_type' => $primary['mime_type'] ?? null, 'can_download' => $primary['can_download'] ?? false,
+            'files' => $files, 'file_count' => count($files), 'preview_url' => $primary['preview_url'] ?? null,
+            'download_url' => $primary['download_url'] ?? null, 'url' => $primary['download_url'] ?? null];
     }
 
     public function deactivateFile(string $type, int $id, int $fileId): void

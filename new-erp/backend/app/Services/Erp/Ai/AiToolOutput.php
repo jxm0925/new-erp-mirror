@@ -64,6 +64,12 @@ final class AiToolOutput
         return in_array('L3', [$value['security_level'] ?? null, $value['sensitivity_level'] ?? null], true);
     }
 
+    /** 配置名称和特批备注会原样展示。允许“我的密钥”等正常命名，但不能把误粘贴的凭据写入配置和审计。 */
+    public static function containsCredentialValue(string $text): bool
+    {
+        return preg_match('/jterp_pat_[a-f0-9]{40}|(?<![a-z0-9])sk-[a-z0-9_-]{12,}|AIza[a-z0-9_-]{35}|bearer\s+\S{12,}/iu', $text) !== 0;
+    }
+
     /** 持久化前也要识别裸密钥和中文口令，不能因此放宽普通会话对 L3 标记的过滤。 */
     public function containsSecret(string $text): bool
     {

@@ -40,6 +40,7 @@ Page({
       const orders = workOrders(detail.lines);
       const allLines = this.data.scope === 'stock' ? orders.map(wo => ({
         id: wo.id, name: wo.name, qty_text: wo.planned_text, src_label: '备货', state_label: wo.status_label,
+        spec: wo.config_summary || display.configText(wo),
         work_order_id: wo.id, work_order_no: wo.work_order_no, can_open_work_order: wo.can_open_work_order,
         steps: (wo.operations || []).filter(op => op.lane === 'normal'), units: wo.units || [], operation_progress: wo.operation_progress,
       })) : detail.all_lines || [];
@@ -53,7 +54,8 @@ Page({
         stockOperations: this.data.scope === 'stock' ? line.steps : [],
         units: (line.units || []).map(unit => unitLink(unit, orders, line.work_order_id, detail.can_open_work_order === true && line.can_open_work_order === true)),
       }));
-      this.setData({ detail: Object.assign({}, detail, { order_info: display.orderInfo(detail.order_info), all_lines: lines }), loading: false }, () => {
+      const info = display.orderInfo(detail.order_info, detail);
+      this.setData({ detail: Object.assign({}, detail, { order_info: info, changes: display.notices(info).changes, all_lines: lines }), loading: false }, () => {
         if (this.data.scope === 'sales') wx.createSelectorQuery().in(this).select('#order-card').boundingClientRect(rect => {
           if (rect && sequence === this.sequence) this.orderCardBottom = rect.bottom + (this.scrollTop || 0);
         }).exec();

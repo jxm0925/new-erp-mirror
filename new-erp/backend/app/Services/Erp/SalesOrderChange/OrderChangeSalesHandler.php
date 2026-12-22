@@ -34,11 +34,16 @@ final class OrderChangeSalesHandler
 
     public function saveLines(SalesOrder $order, OrderChangeExecutionPlan $plan, string $operator, ?object $actor): void
     {
-        if ($plan->hasLineOperationalImpact) $this->lines->sync($order, $plan->candidate['lines'], $plan->candidate['deleted_line_ids'], $plan->candidate['draft_token'] ?? null, $operator,
-            $order->lines->pluck('id')->map(fn ($id) => (int) $id)->diff($plan->resetLineIds)->values()->all(), $plan->candidate['protected_line_splits'] ?? [],
-            $actor, $plan->candidate['confirmed_drawing_selections'] ?? null);
-        else $this->saveCommercialLinesLocked($order, $plan->candidate['lines']);
-        app(SalesOrderConfirmedDrawingService::class)->sync($order, $plan->candidate['lines'], $actor, $plan->candidate['confirmed_drawing_selections'] ?? null);
+        $drawings = $plan->candidate['confirmed_drawing_selections'] ?? null;
+        if ($plan->hasLineOperationalImpact) {
+            $this->lines->sync($order, $plan->candidate['lines'], $plan->candidate['deleted_line_ids'], $plan->candidate['draft_token'] ?? null, $operator,
+                $order->lines->pluck('id')->map(fn ($id) => (int) $id)->diff($plan->resetLineIds)->values()->all(), $plan->candidate['protected_line_splits'] ?? [],
+                $actor, $drawings);
+        } else {
+            // 商业或资料变更不重建生产行，只有这条路径需要单独保存本次核准的文件选择。
+            $this->saveCommercialLinesLocked($order, $plan->candidate['lines']);
+            app(SalesOrderConfirmedDrawingService::class)->sync($order, $plan->candidate['lines'], $actor, $drawings);
+        }
         $this->saveLineInfoFields($order, $plan->candidate['lines'], (array) ($plan->impact['diffs'] ?? []));
     }
 

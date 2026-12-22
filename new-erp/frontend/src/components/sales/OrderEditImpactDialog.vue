@@ -24,7 +24,7 @@
         </section>
 
         <section class="impact-detail-section">
-          <table class="impact-detail-table">
+          <table class="impact-detail-table" :class="{ 'with-drawings': hasDrawingChange }">
             <thead>
               <tr><th>序号</th><th>修改内容</th><th>修改前</th><th>修改后</th><th>业务影响</th><th>审核要求</th></tr>
             </thead>
@@ -128,6 +128,7 @@ export default {
   },
   data() { return { localReason: this.reason } },
   computed: {
+    hasDrawingChange() { return this.changes.some(row => row.key === 'confirmed_drawing_revision_ids') },
     requiresApproval() { return Object.values(this.approvals || {}).some(Boolean) },
     selectedProductCount() { return this.selectionGroups.filter(group => !group.parent_unit_id).reduce((sum, group) => sum + (group.selected_unit_ids || []).length, 0) },
     selectedComponentCount() { return this.selectionGroups.filter(group => group.parent_unit_id).reduce((sum, group) => sum + (group.selected_unit_ids || []).length, 0) },
@@ -370,6 +371,20 @@ export default {
 }
 .impact-detail-table th:nth-child(6),.impact-detail-table td:nth-child(6) {
   width: 110px;
+}
+.impact-detail-table.with-drawings th:first-child {
+  width: 46px;
+}
+.impact-detail-table.with-drawings th:nth-child(2) {
+  width: 20%;
+}
+.impact-detail-table.with-drawings th:nth-child(3),
+.impact-detail-table.with-drawings th:nth-child(4) {
+  width: 24%;
+}
+.impact-detail-table.with-drawings td {
+  padding: 8px;
+  overflow-wrap: anywhere;
 }
 .approval-section {
   margin-top: 15px;

@@ -97,6 +97,9 @@
   color: #7c3aed;
 }
 .f-tag.config {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   background: #eff6ff;
   color: #4767aa;
 }

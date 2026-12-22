@@ -123,7 +123,7 @@
       </view>
       <view class="f-card">
         <view class="f-heading"><text>图纸与生产要求</text><text class="f-link" data-tab="docs" bindtap="switchWorkTab">查看 {{task.docsCount}} 项 ›</text></view>
-        <view wx:if="{{task.work_order.special_requirement || task.work_order.custom_description}}" class="f-value">{{task.work_order.special_requirement || task.work_order.custom_description}}</view>
+        <view wx:if="{{task.work_order.special_requirement || task.work_order.custom_description}}" class="f-value"><text wx:if="{{task.hasBomOptions && task.work_order.special_requirement}}" class="f-muted">开单要求：</text>{{task.work_order.special_requirement || task.work_order.custom_description}}</view>
         <view class="f-row"><text class="f-key">本道用料</text><text class="f-value">{{task.totalMaterialItems}} 项{{task.totalShortCount ? ' · 缺 ' + task.totalShortCount + ' 项' : ''}}{{task.unsignedDeliveryCount ? ' · ' + task.unsignedDeliveryCount + ' 单待签收' : ''}}</text><text class="f-link" data-tab="materials" bindtap="switchWorkTab">查看与签收 ›</text></view>
       </view>
       <!-- 作业人员与工时明细 -->

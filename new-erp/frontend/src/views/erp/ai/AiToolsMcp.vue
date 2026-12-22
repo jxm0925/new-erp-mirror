@@ -2,11 +2,15 @@
   <section class="mcp-page">
     <section class="page-header" :inert="dialog ? '' : null">
       <div class="header-title">
-        <i class="brand-icon" :class="storageOnly ? 'el-icon-folder-opened' : 'el-icon-connection'" aria-hidden="true"></i>
+        <i class="brand-icon" :class="tab === 'models' ? 'el-icon-data-analysis' : storageOnly ? 'el-icon-folder-opened' : 'el-icon-connection'" aria-hidden="true"></i>
         <div>
-          <h1>{{ storageOnly ? '空间与额度管理' : 'AI 工具管理与 MCP 桥接中心' }}</h1>
+          <h1>{{ tab === 'models' ? '模型权限与用量' : storageOnly ? '空间与额度管理' : 'AI 工具管理与 MCP 桥接中心' }}</h1>
           <div class="header-sub">
-            <template v-if="tab === 'storage' && canManageStorage">
+            <template v-if="tab === 'models'">
+              <span class="scope-label">{{ modelUsageScope === 'department' ? '本部门及子部门' : '全公司' }}</span>
+              {{ canManageModelPolicy ? '设置角色权限与额度，按需为员工特批' : '查看管辖员工用量与个人特批' }}
+            </template>
+            <template v-else-if="tab === 'storage' && canManageStorage">
               <span class="scope-label">{{ companyScope ? '全公司治理' : '本部门治理' }}</span>
               管理员工文件占用与共享额度
             </template>
@@ -15,7 +19,7 @@
         </div>
       </div>
       <div class="header-actions">
-        <button v-if="canManageTools" class="endpoint-pill" :class="{ copied: endpointCopied }"
+        <button v-if="canManageTools && tab !== 'models'" class="endpoint-pill" :class="{ copied: endpointCopied }"
           :title="endpoint" aria-label="复制 MCP 端点" @click="copyEndpoint">
           <code>{{ endpoint }}</code>
           <span class="copy-state" aria-live="polite">
@@ -32,12 +36,12 @@
     <div v-if="!canManage" class="panel-card empty" role="status">
       <span v-if="booting">正在获取管理权限…</span>
       <template v-else>
-        <strong>{{ accessError || '当前账号没有工具或员工文件空间管理权限。' }}</strong>
+        <strong>{{ accessError || '当前账号没有 AI 工具、模型或员工文件空间管理权限。' }}</strong>
         <button class="btn" @click="init">重新加载</button>
       </template>
     </div>
     <template v-else>
-      <section class="kpi-grid" :aria-label="tab === 'storage' ? '员工文件空间概览' : '工具与连接概览'" :inert="dialog ? '' : null">
+      <section v-if="tab !== 'models'" class="kpi-grid" :aria-label="tab === 'storage' ? '员工文件空间概览' : '工具与连接概览'" :inert="dialog ? '' : null">
         <component :is="card.tab ? 'button' : 'article'" v-for="card in (tab === 'storage' ? storageCards : kpiCards)"
           :key="card.id" class="kpi-card" :class="{ accent: card.tab !== 'storage' && tab === card.tab }"
           :title="card.hint" :disabled="card.tab && (!tabs.includes(card.tab) || waitingForScope)" @click="activateCard(card)">
@@ -55,13 +59,20 @@
           <div ref="tabs" class="tabs">
             <button v-for="key in tabs" :key="key" class="tab-btn" :class="{ active: tab === key }"
               :aria-pressed="tab === key" @click="tab = key">
-              {{ sections[key].name }} <span class="tab-count">{{ count(key === 'storage' ? lists.storage.scopeTotal : lists[key].total) }}</span>
+              <template v-if="key === 'models'">模型权限与用量</template>
+              <template v-else>{{ sections[key].name }} <span class="tab-count">{{ count(key === 'storage' ? lists.storage.scopeTotal : lists[key].total) }}</span></template>
             </button>
             <span v-if="inkStyle" class="tab-ink" :style="inkStyle" aria-hidden="true"></span>
           </div>
         </div>
         <transition name="pane-fade" mode="out-in" :css="!reducedMotion" @before-leave="disableLeavingPane">
-          <div :key="tab" class="tab-pane">
+          <div v-if="tab === 'models'" key="models">
+            <ai-model-policy-panel v-if="canManageModelPolicy || modelUsageScope"
+              :can-manage-model-policy="canManageModelPolicy" :model-usage-scope="modelUsageScope"
+              :storage-scope="canManageStorage ? meta.permissions.storage_scope : ''" :storage-users="lists.storage.items"
+              @forbidden="loseAccess('models')" />
+          </div>
+          <div v-else :key="tab" class="tab-pane">
             <div v-if="tab === 'dataSources' && canManageSources && builtins.length" class="inline builtins">
               <strong><i class="el-icon-lock"></i> 内置受保护</strong>
               <span v-for="item in builtins" :key="item.code" class="badge slate">{{ item.name }}</span>
@@ -88,8 +99,14 @@
               <button v-if="tab === 'storage'" class="btn" :disabled="list.loading" @click="load('storage')">
                 <i class="el-icon-refresh" :class="{ spinning: list.loading }" aria-hidden="true"></i>刷新统计
               </button>
-              <button v-else class="btn btn-primary" :disabled="tab === 'tools' && toolEditorDisabled"
-                @click="open(section.dialog)"><i :class="tab === 'tokens' ? 'el-icon-key' : 'el-icon-plus'" aria-hidden="true"></i>{{ section.add }}</button>
+              <div v-else class="inline filter-actions">
+                <button v-if="tab === 'tools' && canManageTools" class="btn assign-btn"
+                  :disabled="!!Object.keys(savingTools).length" @click="open('roleTools')">
+                  <i class="el-icon-user" aria-hidden="true"></i>按角色批量分配
+                </button>
+                <button class="btn btn-primary" :disabled="tab === 'tools' && toolEditorDisabled"
+                  @click="open(section.dialog)"><i :class="tab === 'tokens' ? 'el-icon-key' : 'el-icon-plus'" aria-hidden="true"></i>{{ section.add }}</button>
+              </div>
             </div>
 
             <div v-if="list.error" class="empty">
@@ -192,7 +209,7 @@
                         <span v-else class="badge green">{{ row.security_level }}</span>
                         <span v-if="row.source_type === 'erp_view'" class="sub-text">{{ entityName(row) }} · {{ row.config.fields.length }} 个字段</span>
                         <details v-if="row.allowed_roles.length > 2" class="sub-text">
-                          <summary>{{ roleName(row.allowed_roles[0]) }}等 {{ row.allowed_roles.length }} 个角色</summary>
+                          <summary :title="row.allowed_roles.map(roleName).join('、')">{{ roleSummary(row.allowed_roles) }}<span class="role-total">等 {{ row.allowed_roles.length }} 个角色</span></summary>
                           {{ row.allowed_roles.map(roleName).join('、') }}
                         </details>
                         <span v-else-if="row.allowed_roles.length" class="sub-text">角色 · {{ row.allowed_roles.map(roleName).join('、') }}</span>
@@ -201,17 +218,19 @@
                           {{ row.required_permissions.join('、') }}
                         </details>
                         <span v-else-if="row.required_permissions.length" class="sub-text">ERP 权限 · {{ row.required_permissions.join('、') }}</span>
+                        <span v-else-if="row.code.startsWith('erp.personal.')" class="sub-text">工作台员工 · 仅本人</span>
+                        <span v-else-if="row.code === 'erp.dingtalk.attendance'" class="sub-text">按本人数据范围</span>
                         <span v-else-if="!row.allowed_roles.length" class="sub-text">{{ row.source_type === 'dify_kb' ? '未配置开放范围' : '登录员工' }}</span>
                       </td>
                       <td v-for="(label, field) in toggles" :key="field" :data-label="label">
                         <label class="switch" :title="switchHint(row, field)" :class="{ saving: savingTools[row.code] === field }"
                           :aria-busy="savingTools[row.code] === field">
-                          <input type="checkbox" :aria-label="row.name + ' ' + label" :checked="!isL3External(row, field) && row[field]"
+                          <input type="checkbox" :aria-label="row.name + ' ' + label" :checked="!externalLock(row, field) && row[field]"
                             :disabled="switchDisabled(row, field)"
                             @change="toggle(row, field)">
                           <span class="slider"></span>
                         </label>
-                        <span v-if="isL3External(row, field)" class="sub-text external-lock">L3 禁止外放</span>
+                        <span v-if="externalLock(row, field)" class="sub-text external-lock">{{ externalLock(row, field) }}</span>
                         <span v-else-if="row.source_type === 'mcp_remote'" class="sub-text">{{ field === 'enabled' ? '连接器管理' : '禁止转发' }}</span>
                       </td>
                       <td>
@@ -325,6 +344,8 @@
       @changed="load('storage')" @stale="storageStale" @close="close" />
     <ai-tool-editor v-if="dialog === 'tool'" :row="current" :meta="meta" @saved="toolSaved" @stale="refreshCatalog"
       @forbidden="loseAccess('tools')" @toast="notify" @close="close" />
+    <ai-role-tool-assign-dialog v-if="canManageTools && dialog === 'roleTools'" @close="close" @saved="bindingsSaved"
+      @forbidden="loseAccess('tools')" @stale="refreshCatalog" />
     <ai-data-source-dialog v-if="canManageSources && dialog === 'source'" :row="current"
       @saved="sourceSaved" @stale="refreshSources()" @forbidden="loseAccess('dataSources')" @close="close" />
     <ai-tool-trial v-if="dialog === 'trial'" :row="current" @close="close" />
@@ -361,9 +382,11 @@ import { listAiDataSources, updateAiDataSource, deleteAiDataSource } from '../..
 import { listAiStorageUsers, purgeAiUserChatAttachments } from '../../../api/erp/ai'
 import AiChatAttachmentsDialog from './AiChatAttachmentsDialog.vue'
 import AiStorageQuotaDialog from './AiStorageQuotaDialog.vue'
+import AiModelPolicyPanel from './AiModelPolicyPanel.vue'
 import { formatStorageBytes, formatStorageQuota } from './aiStorageFormat'
 import AiDataSourceDialog from './AiDataSourceDialog.vue'
 import AiToolEditor from './AiToolEditor.vue'
+import AiRoleToolAssignDialog from './AiRoleToolAssignDialog.vue'
 import AiToolTrial from './AiToolTrial.vue'
 import AiTokenDialog from './AiTokenDialog.vue'
 import AiConnectorDialog from './AiConnectorDialog.vue'
@@ -377,7 +400,7 @@ const sources = {
 const sections = {
   tools: {
     name: '工具管理', search: '工具编码、名称或描述', empty: '暂无工具',
-    dialog: 'tool', add: '新增工具',
+    dialog: 'tool', add: '新建工具',
     filters: {
       source_type: { '': '全部来源', ...sources },
       security_level: { '': '全部密级', L1: 'L1 一般', L2: 'L2 运营' }
@@ -427,7 +450,10 @@ function listState(key) {
 
 export default {
   name: 'AiToolsMcp',
-  components: { AiToolEditor, AiToolTrial, AiTokenDialog, AiConnectorDialog, AiDataSourceDialog, AiMcpPager, AiStorageQuotaDialog, AiChatAttachmentsDialog },
+  components: {
+    AiToolEditor, AiRoleToolAssignDialog, AiToolTrial, AiTokenDialog, AiConnectorDialog, AiDataSourceDialog,
+    AiMcpPager, AiStorageQuotaDialog, AiChatAttachmentsDialog, AiModelPolicyPanel
+  },
   data: () => ({
     sections, sources, tab: 'tools', meta: {}, booting: false, accessError: '',
     lists: Object.fromEntries(Object.keys(sections).map(key => [key, listState(key)])),
@@ -442,7 +468,9 @@ export default {
     endpoint: resolveAiMcpEndpoint()
   }),
   computed: {
-    canManage() { return this.canManageTools || this.canManageStorage },
+    canManage() { return this.tabs.length > 0 },
+    canManageModelPolicy() { return this.meta.permissions?.model_policy_manage === true },
+    modelUsageScope() { return this.meta.permissions?.model_usage_scope || '' },
     canManageTools() { return !!(this.meta.permissions?.tools_manage || this.canIssue) },
     canAnalyzeCost() { return this.meta.permissions?.cost_analyze === true },
     canManageStorage() { return this.meta.permissions?.storage_manage === true },
@@ -466,6 +494,7 @@ export default {
         keys.push('connectors')
         if (this.canManageSources) keys.push('dataSources')
       }
+      if (this.canManageModelPolicy || this.modelUsageScope) keys.push('models')
       if (this.canManageStorage) keys.push('storage')
       return keys
     },
@@ -532,14 +561,19 @@ export default {
     }
   },
   watch: {
-    tabs() { this.$nextTick(this.observeTabs) },
+    tabs(keys) {
+      if (keys.length && !keys.includes(this.tab)) this.tab = keys[0]
+      this.$nextTick(this.observeTabs)
+    },
     '$route.query.tab'(key) {
-      if (key === 'storage' && this.canManageStorage && !this.dialog) this.tab = key
+      if (this.$route.path === '/ai/tools-mcp' && !this.dialog && this.tabs.length) {
+        this.tab = this.tabs.includes(key) ? key : this.tabs[0]
+      }
     },
     tab() {
       const storage = this.lists.storage
       if (this.tab === 'storage' && storage.total === null && !storage.loading) this.load('storage')
-      this.switchedWhileLoading = this.list.loading
+      this.switchedWhileLoading = !!this.list?.loading
       this.$nextTick(this.alignInk)
     },
     'list.loading'(loading) {
@@ -646,6 +680,10 @@ export default {
     roleName(code) {
       return this.roleNames.get(code) || code
     },
+    roleSummary(codes) {
+      const roles = codes.filter(code => code !== 'admin' && code !== 'department_principal')
+      return (roles.length ? roles : codes).slice(0, 2).map(this.roleName).join('、')
+    },
     channels(row) {
       return row.channels.map(c => c === 'mcp' ? 'MCP' : 'OpenAPI').join(' + ')
     },
@@ -683,8 +721,10 @@ export default {
         if (this._isDestroyed) return
         this.meta = data.data
         if (this.canManage) {
-          this.tab = this.canManageStorage && this.$route.query.tab === 'storage' ? 'storage' : this.tabs[0]
-          this.tabs.forEach(key => this.load(key))
+          const requested = this.$route.query.tab
+          this.tab = this.tabs.includes(requested) ? requested : this.tabs[0]
+          // 模型面板独立按权限加载。仅有部门范围时绝不预取角色策略和工具目录。
+          this.tabs.filter(key => key !== 'models').forEach(key => this.load(key))
         }
       } catch (err) {
         this.accessError = errorText(err)
@@ -694,13 +734,20 @@ export default {
     },
     loseAccess(key) {
       if (!this.canManage) return
+      if (key === 'models') {
+        this.meta.permissions.model_policy_manage = false
+        this.meta.permissions.model_usage_scope = null
+        if (this.tab === key) this.tab = this.tabs[0] || 'tools'
+        this.notify('当前账号已无模型用量管理权限', true)
+        return
+      }
       if (key === 'storage') {
         clearTimeout(this._timers.storage)
         this.meta.permissions.storage_manage = false
         this.lists.storage = listState('storage')
         if (this.tab === key) {
           this.close()
-          this.tab = 'tools'
+          this.tab = this.tabs[0] || 'tools'
         }
         this.notify('当前账号已无员工文件空间管理权限', true)
         return
@@ -740,9 +787,13 @@ export default {
       this.catalogError = ''
       this.builtins = []
       this.enabledConnectors = null
-      this.meta = keepStorage ? { permissions: { storage_manage: true, storage_scope: this.meta.permissions.storage_scope } } : {}
+      const department = this.modelUsageScope === 'department'
+      this.meta = { permissions: {
+        storage_manage: keepStorage, storage_scope: this.meta.permissions?.storage_scope,
+        model_policy_manage: false, model_usage_scope: department ? 'department' : null
+      } }
       this.accessError = '当前账号没有工具及连接器管理权限。'
-      this.tab = keepStorage ? 'storage' : 'tools'
+      this.tab = this.tabs[0] || 'tools'
       for (const section of Object.keys(sections)) this.lists[section] = listState(section)
       if (keepStorage) this.load('storage')
       this.connectorCount = null
@@ -845,15 +896,17 @@ export default {
       this.dialog = ''
       this.current = null
     },
-    isL3External(row, field) {
-      return row.security_level === 'L3' && field === 'allow_external_mcp'
+    externalLock(row, field) {
+      if (field !== 'allow_external_mcp') return ''
+      if (row.security_level === 'L3') return 'L3 禁止外放'
+      return row.code === 'erp.dingtalk.attendance' ? '仅限工作台' : ''
     },
     switchDisabled(row, field) {
-      return this.isL3External(row, field) || row.source_type === 'mcp_remote' ||
+      return !!this.externalLock(row, field) || row.source_type === 'mcp_remote' ||
         !!this.savingTools[row.code] || this.lists.tools.loading
     },
     switchHint(row, field) {
-      if (this.isL3External(row, field)) return 'L3 核心机密成本工具禁止对外 MCP 调用'
+      if (this.externalLock(row, field)) return this.externalLock(row, field)
       if (row.source_type !== 'mcp_remote') return this.toggles[field]
       return field === 'enabled' ? '请在出向连接器中勾选或停用' : '禁止将远端工具转发给外部客户端'
     },
@@ -954,6 +1007,12 @@ export default {
         this.$delete(this.savingSources, row.id)
       }
     },
+    bindingsSaved() {
+      this.close()
+      this.rowErrors = Object.create(null)
+      this.notify('角色工具分配已保存')
+      this.refreshCatalog()
+    },
     toolSaved(row, trial) {
       const unchanged = this.current === row
       this.close()
@@ -1047,6 +1106,8 @@ export default {
 <style scoped src="./aiMcpDialog.css"></style>
 <style scoped>
 .mcp-page {
+  --green-hover: #00733d;
+  --green-soft: #f3faf6;
   background: var(--bg);
   color: var(--text);
   line-height: 1.6;
@@ -1294,8 +1355,8 @@ i.kpi-icon {
 }
 
 .tab-btn.active .tab-count {
-  background: #e8f7ef;
-  color: #00763f;
+  background: #e8f5ee;
+  color: var(--green-hover);
 }
 
 .endpoint-pill {
@@ -1399,6 +1460,17 @@ i.kpi-icon {
   flex-wrap: wrap;
   flex: 1;
   min-width: 0;
+}
+
+.filter-actions {
+  margin-left: auto;
+  justify-content: flex-end;
+}
+
+.tool-filters .assign-btn {
+  color: var(--green);
+  border-color: #b6dfcb;
+  background: var(--green-soft);
 }
 
 .builtins {
@@ -1585,9 +1657,13 @@ tbody:not(.placeholder-rows) tr:hover td:first-child::after {
   width: 96px;
 }
 
+.table-tools .role-total,
+.table-tools .external-lock {
+  white-space: nowrap;
+}
+
 .table-tools .external-lock {
   color: var(--amber-text);
-  white-space: nowrap;
 }
 
 .table-tools th:nth-child(6),

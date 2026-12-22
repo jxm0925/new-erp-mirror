@@ -8,8 +8,12 @@ use App\Services\Erp\Manufacturing\WorkOrderQueryService;
 use App\Services\Erp\Manufacturing\CancellationProductionService;
 use App\Services\Erp\Manufacturing\OrderChangeLaborService;
 use App\Models\Erp\CancellationProductionDisposition;
+use App\Models\Erp\ProductionRouting;
+use App\Services\Erp\BomExplosionEngine;
+use App\Services\Erp\ProductionMasterDataService;
 use App\Services\Erp\SalesOrderInventoryLockService;
 use App\Services\Erp\SalesOrderFulfillmentPolicy;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -44,6 +48,14 @@ final class SalesOrderProgressQueryService
             ->whereExists(fn (Builder $current) => $current->selectRaw('1')->from('erp_sales_order_lines as current_line')->whereColumn('current_line.id', 'erp_sales_shipment_lines.sales_order_line_id')->whereColumn('current_line.item_id', 'erp_sales_shipment_lines.item_id'))
             ->where('line_status', 'shipped')->selectRaw('sales_order_line_id, SUM(sales_qty) AS qty')->groupBy('sales_order_line_id')->pluck('qty', 'sales_order_line_id');
         $shippingStates = $this->treeShippingStates($order, $lines);
+        $awaitingProduction = $this->awaitingProductionConfirmation($order);
+        $unstarted = $awaitingProduction || $order->order_status === 'draft' ? $this->unstartedLineIds($order, $lines) : collect();
+        if ($awaitingProduction) {
+            // 已冻结供货策略的行直接读快照，只有旧行需要批量回查物料主档。
+            $lines->filter(fn ($line) => $unstarted->has($line->id)
+                && !in_array(data_get($line->item_match_snapshot, 'fulfillment_strategy'), ['production', 'purchase'], true))
+                ->loadMissing('item');
+        }
         $children = $graph['links']->groupBy('parent_work_order_id');
         $build = function (MfgWorkOrder $wo, int $lineId, array $path = [], bool $historical = false) use (&$build, $graph, $orders, $children, $operations, $installed, $workOrderLinks, $allCounts, $currentCounts, $doneByOperation): array {
             $path[] = (int) $wo->id;
@@ -93,6 +105,10 @@ final class SalesOrderProgressQueryService
             $cancelled = $line->line_status === 'removed' || $planned <= 0;
             $label = $cancelled ? '已取消' : ($shippedQty + 0.00001 >= $planned ? '已发货'
                 : ($unfinished ? ($unfinished['current_node_label'] ?: '待生产') : ($shippingStates[$line->id] ?? ($active->isNotEmpty() ? '已入库' : ($ready > 0 ? '备货 '.$this->number($ready).'/'.$this->number($planned) : '待备货')))));
+            if ($active->isEmpty() && $unstarted->has($line->id)) {
+                if ($order->order_status === 'draft') $label = '待确认';
+                elseif ($awaitingProduction && !SalesOrderFulfillmentPolicy::isPurchaseLine($line)) $label = '待生产确认';
+            }
             if (in_array($line->line_type, ['service', 'deduction', 'no_delivery'], true) || in_array($line->fulfillment_type, ['service', 'no_delivery'], true)) $label = '无需发货';
             $nodes[] = ['key' => 'line:'.$line->id, 'id' => (int) $line->id, 'type' => 'line', 'line_id' => (int) $line->id, 'work_order_id' => null,
                 'name' => $line->sku_name ?: $line->product_name ?: $line->item_name, 'subtitle' => '第 '.$line->line_no.' 行 · '.$this->number($line->order_qty).($line->unit_name_snapshot ?: ''),
@@ -102,6 +118,34 @@ final class SalesOrderProgressQueryService
                 'status_label' => $label, 'children' => $nested];
         }
         return ['data' => $nodes, 'meta' => ['order_id' => (int) $order->id, 'order_no' => $order->sales_order_no, 'permissions' => ['work_order_links' => $workOrderLinks]]];
+    }
+
+    private function awaitingProductionConfirmation(SalesOrder $order): bool
+    {
+        return $order->order_status === 'confirmed' && in_array($order->production_confirm_status, ['pending', 'blocked'], true);
+    }
+
+    /** 调用方按工单和台件判断是否已开工。即使换料、释放预留或撤销发货，也不能用当前路线覆盖原行履约事实。 */
+    private function unstartedLineIds(SalesOrder $order, EloquentCollection $lines): Collection
+    {
+        if ($order->isLegacyHistory() || !in_array($order->order_status, ['draft', 'confirmed'], true) || $order->short_closed_at) return collect();
+
+        $ids = $lines->filter(fn ($line) => $line->line_status !== 'removed'
+            && SalesOrderFulfillmentPolicy::isPhysical((string) $line->line_type)
+            && !in_array($line->fulfillment_type, ['service', 'no_delivery'], true)
+            && (float) $line->order_qty > (float) $line->cancelled_qty
+            && (float) $line->shipped_qty <= 0 && (float) $line->inventory_fulfilled_qty <= 0
+            && (float) $line->production_replenished_qty <= 0)->pluck('id');
+        if ($ids->isEmpty()) return collect();
+
+        return DB::table('erp_sales_order_lines as l')->whereIn('l.id', $ids)
+            // 数量汇总会在内存中重算补产量，原行已登记的补产也要保留。
+            ->where('l.production_replenished_qty', '<=', 0)
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('erp_inventory_reservations as r')
+                ->where('r.source_type', 'sales_order')->whereColumn('r.source_order_id', 'l.sales_order_id')
+                ->whereColumn('r.source_order_line_id', 'l.id'))
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('erp_sales_shipment_lines as sl')->whereColumn('sl.sales_order_line_id', 'l.id'))
+            ->pluck('l.id')->flip();
     }
 
     /** 树仅批量读取数量和最慢阶段，不调用逐台详情，也不装载报工和影像。 */
@@ -176,13 +220,8 @@ final class SalesOrderProgressQueryService
             abort_unless($unit, 404, '该设备不属于本订单行。');
         }
         $wo = $unit?->work_order_id ? MfgWorkOrder::query()->findOrFail($unit->work_order_id) : null;
-        $production = $wo ? $this->production($wo, $unit->unit_id ? (int) $unit->unit_id : null, $workOrderLinks)
-            : $this->sourceProduction($order, $line, $unit?->inventory_serial_id ? (int) $unit->inventory_serial_id : null, $workOrderLinks);
+        $production = $wo ? $this->production($wo, $unit->unit_id ? (int) $unit->unit_id : null, $workOrderLinks) : null;
         $subParents = $wo ? collect([$wo]) : collect();
-        if ($line->line_status === 'removed' || ($wo && ($this->historical($wo, $line) || $this->transferred($wo, $order, $line)))) {
-            $production = $this->historicalProduction($production);
-            $subParents = collect();
-        }
         if (! $unit && ! $wo) {
             $direct = MfgWorkOrder::query()->where('sales_order_id', $order->id)->where('sales_order_line_id', $line->id)->where('status', '!=', 'cancelled')->orderBy('id')->get()
                 ->reject(fn ($item) => $this->historical($item, $line) || ($item->units()->exists() && !CancellationProductionService::salesDemandUnitIds((int) $item->id)));
@@ -197,9 +236,16 @@ final class SalesOrderProgressQueryService
                 }
                 $wo = $direct->first();
                 $subParents = $direct;
+            } elseif ($quantitySummary && $this->unstartedLineIds($order, $order->lines->where('id', $line->id))->has($line->id)) {
+                return $this->routingPreview($order, $line, $quantitySummary, $workOrderLinks);
             }
         }
         $serialId = $unit?->inventory_serial_id ? (int) $unit->inventory_serial_id : null;
+        $production ??= $this->sourceProduction($order, $line, $serialId, $workOrderLinks);
+        if ($line->line_status === 'removed' || ($wo && ($this->historical($wo, $line) || $this->transferred($wo, $order, $line)))) {
+            $production = $this->historicalProduction($production);
+            $subParents = collect();
+        }
         $anonymous = ! $unit || (! $serialId && $wo && $this->untracked($wo));
         $shipment = $this->shipment($this->shipmentData($line, $serialId ? [$serialId] : ($anonymous ? null : [])), $line, $serialId, $anonymous, $wo);
         [$production, $shipment] = $this->mergeShipmentHandoff($production, $shipment, $anonymous);
@@ -217,6 +263,87 @@ final class SalesOrderProgressQueryService
                 ? '外购商品按订单行数量显示备货和发货进度。' : '工厂产品按订单行数量显示备货、生产和发货进度。') : null,
             'permissions' => ['work_order_links' => $workOrderLinks]];
         return $payload + app(OrderProgressTimeline::class)->attach($payload, $this->subGroups($subParents, $workOrderLinks));
+    }
+
+    /** 外购只匹配发货工序，自产按工单规划优先用有效标准 BOM 的适用路线。预览不加锁、不冻结。 */
+    private function previewRoutings(SalesOrderLine $line, bool $purchase): Collection
+    {
+        if (!$line->item_id) return collect();
+        $itemId = (int) $line->item_id;
+        if ($purchase) {
+            return app(ProductionMasterDataService::class)->defaultRoutingMatches($itemId, $line->product_id, $line->sku_id, false)
+                ->filter(fn ($route) => $route->operations->contains(fn ($op) => $op->execution_context === 'shipment'));
+        }
+
+        $selection = app(BomExplosionEngine::class)->select($line->product_id, $line->sku_id, $itemId,
+            requireMaterials: true, standardOnly: true);
+        $routingId = $selection['bom']?->routing_id;
+        if ($routingId) {
+            $routing = ProductionRouting::query()->where('status', 'active')->applicableToItem($itemId)
+                ->whereHas('operations', fn ($q) => $q->where('execution_context', 'production')->orWhereNull('execution_context'))
+                ->with('operations.operation')->find($routingId);
+            if ($routing) return collect([$routing]);
+        }
+        return app(ProductionMasterDataService::class)->defaultRoutingMatches($itemId, $line->product_id, $line->sku_id, false)
+            ->filter(fn ($route) => $route->operations->contains(fn ($op) => ($op->execution_context ?? 'production') === 'production'));
+    }
+
+    private function routingPreview(SalesOrder $order, SalesOrderLine $line, array $summary, bool $links): array
+    {
+        $purchase = $summary['fulfillment_strategy'] === 'purchase';
+        $matches = $this->previewRoutings($line, $purchase);
+        // 预览不进入真实时间线，否则没有待执行任务的节点会被汇总成“已全部完成”。
+        $payload = [
+            'view' => 'line', 'subject' => $this->subject($order, $line, null, $links) + ['shipment_no' => null],
+            'units_mode' => 'quantity', 'selected_unit' => null, 'unit_options' => [], 'unit_total' => 0,
+            'quantity_summary' => $summary, 'permissions' => ['work_order_links' => $links],
+            'production_records' => [], 'shipment_records' => [], 'materials' => [], 'timeline' => [], 'notice' => null,
+        ];
+        if ($matches->count() !== 1) {
+            $notice = match (true) {
+                $matches->isEmpty() && $purchase => '当前商品暂未配置工艺路线（外购发货，待备货或安排发货后将显示实际进度）',
+                $matches->isEmpty() => '当前商品暂未配置生效工艺路线（待生产确认时指定，或先在工艺路线中配置）',
+                $purchase => '当前商品匹配到 '.$matches->count().' 条生效发货工艺路线，暂无唯一默认路线，待备货或安排发货后将显示实际进度',
+                default => '当前商品匹配到 '.$matches->count().' 条生效工艺路线，暂无唯一默认路线，请在生产确认时指定',
+            };
+            return $payload + [
+                'preview_mode' => $matches->isEmpty() ? 'missing_routing' : 'multiple_routings',
+                'preview_routing' => null, 'production_nodes' => [], 'shipment_nodes' => [], 'progress' => null,
+                'preview_notice' => $notice,
+            ];
+        }
+
+        $routing = $matches->first();
+        [$hint, $title] = match (true) {
+            $order->order_status === 'draft' => ['订单尚未确认', '待确认'],
+            $purchase => ['以实际发货安排为准', '待备货'],
+            $this->awaitingProductionConfirmation($order) => ['待生产确认后正式生效', '待生产确认（尚未下达工单）'],
+            default => ['以实际工单为准', '尚未下达工单'],
+        };
+        $node = static fn (string $key, string $label) => [
+            'key' => 'preview:'.$key, 'label' => $label, 'is_preview' => true, 'status' => 'preview', 'status_label' => $purchase ? '待安排' : '待排产',
+        ];
+        $production = [];
+        $shipment = [$node('prepare', '待发准备')];
+        $endsWithLoading = false;
+        foreach ($routing->operations as $op) {
+            $name = trim((string) $op->operation?->operation_name);
+            if ($name === '') continue;
+            if (!$purchase && ($op->execution_context ?? 'production') === 'production') {
+                $production[] = $node((string) $op->id, $name);
+            } elseif ($op->execution_context === 'shipment') {
+                $shipment[] = $node((string) $op->id, $name);
+                $endsWithLoading = $op->shipment_operation_type === 'loading' || in_array($name, ['装车发运', '装车', '发货'], true);
+            }
+        }
+        // 实际装车作业与正式发运分别记账。预览只展示路线末道，避免重复的“发货”。
+        if (!$endsWithLoading) $shipment[] = $node('dispatch', '发货');
+        return $payload + [
+            'preview_mode' => 'planned_routing', 'preview_routing' => $routing->only(['id', 'routing_no', 'routing_name', 'version']),
+            'preview_notice' => "预计工艺路线 · {$routing->routing_name} V{$routing->version} · {$hint}",
+            'production_nodes' => $production, 'shipment_nodes' => $shipment,
+            'progress' => ['state' => 'preview', 'title' => $title, 'detail' => null, 'upcoming' => []],
+        ];
     }
 
     public function workOrderView(SalesOrder $order, int $workOrderId, ?string $unitKey, bool $workOrderLinks, bool $historyOnly = false): array

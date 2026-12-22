@@ -9,6 +9,10 @@
         <i class="el-icon-lock" aria-hidden="true"></i>
         L3 核心机密成本工具：权限固定为 ai.cost.analyze，永久禁止对外 MCP；仅可调整名称、用途说明或启停状态。
       </div>
+      <div v-else-if="fixedAccess" class="warn-box" role="status">
+        <i class="el-icon-lock" aria-hidden="true"></i>
+        {{ attendance ? '钉钉考勤仅限网页工作台，按员工数据范围查询，禁止对外 MCP。' : '个人工具随 AI 工作台自动生效，仅可读取本人数据。' }}
+      </div>
       <div v-if="!builtin && !remote" class="form-item">
         <label>工具类型</label>
         <div class="type-cards">
@@ -116,6 +120,9 @@
 
       <template v-if="isDify">
         <section class="dify-section mcp-reveal">
+          <div class="kb-rule">
+            企业知识库仅支持只读检索，严禁在 AI 工作台上传或修改企业知识库。如需向企业知识库入库资料，请使用专用 SKILL 工具（AI 工作台仅支持对话临时附件与本人私有的「我的个人知识库」）。
+          </div>
           <div class="inline section-head">
             <strong><i class="el-icon-connection" aria-hidden="true"></i> Dify 连接</strong>
             <label class="inline network-option">
@@ -262,7 +269,7 @@
           <small v-if="bodyError" class="error-text" role="alert">{{ bodyError }}</small>
         </div>
       </div>
-      <section v-if="!l3Builtin" class="access-section" aria-label="开放范围">
+      <section v-if="!fixedAccess" class="access-section" aria-label="开放范围">
         <div class="inline section-head">
           <strong><i class="el-icon-user" aria-hidden="true"></i> 开放范围</strong>
           <span class="badge green" aria-live="polite">已选 {{ selectedRoles.length }} 个角色</span>
@@ -285,10 +292,11 @@
           <label>允许对外 MCP</label>
           <div class="inline">
             <label class="switch">
-              <input v-model="form.allow_external_mcp" type="checkbox" :disabled="l3Builtin" aria-label="允许对外 MCP">
+              <input v-model="form.allow_external_mcp" type="checkbox" :disabled="l3Builtin || attendance" aria-label="允许对外 MCP">
               <span class="slider"></span>
             </label>
             <span v-if="l3Builtin" class="badge amber">L3 禁止外放</span>
+            <span v-else-if="attendance" class="badge amber">仅限工作台</span>
           </div>
         </div>
         <div class="form-item">
@@ -434,7 +442,7 @@ export default {
       code: row.code || '', source: row.source_type || 'erp_view',
       form: {
         name: row.name || '', description: row.description || '', enabled: row.enabled !== false,
-        allow_external_mcp: row.security_level !== 'L3' && !!row.allow_external_mcp
+        allow_external_mcp: row.security_level !== 'L3' && row.code !== 'erp.dingtalk.attendance' && !!row.allow_external_mcp
       },
       toolTypes, searchMethods, securityLevel: row.security_level || 'L2',
       dify: makeDifyConfig(row.source_type === 'dify_kb' ? config : undefined),
@@ -455,6 +463,8 @@ export default {
   computed: {
     builtin() { return this.source === 'builtin' },
     l3Builtin() { return this.builtin && this.row?.security_level === 'L3' },
+    attendance() { return this.builtin && this.code === 'erp.dingtalk.attendance' },
+    fixedAccess() { return this.l3Builtin || this.attendance || (this.builtin && this.code.startsWith('erp.personal.')) },
     remote() { return this.source === 'mcp_remote' },
     isView() { return this.source === 'erp_view' },
     isDify() { return this.source === 'dify_kb' },
@@ -696,7 +706,7 @@ export default {
       return { ...config, body_template: JSON.parse(this.bodyText) }
     },
     accessPayload() {
-      if (this.l3Builtin) return {}
+      if (this.fixedAccess) return {}
       const roles = this.selectedRoles
       const permissions = this.permissions[this.source]
       if (roles.length > 50) throw new Error('最多选择 50 个角色。')
@@ -722,7 +732,7 @@ export default {
       }
       if (!this.form.name) throw new Error('请填写工具中文名称。')
       const values = { ...this.form, description: this.form.description.trim() }
-      if (this.l3Builtin) delete values.allow_external_mcp
+      if (this.l3Builtin || this.attendance) delete values.allow_external_mcp
       if (this.builtin) return { ...changedFields(values, this.row), ...access }
       values.security_level = this.securityLevel
       if (this.isView && !this.view.fields.length) throw new Error('请至少勾选一个允许返回的安全字段。')
@@ -784,6 +794,13 @@ export default {
 
 <style scoped src="./aiMcpDialog.css"></style>
 <style scoped>
+.mcp-dialog {
+  --green-hover: #00733d;
+}
+.kb-rule {
+  color: var(--text-sub);
+  font-size: 12px;
+}
 .tool-editor-fixed ::v-deep .el-dialog:not(.is-fullscreen) {
   height: min(760px, 85vh, calc(100vh - 48px));
 }

@@ -122,7 +122,8 @@ final class PurchaseSalesDemandQueryService
                 && (int) ($version['customer_id'] ?? 0) === (int) $order->customer_id);
         $revisions = TechnicalDrawingRevision::whereKey($versions->pluck('revision_id'))->get()->keyBy('id');
         $drawings = $versions->filter(fn ($version) => $revisions->has($version['revision_id']))->map(function ($version) use ($base, $revisions) {
-            $files = app(TechnicalDrawingApplicationService::class)->presentFiles($revisions->get($version['revision_id']));
+            $files = app(TechnicalDrawingApplicationService::class)->presentFiles($revisions->get($version['revision_id']), version: $version);
+            if (!$files) return null;
             foreach ($files as &$file) {
                 $url = $base.'/drawings/'.$version['request_revision_id'];
                 $file['can_download'] = true;
@@ -131,8 +132,8 @@ final class PurchaseSalesDemandQueryService
             }
             unset($file);
             return array_intersect_key($version, array_flip(['request_revision_id', 'request_no', 'drawing_no', 'drawing_name', 'version_no', 'confirmed_at']))
-                + ['files' => $files];
-        })->values()->all();
+                + ['files' => $files, 'file_count' => count($files)];
+        })->filter()->values()->all();
         return [
             'sales_order_id' => (int) $order->id, 'sales_order_no' => $order->sales_order_no,
             'customer_name' => $order->customer_name_snapshot ?: $order->customer_name,

@@ -9,6 +9,7 @@ function packMinutes(m) { const v = Number(m || 0); return v >= 60 ? `${Math.flo
 // 发货作业（试水 / 打包 / 装车）和生产工序放在同一个「我的待做」「可接工序」里
 function decoratePack(row, tab, quality) {
   const contents = row.contents || [];
+  const configTags = display.configTags(row.order_info, row);
   const owner = (row.participants || []).find(p => p.role === 'OWNER');
   const my = row.my || {};
   const salesOrderNo = (row.order_info && row.order_info.sales_order_no) || row.sales_order_no || '';
@@ -21,6 +22,8 @@ function decoratePack(row, tab, quality) {
     statusLabel: tab === 'mine' && row.status === 'COMPLETED' ? '待出库' : PACK_STATUS[row.status] || row.status,
     timing: Boolean(my.timing),
     salesOrderNo,
+    configTags,
+    lineConfigs: configTags.length ? '' : display.lineConfigText(contents),
     product: contents.map(c => c.product_name || c.item_name).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join('、'),
     specText: contents.map(c => c.specification || c.item_spec || c.sku_name).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join('、'),
     line: [row.shipment_no, row.package_no, row.order_info && row.order_info.customer_name].filter(Boolean).join(' · '),
@@ -100,7 +103,7 @@ function decorate(row, tab, canExecute) {
     doneText: view.quantity(row.done_qty),
     percent: planned > 0 ? Math.min(100, Math.round(done / planned * 100)) : 0,
     dueText: String(row.planned_finish_date || '').slice(5, 10),
-    order_info: display.orderInfo(row.order_info),
+    order_info: display.orderInfo(row.order_info, row),
     flags: display.flags(row.order_info, row),
     opNote: row.current_op_note || row.sales_note || null,
     myHours: view.quantity(row.my_labor_hours || 0),
@@ -200,6 +203,7 @@ function buildGroups(rows, expandedMap) {
           item_name: item.item_name,
           item_code: item.item_code,
           specText: item.specText,
+          configText: display.configText(item.order_info, item),
           plannedText: item.plannedText,
           storedText: view.quantity(item.stored_qty || 0),
           unit_name: item.unit_name || item.unitShort || '件',
@@ -233,6 +237,7 @@ function buildGroups(rows, expandedMap) {
           item_name: semi.item_name,
           item_code: semi.item_code,
           specText: semi.specText || buildSpecText(semi),
+          configText: display.configText(semi.order_info, semi),
           plannedText: semi.plannedText || view.quantity(semi.planned_qty),
           storedText: semi.storedText || view.quantity(semi.stored_qty),
           unit_name: semi.unit_name || '件',
@@ -250,7 +255,11 @@ function buildGroups(rows, expandedMap) {
     // 子工单当前工序和人员：上级工序可先开工等子件，折叠时也要能看到谁在做。
     const progressById = {};
     semiList.forEach(semi => { progressById[String(semi.id)] = (semi.progress || []).join('；'); });
-    group.subGroups.forEach(sub => { sub.progressText = progressById[String(sub.id)] || ''; });
+    const mainConfig = group.main.flags.filter(tag => tag.tone === 'config').map(tag => tag.text).join(' · ');
+    group.subGroups.forEach(sub => {
+      sub.progressText = progressById[String(sub.id)] || '';
+      if (sub.configText === mainConfig) sub.configText = '';
+    });
 
     const mainOpNames = group.mainTasks
       .map(t => t.title)
@@ -287,7 +296,7 @@ function reviewMedia(media, photos) {
 }
 
 function decorateReview(row, kind) {
-  row = Object.assign({}, row, { order_info: display.orderInfo(row.order_info) });
+  row = Object.assign({}, row, { order_info: display.orderInfo(row.order_info, row), configTags: display.configTags(row.order_info, row) });
   if (kind === 'scrap') {
     return Object.assign({}, row, {
       key: `s${row.id}`,

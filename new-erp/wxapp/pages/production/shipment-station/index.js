@@ -53,10 +53,15 @@ function deliveryLine(row) {
   return Object.assign({}, row, { qtyText: view.quantity(row.base_qty), serialText: (row.serial_nos || []).join('、') });
 }
 function deliveryPackage(row) {
-  return Object.assign({}, row, { delivery_lines: (row.delivery_lines || []).map(deliveryLine) });
+  return Object.assign({}, row, {
+    delivery_lines: (row.delivery_lines || []).map(deliveryLine),
+    lineConfigs: display.lineConfigText(row.delivery_lines),
+  });
 }
 function deliveryKey(row) {
-  return JSON.stringify([row.package_no, row.item_code, row.batch_no, row.base_qty, row.serial_nos, row.delivery_lines]);
+  // 销售选配随刷新实时展示，新增的展示字段不参与原有扫码核货比对。
+  const lines = row.delivery_lines?.map(({ sales_order_line_id, bom_option_items, bom_options_text, config_summary, ...line }) => line);
+  return JSON.stringify([row.package_no, row.item_code, row.batch_no, row.base_qty, row.serial_nos, lines]);
 }
 const display = require('../../../utils/production-display');
 const request = require('../../../utils/erp-request');
@@ -229,7 +234,13 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
   applyDetail(raw) {
     this.rawDetail = raw;
     const station = this.data.station;
-    const detail = display.stationRow(raw, station);
+    const ops = raw.active_packing_operations || [];
+    const chosen = this.data.creatingPackage ? null : ops.find(op => op.id === this.selectedOperationId) || raw.history_operation
+      || (!this.data.canExecute && this.data.canQuality && ops.find(op => op.allowed_actions?.inspect))
+      || ops.find(op => op.my && op.my.timing) || ops.find(op => op.my && op.my.is_participant) || ops[0];
+    const operation = station === 'water_test' ? this.decorate(raw) : (station === 'pack' && chosen ? this.decorate(chosen) : { allowed_actions: {}, contents: [], media: [], serialResults: [], my: {} });
+    // 切换包裹时，页首标签、订单信息和改选提醒都应对应当前作业。
+    const detail = display.stationRow(operation.order_info ? Object.assign({}, raw, { order_info: operation.order_info }) : raw, station);
     // 只保留本单未变的核对记录。包裹内容、批次、数量或设备已变时需要重新核对。
     const previous = this.data.detail || {};
     detail.ready_packages = (raw.ready_packages || []).map(deliveryPackage).map(row => Object.assign(row, {
@@ -238,11 +249,6 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     detail.direct_lines = (raw.direct_lines || []).map(deliveryLine).map(row => Object.assign(row, {
       verified: (previous.direct_lines || []).some(old => old.shipment_line_id === row.shipment_line_id && old.verified && deliveryKey(old) === deliveryKey(row)),
     }));
-    const ops = raw.active_packing_operations || [];
-    const chosen = this.data.creatingPackage ? null : ops.find(op => op.id === this.selectedOperationId) || raw.history_operation
-      || (!this.data.canExecute && this.data.canQuality && ops.find(op => op.allowed_actions?.inspect))
-      || ops.find(op => op.my && op.my.timing) || ops.find(op => op.my && op.my.is_participant) || ops[0];
-    const operation = station === 'water_test' ? this.decorate(raw) : (station === 'pack' && chosen ? this.decorate(chosen) : { allowed_actions: {}, contents: [], media: [], serialResults: [], my: {} });
     // 从质检待办进入时，服务端可单独返回已授权工序。其他商品缺路线不能挡住这道已完工待检的工序。
     if (operation.packInspection) detail.routeBlockedOnly = false;
     // 从「我的待做」按作业 ID 进入的质检岗，操作可能只在已授权的单条投影里，其他商品缺路线不影响这次检验。
@@ -251,9 +257,8 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     detail.my = labor && labor.my || {};
     detail.participants = (labor && labor.participants || []).filter(p => p.is_active !== false);
     detail.ownerId = labor && labor.owner_legacy_id || (detail.participants.find(p => p.role === 'OWNER') || {}).employee_legacy_id || 0;
-    detail.order_info = display.orderInfo(operation.order_info || raw.order_info);
     const notice = display.notices(detail.order_info, operation.operation_notes || raw.operation_notes || {}, detail.operationName,
-      station === 'water_test' && detail.order_info ? detail.order_info.config_summary : '');
+      station === 'water_test' ? detail.config_summary : '');
     detail.changes = notice.changes; detail.notice = notice.mustKnow;
     if (station === 'pack' && operation.id) detail.title = operation.contents.map(item => (item.product_name || item.item_name) + ' × ' + item.qtyText).join(' + ');
     detail.completed = station === 'pick' ? ['COMPLETED', 'CANCELLED'].includes((raw.pick_task || {}).status)

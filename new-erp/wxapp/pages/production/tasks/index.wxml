@@ -43,6 +43,7 @@
     <view class="f-between"><text class="f-tag soft-red">{{item.kind === 'scrap' ? '报废审批' : '不良处置'}}</text><text class="f-muted">申请人 {{item.who}}</text></view>
     <view wx:if="{{item.submitted_at}}" class="mt-muted">{{item.submitted_at}}</view>
     <view class="f-title">{{item.product_name || item.item_name}} · {{item.operation_name}}</view>
+    <template is="final-flags" data="{{flags: item.configTags}}" />
     <view class="f-row"><text class="f-key">设备</text><text class="f-value mono">{{item.line}}</text></view>
     <block wx:if="{{item.order_info}}">
       <view class="f-row"><text class="f-key">订单</text><text class="f-value">{{item.order_info.sales_order_no}} · {{item.order_info.customer_name}}</text></view>
@@ -59,6 +60,8 @@
 
   <view wx:for="{{packs}}" wx:key="id" class="f-card" data-id="{{item.id}}" bindtap="openPack">
     <view class="f-between"><text class="f-bold">{{item.product}} · {{item.title}}</text><text class="f-tag soft-red">{{item.statusLabel}}</text></view>
+    <template is="final-flags" data="{{flags: item.configTags}}" />
+    <view wx:if="{{item.lineConfigs}}" class="f-row"><text class="f-key">配置选配</text><text class="f-value">{{item.lineConfigs}}</text></view>
     <view class="f-muted">{{item.line}}</view>
     <view wx:if="{{item.salesOrderNo}}" class="f-row"><text class="f-key">订单号</text><text class="f-value mono">{{item.salesOrderNo}}</text></view>
     <view class="f-row"><text class="f-key">工时</text><text class="f-value">{{item.ownerName}} · 本人 {{item.myText}}</text></view>
@@ -95,6 +98,7 @@
       <view wx:if="{{group.expanded}}">
         <view wx:for="{{group.subGroups}}" wx:for-item="sub" wx:key="id" class="wo-sub-card">
           <view data-id="{{sub.id}}" bindtap="openWorkOrder"><view class="f-between"><text class="f-bold">{{sub.product_name}} × {{sub.plannedText}}{{sub.unit_name}}</text><text class="f-link">子工单详情 ›</text></view><view class="f-muted mono">{{sub.work_order_no}}</view><view wx:if="{{sub.specText}}" class="f-muted">{{sub.specText}}</view><view wx:if="{{sub.progressText}}" class="f-muted">{{sub.progressText}}</view></view>
+          <view wx:if="{{sub.configText}}" class="f-muted">{{sub.configText}}</view>
           <view wx:if="{{sub.paused}}" class="mt-note">已暂停{{sub.pause_reason ? '：' + sub.pause_reason : ''}}</view>
           <block wx:for="{{sub.tasks}}" wx:key="key"><template is="task-row" data="{{item, tab, busy}}" /></block>
           <view wx:if="{{!sub.tasks.length}}" class="f-muted" data-id="{{sub.id}}" bindtap="openWorkOrder">已入库 {{sub.storedText || 0}}/{{sub.plannedText}}{{sub.unit_name}} · 查看子工单 ›</view>
@@ -110,11 +114,12 @@
       <template is="final-flags" data="{{flags: order.flags}}" />
       <view class="f-row"><text class="f-key">销售</text><text class="f-value">{{order.order_info.salesperson_name}}</text></view>
       <view class="f-row"><text class="f-key">地址</text><text class="f-value">{{order.order_info.address}}</text></view>
-      <view class="f-row"><text class="f-key">订单内容</text><view class="f-value"><block wx:for="{{order.content_items}}" wx:key="index"><text>{{index ? '、' : ''}}{{item.name}} {{item.qty}}（</text><text class="f-{{item.tone}}">{{item.state}}</text><text>）</text></block></view></view>
+      <view class="f-row"><text class="f-key">订单内容</text><view class="f-value"><block wx:for="{{order.content_items}}" wx:key="index"><text>{{index ? '、' : ''}}{{item.name}}{{item.configText ? '（' + item.configText + '）' : ''}} {{item.qty}}（</text><text class="f-{{item.tone}}">{{item.state}}</text><text>）</text></block></view></view>
       <template wx:if="{{order.order_info}}" is="final-order-notes" data="{{info: order.order_info}}" />
     </block>
     <block wx:else>
       <view class="f-title">{{order.products}} × {{order.planned_text}}</view>
+      <template is="final-flags" data="{{flags: order.flags}}" />
       <view class="f-row"><text class="f-key">备货原因</text><text class="f-value">{{order.stock_reason}}</text></view>
       <view class="f-row"><text class="f-key">下单人</text><text class="f-value">{{order.created_by_name}}</text></view>
       <template is="final-steps" data="{{steps: order.steps}}" />

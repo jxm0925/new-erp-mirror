@@ -84,6 +84,8 @@ final class OrderProgressQueryService
                 'products' => collect($allLines)->pluck('name')->unique()->implode('、'),
                 'content_items' => array_map(fn ($l) => [
                     'name' => $l['name'],
+                    'bom_option_items' => $l['bom_option_items'],
+                    'config_summary' => $l['config_summary'],
                     'qty' => $l['qty_text'],
                     'src' => $l['src_label'],
                     'state' => $l['state_label'],
@@ -108,7 +110,7 @@ final class OrderProgressQueryService
                 $q->where(fn ($q) => $q->where('work_order_no', 'like', $like)->orWhere('product_name', 'like', $like)
                     ->orWhere('sku_name', 'like', $like)->orWhere('item_name', 'like', $like));
             })
-            ->orderByDesc('id')->paginate($filters['per_page'] ?? 10, array_merge(self::WORK_ORDER_FIELDS, ['planned_finish_date', 'remark', 'created_by_name']));
+            ->orderByDesc('id')->paginate($filters['per_page'] ?? 10, array_merge(self::WORK_ORDER_FIELDS, ['planned_finish_date', 'remark', 'created_by_name', 'bom_snapshot']));
 
         $woIds = $page->getCollection()->modelKeys();
         $stepsByWo = $woIds === [] ? collect() : MfgWorkOrderOperation::query()
@@ -134,7 +136,7 @@ final class OrderProgressQueryService
                 ])->values()->all(),
                 'status_label' => WorkOrderQueryService::STATUS_LABELS[$wo->status] ?? '待处理',
                 'summary' => '备货工单',
-            ] + $this->overview(collect([$wo]), null);
+            ] + BomOptionDisplay::fromSnapshot($wo->bom_snapshot) + $this->overview(collect([$wo]), null);
         });
 
         return $page->toArray();
@@ -207,7 +209,7 @@ final class OrderProgressQueryService
     {
         $canOpenWorkOrder = $actor && app(WorkOrderReadAccessService::class)->canView($actor, true);
         if ($scope === 'stock') {
-            $roots = MfgWorkOrder::query()->where('source_type', 'stock')->whereKey($id)->get(self::WORK_ORDER_FIELDS);
+            $roots = MfgWorkOrder::query()->where('source_type', 'stock')->whereKey($id)->get([...self::WORK_ORDER_FIELDS, 'bom_snapshot']);
             if ($roots->isEmpty()) throw new WorkOrderDomainException('not_found', '该备货工单不存在。', 404);
             $orderNo = $roots->first()->work_order_no;
             $salesOrderId = null;
@@ -220,11 +222,11 @@ final class OrderProgressQueryService
             $cancelled = $order->order_status === 'cancelled';
         }
 
-        [$workOrders, $children] = $roots->isEmpty() ? [collect(), []] : $this->workOrderTree($roots, $salesOrderId);
+        [$workOrders, $children] = $roots->isEmpty() ? [collect(), []] : $this->workOrderTree($roots, $salesOrderId, $scope === 'stock');
         $operations = $workOrders->isEmpty() ? collect() : $this->operations($workOrders, $executorId, $cancelled);
         $units = $workOrders->isEmpty() ? collect() : $this->units($workOrders);
         $progress = $workOrders->isEmpty() ? [] : $this->operationProgress($workOrders);
-        $node = function (int $id, array $path = []) use (&$node, $workOrders, $children, $operations, $units, $progress, $canOpenWorkOrder): array {
+        $node = function (int $id, array $path = []) use (&$node, $workOrders, $children, $operations, $units, $progress, $canOpenWorkOrder, $scope): array {
             $wo = $workOrders[$id];
             $path[$id] = true;
             $childIds = array_values(array_filter($children[$id] ?? [], fn ($childId) => ! isset($path[$childId])));
@@ -240,7 +242,7 @@ final class OrderProgressQueryService
                 'units' => $units->get($id, []),
                 'operations' => $operations->get($id, collect())->all(),
                 'children' => array_map(fn ($childId) => $node($childId, $path), $childIds),
-            ];
+            ] + ($scope === 'stock' ? BomOptionDisplay::fromSnapshot($wo->bom_snapshot) : []);
         };
 
         if ($scope === 'stock') {
@@ -334,10 +336,15 @@ final class OrderProgressQueryService
             $unit = $line->unit_name_snapshot ?: '件';
             $qtyText = $this->qty($effective).' '.$unit;
             if ((float) $line->cancelled_qty > 0) $qtyText .= '（已取消 '.$this->qty((float) $line->cancelled_qty).'）';
+            $config = BomOptionDisplay::forLine($line);
+            $parts = array_column($config['bom_option_items'], 'text')
+                ?: array_filter([$line->electric, $line->need_pump ? '需控原水泵' : null]);
+            if ($line->sku_name && $line->sku_name !== $name && $line->sku_name !== $config['config_summary']) {
+                array_unshift($parts, $line->sku_name);
+            }
             $base = ['id' => (int) $line->id, 'name' => $name,
-                'spec' => trim(implode(' · ', array_filter([$line->sku_name && $line->sku_name !== $name ? $line->sku_name : null,
-                    $line->electric ?: null, $line->need_pump ? '需控原水泵' : null]))),
-                'qty_text' => $qtyText, 'effective_qty' => $effective, 'cancelled_qty' => (float) $line->cancelled_qty];
+                'spec' => trim(implode(' · ', array_unique($parts))),
+                'qty_text' => $qtyText, 'effective_qty' => $effective, 'cancelled_qty' => (float) $line->cancelled_qty] + $config;
             if (! \App\Services\Erp\SalesOrderFulfillmentPolicy::isPhysical((string) $line->line_type)) {
                 return $base + ['src_label' => '服务', 'state_label' => $cancelled ? '已取消' : '不发货', 'state_cls' => 'muted',
                     'work_order_id' => null, 'work_order_no' => null, 'steps' => [], 'units' => [], 'fulfillment_parts' => [],
@@ -475,7 +482,7 @@ final class OrderProgressQueryService
         return MfgWorkOrder::query()->where('source_type', 'sales_order');
     }
 
-    private function workOrderTree(Collection $roots, ?int $salesOrderId): array
+    private function workOrderTree(Collection $roots, ?int $salesOrderId, bool $withBom = false): array
     {
         $roots = $roots->keyBy('id');
         $orders = $roots;
@@ -487,7 +494,7 @@ final class OrderProgressQueryService
             $next = $links->pluck('child_work_order_id')->diff($orders->keys())->unique()->values()->all();
             $new = MfgWorkOrder::query()->whereKey($next)
                 ->where(fn ($q) => $q->whereNull('sales_order_id')->orWhere('sales_order_id', $salesOrderId))
-                ->get(self::WORK_ORDER_FIELDS)->keyBy('id');
+                ->get($withBom ? [...self::WORK_ORDER_FIELDS, 'bom_snapshot'] : self::WORK_ORDER_FIELDS)->keyBy('id');
             $orders = $orders->union($new);
             foreach ($links as $link) {
                 if ($orders->has($link->child_work_order_id) && ! $roots->has($link->child_work_order_id)) {

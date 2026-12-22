@@ -35,12 +35,13 @@ class WorkshopReferenceService
             $tech = MfgWorkOrderTech::query()->where('work_order_id', $current->id)->first();
             $this->note($result, '技术说明', $tech?->remark, $source);
             // 本工单的随单图排在关联技术版、上级工单和订单资料之前，不以定制技术单为前提。
-            $revisionIds = [];
+            $confirmed = $drawingSources->confirmedVersionsForWorkOrder($current);
             $drawings = $depth === 0 && $currentDrawings !== null ? $currentDrawings : $workOrderDrawings->activeForWorkOrder((int) $current->id);
             foreach ($drawings as $drawing) {
                 $version = $drawing['technical_drawing'];
+                // 复用的工单附件可能仍指向整版首件；相同版本只走下方订单行的鉴权链接。
+                if (isset($confirmed[$version['revision_id'] ?? 0])) continue;
                 if (!empty($version['files'])) {
-                    $revisionIds[] = $version['revision_id'];
                     foreach ($version['files'] as $file) {
                         $this->file($result, ['id' => 'drawing-'.$drawing['id'].'-'.$file['id'], 'name' => $file['original_name'],
                             'original_name' => $file['original_name'], 'url' => $file['download_url'], 'mime_type' => $file['mime_type'],
@@ -54,10 +55,9 @@ class WorkshopReferenceService
                     'version' => $drawing['version_no'], 'updated_at' => $drawing['uploaded_at'],
                     'source' => $source.' · 加工/焊接图纸']);
             }
-            $confirmed = $drawingSources->confirmedVersionsForWorkOrder($current);
             foreach (TechnicalDrawingRevision::query()->with('drawing')->whereIn('id', array_keys($confirmed))->get() as $revision) {
-                if (in_array($revision->id, $revisionIds)) continue;
                 $version = $drawingSources->confirmedWorkOrderRow($current, $revision, $confirmed[$revision->id]);
+                if (!$version) continue;
                 foreach ($version['files'] as $file) {
                     $this->file($result, ['id' => 'confirmed-'.$current->id.'-'.$revision->id.'-'.$file['id'], 'name' => $file['original_name'],
                         'original_name' => $file['original_name'], 'url' => $file['download_url'], 'mime_type' => $file['mime_type'],

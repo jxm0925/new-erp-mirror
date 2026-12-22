@@ -129,18 +129,41 @@ final class AiAgentService
     {
         $this->assertWorkspace($actor, $permCodes);
         $query = $this->visibleQuery($actor, $permCodes)->with('publishedVersion');
+        if (!empty($filters['workspace_only'])) {
+            // 管理员在工作室能管理他人的个人项，工作台需要在分页前排除这些项。
+            $query->where(fn (Builder $q) => $q->where('scope_type', 'system')
+                ->orWhere(fn (Builder $personal) => $personal->where('scope_type', 'personal')->where('owner_legacy_id', $actor->legacy_id)))
+                ->whereHas('publishedVersion', fn (Builder $version) => $version->whereColumn('agent_id', 'erp_ai_agents.id'));
+        }
         if (empty($filters['include_disabled'])) $query->where('status', 'published');
         elseif (!$this->canManage($actor)) $query->where(fn ($q) => $q->where('status', 'published')->orWhere('owner_legacy_id', $actor->legacy_id));
         if (!empty($filters['keyword'])) $query->where('name', 'like', '%'.addcslashes($filters['keyword'], '\\%_').'%');
         $catalogs = [];
         return $query->orderBy('sort_order')->orderBy('id')->paginate($filters['per_page'] ?? 10)->through(function (AiAgent $agent) use ($actor, $permCodes, &$catalogs): array {
-            $level = $agent->security_level;
-            $catalogs[$level] ??= $this->tools->availableForAgent($actor, $permCodes, $level);
-            $this->includeGeneralTools($agent, $catalogs[$level]);
-            return $agent->toArray() + ['is_mine' => $agent->scope_type === 'personal' && (int) $agent->owner_legacy_id === (int) $actor->legacy_id,
-                'can_manage' => $level !== 'L3' && ($this->canManage($actor)
-                    || ($agent->scope_type === 'personal' && (int) $agent->owner_legacy_id === (int) $actor->legacy_id))];
+            return $this->formatForWorkspace($agent, $actor, $permCodes, $catalogs);
         })->toArray();
+    }
+
+    private function formatForWorkspace(AiAgent $agent, object $actor, array $permCodes, array &$catalogs = []): array
+    {
+        $level = $agent->security_level;
+        $catalogs[$level] ??= $this->tools->availableForAgent($actor, $permCodes, $level);
+        $this->includeGeneralTools($agent, $catalogs[$level]);
+        $mine = $agent->scope_type === 'personal' && (int) $agent->owner_legacy_id === (int) $actor->legacy_id;
+        return $agent->toArray() + ['is_mine' => $mine, 'can_manage' => $level !== 'L3' && ($this->canManage($actor) || $mine)];
+    }
+
+    private function visiblePublishedAgent(string $code, object $actor, array $permCodes): ?AiAgent
+    {
+        $agent = $this->visibleQuery($actor, $permCodes)->where('code', $code)->where('status', 'published')->with('publishedVersion')->first();
+        return $agent && $agent->publishedVersion && (int) $agent->publishedVersion->agent_id === (int) $agent->id ? $agent : null;
+    }
+
+    public function findForWorkspace(string $code, object $actor, array $permCodes): ?array
+    {
+        $this->assertWorkspace($actor, $permCodes);
+        $agent = $this->visiblePublishedAgent($code, $actor, $permCodes);
+        return $agent ? $this->formatForWorkspace($agent, $actor, $permCodes) : null;
     }
 
     public function resolve(string $code, object $actor, array $permCodes): array
@@ -154,8 +177,8 @@ final class AiAgentService
                     .'缺少的业务能力单独列为 missing_capabilities，发布需用户点击确认，聊天本身不会自动发布。当前真实工具目录：'
                     .json_encode($catalog, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)];
         }
-        $agent = $this->visibleQuery($actor, $permCodes)->where('code', $code)->where('status', 'published')->with('publishedVersion')->first();
-        abort_unless($agent && $agent->publishedVersion && (int) $agent->publishedVersion->agent_id === (int) $agent->id, 404, '智能体不存在、已停用或不在可见范围。');
+        $agent = $this->visiblePublishedAgent($code, $actor, $permCodes);
+        abort_unless($agent, 404, '智能体不存在、已停用或不在可见范围。');
         $this->includeGeneralTools($agent, $this->tools->availableForAgent($actor, $permCodes, $agent->security_level));
         return ['id' => $agent->id, 'code' => $agent->code, 'name' => $agent->name, 'security_level' => $agent->security_level]
             + $agent->publishedVersion->only(['system_prompt', 'tool_codes', 'quick_prompts', 'temperature', 'service_code', 'model_name']);

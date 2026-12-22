@@ -10,6 +10,7 @@ use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 final class AiDifyKnowledgeService
 {
+    public const READ_ONLY_NOTICE = '企业知识库仅支持只读检索，严禁在 AI 工作台上传或修改企业知识库；如需向企业知识库入库资料，请使用专用 SKILL 工具（AI 工作台仅支持对话临时附件与本人私有的「我的个人知识库」）。';
     public const DEFAULT_LIMIT = 10;
     public const MAX_LIMIT = 50;
     private const READ_LIMIT = 20;

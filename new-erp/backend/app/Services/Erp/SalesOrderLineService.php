@@ -35,7 +35,7 @@ class SalesOrderLineService
     ): void {
         $this->deleteExplicitLines($order, $deletedLineIds, $operator);
         $drawings = app(SalesOrderConfirmedDrawingService::class);
-        $confirmedDrawingSelections ??= $drawings->prepare($order, $lines, $actor);
+        $confirmedDrawingSelections ??= $drawings->prepare($order, $lines, $actor, protectedLineSplits: $protectedLineSplits);
 
         $pending = $configurable = [];
         foreach (array_values($lines) as $index => $line) {
@@ -54,6 +54,7 @@ class SalesOrderLineService
                     ? $this->splitPayload($order, $line, $index, $splitSource)
                     : $this->payload($order, $line, $index, $existing));
             $drawingSource = $existing ?: ($splitSource && (int) $splitSource->sku_id === (int) $line['sku_id'] ? $splitSource : null);
+            // 所有行都在此按服务端解析结果冻结，不能让新行、拆行或保留行直接采信客户端提交的文件快照。
             $data['drawing_snapshot'] = $drawings->snapshot($order, $line, $drawingSource, $actor, $confirmedDrawingSelections, $index);
             $pending[$index] = [$existing, $data];
             if (isset($data['configuration_snapshot'])) $configurable[$index] = $data;
@@ -115,7 +116,6 @@ class SalesOrderLineService
             'need_pump' => $configuration['need_pump'], 'electric' => $configuration['electric'],
             'is_customized' => $configuration['is_customized'], 'is_special_customized' => $configuration['is_special_customized'],
             'customization_description' => $configuration['special_custom_description'], 'configuration_snapshot' => $configuration,
-            'drawing_snapshot' => $line['drawing_snapshot'] ?? $source->drawing_snapshot,
             'technical_attachment_snapshot' => $line['technical_attachment_snapshot'] ?? $source->technical_attachment_snapshot,
             'remark' => $line['remark'] ?? $source->remark,
         ]);
@@ -292,7 +292,6 @@ class SalesOrderLineService
                 'fulfillment_factor' => $requirement['factor'],
                 'item_base_required_qty' => $requirement['base_qty'],
             ] : null,
-            'drawing_snapshot' => $line['drawing_snapshot'] ?? $existing?->drawing_snapshot,
             'technical_attachment_snapshot' => $line['technical_attachment_snapshot'] ?? $existing?->technical_attachment_snapshot,
             'inspection_snapshot' => ['delivery_inspection_required' => (bool) $sku->delivery_inspection_required],
             'image' => $sku->image ?: $product->image,

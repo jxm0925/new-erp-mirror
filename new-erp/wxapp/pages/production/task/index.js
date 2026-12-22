@@ -97,8 +97,13 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
     wx.setNavigationBarTitle({ title: task.title || task.operation_name || '工序作业' });
     const unitShort = task.unit_short || '台';
     const noun = task.unit_word === '台设备' || !task.unit_word ? '设备' : (task.work_order.item_name || '件');
-    const oi = task.order_info || {};
-    const notes = display.notices(oi, task.must_know || task, task.operation_name, (task.must_know && task.must_know.config_summary) || wo.special_requirement || wo.custom_description || buildSpecText(wo));
+    const orderInfo = display.orderInfo(task.order_info, task);
+    const oi = orderInfo || {};
+    const optionsChanged = (oi.changed || []).some(change => change.field === 'bom_options_text');
+    // 开单要求里可能含有当时的选配。销售清空选项后，不能再拿它补回当前配置。
+    const config = display.configText(oi, wo) || task.must_know?.config_summary || task.config_summary
+      || wo.config_summary || oi.config_summary || (optionsChanged ? '' : wo.special_requirement || wo.custom_description || buildSpecText(wo));
+    const notes = display.notices(oi, task.must_know || task, task.operation_name, config);
     const salesOrderNo = oi.sales_order_no || wo.sales_order_no || '';
     const salespersonName = oi.salesperson_name || wo.salesperson_name || '';
     const customerName = oi.customer_name || wo.customer_name || '';
@@ -175,7 +180,8 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
       lane: task.lane || 'normal',
       task: Object.assign({}, task, {
         units,
-        order_info: display.orderInfo(task.order_info),
+        order_info: orderInfo,
+        hasBomOptions: Boolean(oi.bom_option_items?.length || wo.bom_option_items?.length || optionsChanged),
         flags: display.flags(oi, wo), changes: notes.changes, notice: notes.mustKnow,
         all_operation_notes: (task.all_operation_notes || []).filter(note => note.content),
         unitShort, noun, isRework: task.lane === 'rework',

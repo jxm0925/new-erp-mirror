@@ -113,7 +113,9 @@ final class TaskQueryService
             $w = $wos->get($ref->work_order_id);
             $r = ($ref->kind === 'plan' ? $plans : $reports)->get($ref->id);
             if (! $w || ! $r) continue; // 翻页查询期间可能已有其他负责人处理。
-            $common = ['kind' => $ref->kind, 'submitted_at' => $ref->submitted_at, 'order_info' => $brief->forWorkOrder($w)];
+            $info = $brief->forWorkOrder($w);
+            $common = ['kind' => $ref->kind, 'submitted_at' => $ref->submitted_at, 'order_info' => $info]
+                + BomOptionDisplay::forWorkOrder($info, $w->bom_snapshot);
             if ($ref->kind === 'plan') {
                 $r->setRelation('workOrder', $w);
                 $rows[] = $common + $returns->row($r, false) + ['plan' => $r->disposition_plan];
@@ -241,6 +243,7 @@ final class TaskQueryService
         $curSupNote = $noteSvc->matchSupervisorNoteForMfgOp($noteBatch, (int) $op->id);
         $allSalesNotes = $noteSvc->allSalesNotesForWorkOrder($noteBatch, (int) $wo->id);
         $orderInfo = app(OrderBrief::class)->forWorkOrder($wo);
+        $config = BomOptionDisplay::forWorkOrder($orderInfo, $wo->bom_snapshot);
         // 新定制工单直接下达。技术记录只覆盖历史工单，车间仍要看到销售行的定制标志及说明。
         $custom = $tech || $wo->customizedLine;
         // 车间入口权限与写服务一致：报工允许本道参与人，备料及签收允许工单管理员代办。
@@ -274,9 +277,9 @@ final class TaskQueryService
             'sales_note' => $curSalesNote,
             'supervisor_note' => $curSupNote,
             'all_operation_notes' => $allSalesNotes,
+            ...$config,
             'must_know' => ['sales_note' => $curSalesNote, 'supervisor_note' => $curSupNote,
-                'electric' => $orderInfo['electric'] ?? null, 'need_pump' => $orderInfo['need_pump'] ?? null,
-                'config_summary' => $orderInfo['config_summary'] ?? null],
+                'electric' => $orderInfo['electric'] ?? null, 'need_pump' => $orderInfo['need_pump'] ?? null] + $config,
             'blocked_unit_ids' => $blocked, 'production_unit_ids' => CancellationProductionService::productionUnitIds((int) $wo->id),
             'sales_demand_unit_ids' => CancellationProductionService::salesDemandUnitIds((int) $wo->id),
             'stage_name' => $op->stage_name, 'status' => $op->status,
@@ -295,6 +298,7 @@ final class TaskQueryService
                 ? \App\Services\Erp\ShipmentSerialApplicationService::pendingTaskReturns($opId)
                     ->orderBy('repair.id')->get(['repair.id', 'shipment.shipment_no', 'shipment.business_version as expected_version', 'unit.serial_no'])->toArray() : [],
             'work_order' => [
+                ...$config,
                 'id' => $wo->id, 'work_order_no' => $wo->work_order_no, 'source_type' => $wo->source_type,
                 'blocked_unit_ids' => $blocked, 'production_unit_ids' => CancellationProductionService::productionUnitIds((int) $wo->id),
                 'sales_demand_unit_ids' => CancellationProductionService::salesDemandUnitIds((int) $wo->id),
@@ -698,9 +702,11 @@ final class TaskQueryService
         $curSalesNote = $noteSvc->matchSalesNoteForMfgOp($noteBatch, (int) $wo->id, $op);
         $myMinutes = round((float) MfgLaborSession::query()->where('work_order_operation_id', $op->id)
             ->where('lane', $lane)->where('employee_legacy_id', $me)->where('status', '!=', 'active')->sum('labor_minutes'), 1);
+        $orderInfo = app(OrderBrief::class)->forWorkOrder($wo);
         return [
             'id' => $op->id, 'key' => $op->id.'-'.$lane, 'lane' => $lane, 'operation_name' => $op->operation_name, 'title' => TaskService::laneTitle($op->operation_name, $lane),
-            'order_info' => app(OrderBrief::class)->forWorkOrder($wo),
+            'order_info' => $orderInfo,
+            ...BomOptionDisplay::forWorkOrder($orderInfo, $wo->bom_snapshot),
             'sales_note' => $curSalesNote,
             'current_op_note' => $curSalesNote,
             'my_labor_hours' => $myMinutes > 0 ? round($myMinutes / 60, 1) : 0,

@@ -8,6 +8,43 @@ export function resolveAiApiBase() {
 export const resolveAiMcpEndpoint = () => resolveAiApiBase() + '/mcp'
 export const resolveAiOpenApiUrl = () => resolveAiApiBase() + '/openapi.json'
 
+// 服务器只下发模板。端点按当前站点修正，明文仅在展示或复制时注入，不修改原对象。
+export function clientMcpConfig(client, config, token = '<你的密钥>') {
+  const endpoint = resolveAiMcpEndpoint()
+  const template = config?.[client]?.mcpServers?.['jiantan-erp']
+  const authorization = (template?.headers?.Authorization || 'Bearer <你的密钥>').replace('<你的密钥>', token)
+  let server = { ...template, url: endpoint, headers: { Authorization: authorization } }
+  if (client === 'workbuddy') server.type = 'streamableHttp'
+  if (client === 'claude-code') server.type = 'http'
+  if (client === 'claude-desktop') {
+    // 本地桥接通过环境变量读取请求头，避免将密钥暴露在进程命令行中。
+    server = {
+      command: 'mcp-remote',
+      args: [endpoint, '--header', 'Authorization:${JIANTAN_AUTH}'],
+      env: { JIANTAN_AUTH: authorization }
+    }
+  }
+  return JSON.stringify({ mcpServers: { 'jiantan-erp': server } }, null, 2)
+}
+
+const codexTokenEnv = 'JIANTAN_ERP_TOKEN'
+
+export function codexMcpCommand(token = '<你的密钥>') {
+  return [
+    `[Environment]::SetEnvironmentVariable("${codexTokenEnv}", "${token}", "User")`,
+    `codex mcp add jiantan-erp --url ${resolveAiMcpEndpoint()} --bearer-token-env-var ${codexTokenEnv}`
+  ].join('\n')
+}
+
+// TOML 会持久化到用户目录，只引用环境变量名，不接收密钥。
+export function codexMcpToml() {
+  return [
+    '[mcp_servers.jiantan-erp]',
+    `url = "${resolveAiMcpEndpoint()}"`,
+    `bearer_token_env_var = "${codexTokenEnv}"`
+  ].join('\n')
+}
+
 export function isLocalOrigin(url) {
   try {
     const host = new URL(url).hostname.replace(/\.$/, '')

@@ -7,8 +7,10 @@ namespace App\Http\Controllers\Api\V1\Erp;
 use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\Ai\AiAttachmentTempStore;
+use App\Services\Erp\Ai\{AiAccessTokenService, AiModelAccessPolicyService};
 use App\Services\Erp\Ai\{AiAgentService, AiBusinessContextService, AiChatService, AiGatewayService, AiPersonalKnowledgeService, AiPersonalMemoryService, AiToolAccess, AiToolRegistry};
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -22,6 +24,8 @@ final class AiController extends Controller
         private readonly AiAgentService $agents,
         private readonly AiChatService $chat,
         private readonly AiGatewayService $gateway,
+        private readonly AiModelAccessPolicyService $modelPolicy,
+        private readonly AiAccessTokenService $tokens,
         private readonly AiToolRegistry $tools,
         private readonly AiToolAccess $toolAccess,
         private readonly AiPersonalKnowledgeService $personalKnowledge,
@@ -47,6 +51,13 @@ final class AiController extends Controller
         $this->agents->ensureBuiltinAgents();
         $super = $this->auth->isSuperAdmin($actor);
         $storageScope = $this->toolAccess->storageScope($actor);
+        $usageScope = $this->toolAccess->modelUsageScope($actor);
+        $runtime = $this->gateway->runtimeStatus();
+        $effective = $this->modelPolicy->resolveEffectivePolicy($actor, $runtime['models']);
+        $selfService = array_intersect_key($effective['self_service_token'], array_flip([
+            'enabled', 'max_security_level', 'channels', 'max_active_tokens',
+        ]));
+        $selfService['active_count'] = $this->tokens->activeCount((int) $actor->legacy_id);
         $canAnalyzeCost = $this->toolAccess->canAnalyzeCost($actor);
         $tools = array_values($this->tools->availableForAgent($actor, $codes));
         // 仅在工作台汇总可见的工具说明。模型执行和外部 MCP 仍按各自的密级独立取目录。
@@ -54,7 +65,9 @@ final class AiController extends Controller
             $tools = array_merge($tools, array_values($this->tools->available($actor, $codes, 'L3')));
         }
         return response()->json(['data' => [
-            'runtime' => $this->gateway->runtimeStatus(), 'agents' => $this->agents->listing($actor, $codes, ['per_page' => 50]),
+            'runtime' => $this->gateway->runtimeStatusForUser($actor, $this->modelPolicy, $runtime, $effective),
+            'model_quota' => $this->modelPolicy->userQuotaView($actor, $runtime['models'], $effective),
+            'agents' => $this->agents->listing($actor, $codes, ['per_page' => 50, 'workspace_only' => true]),
             'tools' => $tools,
             'personal_kb' => $this->personalKnowledge->summary($actor),
             'personal_memory' => $this->memories->summary($actor),
@@ -62,6 +75,8 @@ final class AiController extends Controller
             'permissions' => ['studio_manage' => $this->agents->canManage($actor),
                 'cost_analyze' => $canAnalyzeCost,
                 'token_manage' => $this->toolAccess->canManageTokens($actor),
+                'self_service_token' => $selfService,
+                'model_policy_manage' => $usageScope === 'all', 'model_usage_scope' => $usageScope,
                 'tools_manage' => $this->toolAccess->canManageTools($actor),
                 'storage_manage' => $storageScope !== null, 'storage_scope' => $storageScope,
                 'data_sources_manage' => $this->toolAccess->canManageDataSources($actor),
@@ -133,7 +148,7 @@ final class AiController extends Controller
         return response()->json(['message' => '对话已删除']);
     }
 
-    public function stream(Request $request, int $id): StreamedResponse
+    public function stream(Request $request, int $id): StreamedResponse|JsonResponse
     {
         [$actor, $codes] = $this->actor($request);
         $send = static function (string $event, array $payload): void {
@@ -148,7 +163,13 @@ final class AiController extends Controller
         @set_time_limit(0);
         try {
             $turn->rewind();
-        } catch (HttpExceptionInterface|ValidationException|ModelNotFoundException $e) {
+        } catch (HttpExceptionInterface $e) {
+            // SSE 客户端通常只接受 text/event-stream，不能把预检拒绝渲染成 HTML 或流内 200。
+            if (in_array($e->getStatusCode(), [403, 429], true)) {
+                return response()->json(['message' => $e->getMessage()], $e->getStatusCode(), ['Cache-Control' => 'private, no-store']);
+            }
+            throw $e;
+        } catch (ValidationException|ModelNotFoundException $e) {
             throw $e;
         } catch (Throwable) {
             abort(503, '对话暂时无法保存，请稍后重试。');
@@ -193,7 +214,9 @@ final class AiController extends Controller
     public function agents(Request $request)
     {
         [$actor, $codes] = $this->actor($request);
-        $filters = $this->page($request) + $request->validate(['include_disabled' => 'sometimes|boolean']);
+        $filters = $this->page($request) + $request->validate([
+            'include_disabled' => 'sometimes|boolean', 'workspace_only' => 'sometimes|boolean',
+        ]);
         return response()->json(['data' => $this->agents->listing($actor, $codes, $filters)]);
     }
 

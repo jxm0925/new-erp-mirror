@@ -193,6 +193,7 @@ import { routeSearchKeyword } from '../../../utils/routeAccess'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { erpDateTime } from '@/utils/dateTime'
 import { salesOrderOriginalNo } from '@/utils/salesOrderOriginalNo'
+import { checkPlatformPaymentBeforeConfirm } from '@/utils/salesOrderPlatformPayment'
 import { confirmSalesOrder, deleteSalesOrderDraft, listSalesOrders } from '@/api/erp/sales'
 import { statusTag, statusText, shipmentStatusText, orderStatusText, orderStatusTag } from '@/utils/erpStatus'
 
@@ -335,6 +336,7 @@ export default {
       return '修改按受影响主、子工单实际工时及财务影响判断审核；影响生产和交付的修改生效后，按受影响商品重新确认备货。'
     },
     async confirmOrder(row) {
+      if (!await checkPlatformPaymentBeforeConfirm(this, row, location => this.$router.push(location))) return
       // 一步确认：服务端先检查、通过后立即确认；未通过不改状态。确认订单不会生成工单。
       try {
         await this.$confirm('确认后将锁定单位换算与资金条款，订单进入核实期：此时不会生成工单，金额及结算条件修改需财务审核，其他修改按实际影响处理。系统会先自动检查，是否继续？', '确认订单', { type: 'warning' })

@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace App\Services\Erp\Ai;
 
+use App\Models\Erp\AiInvocationLog;
 use App\Services\Erp\CrmAnalysisProvider;
 use App\Services\Erp\ThirdPartySecretVaultService;
+use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Throwable;
 
 /** 仅从受管理的第三方配置取地址和凭据，聊天请求不能自行指定出口或密钥。 */
@@ -48,15 +52,68 @@ final class AiGatewayService
             ], $services)];
     }
 
-    public function ensureVisionDetected(?string $preferredServiceCode = null, ?string $preferredModelName = null): array
+    public function runtimeStatusForUser(
+        object $user, AiModelAccessPolicyService $policy, ?array $runtime = null, ?array $effective = null,
+    ): array {
+        $runtime ??= $this->runtimeStatus();
+        $effective ??= $policy->resolveEffectivePolicy($user, $runtime['models']);
+        $allowed = array_flip($effective['allowed_models']);
+        $models = $byProvider = $providers = [];
+        $unprobed = false;
+        foreach ($runtime['models'] as $model) {
+            $code = $model['service_code'];
+            if (!isset($allowed[$code.'::'.$model['model_name']])) continue;
+            $models[] = $model;
+            $byProvider[$code][] = $model['model_name'];
+            $unprobed = $unprobed || (!$model['supports_vision'] && !$model['vision_checked']);
+        }
+        foreach ($runtime['providers'] as $provider) {
+            $names = $byProvider[$provider['service_code']] ?? [];
+            if (!$names) continue;
+            $provider['models'] = $names;
+            $provider['vision_models'] = array_values(array_intersect($provider['vision_models'], $names));
+            if (!in_array($provider['default_model'], $names, true)) $provider['default_model'] = $names[0];
+            $providers[] = $provider;
+        }
+        // 可用的后台识图接力不代表可将该型号选为普通对话模型。
+        $vision = $this->visionTarget($providers);
+        if ($effective['allow_vision_relay']) {
+            $vision ??= $runtime['default_vision_model'];
+            $unprobed = $runtime['vision_unprobed'];
+        }
+        return [
+            'configured' => (bool) $models, 'system_configured' => $runtime['configured'],
+            'no_authorized_model' => $runtime['configured'] && !$models,
+            'service_code' => $providers[0]['service_code'] ?? null, 'model_name' => $providers[0]['default_model'] ?? null,
+            'vision_configured' => $vision !== null, 'vision_unprobed' => $unprobed, 'default_vision_model' => $vision,
+            'models' => $models, 'providers' => $providers,
+        ];
+    }
+
+    /** 有限额时，同一员工的对话、识图、压缩和记忆共享一把锁，直到用量落账；不限额时保留多会话并行。 */
+    public function modelQuotaLock(object $actor, AiModelAccessPolicyService $policy): ?Lock
+    {
+        $effective = $policy->resolveEffectivePolicy($actor, $this->runtimeStatus()['models']);
+        if ($effective['unrestricted'] || (!$effective['model_limits']
+            && !isset($effective['daily_calls']) && !isset($effective['monthly_calls'])
+            && !isset($effective['daily_tokens']) && !isset($effective['monthly_tokens']))) return null;
+
+        $lock = Cache::lock('erp:ai:model-quota:'.$actor->legacy_id, 1800);
+        abort_unless($lock->get(), 409, '当前账号有正在进行的模型调用，请待用量结算后重试。');
+        return $lock;
+    }
+
+    public function ensureVisionDetected(
+        ?string $preferredServiceCode = null, ?string $preferredModelName = null, ?array $allowedModels = null,
+    ): array
     {
         $status = $this->runtimeStatus();
         if (!$status['vision_unprobed']) return $status;
 
         // 同时首传时短等在途检测。已有可接力型号时不等锁，避免别人的慢请求阻塞正常传图。
         try {
-            Cache::lock('erp:ai:vision-probe', 20)->block($status['vision_configured'] ? 0 : 3, function () use ($preferredServiceCode, $preferredModelName): void {
-                $this->probePendingVision(trim((string) $preferredServiceCode), trim((string) $preferredModelName));
+            Cache::lock('erp:ai:vision-probe', 20)->block($status['vision_configured'] ? 0 : 3, function () use ($preferredServiceCode, $preferredModelName, $allowedModels): void {
+                $this->probePendingVision(trim((string) $preferredServiceCode), trim((string) $preferredModelName), $allowedModels);
             });
         } catch (LockTimeoutException) {
             // 由持锁方完成探测，当前请求只读最新状态，不重复调用厂商。
@@ -64,7 +121,7 @@ final class AiGatewayService
         return $this->runtimeStatus();
     }
 
-    private function probePendingVision(string $code, string $model): void
+    private function probePendingVision(string $code, string $model, ?array $allowedModels): void
     {
         // 锁内重读启用项，客户端的厂商和型号只影响顺序，不能指定请求地址。
         $services = $this->availableServices();
@@ -72,11 +129,13 @@ final class AiGatewayService
         foreach ($services as $index => $service) {
             $pending = array_diff($service['models'], $service['vision_models'], $service['vision_checked_models']);
             foreach ($pending as $name) {
+                if ($allowedModels !== null && !in_array($service['service_code'].'::'.$name, $allowedModels, true)) continue;
                 $priority = $code !== '' && $service['service_code'] !== $code ? 2 : ($name === $model ? 0 : 1);
                 $cacheKey = 'erp:ai:vision-unknown:'.$service['id'].':'.$service['version'].':'.hash('sha256', $name);
                 $candidates[] = [$priority, $index, $name, $cacheKey];
             }
         }
+        if (!$candidates) return;
         usort($candidates, static fn ($a, $b) => $a[0] <=> $b[0]);
         $recent = Cache::many(array_column($candidates, 3));
         $targets = $pendingByTarget = [];
@@ -117,15 +176,18 @@ final class AiGatewayService
             }
             if (!is_array($config) || !is_string($key) || trim($key) === '') continue;
             $provider = (string) ($config['provider'] ?? 'deepseek');
+            // 厂商和型号要进入工作台及审计，配置时误将凭据粘到展示字段也不能回显。
+            $visible = static fn (string $text) => !str_contains($text, trim($key)) && !AiToolOutput::containsCredentialValue($text);
+            if (!$visible($provider) || !$visible($row->provider_name) || !$visible($row->service_code)) continue;
             $preset = collect(CrmAnalysisProvider::PROVIDER_PRESETS)->firstWhere('code', $provider);
             $base = $provider === 'deepseek' ? 'https://api.deepseek.com' : rtrim(trim((string) ($config['base_url'] ?? $preset['base_url'] ?? '')), '/');
             $url = parse_url($base);
             if (!$url || ($url['scheme'] ?? '') !== 'https' || empty($url['host'])
                 || isset($url['user']) || isset($url['pass']) || isset($url['query']) || isset($url['fragment'])) continue;
             $model = trim((string) ($config['model'] ?? ''));
-            if ($model === '' || mb_strlen($model) > 120) continue;
+            if ($model === '' || mb_strlen($model) > 120 || !$visible($model)) continue;
             $models = array_values(array_unique(array_filter(array_merge([$model], (array) ($config['models'] ?? [])),
-                fn ($value) => is_string($value) && trim($value) !== '' && mb_strlen($value) <= 120)));
+                fn ($value) => is_string($value) && trim($value) !== '' && mb_strlen($value) <= 120 && $visible($value))));
             $vision = is_array($config['vision_models'] ?? null) ? $config['vision_models'] : [];
             $vision = array_values(array_unique(array_filter($vision, fn ($id) => is_string($id) && in_array($id, $models, true))));
             $checked = is_array($config['vision_checked_models'] ?? null) ? $config['vision_checked_models'] : [];
@@ -155,9 +217,9 @@ final class AiGatewayService
         return in_array($model === '' ? $service['model'] : $model, $service['vision_models'], true);
     }
 
-    public function resolveVisionService(?string $preferredServiceCode = null): ?array
+    public function resolveVisionService(?string $preferredServiceCode = null, ?array $providers = null): ?array
     {
-        return $this->visionTarget($this->availableServices(), $preferredServiceCode);
+        return $this->visionTarget($providers ?? $this->availableServices(), $preferredServiceCode);
     }
 
     private function visionTarget(array $services, ?string $preferredServiceCode = null): ?array
@@ -174,9 +236,9 @@ final class AiGatewayService
         return $first;
     }
 
-    public function resolveChatModel(?string $serviceCode, ?string $modelName, bool $withTools = false): array
+    public function resolveChatModel(?string $serviceCode, ?string $modelName, bool $withTools = false, bool $allowFallback = false): array
     {
-        [$service, $model] = $this->chatTarget($serviceCode, $modelName, $withTools);
+        [$service, $model] = $this->chatTarget($serviceCode, $modelName, $withTools, $allowFallback);
         return ['service_code' => $service['service_code'], 'model_name' => $model];
     }
 
@@ -197,16 +259,56 @@ final class AiGatewayService
         return [$service, $model];
     }
 
+    /**
+     * 只有压缩服务实际请求模型时才扣费。自动压缩属于可跳过的增强步骤，必须给本轮回答和已知的识图批次留出次数。
+     * 选定的摘要模型与回答一致，图片接力则使用不同的型号。
+     */
+    public function textOptionsForUser(
+        object $actor, AiModelAccessPolicyService $policy, array $target, string $toolCode, string $level = 'L2', int $reservedCalls = 0,
+    ): array {
+        $code = $target['service_code'];
+        $model = $target['model_name'];
+        return [
+            'service_code' => $code, 'model_override' => $model,
+            'before_complete' => static function () use ($actor, $policy, $code, $model, $reservedCalls): bool {
+                try {
+                    $policy->assertCanInvokeModel($actor, $code, $model, 'pc_chat', false, 1 + $reservedCalls, $reservedCalls ? 2 : 1);
+                } catch (HttpExceptionInterface $e) {
+                    if ($reservedCalls && $e->getStatusCode() === 429) return false;
+                    throw $e;
+                }
+                return true;
+            },
+            'after_complete' => fn (array $result) => $this->logAuxiliaryCall($actor, $result, $toolCode, $level),
+        ];
+    }
+
+    /** 独立调用不挂到会话最后回复上，避免恢复对话时误选识图或压缩型号。仅保留用量与固定错误码。 */
+    public function logAuxiliaryCall(object $actor, array $result, string $toolCode, string $level): void
+    {
+        AiInvocationLog::create([
+            'trace_id' => (string) Str::uuid(), 'channel' => 'pc_chat', 'user_legacy_id' => $actor->legacy_id,
+            'user_name' => mb_substr(($actor->nickname ?? '') ?: ($actor->username ?? ''), 0, 100),
+            'security_level' => $level, 'tool_codes_used' => [$toolCode],
+            'service_code' => $result['service_code'], 'model_name' => $result['model_name'],
+            'prompt_tokens' => $result['prompt_tokens'], 'completion_tokens' => $result['completion_tokens'],
+            'total_tokens' => $result['prompt_tokens'] + $result['completion_tokens'],
+            'latency_ms' => $result['latency_ms'], 'status' => $result['ok'] ? 'ok' : 'failed',
+            'error_code' => $result['ok'] ? null : ($result['error_code'] ?? 'text_completion_failed'),
+        ]);
+    }
+
     /** 仅供内部摘要与记忆草稿使用，不接受工具、图片、请求地址或调用者提供的凭据。 */
     public function completeText(array $messages, array $options = []): array
     {
         $result = ['ok' => false, 'text' => '', 'prompt_tokens' => 0, 'completion_tokens' => 0,
             'service_code' => null, 'model_name' => null, 'error_message' => '文本生成未完成，请检查模型配置或稍后重试。'];
+        // 在上游错误兜底之外执行鉴权，保留 403/429；指定了已校验目标的请求禁止发送时再回退至另一厂商。
+        if (isset($options['before_complete']) && !$options['before_complete']()) return $result;
+        if (!$messages || !extension_loaded('curl') || connection_aborted()) return $result;
         try {
-            if (!$messages || !extension_loaded('curl') || connection_aborted()) return $result;
-            // 历史型号可能已经下线。只在发送前回退到已启用的默认项，失败后不再跨厂商转发员工数据。
             [$service, $model] = $this->chatTarget($options['service_code'] ?? null, $options['model_override'] ?? null,
-                withTools: false, allowFallback: true);
+                withTools: false, allowFallback: !isset($options['before_complete']));
             $result['service_code'] = $service['service_code'];
             $result['model_name'] = $model;
             // 与 streamChat 的 tools = [] 一致，兼容不接受空 tools 数组的接口，完全不发送工具字段。
@@ -220,6 +322,7 @@ final class AiGatewayService
             if ($model !== 'deepseek-reasoner') $payload['temperature'] = max(0, min(2, (float) ($options['temperature'] ?? 0.2)));
             if ($service['provider'] === 'deepseek') $payload['thinking'] = ['type' => 'disabled'];
 
+            $started = microtime(true);
             [, $frame] = $this->requestCompletion($service, $payload, 45, $options['on_ping'] ?? null);
             if (!$frame || isset($frame['error'])) return $result;
             foreach (['prompt_tokens', 'completion_tokens'] as $field) {
@@ -236,6 +339,10 @@ final class AiGatewayService
             $result['error_message'] = null;
         } catch (Throwable) {
             // 不向 SSE、草稿或日志返回底层异常、凭据及上游原文。调用方可直接回退到原始对话。
+        } finally {
+            if (isset($started, $options['after_complete'])) {
+                $options['after_complete']($result + ['latency_ms' => (int) round((microtime(true) - $started) * 1000)]);
+            }
         }
         return $result;
     }
@@ -247,6 +354,8 @@ final class AiGatewayService
         // 一轮的工具消息只保存在内存，严格带回 assistant.tool_calls 和 tool_call_id。
         $hasToolHistory = (bool) array_filter($messages, fn ($message) => ($message['role'] ?? '') === 'tool');
         [$service, $model] = $this->chatTarget($options['service_code'] ?? null, $options['model_override'] ?? null, $tools || $hasToolHistory);
+        // 工作台已对最终目标做过预检。即使模型意外产生工具历史，也不得在下一轮绕过策略改用别名。
+        abort_if(isset($options['model_override']) && $options['model_override'] !== $model, 409, '本轮模型已变化，请重新选择模型。');
         // 多轮工具调用之间配置可能被撤销。发送前按实际型号复核，图片数组保持原样，绝不转发给未标记的模型。
         foreach ($messages as $message) {
             if (($message['role'] ?? '') !== 'user' || !is_array($message['content'] ?? null)) continue;
@@ -294,15 +403,22 @@ final class AiGatewayService
             'prompt_tokens' => 0, 'completion_tokens' => 0, 'latency_ms' => 0, 'error_code' => 'vision_extract_failed',
             'error_message' => '图片识别失败，请检查图片与识图模型配置后重试。'];
         try {
-            // 和 resolveVisionService 复用同一优先级，在同一份配置中匹配凭据，避免选完型号后再查到另一个端点。
+            // 识图接力的型号已经过用户策略校验。若探测状态或配置在发送前变化，不能静默切换型号。
             $services = $this->availableServices();
-            $target = $this->visionTarget($services, $options['service_code'] ?? null);
+            $service = $this->serviceByCode($services, $options['service_code'] ?? null);
+            if (isset($options['model_name'])) {
+                $target = $service && in_array($options['model_name'], $service['vision_models'], true)
+                    ? ['service_code' => $service['service_code'], 'provider_name' => $service['name'], 'model_name' => $options['model_name']]
+                    : null;
+            } else {
+                $target = $this->visionTarget($services, $options['service_code'] ?? null);
+                if ($target) $service = $this->serviceByCode($services, $target['service_code']);
+            }
             if (!$target) {
                 $result['error_code'] = 'vision_unavailable';
                 $result['error_message'] = '当前没有可用的识图模型，请联系管理员检查配置。';
                 return $result;
             }
-            $service = $this->serviceByCode($services, $target['service_code']);
             foreach (['service_code', 'provider_name', 'model_name'] as $field) $result[$field] = $target[$field];
             if (!$images || count($images) > 3 || !extension_loaded('curl')) return $result;
             $parts = [['type' => 'text', 'text' => "按图片顺序完整转录。用户问题只供辨识主题：\n".$userPrompt]];
@@ -413,7 +529,9 @@ final class AiGatewayService
         $invalid = false;
         $lastPing = microtime(true);
         $started = microtime(true);
-        $dispatch = function () use (&$dataLines, &$result, &$calls, &$lastCallIndex, &$done, &$finished, &$invalid, $onEvent): void {
+        $key = $service['api_key'];
+        $pending = ['reasoning_content' => '', 'content' => ''];
+        $dispatch = function () use (&$dataLines, &$result, &$calls, &$lastCallIndex, &$done, &$finished, &$invalid, $onEvent, $key, &$pending): void {
             if (!$dataLines) return;
             $data = implode("\n", $dataLines);
             $dataLines = [];
@@ -430,9 +548,23 @@ final class AiGatewayService
             if (!is_array($delta) || (isset($delta['tool_calls']) && !is_array($delta['tool_calls']))) { $invalid = true; return; }
             foreach (['reasoning_content' => 'reasoning', 'content' => 'delta'] as $field => $event) {
                 if (!is_string($delta[$field] ?? null) || $delta[$field] === '') continue;
-                if (strlen($result[$field]) + strlen($delta[$field]) > 262144) { $invalid = true; return; }
-                $result[$field] .= $delta[$field];
-                $onEvent($event, ['text' => $delta[$field]]);
+                // 即使上游在成功响应中跨帧回显鉴权值，也不能先把前半段推给浏览器再尝试撤回。
+                $text = $pending[$field].$delta[$field];
+                if (strlen($result[$field]) + strlen($text) > 262144 || str_contains($text, $key)) { $invalid = true; return; }
+                $pending[$field] = '';
+                $offset = max(0, strlen($text) - strlen($key) + 1);
+                while (($pos = strpos($text, $key[0], $offset)) !== false) {
+                    $suffix = substr($text, $pos);
+                    if (str_starts_with($key, $suffix)) {
+                        $pending[$field] = $suffix;
+                        $text = substr($text, 0, $pos);
+                        break;
+                    }
+                    $offset = $pos + 1;
+                }
+                if ($text === '') continue;
+                $result[$field] .= $text;
+                $onEvent($event, ['text' => $text]);
             }
             foreach ($delta['tool_calls'] ?? [] as $call) {
                 if (!is_array($call)) { $invalid = true; return; }
@@ -521,6 +653,13 @@ final class AiGatewayService
             }
         } finally {
             curl_close($ch);
+        }
+        if (!$result['failed'] && !$result['stopped']) {
+            foreach ($pending as $field => $text) {
+                if ($text === '') continue;
+                $result[$field] .= $text;
+                $onEvent($field === 'content' ? 'delta' : 'reasoning', ['text' => $text]);
+            }
         }
         ksort($calls);
         $result['tool_calls'] = array_values($calls);

@@ -139,12 +139,13 @@ final class TechnicalDrawingApplicationService
                     ->where(fn ($query) => $query->whereIn('id', array_keys($confirmed))->orWhereHas('usages', $usages))
                     ->orderByDesc('id')->paginate($filters['per_page'] ?? 10);
                 $contexts = $this->sources->contexts($page->getCollection(), $actor);
-                return $page->through(function ($revision) use ($wo, $confirmed, $actor, $contexts) {
+                $page->through(function ($revision) use ($wo, $confirmed, $actor, $contexts) {
                     if (isset($confirmed[$revision->id])) return $this->sources->confirmedWorkOrderRow($wo, $revision, $confirmed[$revision->id]);
                     $usage = $revision->usages->first();
-                    return $this->revisionRow($revision, $actor, $contexts)
+                    return $this->revisionRow($revision, $actor, $contexts, sourceUsage: $usage)
                         + ['usage_id' => $usage->id, 'source_file_id' => $usage->source_file_id, 'position_uid' => $usage->position_uid];
-                })->toArray();
+                });
+                return $page->setCollection($page->getCollection()->filter()->values())->toArray();
             }
         }
         $query = TechnicalDrawingUsage::query()->with('revision.drawing')->where('source_type', $source['type'])->where('source_id', $source['id'])->where('active', true);
@@ -152,8 +153,9 @@ final class TechnicalDrawingApplicationService
         if (!empty($source['position_uid'])) $query->where('position_uid', $source['position_uid']);
         $page = $query->orderByDesc('id')->paginate($filters['per_page'] ?? 10);
         $contexts = $this->sources->contexts($page->getCollection()->pluck('revision'), $actor);
-        return $page->through(fn ($usage) => $this->revisionRow($usage->revision, $actor, $contexts)
-            + ['usage_id' => $usage->id, 'source_file_id' => $usage->source_file_id, 'position_uid' => $usage->position_uid])->toArray();
+        $page->through(fn ($usage) => $this->revisionRow($usage->revision, $actor, $contexts, sourceUsage: $usage)
+            + ['usage_id' => $usage->id, 'source_file_id' => $usage->source_file_id, 'position_uid' => $usage->position_uid]);
+        return $page->setCollection($page->getCollection()->filter(fn ($row) => $row['file_count'] > 0)->values())->toArray();
     }
 
     public function detail(int $id, object $actor, array $filters = []): array
@@ -338,25 +340,37 @@ final class TechnicalDrawingApplicationService
     /** 仅供已完成来源或订单权限校验的用例读取，私有存储字段不得直接输出到接口。 */
     public function revisionFiles(TechnicalDrawingRevision $revision): array
     {
-        $files = DB::table('erp_technical_drawing_revision_files')->where('revision_id', $revision->id)->orderBy('sort')->orderBy('id')->get()
-            ->map(fn ($file) => (array) $file)->all();
-        if (!$files) {
+        return $this->revisionFilesById([$revision])[$revision->id];
+    }
+
+    /** 只批量读取已授权的版本。列表与单版共用历史单文件 ID 0 规则，私有字段只交给 presentFiles 处理。 */
+    public function revisionFilesById(iterable $revisions): array
+    {
+        $revisions = collect($revisions)->keyBy('id');
+        if ($revisions->isEmpty()) return [];
+        $files = [];
+        $rows = DB::table('erp_technical_drawing_revision_files')->whereIn('revision_id', $revisions->keys())
+            ->orderBy('revision_id')->orderBy('sort')->orderBy('id')->get();
+        foreach ($rows as $row) $files[$row->revision_id][] = (array) $row;
+        foreach ($revisions as $revision) {
+            if (isset($files[$revision->id])) continue;
             $file = ['id' => 0, 'revision_id' => (int) $revision->id, 'sort' => 1, 'file_type' => 'technical'];
             foreach (['storage_disk', 'storage_path', 'original_name', 'mime_type', 'file_size', 'file_hash'] as $field) $file[$field] = $revision->{$field};
-            $files = [$file];
+            $files[$revision->id] = [$file];
         }
         return $files;
     }
 
-    public function revisionFile(TechnicalDrawingRevision $revision, ?int $fileId = null): array
+    public function revisionFile(TechnicalDrawingRevision $revision, ?int $fileId = null, ?array $version = null): array
     {
-        $files = $this->revisionFiles($revision);
-        if ($fileId === null || $fileId === 0) return $files[0];
+        // 文件顺序由版本的 sort/id 决定。限定选图后，0 只能命中真正的历史单文件，不能作为首份文件的别名。
+        $files = SalesOrderConfirmedDrawingService::filterRevisionFiles($version ?? [], $this->revisionFiles($revision));
+        if ($files && ($fileId === null || ($fileId === 0 && SalesOrderConfirmedDrawingService::allowedFileIds($version ?? []) === null))) return $files[0];
         foreach ($files as $file) if ((int) $file['id'] === $fileId) return $file;
         abort(404, '该文件不属于此图纸版本。');
     }
 
-    public function presentFiles(TechnicalDrawingRevision $revision, ?int $usageId = null): array
+    public function presentFiles(TechnicalDrawingRevision $revision, ?int $usageId = null, ?array $version = null, ?array $revisionFiles = null): array
     {
         return array_map(function ($file) use ($revision, $usageId) {
             $base = '/api/v1/erp/production/technical-drawings/revisions/'.$revision->id;
@@ -367,7 +381,7 @@ final class TechnicalDrawingApplicationService
                 'mime_type' => $file['mime_type'], 'file_size' => (int) $file['file_size'], 'can_download' => (bool) $usageId,
                 'download_url' => $usageId ? $base.'/download'.$query : null,
                 'preview_url' => $usageId && in_array($file['mime_type'], ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp'], true) ? $base.'/preview'.$query : null];
-        }, $this->revisionFiles($revision));
+        }, SalesOrderConfirmedDrawingService::filterRevisionFiles($version ?? [], $revisionFiles ?? $this->revisionFiles($revision)));
     }
 
     public function download(int $revisionId, object $actor, ?int $usageId = null, ?int $fileId = null, bool $preview = false, ?int $workOrderId = null)
@@ -377,8 +391,13 @@ final class TechnicalDrawingApplicationService
             $this->sources->resolve(['type' => 'work_order', 'id' => $workOrderId], $actor);
             $versions = $this->sources->confirmedVersionsForWorkOrder(MfgWorkOrder::query()->findOrFail($workOrderId));
             abort_unless(isset($versions[$revisionId]), 404, '该工单未沿用此客户确认版本。');
-        } else abort_unless($this->readableUsage($revision, $actor, $usageId), 403, '无权下载该图纸文件。');
-        $file = $this->revisionFile($revision, $fileId);
+            $version = $versions[$revisionId];
+        } else {
+            $usage = $this->readableUsage($revision, $actor, $usageId);
+            abort_unless($usage, 403, '无权下载该图纸文件。');
+            $version = $this->sources->confirmedForUsage($usage);
+        }
+        $file = $this->revisionFile($revision, $fileId, $version);
         abort_if($file['storage_path'] === '', 404, '该历史图纸原件已清理。');
         if ($preview) abort_unless(in_array($file['mime_type'], ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp'], true), 422, '此图纸格式请下载后查看。');
         $disk = Storage::disk($file['storage_disk']);
@@ -518,7 +537,7 @@ final class TechnicalDrawingApplicationService
 
     private function registrationResult(TechnicalDrawingUsage $usage, TechnicalDrawingRevision $revision): array
     {
-        $files = $this->presentFiles($revision, (int) $usage->id);
+        $files = $this->presentFiles($revision, (int) $usage->id, $this->sources->confirmedForUsage($usage));
         return ['drawing_id' => (int) $revision->drawing_id, 'drawing_no' => $revision->drawing->drawing_no,
             'revision_id' => (int) $revision->id, 'usage_id' => (int) $usage->id, 'version_no' => $revision->version_no,
             'files' => $files, 'file_count' => count($files)];
@@ -546,11 +565,14 @@ final class TechnicalDrawingApplicationService
         return null;
     }
 
-    private function revisionRow(TechnicalDrawingRevision $revision, object $actor, array $contexts, array $reviews = []): array
+    private function revisionRow(TechnicalDrawingRevision $revision, object $actor, array $contexts, array $reviews = [], ?TechnicalDrawingUsage $sourceUsage = null): array
     {
         $drawing = $revision->drawing;
-        $usage = $this->readableUsage($revision, $actor);
-        $files = $this->presentFiles($revision, $usage ? (int) $usage->id : null);
+        // 已按来源鉴权时沿用该来源，不能由同版另一工单的可读引用决定文件范围。
+        $usage = $this->readableUsage($revision, $actor, $sourceUsage?->id);
+        $context = $sourceUsage ?? $usage;
+        $files = $this->presentFiles($revision, $usage?->id, $context ? $this->sources->confirmedForUsage($context) : null);
+        $primary = $files[0] ?? null;
         $confirmSource = null;
         foreach ($revision->usages()->where('active', true)->get() as $candidate) {
             if ($candidate->source_type === 'drawing_request') continue;
@@ -571,14 +593,14 @@ final class TechnicalDrawingApplicationService
             'version_no' => $revision->version_no, 'action' => $revision->action, 'action_label' => $revision->action === 'new' ? '新画' : '修改',
             'designer_legacy_id' => $revision->designer_legacy_id, 'designer_name' => $revision->designer_name, 'department_name' => $revision->department_name,
             'completed_date' => $revision->completed_date->toDateString(), 'source_type' => $revision->source_type, 'source_label' => self::SOURCES[$revision->source_type],
-            'source_id' => $revision->source_id, 'source_no' => $revision->source_no, 'source_name' => $revision->source_name, 'original_name' => $revision->original_name,
+            'source_id' => $revision->source_id, 'source_no' => $revision->source_no, 'source_name' => $revision->source_name, 'original_name' => $primary['original_name'] ?? null,
             'source_context' => array_replace($contexts[$revision->source_type.':'.$revision->source_id] ?? [], ['source_no' => $revision->source_no, 'source_name' => $revision->source_name]),
-            'mime_type' => $revision->mime_type, 'file_size' => $revision->file_size, 'files' => $files, 'file_count' => count($files),
+            'mime_type' => $primary['mime_type'] ?? null, 'file_size' => $primary['file_size'] ?? null, 'files' => $files, 'file_count' => count($files),
             'remark' => $revision->remark, 'confirmed_at' => $revision->confirmed_at?->toDateTimeString(), 'confirmed_by_name' => $revision->confirmed_by_name,
             'first_confirmation' => (int) $drawing->first_confirmed_revision_id === (int) $revision->id,
             'status_label' => (int) $drawing->current_revision_id !== (int) $revision->id ? '历史版' : ($revision->confirmed_at ? '已确认' : '待确认'),
-            'can_download' => $files[0]['can_download'], 'download_url' => $files[0]['can_download'] ? '/api/v1/erp/production/technical-drawings/revisions/'.$revision->id.'/download?usage_id='.$usage->id : null,
-            'preview_url' => $files[0]['preview_url'],
+            'can_download' => $primary['can_download'] ?? false, 'download_url' => $primary['download_url'] ?? null,
+            'preview_url' => $primary['preview_url'] ?? null,
             'can_confirm' => !$revision->confirmed_at && $confirmSource !== null, 'confirm_source' => $confirmSource];
         return array_replace($row, $revision->source_type === 'drawing_request' ? ($reviews[$revision->source_id.':'.$revision->id] ?? []) : []);
     }

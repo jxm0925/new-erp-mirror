@@ -363,6 +363,7 @@ class SalesOrderEditImpactService
             }
         }
         $current = $order->lines->keyBy('id');
+        $frozenDrawings = SalesOrderConfirmedDrawingService::frozenVersionsByLine($current);
         $sentIds = [];
         foreach ($candidate['lines'] as $index => $line) {
             $id = (int) ($line['id'] ?? 0);
@@ -377,15 +378,23 @@ class SalesOrderEditImpactService
                 if ($config['need_pump'] !== null) $summary .= '；原水泵控制 '.($config['need_pump'] ? '需要' : '不需要');
                 if ($config['is_customized']) $summary .= '；普通定制';
                 if ($config['is_special_customized']) $summary .= '；特殊定制 '.($config['special_custom_description'] ?? '');
+                $drawings = SalesOrderConfirmedDrawingService::summaryText($candidate['confirmed_drawing_selections'][$index] ?? []);
+                if ($drawings !== '') $summary .= '；客户确认图纸 '.$drawings;
                 $diffs[] = $this->diff('line', null, 'line_added', '—', $summary, ['COMMERCIAL', 'FINANCIAL', 'FULFILLMENT', 'PRODUCTION'], $this->lineLabel($line, $index + 1));
                 continue;
             }
             foreach (self::LINE_FIELDS as $field) {
-                $beforeValue = $field === SalesOrderConfirmedDrawingService::FIELD
-                    ? app(SalesOrderConfirmedDrawingService::class)->ids($old->attributesToArray()) : $visibility->redact($old->getAttribute($field));
-                $afterValue = $field === SalesOrderConfirmedDrawingService::FIELD
-                    ? (array_key_exists($field, $line) ? app(SalesOrderConfirmedDrawingService::class)->ids($line) : $beforeValue)
-                    : $visibility->redact(array_key_exists($field, $line) ? $line[$field] : $old->getAttribute($field));
+                $beforeSource = $old;
+                if ($field === SalesOrderConfirmedDrawingService::FIELD) {
+                    if (!SalesOrderConfirmedDrawingService::hasSelection($line)) continue;
+                    // 比对服务端已解析的文件集合。旧订单和旧客户端的整版选择与逐张全选等价。
+                    $beforeSource = ['drawing_snapshot' => ['confirmed_versions' => $frozenDrawings[$id] ?? []]];
+                    $beforeValue = SalesOrderConfirmedDrawingService::selections($beforeSource);
+                    $afterValue = SalesOrderConfirmedDrawingService::selections(['drawing_snapshot' => $line['drawing_snapshot'] ?? null]);
+                } else {
+                    $beforeValue = $visibility->redact($old->getAttribute($field));
+                    $afterValue = $visibility->redact(array_key_exists($field, $line) ? $line[$field] : $old->getAttribute($field));
+                }
                 if ($field === 'configuration_snapshot') {
                     $beforeValue = $this->lines->configurationSnapshot(array_replace($old->attributesToArray(), ['configuration_snapshot' => $beforeValue]));
                     $afterValue = $this->lines->configurationSnapshot($line, $beforeValue);
@@ -398,7 +407,7 @@ class SalesOrderEditImpactService
                     $beforeValue = Arr::only($beforeValue, self::PRODUCTION_CONFIG_KEYS);
                     $afterValue = Arr::only($afterValue, self::PRODUCTION_CONFIG_KEYS);
                 }
-                $before = $this->lineValue($field, $beforeValue, $old);
+                $before = $this->lineValue($field, $beforeValue, $beforeSource);
                 $after = $this->lineValue($field, $afterValue, $line);
                 // 同名商品或SKU仍可能是不同身份，不能仅凭页面名称把替换判断成未修改。
                 if ($field === SalesOrderConfirmedDrawingService::FIELD ? $beforeValue === $afterValue : (in_array($field, ['product_id', 'sku_id'], true)
@@ -598,12 +607,14 @@ class SalesOrderEditImpactService
             $candidate['expected_agreed_deposit_amount'] = SalesOrderFundingGateService::normalizeAgreedDeposit($base);
         }
         $candidate = $this->splitProtectedLines($order, $candidate);
-        app(SalesOrderConfirmedDrawingService::class)->assertCustomer($order, $candidate['lines'], (int) ($candidate['header']['customer_id'] ?? $order->customer_id), $candidate['deleted_line_ids']);
-        $candidate['confirmed_drawing_selections'] = app(SalesOrderConfirmedDrawingService::class)->prepare(
-            $order, $candidate['lines'], $actor, (int) ($candidate['header']['customer_id'] ?? $order->customer_id));
+        $drawings = app(SalesOrderConfirmedDrawingService::class);
+        $customerId = (int) ($candidate['header']['customer_id'] ?? $order->customer_id);
+        $drawings->assertCustomer($order, $candidate['lines'], $customerId, $candidate['deleted_line_ids']);
+        $candidate['confirmed_drawing_selections'] = $drawings->prepare(
+            $order, $candidate['lines'], $actor, $customerId, $candidate['protected_line_splits']);
         foreach ($candidate['lines'] as $index => &$line) {
-            if (!array_key_exists(SalesOrderConfirmedDrawingService::FIELD, $line)) continue;
-            $snapshot = is_array($line['drawing_snapshot'] ?? null) ? $line['drawing_snapshot'] : [];
+            if (!SalesOrderConfirmedDrawingService::hasSelection($line)) continue;
+            $snapshot = (array) ($line['drawing_snapshot'] ?? $currentLines->get((int) ($line['id'] ?? 0))?->drawing_snapshot);
             $snapshot['confirmed_versions'] = $candidate['confirmed_drawing_selections'][$index];
             $line['drawing_snapshot'] = $snapshot;
         }
@@ -1077,8 +1088,7 @@ class SalesOrderEditImpactService
     {
         if ($field === SalesOrderConfirmedDrawingService::FIELD) {
             $versions = (array) data_get(is_array($source) ? $source : $source->attributesToArray(), 'drawing_snapshot.confirmed_versions', []);
-            return implode('；', array_map(fn ($version) => trim(($version['request_no'] ?? '').' '.($version['drawing_no'] ?? $version['drawing_name'] ?? '图纸').' V'.($version['version_no'] ?? '')),
-                array_values(array_filter($versions, fn ($version) => in_array((int) ($version['request_revision_id'] ?? 0), (array) $value, true)))));
+            return SalesOrderConfirmedDrawingService::summaryText($versions);
         }
         if ($field === 'sku_id') {
             if (is_array($source)) return (string) ($source['sku_name'] ?? $value ?? '');

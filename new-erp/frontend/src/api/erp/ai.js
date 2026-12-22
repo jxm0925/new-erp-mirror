@@ -82,6 +82,8 @@ export const listAiTools = params => managementList('tools', params)
 export const listAiToolPermissions = params => managementList('tools/permissions', params)
 export const fetchDifyDatasets = payload => api.post(`${base}/tools/dify-datasets`, payload, { timeout: remoteTimeout })
 export const getAiToolsMeta = () => api.get(`${base}/tools/meta`)
+export const getAiRoleToolBindings = () => api.get(`${base}/tools/role-bindings`)
+export const saveAiRoleToolBindings = payload => api.put(`${base}/tools/role-bindings`, payload)
 export const createAiTool = payload => api.post(`${base}/tools`, payload)
 export const updateBuiltinAiTool = (code, payload) => api.patch(`${base}/tools/builtin/${encodeURIComponent(code)}`, payload)
 export const updateCustomAiTool = (id, payload) => api.patch(`${base}/tools/${id}`, payload)
@@ -95,6 +97,17 @@ export const createAiToken = issueAiToken
 export const updateAiToken = (id, payload) => api.patch(`${base}/tokens/${id}`, payload)
 export const rotateAiToken = (id, businessVersion) => api.post(`${base}/tokens/${id}/rotate`, { business_version: businessVersion })
 export const revokeAiToken = (id, businessVersion) => api.post(`${base}/tokens/${id}/revoke`, { business_version: businessVersion })
+
+export const listMyAiTokens = (params = {}) => managementList('my-tokens', params)
+export const issueMyAiToken = data => api.post(`${base}/my-tokens`, data)
+// 本人领取与管理员轮换可能同时发生，必须携带列表中看到的版本，不能自动覆盖新密钥。
+export const rotateMyAiToken = (id, businessVersion) => api.post(`${base}/my-tokens/${id}/rotate`, { business_version: businessVersion })
+export const revokeMyAiToken = (id, businessVersion) => api.post(`${base}/my-tokens/${id}/revoke`, { business_version: businessVersion })
+
+export const getAiModelPolicy = () => api.get(`${base}/model-policy`)
+export const saveAiModelPolicy = data => api.put(`${base}/model-policy`, data)
+export const listAiModelUsageUsers = (params = {}) => managementList('model-usage/users', params)
+export const saveAiModelUserOverride = (userLegacyId, data) => api.put(`${base}/model-usage/users/${userLegacyId}/override`, data)
 
 export const listAiConnectors = params => managementList('connectors', params)
 export const createAiConnector = payload => api.post(`${base}/connectors`, payload)
@@ -114,7 +127,8 @@ export const updateAiDataSource = (id, payload) => api.patch(`${base}/data-sourc
 export const deleteAiDataSource = (id, businessVersion) => api.delete(`${base}/data-sources/${id}`, { data: { business_version: businessVersion } })
 
 function requestError(body, status) {
-  const message = Object.values(body?.errors || {}).flat().find(Boolean) || body?.message || fallbackMessage
+  const denial = [403, 409, 429].includes(status) && body?.message
+  const message = denial || Object.values(body?.errors || {}).flat().find(Boolean) || body?.message || fallbackMessage
   return Object.assign(new Error(message), { userMessage: message, status, errorCode: body?.error_code, runtime: body?.runtime })
 }
 

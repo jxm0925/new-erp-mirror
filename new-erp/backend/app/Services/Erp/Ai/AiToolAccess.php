@@ -16,6 +16,17 @@ final class AiToolAccess
         return $this->allowed($actor, ['ai.studio.manage', 'ai.mcp.token.manage']);
     }
 
+    public function canManageModelPolicy(object $actor): bool
+    {
+        return $this->canManageTools($actor);
+    }
+
+    public function modelUsageScope(object $actor): ?string
+    {
+        // 只有模型策略管理员增加全公司范围，部门负责人沿用文件空间的在职与主责部门判定。
+        return $this->canManageModelPolicy($actor) ? 'all' : $this->storageScope($actor);
+    }
+
     public function canAnalyzeCost(object $actor): bool
     {
         // 即使是超管也必须实际取得启用中的权限。不能复用允许超管跳过权限码的管理判定。

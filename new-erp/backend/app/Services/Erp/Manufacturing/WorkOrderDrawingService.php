@@ -161,7 +161,7 @@ final class WorkOrderDrawingService
         if ($drawings->isEmpty()) return [];
         $versions = array_column($this->sources->forSource('work_order', $workOrderId), null, 'source_file_id');
         // 先显示随单上传的加工图，再显示关联的图纸版本。私有图纸保留带权限校验的下载地址。
-        return $drawings->sortBy(fn ($d) => isset($versions[$d->id]) ? 1 : 0)->map(fn ($d) => [
+        return $drawings->sortBy(fn ($d) => isset($versions[$d->id]) ? 1 : 0)->map(fn ($d) => self::withVersion([
             'id' => $d->id, 'drawing_name' => $d->drawing_name, 'version_no' => $d->version_no,
             'original_name' => $d->original_name,
             'url' => match ($d->storage_disk) {
@@ -170,8 +170,19 @@ final class WorkOrderDrawingService
                 default => $d->url,
             },
             'mime_type' => $d->mime_type, 'file_size' => $d->file_size, 'uploaded_by' => $d->uploaded_by,
-            'uploaded_at' => $d->uploaded_at?->toDateTimeString(), 'technical_drawing' => $versions[$d->id] ?? null,
-        ])->values()->all();
+            'uploaded_at' => $d->uploaded_at?->toDateTimeString(),
+        ], $versions[$d->id] ?? null))->filter()->values()->all();
+    }
+
+    /** 同一技术版又被订单按文件选用时，工单图纸记录上的整版首件可能不属于本行。 */
+    public static function withVersion(array $row, ?array $version): ?array
+    {
+        $row['technical_drawing'] = $version;
+        if (!isset($version['selected_file_ids'])) return $row;
+        $primary = $version['files'][0] ?? null;
+        if (!$primary) return null;
+        return array_replace($row, ['original_name' => $primary['original_name'], 'url' => $primary['download_url'],
+            'mime_type' => $primary['mime_type'], 'file_size' => $primary['file_size']]);
     }
 
     public static function ossPreviewUrl(?string $path, ?string $storedUrl): ?string

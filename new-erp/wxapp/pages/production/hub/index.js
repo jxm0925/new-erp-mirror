@@ -315,6 +315,7 @@ Page({
         tagClass: 'tag-red',
         code: `${task.work_order_no || '工单'} · ${task.title || task.operation_name || '工序'}`,
         desc: `${task.product_name || '生产任务'}（本道 ${hereQty} ${task.unit_short || '台'}）`,
+        configText: display.configText(task.order_info, task),
         btnText: isTiming ? '继续报工' : '去报工',
         btnClass: isTiming ? 'btn-solid-red' : 'btn-outline-red'
       });
@@ -342,6 +343,7 @@ Page({
       activeWorkList.push({
         id: 'station-' + station + '-' + item.key, type: 'shipment', station, targetId: item.key,
         tagText: shipmentStations[0].label, tagClass: 'tag-blue', code: item.shipment_no || item.title,
+        configText: item.lineConfigs || display.configText(item.order_info, item),
         desc: item.title, btnText: item.buttonText, btnClass: 'btn-outline-red'
       });
     });

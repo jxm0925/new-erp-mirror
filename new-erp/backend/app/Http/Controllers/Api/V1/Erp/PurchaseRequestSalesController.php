@@ -41,7 +41,7 @@ class PurchaseRequestSalesController extends Controller
         abort_unless($version, 404, '该销售行未关联此客户确认版本。');
         $params = $request->validate(['file_id' => 'nullable|integer|min:0']);
         $revision = TechnicalDrawingRevision::findOrFail((int) $version['revision_id']);
-        $file = app(TechnicalDrawingApplicationService::class)->revisionFile($revision, isset($params['file_id']) ? (int) $params['file_id'] : null);
+        $file = app(TechnicalDrawingApplicationService::class)->revisionFile($revision, isset($params['file_id']) ? (int) $params['file_id'] : null, $version);
         return $service->fileResponse($file, $action === 'preview');
     }
 

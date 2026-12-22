@@ -25,6 +25,7 @@ final class AiPersonalMemoryService
         private readonly AiToolAudit $audit,
         private readonly AiToolOutput $output,
         private readonly AiGatewayService $gateway,
+        private readonly AiModelAccessPolicyService $modelPolicy,
         private readonly AiBusinessContextService $contexts,
         private readonly AiContextCompressionService $compression,
     ) {}
@@ -293,6 +294,22 @@ final class AiPersonalMemoryService
         return $samples;
     }
 
+    private function completeDraft(object $actor, array $messages, int $maxTokens): array
+    {
+        // 提炼入口没有选模控件，使用本人首个可用型号。无授权时也由统一入口拒绝并留痕。
+        $lock = $this->gateway->modelQuotaLock($actor, $this->modelPolicy);
+        try {
+            $runtime = $this->gateway->runtimeStatus();
+            abort_unless($runtime['configured'], 503, '记忆提炼暂不可用，请稍后重试。');
+            $target = $this->gateway->runtimeStatusForUser($actor, $this->modelPolicy, $runtime);
+            $options = $this->gateway->textOptionsForUser($actor, $this->modelPolicy,
+                $target['configured'] ? $target : $runtime, 'memory_extract');
+            return $this->gateway->completeText($messages, ['max_tokens' => $maxTokens] + $options);
+        } finally {
+            $lock?->release();
+        }
+    }
+
     public function extractRecentCandidates(array $input, object $actor): array
     {
         $uid = $this->owner($actor);
@@ -312,10 +329,10 @@ final class AiPersonalMemoryService
             .'与 rules 中已有记忆逐条比较，跳过重复。新增用 create 和 null，冲突用 replace 和对应整数 replace_id，合并成一条。'
             .'只输出 JSON 对象 {"candidates":[{"tag":"分类","content":"单行规则","reason":"简述依据","action":"create","replace_id":null}]}。'
             .'tag 只能为 '.self::TAGS.'。content 和 reason 各 1 至 120 字，不引用对话原文。';
-        $result = $this->gateway->completeText([
+        $result = $this->completeDraft($actor, [
             ['role' => 'system', 'content' => $prompt],
             ['role' => 'user', 'content' => json_encode(compact('sessions', 'rules'), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)],
-        ], ['max_tokens' => 2400]);
+        ], 2400);
         abort_unless($result['ok'], 503, '记忆提炼暂不可用，请稍后重试。');
         $drafts = json_decode($result['text'], true, 16)['candidates'] ?? null;
         abort_unless(is_array($drafts) && array_is_list($drafts), 502, '提炼结果格式不正确，请重新提炼。');
@@ -372,10 +389,10 @@ final class AiPersonalMemoryService
             .'一次性要求、实时数据、单号、价格、成本、机密或无法判断长期偏好的内容一律 skip。不得编造信息。'
             .'只输出 JSON 对象，禁止附加解释或代码围栏。action 只能为 create、replace、skip。tag 必须从 '.self::TAGS.' 中选一。'
             .'content 是 1 至 120 字的单行中文规则，skip 时留空。非 replace 时 replace_id 为 null。reason 为一句简短中文，说明建议新增、合并或跳过的原因。';
-        $result = $this->gateway->completeText([
+        $result = $this->completeDraft($actor, [
             ['role' => 'system', 'content' => $prompt],
             ['role' => 'user', 'content' => json_encode(compact('text', 'message', 'rules'), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)],
-        ], ['max_tokens' => 800]);
+        ], 800);
         abort_unless($result['ok'], 503, '记忆提炼暂不可用，请稍后重试。');
         $draft = json_decode($result['text'], true, 16);
         $error = '提炼结果格式不正确，请重新提炼。';

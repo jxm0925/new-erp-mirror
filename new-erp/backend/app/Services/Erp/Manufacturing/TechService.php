@@ -144,6 +144,9 @@ final class TechService
         $routingReady = (int) $wo->routing_id > 0 && $ops->isNotEmpty()
             && ($tech->status === 'released' || collect($routingOptions)->contains(fn ($r) =>
                 $r['id'] === (int) $wo->routing_id && $r['version'] === (int) $wo->routing_version));
+        $config = $line ? BomOptionDisplay::forLine($line) : BomOptionDisplay::fromSnapshot($wo->bom_snapshot);
+        $configuration = BomOptionDisplay::requirementParts($line, $config['bom_option_items']);
+        if ($line?->remark) $configuration[] = $line->remark;
         return [
             'work_order' => [
                 'id' => $wo->id, 'work_order_no' => $wo->work_order_no, 'business_version' => $wo->business_version, 'status' => $wo->status, 'status_label' => WorkOrderQueryService::STATUS_LABELS[$wo->status] ?? $wo->status,
@@ -159,11 +162,12 @@ final class TechService
                 'drawings_updated_at' => $tech->drawings_updated_at?->toDateTimeString(), 'remark' => $tech->remark,
             ],
             'custom_description' => $this->customDescription($wo, $line),
-            'configuration' => $line ? array_values(array_filter([$line->electric ? '电压：'.$line->electric : null, $line->need_pump ? '配水泵' : null, $line->remark ?: null])) : [],
+            ...$config,
+            'configuration' => array_values(array_unique($configuration)),
             'reference_attachments' => $attachments->map(fn ($a) => ['id' => $a->id, 'name' => $a->original_name, 'url' => $a->url, 'type' => $a->attachment_type,
                 'mime_type' => $a->mime_type, 'uploaded_by' => $a->uploaded_by, 'uploaded_at' => $a->uploaded_at?->toDateTimeString()])->values()->all(),
-            'drawings' => $activeDrawings->map(fn ($d) => $this->drawingRow($d))->values()->all(),
-            'drawing_history' => $drawings->where('status', 'replaced')->map(fn ($d) => $this->drawingRow($d))->values()->all(),
+            'drawings' => $activeDrawings->map(fn ($d) => $this->drawingRow($d))->filter()->values()->all(),
+            'drawing_history' => $drawings->where('status', 'replaced')->map(fn ($d) => $this->drawingRow($d))->filter()->values()->all(),
             'base_bom' => $wo->bom_id ? ['id' => $wo->bom_id, 'bom_no' => $wo->bom_no, 'version' => $wo->bom_version,
                 'bom_name' => data_get($wo->bom_snapshot, 'bom_name')] : null,
             'standalone_custom_allowed' => $wo->bom_id === null,
@@ -599,12 +603,12 @@ final class TechService
         ];
     }
 
-    private function drawingRow(MfgDrawing $d): array
+    private function drawingRow(MfgDrawing $d): ?array
     {
-        return ['id' => $d->id, 'drawing_name' => $d->drawing_name, 'version_no' => $d->version_no, 'original_name' => $d->original_name, 'url' => $d->url,
-            'technical_drawing' => app(\App\Services\Erp\TechnicalDrawingSourceService::class)->forFile('work_order', $d->id),
+        $version = app(TechnicalDrawingSourceService::class)->forFile('work_order', $d->id);
+        return WorkOrderDrawingService::withVersion(['id' => $d->id, 'drawing_name' => $d->drawing_name, 'version_no' => $d->version_no, 'original_name' => $d->original_name, 'url' => $d->url,
             'mime_type' => $d->mime_type, 'file_size' => $d->file_size, 'status' => $d->status, 'replaced_drawing_id' => $d->replaced_drawing_id,
-            'uploaded_by' => $d->uploaded_by, 'uploaded_at' => $d->uploaded_at?->toDateTimeString()];
+            'uploaded_by' => $d->uploaded_by, 'uploaded_at' => $d->uploaded_at?->toDateTimeString()], $version);
     }
 
     public function customDescription(MfgWorkOrder $wo, ?SalesOrderLine $line = null): ?string

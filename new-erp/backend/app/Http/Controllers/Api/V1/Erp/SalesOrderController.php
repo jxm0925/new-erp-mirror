@@ -23,6 +23,7 @@ use App\Services\Erp\AftersalesCaseApplicationService;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\InventoryAvailabilityService;
 use App\Services\Erp\ItemCategoryApplicationService;
+use App\Services\Erp\SalesOrderConfirmedDrawingService;
 use App\Services\Erp\SalesOrderDraftService;
 use App\Services\Erp\SalesOrderOptionService;
 use App\Services\Erp\SalesOrderAttachmentService;
@@ -50,6 +51,16 @@ class SalesOrderController extends Controller
 {
     private const ORDER_STATUSES = ['draft', 'confirmed', 'closed', 'cancelled'];
     private const FULFILLMENT_TYPES = ['pending', 'inventory', 'production', 'purchase', 'mixed', 'service', 'no_delivery'];
+    private const ATTACHMENT_LABELS = [
+        'contract' => '合同图片 / PDF',
+        'customer_agreement' => '客户技术协议',
+        'public_attachment' => '订单附件',
+        'design_drawing' => '设计图纸',
+        'customer_drawing' => '客户图纸',
+        'technical_agreement' => '技术协议',
+        'configuration_note' => '配置说明',
+        'other' => '其他技术附件',
+    ];
 
     /** One HTTP output boundary also covers write acknowledgements and future auxiliary actions. */
     public function callAction($method, $parameters)
@@ -381,16 +392,13 @@ class SalesOrderController extends Controller
         $payload = $request->validate([
             'file' => 'required|file|max:51200',
             'attachment_scope' => ['required', Rule::in(['order', 'line'])],
-            'attachment_type' => ['required', Rule::in([
-                'contract', 'public_attachment', 'customer_agreement', 'design_drawing',
-                'customer_drawing', 'technical_agreement', 'configuration_note', 'other',
-            ])],
+            'attachment_type' => ['required', Rule::in(array_keys(self::ATTACHMENT_LABELS))],
             'sales_order_id' => 'nullable|integer|exists:erp_sales_orders,id',
             'sales_order_line_id' => 'nullable|integer|exists:erp_sales_order_lines,id',
             'draft_token' => 'nullable|string|max:120',
             'line_uuid' => 'nullable|string|max:80',
             'replaced_attachment_id' => 'nullable|integer|exists:erp_sales_order_attachments,id',
-        ]);
+        ], ['file.max' => '单个附件不能超过 50 MB']);
         abort_if(
             $payload['attachment_scope'] === 'line'
             && empty($payload['sales_order_line_id'])
@@ -505,7 +513,9 @@ class SalesOrderController extends Controller
         // 下载只认本行冻结的不可变版本，不追来源商机现在可见的文件或最新图纸。
         $revision = \App\Models\Erp\TechnicalDrawingRevision::query()->findOrFail((int) $frozen['revision_id']);
         $params = $request->validate(['file_id' => 'nullable|integer|min:0']);
-        $file = app(\App\Services\Erp\TechnicalDrawingApplicationService::class)->revisionFile($revision, isset($params['file_id']) ? (int) $params['file_id'] : null);
+        $file = app(\App\Services\Erp\TechnicalDrawingApplicationService::class)->revisionFile(
+            $revision, isset($params['file_id']) ? (int) $params['file_id'] : null, $frozen
+        );
         if ($preview) abort_unless(in_array($file['mime_type'], ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'], true), 422, '此图纸格式请下载后查看。');
         $disk = Storage::disk($file['storage_disk']);
         abort_unless($disk->exists($file['storage_path']), 404, '图纸文件不存在。');
@@ -766,6 +776,13 @@ class SalesOrderController extends Controller
                 'dispatched_at' => $dispatch->dispatched_at?->toDateTimeString(),
             ])->values()->all());
         $payload = $order->toArray();
+        // 编辑和详情共用此响应。只在返回时补齐老单整版文件，避免打开旧订单再保存时遗漏文件。
+        $versions = SalesOrderConfirmedDrawingService::frozenVersionsByLine($order->lines);
+        foreach ($payload['lines'] as $index => $line) {
+            if (!empty($versions[$line['id']])) {
+                $payload['lines'][$index]['drawing_snapshot']['confirmed_versions'] = $versions[$line['id']];
+            }
+        }
         return response()->json($payload);
     }
 
@@ -1293,13 +1310,25 @@ class SalesOrderController extends Controller
             'lines.*.bom_snapshot' => 'nullable|array',
             'lines.*.routing_snapshot' => 'nullable|array',
             'lines.*.drawing_snapshot' => 'nullable|array',
-            'lines.*.confirmed_drawing_revision_ids' => 'sometimes|array|max:1000',
-            'lines.*.confirmed_drawing_revision_ids.*' => 'required|integer|min:1',
+            ...SalesOrderConfirmedDrawingService::selectionRules('lines.*.'),
             'lines.*.technical_attachment_snapshot' => 'nullable|array',
             'lines.*.inspection_snapshot' => 'nullable|array',
             'lines.*.image' => 'nullable|string',
             'lines.*.design' => 'nullable|string',
             'lines.*.remark' => 'nullable|string',
+        ], [], [
+            'customer_id' => '客户', 'customer_name' => '客户名称', 'contact_name' => '收货联系人',
+            'customer_phone' => '联系电话', 'contact_phone' => '联系电话', 'full_address' => '收货详细地址',
+            'sales_user_legacy_id' => '销售人员', 'order_time' => '下单时间', 'platform' => '成交平台',
+            'platform2' => '子渠道', 'platform_buyer_id' => '平台买家 ID', 'origin_order_no' => '原始单号',
+            'payment_method_id' => '付款方式', 'funding_policy_id' => '付款条件',
+            'required_delivery_date' => '要求交期', 'delay_date' => '延期发货日期',
+            'lines.*.product_id' => '商品', 'lines.*.sku_id' => '商品规格',
+            'lines.*.order_qty' => '销售数量', 'lines.*.unit_price' => '销售单价',
+            'lines.*.electric' => '工作电压', 'lines.*.need_pump' => '原水泵控制',
+            'lines.*.configuration_snapshot.electric' => '工作电压', 'lines.*.configuration_snapshot.need_pump' => '原水泵控制',
+            'lines.*.configuration_snapshot.bom_options' => '产品选配', 'lines.*.configuration_snapshot.valid_days' => '报价有效期',
+            'lines.*.customization_description' => '定制说明', 'lines.*.configuration_snapshot.special_custom_description' => '定制说明',
         ]);
         return app(SalesCostVisibilityService::class)->redact($validated);
     }
@@ -1496,16 +1525,19 @@ class SalesOrderController extends Controller
     private function assertAttachmentFileAllowed($file, string $attachmentType): void
     {
         $extension = strtolower((string) $file->getClientOriginalExtension());
-        $mime = strtolower((string) $file->getMimeType());
-        $documents = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'];
+        $office = ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'];
         $images = ['jpg', 'jpeg', 'png', 'webp'];
-        $allowed = in_array($attachmentType, ['design_drawing', 'customer_drawing'], true)
-            ? array_merge($documents, $images, ['dwg', 'dxf'])
-            : (in_array($attachmentType, ['contract', 'customer_agreement', 'technical_agreement'], true)
-                ? array_merge($documents, $images)
-                : array_merge($documents, $images, ['txt', 'zip', 'rar']));
-        abort_unless(in_array($extension, $allowed, true), 422, '该附件类型不允许此文件扩展名');
-        abort_unless($mime !== '' && $mime !== 'application/octet-stream', 422, '无法识别文件真实 MIME 类型');
+        $allowed = match ($attachmentType) {
+            'design_drawing', 'customer_drawing' => ['dwg', 'dxf', 'pdf', ...$images, ...$office],
+            // 保留旧客户端上传 Excel、PPT 合同的能力，新建页合同卡片只提供常用格式。
+            'contract', 'customer_agreement', 'technical_agreement' => ['pdf', ...$office, ...$images],
+            'public_attachment', 'configuration_note', 'other' => [...$images, 'pdf', ...$office, 'txt', 'zip', 'rar'],
+            default => abort(422, '无效的销售订单附件类型'),
+        };
+        $formats = self::ATTACHMENT_LABELS[$attachmentType].'仅支持 '.strtoupper(implode('、', $allowed)).' 格式';
+        abort_unless(in_array($extension, $allowed, true), 422, $formats);
+
+        $mime = strtolower((string) $file->getMimeType());
         $mimeRules = [
             'pdf' => ['application/pdf'],
             'jpg' => ['image/jpeg'],
@@ -1513,22 +1545,52 @@ class SalesOrderController extends Controller
             'png' => ['image/png'],
             'webp' => ['image/webp'],
             'doc' => ['application/msword'],
-            'docx' => ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/zip'],
+            'docx' => ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
             'xls' => ['application/vnd.ms-excel'],
-            'xlsx' => ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/zip'],
+            'xlsx' => ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
             'ppt' => ['application/vnd.ms-powerpoint'],
-            'pptx' => ['application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/zip'],
+            'pptx' => ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
             'txt' => ['text/plain'],
             'zip' => ['application/zip', 'application/x-zip-compressed'],
-            'rar' => ['application/vnd.rar', 'application/x-rar-compressed'],
+            'rar' => ['application/vnd.rar', 'application/x-rar', 'application/x-rar-compressed'],
             'dwg' => ['application/acad', 'application/x-acad', 'image/vnd.dwg', 'application/dwg'],
             'dxf' => ['application/dxf', 'image/vnd.dxf', 'application/x-autocad'],
         ];
         abort_unless(
-            isset($mimeRules[$extension]) && in_array($mime, $mimeRules[$extension], true),
+            in_array($mime, $mimeRules[$extension], true)
+                || $this->matchesGenericAttachmentMime($file->getRealPath(), $extension, $mime),
             422,
-            '附件扩展名与真实 MIME 类型不匹配'
+            '文件内容与扩展名不匹配，'.$formats
         );
+    }
+
+    /** Windows finfo 对部分 Office 文件只识别到容器，不能把通用 MIME 直接加入白名单。 */
+    private function matchesGenericAttachmentMime(string $path, string $extension, string $mime): bool
+    {
+        $parts = ['docx' => 'word/document.xml', 'xlsx' => 'xl/workbook.xml', 'pptx' => 'ppt/presentation.xml'];
+        if (isset($parts[$extension]) && in_array($mime, ['application/zip', 'application/x-zip-compressed', 'application/octet-stream', 'application/vnd.ms-office'], true)) {
+            // 只读取目录，按扩展名核对主文档，不解压上传内容。
+            $zip = new \ZipArchive();
+            if ($zip->open($path, \ZipArchive::RDONLY) !== true) {
+                return false;
+            }
+            try {
+                return $zip->locateName('[Content_Types].xml') !== false && $zip->locateName($parts[$extension]) !== false;
+            } finally {
+                $zip->close();
+            }
+        }
+        if (in_array($extension, ['doc', 'xls', 'ppt'], true)
+            && in_array($mime, ['application/vnd.ms-office', 'application/x-ole-storage', 'application/cdfv2', 'application/octet-stream'], true)) {
+            return file_get_contents($path, false, null, 0, 8) === "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
+        }
+        // 文本 DXF 常被识别成普通文本，需要有 DXF 的段标记；二进制版本有固定文件头。
+        if ($extension === 'dxf' && in_array($mime, ['text/plain', 'application/octet-stream'], true)) {
+            $header = file_get_contents($path, false, null, 0, 4096);
+            return str_starts_with($header, "AutoCAD Binary DXF\r\n\x1A\0")
+                || preg_match('/\A(?:\xEF\xBB\xBF)?\s*(?:999\h*\R[^\r\n]*\R\s*)*0\s+SECTION\s+2\s+\w+/i', $header) === 1;
+        }
+        return false;
     }
 
     private function abortUnlessPermission(Request $request, string $permissionCode): void

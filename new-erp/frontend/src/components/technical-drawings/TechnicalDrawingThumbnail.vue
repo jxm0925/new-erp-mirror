@@ -8,7 +8,19 @@ export default {
   name: 'TechnicalDrawingThumbnail',
   props: { drawing: { type: Object, required: true } },
   data: () => ({ src: '', objectUrl: '', loading: false, sequence: 0 }),
-  computed: { image() { return /^image\//.test(this.drawing.mime_type || '') }, context() { return JSON.stringify([this.drawing.url, this.drawing.mime_type, this.drawing.technical_drawing && this.drawing.technical_drawing.revision_id]) } },
+  computed: {
+    version() { return this.drawing.technical_drawing },
+    primary() { return this.version?.files?.[0] },
+    image() { return /^image\//.test(this.primary?.mime_type || this.drawing.mime_type || '') },
+    fileParams() {
+      if (!this.version) return null
+      const { work_order_id, usage_id } = this.version
+      return { file_id: this.primary?.id, ...(work_order_id ? { work_order_id } : { usage_id }) }
+    },
+    context() {
+      return JSON.stringify([this.drawing.url, this.image, this.version?.revision_id, this.fileParams, this.version?.can_download])
+    }
+  },
   watch: { context: { immediate: true, handler() { this.load() } } },
   beforeDestroy() { this.release(); this.sequence += 1 },
   methods: {
@@ -16,9 +28,15 @@ export default {
     async load() {
       const sequence = ++this.sequence; this.release(); this.loading = false
       if (!this.image) return
-      if (!this.drawing.technical_drawing) { this.src = this.drawing.url; return }
+      if (!this.version) { this.src = this.drawing.url; return }
+      if (this.version.can_download === false || this.primary?.can_download === false) return
       this.loading = true
-      try { const { data } = await downloadTechnicalDrawing(this.drawing.technical_drawing.revision_id); if (sequence !== this.sequence) return; this.objectUrl = URL.createObjectURL(data); this.src = this.objectUrl }
+      try {
+        const { data } = await downloadTechnicalDrawing(this.version.revision_id, this.fileParams)
+        if (sequence !== this.sequence) return
+        this.objectUrl = URL.createObjectURL(data)
+        this.src = this.objectUrl
+      }
       catch (_) { /* 文件名仍提供进入鉴权预览和重试的入口。 */ }
       finally { if (sequence === this.sequence) this.loading = false }
     }

@@ -6,7 +6,7 @@ namespace App\Http\Controllers\Api\V1\Erp;
 
 use App\Http\Controllers\Controller;
 use App\Services\Erp\Ai\{AiAccessTokenService, AiConnectorService, AiDataSourceService, AiToolManagementService};
-use App\Services\Erp\Ai\{AiChatAttachmentAdminService, AiStorageQuotaService, AiToolAccess};
+use App\Services\Erp\Ai\{AiChatAttachmentAdminService, AiModelAccessPolicyService, AiStorageQuotaService, AiToolAccess};
 use App\Services\Erp\AuthContextService;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -25,6 +25,7 @@ final class AiToolsMcpController extends Controller
         private readonly AiConnectorService $connectors,
         private readonly AiToolAccess $access,
         private readonly AiStorageQuotaService $quota,
+        private readonly AiModelAccessPolicyService $modelPolicy,
         private readonly AiChatAttachmentAdminService $attachments,
     ) {}
 
@@ -59,15 +60,29 @@ final class AiToolsMcpController extends Controller
         return $this->respond($request, fn ($actor) => $this->tools->listTools($request->query(), $actor));
     }
 
+    public function roleBindings(Request $request): JsonResponse
+    {
+        return $this->respond($request, fn ($actor) => $this->tools->roleBindings($actor));
+    }
+
+    public function saveRoleBindings(Request $request): JsonResponse
+    {
+        return $this->respond($request, fn ($actor) => $this->tools->saveRoleBindings($request->all(), $actor));
+    }
+
     public function meta(Request $request): JsonResponse
     {
         return $this->respond($request, function ($actor) {
             $scope = $this->access->storageScope($actor);
-            // 仅有空间权限时，不读取工具模板、角色、数据源和连接器信息。
+            $usageScope = $this->access->modelUsageScope($actor);
+            // 只负责部门用量的账号不读取工具模板、数据源和连接器信息。
             $meta = $this->access->canManageTools($actor) ? $this->tools->meta($actor) : null;
-            abort_unless($meta || $scope, 403, '没有 AI 管理权限。');
+            abort_unless($meta || $scope || $usageScope, 403, '没有 AI 管理权限。');
             $meta ??= ['permissions' => ['tools_manage' => false, 'token_manage' => false, 'data_sources_manage' => false]];
-            $meta['permissions'] += ['storage_manage' => $scope !== null, 'storage_scope' => $scope];
+            $meta['permissions'] += [
+                'storage_manage' => $scope !== null, 'storage_scope' => $scope,
+                'model_policy_manage' => $usageScope === 'all', 'model_usage_scope' => $usageScope,
+            ];
             $meta['permissions']['cost_analyze'] ??= $this->access->canAnalyzeCost($actor);
             return $meta;
         });
@@ -191,6 +206,48 @@ final class AiToolsMcpController extends Controller
     public function deleteDataSource(Request $request, int $id): JsonResponse
     {
         return $this->respond($request, fn ($actor) => $this->sources->deleteDataSource($id, $request->json()->all(), $actor));
+    }
+
+    public function modelPolicy(Request $request): JsonResponse
+    {
+        return $this->respond($request, fn ($actor) => $this->modelPolicy->policyPayload(
+            $this->modelPolicy->getPolicyForAdmin($actor)));
+    }
+
+    public function saveModelPolicy(Request $request): JsonResponse
+    {
+        return $this->respond($request, fn ($actor) => $this->modelPolicy->policyPayload(
+            $this->modelPolicy->savePolicy($request->all(), $actor)));
+    }
+
+    public function modelUsageUsers(Request $request): JsonResponse
+    {
+        return $this->respond($request, fn ($actor) => $this->modelPolicy->listUsageUsers($request->query(), $actor));
+    }
+
+    public function saveModelUserOverride(Request $request, int $userLegacyId): JsonResponse
+    {
+        return $this->respond($request, fn ($actor) => $this->modelPolicy->saveUserOverride($userLegacyId, $request->all(), $actor));
+    }
+
+    public function myTokens(Request $request): JsonResponse
+    {
+        return $this->respond($request, fn ($actor) => $this->tokens->listMyTokens($request->query(), $actor));
+    }
+
+    public function issueMyToken(Request $request): JsonResponse
+    {
+        return $this->respond($request, fn ($actor) => $this->tokens->issueMyToken($request->all(), $actor, $request), 201);
+    }
+
+    public function rotateMyToken(Request $request, int $id): JsonResponse
+    {
+        return $this->respond($request, fn ($actor) => $this->tokens->rotateMyToken($id, $this->version($request), $actor, $request));
+    }
+
+    public function revokeMyToken(Request $request, int $id): JsonResponse
+    {
+        return $this->respond($request, fn ($actor) => $this->tokens->revokeMyToken($id, $this->version($request), $actor));
     }
 
     public function tokens(Request $request): JsonResponse

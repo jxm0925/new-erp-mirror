@@ -5,38 +5,49 @@
       <aside class="history-panel" aria-label="会话历史">
         <div class="history-top">
           <button v-if="narrow" ref="historyClose" class="icon-button" title="收起会话历史" aria-label="收起会话历史" @click="toggleHistory"><i class="el-icon-close" aria-hidden="true"></i></button>
-          <button class="ai-button primary new-chat" :disabled="generating || loadingSession" @click="newConversation">+ 开启新对话</button>
+          <button class="ai-button primary new-chat" :disabled="creatingSession || loadingSession" @click="newConversation">+ 开启新对话</button>
           <form class="search-row" @submit.prevent="searchSessions">
             <div class="history-search"><input v-model="sessionKeyword" class="ai-input" maxlength="160" placeholder="搜索历史对话 / 关联单据" aria-label="搜索历史对话"><button v-if="sessionKeyword" type="button" class="icon-button search-clear" aria-label="清空搜索" @click="clearSessionSearch">×</button></div>
             <button class="icon-button" aria-label="查询会话" :disabled="sessionsLoading" title="查询" type="submit"><i class="el-icon-search"></i></button>
           </form>
         </div>
-        <div class="history-list" :aria-busy="sessionsLoading">
+        <div ref="historyList" class="history-list" :aria-busy="sessionsLoading">
           <div v-if="sessionsLoading" role="status" aria-label="正在加载会话">
             <div v-for="n in 6" :key="n" class="skeleton history-skeleton" aria-hidden="true">
               <span></span><span></span>
             </div>
           </div>
-          <p v-else-if="sessionError" class="error-text">{{ sessionError }} <button class="text-button" @click="loadSessions">重试</button></p>
-          <p v-else-if="!sessions.length" class="empty-note">暂无历史对话</p>
+          <p v-else-if="sessionError" class="error-text">{{ sessionError }} <button class="text-button" @click="loadSessions()">重试</button></p>
+          <p v-else-if="sessionsLoaded && !sessions.length" class="empty-note">暂无历史对话</p>
           <template v-if="!sessionsLoading">
             <section v-for="group in sessionGroups" :key="group.label" class="history-group">
               <h2>{{ group.label }}</h2>
-              <article v-for="session in group.sessions" :key="session.id" class="history-item" :class="{ selected: currentSession && currentSession.id === session.id }">
+              <article v-for="{ session, status, pinned } in group.sessions" :key="session.id" class="history-item"
+                :class="{ selected: activeSessionId === session.id, 'is-running': status && status.kind === 'running' }">
                 <form v-if="renamingId === session.id" class="inline-rename" @submit.prevent="saveRename(session)">
                   <input ref="renameInput" v-model="renameTitle" class="ai-input" maxlength="160" aria-label="重命名会话，回车保存，Esc 取消" :disabled="renameBusy" @keydown.esc.stop.prevent="cancelRename" @keydown.enter="ignoreComposingEnter" @blur="cancelRename">
                   <small>{{ renameBusy ? '保存中…' : 'Enter 保存 · Esc 取消' }}</small>
                 </form>
-                <button v-else class="history-open" :disabled="generating || loadingSession || renameBusy" @click="openSession(session)">
-                  <strong :title="session.title">{{ session.title }}</strong>
+                <button v-else class="history-open" :disabled="loadingSession || renameBusy || creatingSession" @click="openSession(session)">
+                  <strong :title="session.title"><i v-if="pinned" class="el-icon-star-on pinned-star" aria-label="已置顶"></i>{{ session.title }}</strong>
                   <span class="history-agent">
-                    <span>{{ session.agent_name_snapshot }}</span>
+                    <span class="history-agent-name" :title="session.agent_name_snapshot">{{ session.agent_name_snapshot }}</span>
                     <span v-if="session.security_level === 'L3'" class="level-badge l3"><i class="el-icon-lock" aria-hidden="true"></i>L3</span>
+                    <span v-if="status" class="history-status" :class="status.kind" :title="status.title">
+                      <i v-if="status.kind === 'running'" class="status-pulse" aria-hidden="true"></i>
+                      <i v-else-if="status.kind === 'done'" class="el-icon-check" aria-hidden="true"></i>
+                      {{ status.label }}
+                    </span>
                   </span>
                 </button>
                 <div v-if="renamingId !== session.id" class="history-actions">
-                  <button class="icon-button" :disabled="generating || loadingSession || renameBusy" title="重命名" aria-label="重命名会话" @click="startRename(session)"><i class="el-icon-edit"></i></button>
-                  <button class="icon-button danger-text" :disabled="generating || loadingSession || renameBusy" title="删除" aria-label="删除会话" @click="showAction('deleteSession', session)"><i class="el-icon-delete"></i></button>
+                  <button class="icon-button" :class="{ 'pinned-star': pinned }" :aria-pressed="String(pinned)"
+                    :title="pinned ? '取消置顶' : '置顶'" :aria-label="pinned ? '取消置顶' : '置顶'"
+                    @click="togglePin(session.id)"><i :class="pinned ? 'el-icon-star-on' : 'el-icon-star-off'" aria-hidden="true"></i></button>
+                  <button class="icon-button" :disabled="loadingSession || renameBusy" title="重命名" aria-label="重命名会话" @click="startRename(session)"><i class="el-icon-edit"></i></button>
+                  <button class="icon-button danger-text" :disabled="loadingSession || renameBusy || isSessionRunning(session.id)"
+                    :title="isSessionRunning(session.id) ? '该对话正在生成中，请先停止或等待完成' : '删除'"
+                    aria-label="删除会话" @click="showAction('deleteSession', session)"><i class="el-icon-delete"></i></button>
                 </div>
               </article>
             </section>
@@ -54,17 +65,18 @@
         <div class="topbar-identity">
           <button ref="historyToggle" class="icon-button history-toggle" aria-controls="ai-history" :aria-expanded="String(historyOpen)" :title="historyOpen ? '收起会话历史' : '展开会话历史'" aria-label="切换会话历史" @click="toggleHistory"><i :class="historyOpen ? 'el-icon-s-fold' : 'el-icon-s-unfold'" aria-hidden="true"></i></button>
           <strong class="agent-title">{{ activeAgent.name }}</strong>
+          <span v-if="sessionAgentUnavailable" class="level-badge unavailable">已不可用</span>
           <span v-if="isL3Mode" class="level-badge l3"><i class="el-icon-lock" aria-hidden="true"></i>L3 机密</span>
           <span v-else-if="activeAgent.security_level" class="level-badge">{{ activeAgent.security_level }}</span>
           <button ref="modelTrigger" class="model-picker" :disabled="generating || !providers.length" aria-haspopup="dialog" :aria-expanded="String(modelOpen)" aria-controls="ai-model-panel" aria-label="选择模型服务商与具体型号" @click.stop="toggleModelPanel" @keydown.down.prevent="openModelPanel">
-            <span class="provider-name">{{ activeProvider ? activeProvider.name : bootLoading ? '加载模型…' : '暂无服务商' }}</span><span class="model-divider" aria-hidden="true">/</span>
+            <span class="provider-name">{{ activeProvider ? activeProvider.name : bootLoading ? '加载模型…' : runtime.no_authorized_model ? '未分配模型' : '暂无服务商' }}</span><span class="model-divider" aria-hidden="true">/</span>
             <span class="model-name">{{ selectedModelName || '暂无可用型号' }}</span>
             <span v-if="supportsVision(selectedServiceCode, selectedModelName)" class="vision-mini">识图</span>
             <i class="el-icon-arrow-down" aria-hidden="true"></i>
           </button>
         </div>
         <div class="topbar-actions">
-          <button v-if="!historyOpen" class="ai-button" :disabled="generating || loadingSession" @click="newConversation">+ 新对话</button>
+          <button v-if="!historyOpen" class="ai-button" :disabled="creatingSession || loadingSession" @click="newConversation">+ 新对话</button>
           <button class="ai-button kb-entry" :disabled="!bootReady" aria-haspopup="dialog" title="文档、图片和视频仅本人可见，可接入本人 WorkBuddy MCP" @click="openPersonalKb('list')">
             <i class="el-icon-collection" aria-hidden="true"></i>我的知识库
             <span v-if="personalKb.enabled_count > 0" class="kb-count-chip" :aria-label="personalKb.enabled_count + ' 篇已启用'">{{ personalKb.enabled_count }}</span>
@@ -76,11 +88,16 @@
             <span v-if="personalMemory.enabled_count > 0" class="kb-count-chip" :aria-label="personalMemory.enabled_count + ' 条已启用'">{{ personalMemory.enabled_count }}</span>
             <span v-if="personalMemory.suggest_refresh" class="memory-reminder" role="img" aria-label="可从近期对话提炼习惯" title="可从近期对话提炼个人习惯草稿"></span>
           </button>
+          <button class="ai-button kb-entry" :disabled="!bootReady" aria-haspopup="dialog" @click="openMyTokens">
+            <i class="el-icon-key" aria-hidden="true"></i>我的密钥
+            <span v-if="activeTokenCount" class="kb-count-chip token-count" :aria-label="activeTokenCount + ' 把有效密钥'">{{ activeTokenCount }}</span>
+          </button>
           <button class="ai-button" :disabled="!bootReady" @click="openManager">管理智能体</button>
           <button v-if="permissions.tools_manage || permissions.token_manage" class="ai-button accent" @click="$router.push('/ai/tools-mcp')"><i class="el-icon-connection" aria-hidden="true"></i>工具与 MCP</button>
+          <button v-else-if="permissions.model_usage_scope || permissions.model_policy_manage" class="ai-button accent" @click="$router.push('/ai/tools-mcp?tab=models')"><i class="el-icon-data-analysis" aria-hidden="true"></i>模型权限与用量</button>
           <button v-else-if="permissions.storage_manage" class="ai-button accent" @click="$router.push('/ai/tools-mcp?tab=storage')"><i class="el-icon-folder-opened" aria-hidden="true"></i>空间与额度管理</button>
           <button v-if="permissions.audit_view" class="ai-button" @click="openAudit">调用审计</button>
-          <button v-if="bootReady && !runtime.configured && $can('system.third_party_service.view')" class="ai-button" @click="configureModel">配置模型</button>
+          <button v-if="bootReady && !runtime.configured && !runtime.no_authorized_model && $can('system.third_party_service.view')" class="ai-button" @click="configureModel">配置模型</button>
         </div>
       </header>
       <div v-if="isL3Mode" class="l3-banner" role="status">
@@ -91,9 +108,17 @@
         <span><i class="el-icon-link" aria-hidden="true"></i> 已关联{{ businessContext.type }}：<strong>{{ businessContext.label }}</strong></span>
         <button v-if="!currentSession" class="text-button" :disabled="generating || loadingSession" @click="clearContext">取消关联</button>
       </div>
-      <div v-if="bootReady && !runtime.configured" class="configuration-notice">
+      <div v-if="bootReady && runtime.no_authorized_model" class="configuration-notice" role="status">
+        <span>{{ noModelNotice }}</span>
+        <button v-if="permissions.model_usage_scope" class="text-button" @click="$router.push('/ai/tools-mcp?tab=models')">查看模型权限</button>
+        <button class="text-button" @click="refreshModelUsage">刷新权限</button>
+      </div>
+      <div v-else-if="bootReady && !runtime.configured" class="configuration-notice">
         <span>当前尚未启用 AI 模型服务，请先在「系统管理 → 第三方服务」启用 DeepSeek 或其他模型后即可对话</span>
         <button v-if="$can('system.third_party_service.view')" class="text-button" @click="configureModel">前往配置</button>
+      </div>
+      <div v-if="sessionAgentUnavailable" class="configuration-notice" role="status">
+        <span>该对话原使用的智能体「{{ activeAgent.name }}」已停用、删除或暂无权限，无法继续用原智能体续聊；请点击下方任意可用智能体开启新对话。</span>
       </div>
       <div v-if="bootError" class="notice error-text" role="alert">{{ bootError }} <button class="text-button" :disabled="bootLoading" @click="loadBootstrap">重新加载</button></div>
       <div v-if="notice.text" class="notice" :class="{ 'error-text': notice.error }" role="status">
@@ -103,7 +128,7 @@
       </div>
       <div v-if="pendingTurn" class="configuration-notice" role="status">
         <span>已保留本轮内容，保存状态待确认。刷新后再继续对话。</span>
-        <button class="text-button" :disabled="syncingTurn" @click="syncPendingTurn">{{ syncingTurn ? '正在确认…' : '刷新对话' }}</button>
+        <button class="text-button" :disabled="syncingTurn" @click="syncPendingTurn()">{{ syncingTurn ? '正在确认…' : '刷新对话' }}</button>
       </div>
 
       <div v-if="!streamLoading && currentSession && currentSession.context_compression && currentSession.context_compression.has_summary"
@@ -117,7 +142,7 @@
           <div class="skeleton answer-skeleton" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
         </div>
         <section ref="stream" class="chat-stream" :class="{ 'is-loading': streamLoading }" aria-label="对话消息" :aria-busy="generating || streamLoading" @scroll="onStreamScroll">
-          <button v-if="messagePage < messageLastPage" class="text-button load-earlier" :disabled="loadingEarlier || generating" @click="loadEarlier">{{ loadingEarlier ? '正在加载…' : '加载更早消息' }}</button>
+          <button v-if="messagePage < messageLastPage" class="text-button load-earlier" :disabled="loadingEarlier || generating || syncingTurn" @click="loadEarlier">{{ loadingEarlier ? '正在加载…' : '加载更早消息' }}</button>
           <transition v-if="!streamLoading && !messages.length && !generating" name="welcome-fade" mode="out-in" appear @before-leave="disableLeavingControls">
             <div :key="selectedAgentCode" class="welcome" :class="{ l3: isL3Mode }">
               <div class="avatar assistant welcome-avatar"><i :class="agentIcon(activeAgent.code)" aria-hidden="true"></i></div>
@@ -167,10 +192,19 @@
                     <summary><i :class="hasRunningTool(row.message) ? 'green-spinner' : 'el-icon-connection'" aria-hidden="true"></i><span>{{ hasRunningTool(row.message) ? '正在查询业务资料' : '业务查询记录' }} · {{ row.message.tool_trace_json.length }} 步</span><i class="el-icon-arrow-down" aria-hidden="true"></i></summary>
                     <div class="tool-timeline"><div v-for="(trace, index) in row.message.tool_trace_json" :key="index" class="tool-step" :class="{ 'error-text': trace.ok === false }"><strong>{{ trace.name || trace.tool }}</strong><span>{{ toolSummary(trace) }}</span></div></div>
                   </details>
-                  <details v-if="row.message.reasoning_content" class="reasoning" open>
-                    <summary><i class="el-icon-magic-stick" aria-hidden="true"></i>深度思考过程<i class="el-icon-arrow-down" aria-hidden="true"></i></summary>
-                    <div>{{ stripAgentDraft(row.message.reasoning_content) }}</div>
-                  </details>
+                  <div v-if="row.message.reasoning_content" class="reasoning">
+                    <button type="button" class="reasoning-toggle" :aria-expanded="String(isReasoningOpen(row.message))" @click="toggleReasoning(row.message)">
+                      <template v-if="row.message.streaming && !row.message._reasoningMs && !row.message.content">
+                        <i class="green-spinner" aria-hidden="true"></i>正在深度思考…
+                      </template>
+                      <template v-else>
+                        <i class="el-icon-magic-stick" aria-hidden="true"></i>
+                        {{ row.message._reasoningMs ? '已深度思考 ' + Math.max(1, Math.round(row.message._reasoningMs / 1000)) + ' 秒' : '深度思考过程' }}
+                      </template>
+                      <i class="el-icon-arrow-down" aria-hidden="true"></i>
+                    </button>
+                    <div v-if="isReasoningOpen(row.message)">{{ stripAgentDraft(row.message.reasoning_content) }}</div>
+                  </div>
                   <div v-if="isConnecting(row.message)" class="connecting" role="status"><span class="breathing-dots" aria-hidden="true"><i></i><i></i><i></i></span>正在连接 {{ selectedModelName || '模型' }}…</div>
                   <div v-copy-feedback="copiedBlock && copiedBlock.key === row.message._key ? copiedBlock : null" class="markdown-body" @click="copyMarkdown($event, row.message._key)" v-html="messageHtml(row.message)"></div>
                   <ai-prefill-card
@@ -211,7 +245,7 @@
                   <p v-if="row.message.status === 'stopped'" class="muted">已停止生成，以上内容已保留。</p>
                 </template>
               </div>
-              <div v-if="editingKey !== row.message._key" class="message-actions" :class="{ 'show-feedback': copiedKey === row.message._key || handoffKey === row.message._key }">
+              <div v-if="editingKey !== row.message._key" class="message-actions" :class="{ 'show-feedback': copiedKey === row.message._key || handoffKey === row.message._key || exportKey === row.message._key }">
                 <div class="action-group">
                   <button class="text-button copy-message" :class="{ 'is-copied': copiedKey === row.message._key }" :disabled="!row.message.content" :aria-label="row.message.role === 'user' ? '复制用户消息' : '复制全文'" @click="copyMessage(row.message)"><i :class="copiedKey === row.message._key ? 'el-icon-check' : 'el-icon-document-copy'" aria-hidden="true"></i>{{ copiedKey === row.message._key ? '已复制' : row.message.role === 'user' ? '复制' : '复制全文' }}</button>
                   <button v-if="row.message.role === 'user' && isServerId(row.message.id)" class="text-button" :disabled="!canStartTurn" @click="startEdit(row.message)"><i class="el-icon-edit" aria-hidden="true"></i>编辑</button>
@@ -219,8 +253,19 @@
                   <button v-if="canRemember(row.message)" class="text-button" aria-haspopup="dialog" @click="openPersonalMemory(row.message)">
                     <i class="el-icon-star-off" aria-hidden="true"></i>记为习惯
                   </button>
+                  <div v-if="canExport(row.message)" class="handoff-picker" @click.stop>
+                    <button class="text-button" aria-haspopup="true" :aria-expanded="String(exportKey === row.message._key)" @click="toggleMessageMenu(row.message, $event, 'export')">
+                      <i class="el-icon-download" aria-hidden="true"></i>导出
+                    </button>
+                    <transition name="popover-scale" @before-leave="disableLeavingControls">
+                      <div v-if="exportKey === row.message._key" class="handoff-options" :style="handoffPosition" role="group" aria-label="导出回答">
+                        <button class="at-option" @click="exportAnswer(row.message, 'doc')">导出 Word 文档 (.doc)</button>
+                        <button class="at-option" @click="exportAnswer(row.message, 'md')">导出 Markdown (.md)</button>
+                      </div>
+                    </transition>
+                  </div>
                   <div v-if="!isL3Mode && row.message.role === 'assistant'" class="handoff-picker" @click.stop>
-                    <button class="text-button" :disabled="generating || loadingSession || !!pendingTurn || !messageText(row.message).trim()" aria-haspopup="true" :aria-expanded="String(handoffKey === row.message._key)" @click="toggleHandoff(row.message, $event)"><i class="el-icon-position" aria-hidden="true"></i>带结论问其他智能体</button>
+                    <button class="text-button" :disabled="generating || loadingSession || !!pendingTurn || !messageText(row.message).trim()" aria-haspopup="true" :aria-expanded="String(handoffKey === row.message._key)" @click="toggleMessageMenu(row.message, $event, 'handoff')"><i class="el-icon-position" aria-hidden="true"></i>带结论问其他智能体</button>
                     <transition name="popover-scale" @before-leave="disableLeavingControls">
                       <div v-if="handoffKey === row.message._key" class="handoff-options" :style="handoffPosition" role="group" aria-label="选择接力智能体">
                         <span class="handoff-heading">带上结论，开始新对话</span>
@@ -248,13 +293,14 @@
             <span class="tag-bar-label">智能体：</span>
             <button v-for="agent in tagAgents" :key="agent.code" class="agent-pill"
               :class="{ selected: selectedAgentCode === agent.code, mine: agent.is_mine, l3: agent.security_level === 'L3' }"
-              :aria-pressed="String(selectedAgentCode === agent.code)" :disabled="generating || loadingSession" @click="chooseAgent(agent)">
+              :aria-pressed="String(selectedAgentCode === agent.code)" :disabled="creatingSession || loadingSession" @click="chooseAgent(agent)">
               <i :class="agentIcon(agent.code)" aria-hidden="true"></i>{{ agent.name }}
               <span v-if="agent.security_level === 'L3'" class="pill-sub">L3</span>
               <span v-else-if="agent.is_mine" class="pill-sub">我创建的</span>
             </button>
             <button v-if="agentPage < agentLastPage" class="agent-pill" :disabled="loadingMoreAgents" @click="loadMoreAgents">{{ loadingMoreAgents ? '加载中…' : '更多智能体' }}</button>
-            <button class="agent-pill create" :class="{ selected: selectedAgentCode === 'agent_builder' }" :disabled="generating || loadingSession || !bootReady" @click="chooseAgent(builderAgent)">+ 对话创建智能体</button>
+            <button class="agent-pill create" :class="{ selected: selectedAgentCode === 'agent_builder' }" :aria-pressed="String(selectedAgentCode === 'agent_builder')"
+              :disabled="creatingSession || loadingSession || !bootReady" @click="chooseAgent(builderAgent)">+ 对话创建智能体</button>
           </div>
           <div class="input-box" :class="{ dragging: dragDepth > 0 }" @dragenter.prevent="onDragEnter" @dragover.prevent="onDragOver" @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
             <transition name="fade">
@@ -271,8 +317,18 @@
                 <p v-if="!atAgents.length" class="empty-note">没有匹配的智能体</p>
               </div>
             </transition>
+            <transition name="popover-scale" @before-leave="disableLeavingControls">
+              <div v-if="slashOpen" class="at-popover slash-popover" role="listbox" aria-label="快捷指令">
+                <div class="at-heading"><span>快捷指令</span><button class="icon-button" aria-label="关闭快捷指令" @click="slashOpen = false">×</button></div>
+                <button v-for="(command, index) in slashCommands" :key="command.name" class="at-option" :class="{ highlighted: atIndex === index }"
+                  role="option" :aria-selected="String(atIndex === index)" @mouseenter="atIndex = index" @click="pickSlashCommand(command)">
+                  <strong>/{{ command.name }}</strong><span>{{ command.prompt }}</span>
+                </button>
+                <p v-if="!slashCommands.length" class="empty-note">没有匹配的指令</p>
+              </div>
+            </transition>
             <transition-group name="chip-pop" tag="div" class="input-context-row">
-              <span key="agent" class="context-chip" :class="{ l3: isL3Mode }">当前智能体：{{ activeAgent.name }}</span>
+              <span key="agent" class="context-chip" :class="{ l3: isL3Mode, unavailable: sessionAgentUnavailable }">当前智能体：{{ activeAgent.name }}{{ sessionAgentUnavailable ? '（已不可用）' : '' }}</span>
               <span v-for="file in attachments" :key="'file-' + file.extraction_id" class="context-chip">
                 <button v-if="file.metadata.kind === 'archive'" class="archive-toggle" type="button"
                   :title="file.metadata.name + ' · 查看或收起文件清单'" :aria-expanded="String(archiveId === file.extraction_id)"
@@ -305,15 +361,15 @@
               </div>
               <AiMcpPager v-if="activeArchive.files.length > 10" :page="archivePage" :total="activeArchive.files.length" @change="archivePage = $event" />
             </section>
-            <textarea ref="composer" v-model="input" class="chat-textarea" rows="2" maxlength="50000" :readonly="generating" aria-label="对话输入框"
-              :placeholder="isL3Mode ? '输入成本核算问题，或上传文档、图片…' : '直接提问、粘贴截图，或上传文档、图片、压缩包… 输入 @ 可切换智能体'"
-              @paste="onPaste" @input="onInput" @keydown="onComposerKeydown" @click="updateMention"></textarea>
+            <textarea :key="handoffDraft ? 'handoff' : isL3Mode ? 'cost-' + sessionKey : 'ordinary'" ref="composer" v-model="input" class="chat-textarea" rows="2" maxlength="50000" :readonly="generating || loadingSession" aria-label="对话输入框"
+              :placeholder="isL3Mode ? '输入成本核算问题，或上传文档、图片… 输入 / 用快捷指令' : '直接提问、粘贴截图，或上传文档、图片、压缩包… 输入 @ 选智能体，/ 用快捷指令'"
+              @paste="onPaste" @input="onInput" @keydown="onComposerKeydown" @click="updateMention" @keyup.left.right.home.end="updateMention"></textarea>
             <div class="input-toolbar">
               <div class="input-tools">
                 <input ref="fileInput" class="file-input" type="file" multiple :accept="documentExtensions.join(',')" @change="onFileChange">
                 <button class="ai-button" :title="documentHint" :disabled="generating || uploading || attachments.length >= 3 || !bootReady || loadingSession || !!pendingTurn" @click="$refs.fileInput.click()"><i :class="uploading ? 'green-spinner' : 'el-icon-paperclip'" aria-hidden="true"></i>{{ uploading ? '正在解析…' : '传文件' }}</button>
                 <button class="ai-button" :disabled="!bootReady" aria-haspopup="dialog" title="新建个人知识，支持文档、图片和视频" @click="openPersonalKb('create')"><i class="el-icon-collection" aria-hidden="true"></i>存入我的知识库</button>
-                <button class="ai-button" :disabled="generating || !bootReady" :aria-expanded="String(atOpen)" @click="toggleAt">@ 选智能体</button>
+                <button class="ai-button" :disabled="creatingSession || loadingSession || !bootReady" :aria-expanded="String(atOpen)" @click="toggleAt">@ 选智能体</button>
                 <button v-if="currentSession && messages.length" class="ai-button" :disabled="!canCompact" :aria-busy="compacting" @click="compactContext">
                   <i :class="compacting ? 'green-spinner' : 'el-icon-files'" aria-hidden="true"></i>{{ compacting ? '压缩中…' : '压缩上下文' }}
                 </button>
@@ -322,7 +378,7 @@
                 <span class="input-hint">Enter 发送 · Shift+Enter 换行</span>
                 <div class="send-slot">
                   <transition name="send-switch" @before-leave="disableLeavingControls">
-                    <button v-if="generating" key="stop" class="send-button stop-button" title="停止生成" aria-label="停止生成" @click="stopGeneration"><span aria-hidden="true"></span></button>
+                    <button v-if="activeRun && !loadingSession" key="stop" class="send-button stop-button" title="停止生成" aria-label="停止生成" @click="stopGeneration"><span aria-hidden="true"></span></button>
                     <button v-else key="send" class="send-button" title="发送消息" aria-label="发送消息" :disabled="!canStartTurn || !!editingKey || !input.trim() && !attachments.length" @click="sendMessage"><i class="el-icon-top" aria-hidden="true"></i></button>
                   </transition>
                 </div>
@@ -333,12 +389,14 @@
       </footer>
     </section>
 
-    <AiPersonalKbDialog :visible.sync="personalKbOpen" :initial-mode="personalKbMode" @updated="personalKb = $event" />
+    <AiMyTokensDialog v-if="myTokensOpen" :visible.sync="myTokensOpen" @updated="refreshModelUsage" />
+    <AiPersonalKbDialog :visible.sync="personalKbOpen" :initial-mode="personalKbMode" :can-manage-tokens="!!permissions.token_manage"
+      @updated="personalKb = $event" @token-updated="refreshModelUsage" />
     <AiPersonalMemoryDialog :visible.sync="personalMemoryOpen" :extract-source="extractSource" :initial-summary="personalMemory"
       @updated="personalMemory = $event" @connect-mcp="openPersonalKb('memory-mcp')" />
     <crm-followup-dialog ref="aiFollowupDialog" @saved="onFollowupSaved" />
     <el-dialog class="ai-dialog image-dialog" modal-class="ai-chat-mask" title="图片预览" :visible="!!previewImage"
-      width="960px" append-to-body :close-on-press-escape="true" @close="previewImage = null">
+      width="960px" append-to-body top="0" :close-on-click-modal="false" :close-on-press-escape="true" @close="previewImage = null">
       <template v-if="previewImage">
         <p v-if="previewImage.failed" role="alert">图片无法加载。链接有效期为 30 分钟，请重新打开对话后再试。</p>
         <img v-else class="image-original" :src="previewImage.url" :alt="previewImage.name" referrerpolicy="no-referrer"
@@ -347,7 +405,7 @@
       </template>
     </el-dialog>
     <el-dialog class="ai-dialog list-dialog" modal-class="ai-chat-mask" title="选择跟进对象" :visible.sync="targetOpen"
-      width="780px" append-to-body :close-on-click-modal="false" @close="closeTargetPicker">
+      width="780px" append-to-body top="0" :close-on-click-modal="false" @close="closeTargetPicker">
       <div class="dialog-content">
         <form class="dialog-filters" @submit.prevent="searchTargets">
           <div class="segmented" role="group" aria-label="跟进对象类型">
@@ -382,7 +440,7 @@
       <ai-mcp-pager slot="footer" :page="targetPage" :total="targetTotal" :size="10" :disabled="targetLoading" @change="loadTargets" />
     </el-dialog>
 
-    <el-dialog class="ai-dialog list-dialog manager-dialog" modal-class="ai-chat-mask" title="管理智能体" :visible.sync="managerOpen" width="960px" append-to-body :close-on-click-modal="false">
+    <el-dialog class="ai-dialog list-dialog manager-dialog" modal-class="ai-chat-mask" title="管理智能体" :visible.sync="managerOpen" width="960px" append-to-body top="0" :close-on-click-modal="false">
       <div class="dialog-content">
         <form class="dialog-filters" @submit.prevent="searchAgents"><input v-model="managerKeyword" class="ai-input" placeholder="按名称搜索智能体" maxlength="160" aria-label="搜索智能体"><button class="ai-button primary" :disabled="managerLoading">查询</button></form>
         <p v-if="managerError" class="error-text" role="alert">{{ managerError }}</p>
@@ -423,7 +481,7 @@
       <div slot="footer"><button class="ai-button" @click="managerOpen = false">关闭</button></div>
     </el-dialog>
 
-    <el-dialog v-if="permissions.audit_view" class="ai-dialog list-dialog" modal-class="ai-chat-mask" title="调用审计" :visible.sync="auditOpen" width="1100px" append-to-body :close-on-click-modal="false">
+    <el-dialog v-if="permissions.audit_view" class="ai-dialog list-dialog" modal-class="ai-chat-mask" title="调用审计" :visible.sync="auditOpen" width="1100px" append-to-body top="0" :close-on-click-modal="false">
       <div class="dialog-content">
         <form class="dialog-filters" @submit.prevent="searchAudit">
           <div class="segmented audit-status" role="group" aria-label="调用状态"><button v-for="option in auditStatusOptions" :key="option.value" type="button" :class="{ selected: auditStatus === option.value }" :aria-pressed="String(auditStatus === option.value)" @click="auditStatus = option.value">{{ option.label }}</button></div>
@@ -477,7 +535,7 @@
       <div slot="footer"><button class="ai-button" @click="auditOpen = false">关闭</button></div>
     </el-dialog>
 
-    <el-dialog class="ai-dialog action-dialog" modal-class="ai-chat-action-mask" :title="actionTitle" :visible.sync="actionOpen" :width="actionType === 'editAgent' ? '660px' : '560px'" append-to-body :close-on-click-modal="false" :before-close="closeAction">
+    <el-dialog class="ai-dialog action-dialog" modal-class="ai-chat-action-mask" :title="actionTitle" :visible.sync="actionOpen" :width="actionType === 'editAgent' ? '660px' : '560px'" append-to-body top="0" :close-on-click-modal="false" :before-close="closeAction">
       <form class="action-form" @submit.prevent="submitAction">
         <template v-if="actionType === 'editAgent'">
           <label>名称<input v-model="actionForm.name" class="ai-input" maxlength="100" :disabled="actionBusy" required></label>
@@ -520,11 +578,22 @@
           <div class="model-list" role="group" aria-label="次要模型 / 具体型号">
             <span class="panel-label">次要模型 / 具体型号</span>
             <button v-for="model in hoveredProviderModels" :key="model" type="button" :class="{ selected: hoveredProviderCode === selectedServiceCode && model === selectedModelName }" :aria-pressed="String(hoveredProviderCode === selectedServiceCode && model === selectedModelName)" @click="chooseModel(model)">
-              <span><strong>{{ model }} <span v-if="supportsVision(hoveredProviderCode, model)" class="vision-mini">识图</span></strong><small>{{ modelDescription(model) }}</small></span>
+              <span>
+                <strong>{{ model }} <span v-if="supportsVision(hoveredProviderCode, model)" class="vision-mini">识图</span></strong>
+                <span v-if="modelBadges[model]" class="quota-chips">
+                  <small v-for="badge in modelBadges[model]" :key="badge.label" :class="{ full: badge.full }" :title="badge.hint">{{ badge.label }}</small>
+                </span>
+                <small v-else>{{ modelDescription(model) }}</small>
+              </span>
               <small v-if="hoveredProvider && hoveredProvider.default_model === model" class="default-badge">默认</small><i v-if="hoveredProviderCode === selectedServiceCode && model === selectedModelName" class="el-icon-check" aria-label="已选中"></i>
             </button>
             <p v-if="!hoveredProviderModels.length" class="empty-note">该服务商暂无可用型号</p>
           </div>
+        </div>
+        <div v-if="accountUsage.length" class="account-usage" aria-label="账号总用量">
+          <span v-for="item in accountUsage" :key="item.label" :class="{ full: item.full }">
+            <strong>{{ item.label }}已用</strong> {{ item.value }}
+          </span>
         </div>
         <div class="model-panel-foot"><button v-if="$can('system.third_party_service.view')" class="text-button" @click="configureModel">配置更多厂商请前往第三方服务 <i class="el-icon-top-right" aria-hidden="true"></i></button><span v-else>配置更多厂商请联系管理员</span><button class="icon-button" aria-label="关闭模型选择" @click="closeModelPanel(true)">×</button></div>
       </div>
@@ -544,7 +613,18 @@ import AiMcpPager from './AiMcpPager.vue'
 import AiPrefillCard from './AiPrefillCard.vue'
 import AiPagedTableCard from './AiPagedTableCard.vue'
 import AiPersonalKbDialog from './AiPersonalKbDialog.vue'
+import AiMyTokensDialog from './AiMyTokensDialog.vue'
 import AiPersonalMemoryDialog from './AiPersonalMemoryDialog.vue'
+
+const quotaPeriods = [['today', '今日'], ['month', '本月']]
+const quotaUnits = ['calls', 'tokens']
+const atLimit = period => quotaUnits.some(unit => period?.[unit + '_limit'] != null && period[unit] >= period[unit + '_limit'])
+
+function quotaAmount(period, unit) {
+  const used = period[unit].toLocaleString('zh-CN')
+  const limit = period[unit + '_limit']
+  return limit == null ? used : used + '/' + limit.toLocaleString('zh-CN')
+}
 
 const promptSuggestions = {
   general: ['列出本周待交付的销售订单，标明交期与当前进度', '帮我查看近期商机的跟进记录和待确认事项', '查看双滤高配智能款的现有 SKU 与默认 BOM', '梳理当前生产工单中需要协调的缺件问题'],
@@ -560,6 +640,19 @@ const promptSuggestions = {
   ],
   agent_builder: ['帮我创建一个整理客户跟进记录的助手', '创建一个关注工单交期与缺件的生产助手', '我想把团队日报汇总成明日行动清单', '创建一个根据现有商品配置起草客户回复的助手']
 }
+const generalCommands = [
+  { name: '总结要点', prompt: '总结核心结论、异常点与下一步待办' },
+  { name: '客户话术', prompt: '按微信沟通语气起草 2～3 版可直接发给客户的回复，不擅自承诺未核实的价格和交期' },
+  { name: '对比表格', prompt: '按关键维度整理成简洁对比表，突出差异与选型建议' },
+  { name: '风险排查', prompt: '逐项排查当前进度卡点、延期风险、缺料与待确认事项' },
+  { name: '方案提纲', prompt: '整理面向客户的设备选型方案提纲，并列出还需向客户确认的参数清单' },
+  { name: '简化润色', prompt: '压缩冗余表述，改写成更简短专业的汇报/回复文案' }
+]
+const costCommands = [
+  { name: '成本拆解', prompt: '按材料、包装、承运费、提成与售后损耗拆解订单实际成本，标出暂估和缺价项' },
+  { name: '毛利测算', prompt: '按默认 BOM 测算预计成本与不同折扣档位的毛利，标出采购涨跌异常物料' },
+  { name: '亏损排查', prompt: '排查近期低毛利或亏损订单的主要原因，区分已证实原因与待核实因素' }
+]
 const builtinOrder = ['general', 'water_config', 'crm_reply', 'daily_report', 'mfg_insight', 'cost_advisor']
 const ordinaryToolLevels = { L1: ['L1'], L2: ['L1', 'L2'] }
 const toolSources = { builtin: 'ERP 内置', dify_kb: '公司知识库', erp_view: '自定义视图', http_readonly: '外部接口', mcp_remote: '远端 MCP' }
@@ -574,6 +667,23 @@ const contextLabels = { opportunity: '商机', customer: '客户', lead: '线索
 const visionNotice = '已自动检测当前已启用的模型，均不支持识图。请在「系统管理 → 第三方服务 → AI 模型服务」添加并启用支持看图的模型（如通义千问 VL、豆包视觉、Gemini、GPT-4o）。'
 const unwrap = response => response.data.data
 const emptyMemory = () => ({ total_count: 0, enabled_count: 0, max_items: 20, enabled_chars: 0, max_chars: 1500, stale_count: 0, recent_sessions_since_update: 0, suggest_refresh: false })
+
+function readStoredJson(key) {
+  try { return JSON.parse(localStorage.getItem(key)) } catch { return null }
+}
+
+function chatAccountUid() {
+  for (const key of ['erp_user', 'erp_me']) {
+    const profile = readStoredJson(key)
+    const user = profile?.user || profile
+    for (const id of [user?.legacy_id, user?.id, user?.username]) {
+      if ((typeof id === 'string' || typeof id === 'number') && id && String(id).trim()) return String(id).trim()
+    }
+  }
+  return ''
+}
+
+const draftText = text => text.length <= 4000 ? text : Array.from(text).slice(0, 4000).join('')
 
 // SSE 会替换 v-html 内的按钮。只记录消息、按钮类型和序号，每次渲染后在当前消息内定位。
 function syncCopyFeedback(el, { value, oldValue }) {
@@ -593,29 +703,34 @@ function syncCopyFeedback(el, { value, oldValue }) {
 
 export default {
   name: 'AiChat',
-  components: { AiPagedTableCard, AiPersonalKbDialog, AiPersonalMemoryDialog, AiPrefillCard, AiMcpPager, CrmFollowupDialog },
+  components: { AiPagedTableCard, AiPersonalKbDialog, AiMyTokensDialog, AiPersonalMemoryDialog, AiPrefillCard, AiMcpPager, CrmFollowupDialog },
   directives: {
     copyFeedback: { inserted: syncCopyFeedback, componentUpdated: syncCopyFeedback }
   },
   data() {
     return {
       historyOpen: window.innerWidth > 1180, narrow: window.innerWidth <= 1180,
-      handoffDraft: false,
+      handoffDraft: false, sessionDrafts: {}, pinnedSessionIds: [], reasoningExpanded: {},
       archiveId: '', archivePage: 1, previewImage: null,
       contextLabels, pendingContext: null,
       targetOpen: false, targetCard: null, targetType: '', targetKeyword: '', targetQuery: '',
       targetLoading: false, targetRows: [], targetPage: 1, targetTotal: 0, targetError: '',
       bootLoading: false, bootReady: false, bootError: '', runtime: { configured: false, providers: [] }, permissions: {}, agents: [], tools: [],
+      myTokensOpen: false, modelQuota: {},
+      noModelNotice: '当前角色暂未分配可用 AI 模型，请联系管理员或部门负责人在「工具与 MCP → 模型权限与用量」中开通。',
       personalKb: { enabled_count: 0, total_count: 0, media_bytes: 0 }, personalKbOpen: false, personalKbMode: 'list',
       personalMemory: emptyMemory(), personalMemoryOpen: false, extractSource: null,
       compactingSessions: [],
       selectedAgentCode: 'general', selectedServiceCode: '', selectedModelName: '', agentPage: 1, agentLastPage: 1, loadingMoreAgents: false,
+      sessionAgent: null, sessionAgentStatus: 'active', pendingSessionModel: null,
       modelOpen: false, hoveredProviderCode: '', modelPosition: {},
-      sessions: [], sessionPage: 1, sessionTotal: 0, sessionKeyword: '', sessionQuery: '', sessionError: '', sessionsLoading: false,
+      sessions: [], sessionPage: 1, sessionTotal: 0, sessionKeyword: '', sessionQuery: '', sessionError: '', sessionsLoading: false, sessionsLoaded: false,
       renamingId: null, renameTitle: '', renameBusy: false, editingKey: '', editContent: '', copiedKey: '', copiedBlock: null,
       currentSession: null, messages: [], branches: {}, branchAnchorId: null, messagePage: 1, messageLastPage: 1, messageTotal: 0, loadingSession: false, loadingEarlier: false,
-      input: '', attachments: [], uploading: false, atOpen: false, atIndex: 0, mention: null, handoffKey: '', handoffPosition: {}, stickToBottom: true,
-      generating: false, preparingTurn: false, pendingTurn: null, syncingTurn: false, notice: { text: '', error: false },
+      input: '', attachments: [], uploading: false, atOpen: false, slashOpen: false, atIndex: 0, mention: null,
+      handoffKey: '', exportKey: '', handoffPosition: {}, stickToBottom: true,
+      creatingSession: false, activeRuns: {}, pendingTurns: {}, syncingTurns: {}, unreadSessionStatus: {},
+      notice: { text: '', error: false },
       toast: { text: '' }, showScrollBottom: false, dragDepth: 0,
       drafts: {}, publishedCards: {}, publishingKey: '',
       managerOpen: false, managerKeyword: '', managerQuery: '', managedAgents: [], managerPage: 1, managerTotal: 0, managerLoading: false, managerBusy: null, managerError: '',
@@ -628,7 +743,9 @@ export default {
   },
   computed: {
     isL3Mode() {
-      return this.activeAgent.security_level === 'L3' || this.currentSession?.security_level === 'L3'
+      // 路由可在智能体目录加载前指定成本参谋，权限撤销时目录也会先被清空。
+      return this.selectedAgentCode === 'cost_advisor' || this.currentSession?.agent_code === 'cost_advisor'
+        || this.activeAgent.security_level === 'L3' || this.currentSession?.security_level === 'L3'
     },
     authorizedCostAgent() {
       return this.permissions.cost_analyze && this.activeAgent.code === 'cost_advisor' && this.activeAgent.security_level === 'L3'
@@ -644,9 +761,17 @@ export default {
       return this.attachments.find(file => file.extraction_id === this.archiveId && file.metadata.kind === 'archive')
     },
     activeSessionId() { return this.currentSession?.id || null },
+    sessionKey() { return String(this.activeSessionId || '__new__') },
+    unreadCompletedCount() { return Object.values(this.unreadSessionStatus).filter(result => result.status === 'completed').length },
+    activeRunCount() { return Object.keys(this.activeRuns).length },
+    activeRun() { return this.activeSessionId ? (this.activeRuns[this.activeSessionId] || null) : null },
+    generating() { return this.creatingSession || !!this.activeRun },
+    preparingTurn() { return this.creatingSession || !!this.activeRun?.preparing },
+    pendingTurn() { return this.activeSessionId ? (this.pendingTurns[this.activeSessionId] || null) : null },
+    syncingTurn() { return this.activeSessionId ? !!this.syncingTurns[this.activeSessionId] : false },
     compacting() { return this.compactingSessions.includes(this.activeSessionId) },
     canCompact() {
-      return this.bootReady && !!this.currentBranchHeadId && !this.compacting && !this.generating
+      return this.bootReady && !this.sessionAgentUnavailable && !!this.currentBranchHeadId && !this.compacting && !this.generating
         && !this.loadingSession && !this.loadingEarlier && !this.pendingTurn
     },
     businessContext() {
@@ -665,10 +790,17 @@ export default {
     builderAgent() {
       return { code: 'agent_builder', name: '对话创建智能体', security_level: 'L2', description: '告诉我想创建的智能体做什么、需要哪些信息，我会在对话中生成配置确认卡。' }
     },
+    sessionAgentUnavailable() {
+      return !!this.currentSession && this.selectedAgentCode !== 'agent_builder' && this.sessionAgentStatus === 'unavailable'
+    },
     activeAgent() {
       if (this.selectedAgentCode === 'agent_builder') return this.builderAgent
-      return this.agents.find(agent => agent.code === this.selectedAgentCode) || {
-        code: this.selectedAgentCode, name: this.currentSession?.agent_name_snapshot || '简谈 AI · 通用助手',
+      const agent = this.agents.find(item => item.code === this.selectedAgentCode)
+      if (agent && !this.sessionAgentUnavailable) return agent
+      const latest = this.latestBranchAssistant
+      const snapshot = latest?.agent_code === this.selectedAgentCode && latest.agent_name_snapshot
+      return {
+        code: this.selectedAgentCode, name: snapshot || this.currentSession?.agent_name_snapshot || (this.sessionAgentUnavailable ? '原智能体' : '简谈 AI · 通用助手'),
         security_level: this.currentSession?.security_level || '', description: '选择下方智能体，开始一段新对话。'
       }
     },
@@ -678,19 +810,53 @@ export default {
         const index = builtinOrder.indexOf(agent.code)
         return index < 0 ? builtinOrder.length : index
       }
-      return this.agents.filter(agent => agent.scope_type === 'system' || agent.is_mine).sort((left, right) => rank(left) - rank(right))
+      return this.agents.filter(agent => agent.scope_type === 'system' || agent.is_mine || (this.currentSession && agent.code === this.selectedAgentCode))
+        .sort((left, right) => rank(left) - rank(right))
     },
     atAgents() {
       const query = (this.mention?.query || '').toLocaleLowerCase()
       return [...this.tagAgents, this.builderAgent].filter(agent => agent.name.toLocaleLowerCase().includes(query))
     },
+    slashCommands() {
+      const query = (this.mention?.query || '').toLocaleLowerCase()
+      return (this.isL3Mode ? costCommands : generalCommands)
+        .filter(command => command.name.includes(query) || command.prompt.toLocaleLowerCase().includes(query))
+    },
     quickPrompts() {
-      if (this.selectedAgentCode === 'cost_advisor' && !this.isL3Mode) return []
+      if (this.selectedAgentCode === 'cost_advisor' && !this.authorizedCostAgent) return []
       const configured = this.activeAgent.published_version?.quick_prompts || []
       const suggestions = Array.isArray(promptSuggestions[this.selectedAgentCode]) ? promptSuggestions[this.selectedAgentCode] : ['介绍一下你能帮我做什么']
       return [...new Set([...configured, ...suggestions])].slice(0, 4)
     },
     providers() { return this.runtime.providers || [] },
+    activeTokenCount() { return this.permissions.self_service_token?.active_count || 0 },
+    accountUsage() {
+      return quotaPeriods.filter(([key]) => this.modelQuota[key]).map(([key, label]) => {
+        const period = this.modelQuota[key]
+        return { label, full: atLimit(period), value: quotaAmount(period, 'calls') + ' 次 · ' + quotaAmount(period, 'tokens') + ' Token' }
+      })
+    },
+    modelBadges() {
+      // 同名型号按服务商区分。后端 exhausted 也包含总额度耗尽，需同时核对账号的日/月计量。
+      const result = Object.create(null)
+      for (const model of this.modelQuota.models || []) {
+        if (model.service_code !== this.hoveredProviderCode) continue
+        const badges = []
+        for (const [key, label] of quotaPeriods) {
+          const period = model[key]
+          const limits = quotaUnits.filter(unit => period?.[unit + '_limit'] != null)
+          const value = limits.map(unit => quotaAmount(period, unit) + (unit === 'tokens' ? ' Token' : ' 次')).join(' · ')
+          const totalFull = atLimit(this.modelQuota[key])
+          const full = model.exhausted && (totalFull || atLimit(period))
+          if (full || value) badges.push({
+            full, label: label + (full ? '已满' : ' ' + value),
+            hint: label + (totalFull ? '账号总额度已满' : '该模型已用 ' + value)
+          })
+        }
+        if (badges.length) result[model.model_name] = badges
+      }
+      return result
+    },
     activeProvider() { return this.providers.find(provider => provider.service_code === this.selectedServiceCode) },
     providerModels() { return this.activeProvider?.models || [] },
     hoveredProvider() { return this.providers.find(provider => provider.service_code === this.hoveredProviderCode) },
@@ -713,16 +879,25 @@ export default {
       yesterday.setDate(today.getDate() - 1)
       const week = new Date(today)
       week.setDate(today.getDate() - 6)
+      const pinned = { label: '置顶', sessions: [] }
       const groups = ['今天', '昨天', '近 7 天', '更早'].map(label => ({ label, sessions: [] }))
       this.sessions.forEach(session => {
+        const rank = this.pinnedSessionIds.indexOf(String(session.id))
+        const row = { session, status: this.sessionRunStatus(session.id), pinned: rank >= 0 }
+        if (row.pinned) {
+          pinned.sessions[rank] = row
+          return
+        }
         const date = this.parseDate(session.last_message_at || session.created_at)
         const index = date >= today ? 0 : date >= yesterday ? 1 : date >= week ? 2 : 3
-        groups[index].sessions.push(session)
+        groups[index].sessions.push(row)
       })
+      pinned.sessions = pinned.sessions.filter(Boolean)
+      if (pinned.sessions.length) groups.unshift(pinned)
       return groups.filter(group => group.sessions.length)
     },
     canStartTurn() {
-      return this.bootReady && this.runtime.configured && !this.generating && !this.compacting && !this.loadingSession && !this.loadingEarlier && !this.uploading && !this.pendingTurn
+      return this.bootReady && this.runtime.configured && !this.sessionAgentUnavailable && !this.generating && !this.compacting && !this.loadingSession && !this.loadingEarlier && !this.uploading && !this.pendingTurn
         && (!this.isL3Mode || (this.authorizedCostAgent && (!this.currentSession || this.currentSession.security_level === 'L3')))
         && !!this.activeProvider && this.providerModels.includes(this.selectedModelName)
         && (this.selectedAgentCode === 'agent_builder' || this.agents.some(agent => agent.code === this.selectedAgentCode))
@@ -779,6 +954,14 @@ export default {
         return { message, branches, branchIndex: branches.findIndex(branch => branch.id === message.id) }
       })
     },
+    latestBranchAssistant() {
+      const rows = this.conversation
+      for (let index = rows.length - 1; index >= 0; index--) {
+        const { message } = rows[index]
+        if (message.role === 'assistant' && message.status !== 'failed') return message
+      }
+      return null
+    },
     currentBranchHeadId() {
       // 续聊与压缩必须使用同一条可见父链。临时消息和失败回复都不能作为服务端压缩起点。
       const rows = this.conversation
@@ -807,31 +990,44 @@ export default {
       return { deleteSession: '删除对话', editAgent: '编辑智能体', deleteAgent: '删除智能体' }[this.actionType] || '确认操作'
     }
   },
+  watch: {
+    unreadCompletedCount: 'updateDocumentTitle',
+    activeRunCount: 'updateDocumentTitle'
+  },
   created() {
     this.alive = true
     this.entryToken = localStorage.getItem('erp_token')
-    this.requests = { bootstrap: 0, runtime: 0, sessions: 0, detail: 0, compression: 0, manager: 0, audit: 0, targets: 0 }
+    this.storageUid = chatAccountUid()
+    this.draftOrder = []
+    this.loadChatPreferences()
+    this.requests = { bootstrap: 0, runtime: 0, usage: 0, sessions: 0, detail: 0, compression: 0, manager: 0, audit: 0, targets: 0 }
     this.localSequence = 0
     this.markdownCache = new Map()
-    this.streamController = null
+    this.sessionsRefreshQueued = false
     this.readEntryContext(this.$route.query)
+    this.restoreSessionDraft()
     this.loadBootstrap()
     this.loadSessions()
   },
   beforeRouteUpdate(to, from, next) {
     // 清理关联参数不重建组件。相同智能体再次带着业务对象进入时仍须隔离前一个会话。
     if (to.query.agent === from.query.agent && to.query.context_id && to.query.context_type) {
-      if (this.generating || this.loadingSession || this.pendingTurn) {
-        this.notify('请先完成当前对话后再切换关联对象。', true)
+      if (this.creatingSession || this.loadingSession) {
+        this.notify('请等待对话加载完成后再切换关联对象。', true)
         return next(false)
       }
       this.pendingContext = null
       this.newConversation()
       this.readEntryContext(to.query)
+      this.restoreSessionDraft()
     } else if (!to.query.context_id) this.pendingContext = null
     next()
   },
   mounted() {
+    this.baseDocumentTitle = document.title
+    this.chatVisible = true
+    document.addEventListener('visibilitychange', this.onVisibilityChange)
+    window.addEventListener('storage', this.onChatStorage)
     window.addEventListener('resize', this.onResize)
     document.addEventListener('click', this.onOutsideClick)
     document.addEventListener('keydown', this.onGlobalKeydown)
@@ -839,10 +1035,25 @@ export default {
     this.streamObserver = new ResizeObserver(this.onStreamScroll)
     this.streamObserver.observe(this.$refs.stream)
   },
+  activated() {
+    if (this.chatVisible) return
+    this.chatVisible = true
+    this.refreshModelUsage()
+    this.loadChatPreferences()
+    this.onVisibilityChange()
+  },
+  deactivated() {
+    this.chatVisible = false
+    this.restoreDocumentTitle()
+  },
   beforeDestroy() {
     this.alive = false
+    document.removeEventListener('visibilitychange', this.onVisibilityChange)
+    window.removeEventListener('storage', this.onChatStorage)
+    this.restoreDocumentTitle()
     this.clearAttachments()
-    this.streamController?.abort()
+    Object.values(this.activeRuns).forEach(run => run.controller?.abort())
+    this.activeRuns = {}
     window.removeEventListener('resize', this.onResize)
     document.removeEventListener('click', this.onOutsideClick)
     document.removeEventListener('keydown', this.onGlobalKeydown)
@@ -854,6 +1065,108 @@ export default {
   },
   methods: {
     stripAgentDraft,
+    restoreDocumentTitle() {
+      // ERP 会缓存页面，路由切换时外壳可能已经写入下一个页面的标题。
+      if (this.reminderTitle && document.title === this.reminderTitle) document.title = this.baseDocumentTitle
+      this.reminderTitle = ''
+    },
+    updateDocumentTitle() {
+      if (!this.alive || !this.chatVisible) return
+      if (!document.hidden || (!this.unreadCompletedCount && !this.activeRunCount)) return this.restoreDocumentTitle()
+      this.reminderTitle = this.unreadCompletedCount
+        ? `(${this.unreadCompletedCount} 条新回复) ${this.baseDocumentTitle}`
+        : `回复中… · ${this.baseDocumentTitle}`
+      document.title = this.reminderTitle
+    },
+    onVisibilityChange() {
+      if (!this.chatVisible) return
+      if (!document.hidden && this.activeSessionId && !this.loadingSession) this.$delete(this.unreadSessionStatus, this.activeSessionId)
+      this.updateDocumentTitle()
+    },
+    canStorePreferences() {
+      return !!this.storageUid && this.loginUnchanged() && this.storageUid === chatAccountUid()
+    },
+    loadChatPreferences() {
+      if (!this.canStorePreferences()) return
+      const previous = this.sessionDrafts[this.sessionKey] || ''
+      const pins = readStoredJson(`erp_ai_pinned_u${this.storageUid}`)
+      this.pinnedSessionIds = Array.isArray(pins) ? [...new Set(pins.filter(this.isServerId).map(String))].slice(0, 30) : []
+      const entries = readStoredJson(`erp_ai_drafts_u${this.storageUid}`)
+      // 数字会话 ID 在对象枚举时会重新排序，显式保存最近使用顺序。
+      const drafts = {}
+      const order = []
+      if (Array.isArray(entries)) {
+        for (const entry of entries) {
+          if (!Array.isArray(entry)) continue
+          const [key, value] = entry
+          if ((key !== '__new__' && !this.isServerId(key)) || drafts[key] || typeof value !== 'string' || !value.trim()) continue
+          drafts[key] = draftText(value)
+          order.push(String(key))
+          if (order.length === 20) break
+        }
+      }
+      this.sessionDrafts = drafts
+      this.draftOrder = order
+      // 其他标签页可能已发送或更新同一草稿。输入框仍是上一份副本时才跟随，避免覆盖正在编辑的内容。
+      if (this.chatVisible && !this.handoffDraft && !this.isL3Mode && !this.generating && !this.$refs.composer?.composing
+        && this.input === previous && previous !== (drafts[this.sessionKey] || '')) {
+        this.closeShortcuts()
+        this.restoreSessionDraft()
+      }
+    },
+    onChatStorage(event) {
+      if (!this.chatVisible) return
+      if (event.key === `erp_ai_drafts_u${this.storageUid}` || event.key === `erp_ai_pinned_u${this.storageUid}`) this.loadChatPreferences()
+    },
+    storePreferences(key, entries) {
+      if (!this.canStorePreferences()) return
+      try {
+        if (entries.length) localStorage.setItem(key, JSON.stringify(entries))
+        else localStorage.removeItem(key)
+      } catch {
+        // 配额不足时继续使用内存，不能在恢复页面时用旧的磁盘副本覆盖本轮输入。
+        this.storageUid = ''
+      }
+    },
+    togglePin(sessionId) {
+      const key = String(sessionId)
+      if (this.pinnedSessionIds.includes(key)) this.pinnedSessionIds = this.pinnedSessionIds.filter(id => id !== key)
+      else {
+        if (this.pinnedSessionIds.length >= 30) return this.notify('最多置顶 30 个对话，请先取消一个置顶。', true)
+        this.pinnedSessionIds.push(key)
+      }
+      this.storePreferences(`erp_ai_pinned_u${this.storageUid}`, this.pinnedSessionIds)
+    },
+    setSessionDraft(key, text, previousKey = key) {
+      const clipped = draftText(text)
+      const value = clipped.trim() ? clipped : ''
+      if (!value && !this.sessionDrafts[key]) return
+      if (value && this.sessionDrafts[key] === value && this.draftOrder[0] === key) return
+      if (previousKey !== key) this.$delete(this.sessionDrafts, previousKey)
+      this.draftOrder = this.draftOrder.filter(id => id !== key && id !== previousKey)
+      if (value) {
+        this.$set(this.sessionDrafts, key, value)
+        this.draftOrder.unshift(key)
+        if (this.draftOrder.length > 20) this.$delete(this.sessionDrafts, this.draftOrder.pop())
+      } else this.$delete(this.sessionDrafts, key)
+      this.storePreferences(`erp_ai_drafts_u${this.storageUid}`, this.draftOrder.map(id => [id, this.sessionDrafts[id]]))
+    },
+    saveSessionDraft(fromInput = false) {
+      if (this.isL3Mode || this.handoffDraft || this.generating) return
+      if (fromInput || this.input.trim()) this.setSessionDraft(this.sessionKey, this.input)
+    },
+    confirmSessionDraft(sessionId, submittedDraft) {
+      if (!submittedDraft) return
+      if (!this.chatVisible) this.loadChatPreferences()
+      const key = String(sessionId)
+      if (this.sessionDrafts[key] === submittedDraft) this.setSessionDraft(key, '')
+    },
+    restoreSessionDraft() {
+      const value = this.sessionDrafts[this.sessionKey] || ''
+      const submitted = this.activeRun?.submittedDraft || this.pendingTurn?.submittedDraft
+      this.input = this.isL3Mode || value === submitted ? '' : value
+      this.resizeComposer()
+    },
     readEntryContext(query) {
       const { agent, context_type: type, context_id: id, context_label: label } = query
       if (typeof agent === 'string' && agent && (!this.bootReady || this.agents.some(item => item.code === agent))) this.selectedAgentCode = agent
@@ -881,9 +1194,12 @@ export default {
       const page = this.isPrefill(card) ? card.secondary_paged_tables : card
       return page?.type === 'paged_tables' && page.tables?.length ? page : null
     },
+    loginUnchanged() {
+      return this.alive && !!this.entryToken && this.entryToken === localStorage.getItem('erp_token')
+    },
     isCurrentLogin() {
       // 另一标签页可能已切换账号，禁止用新账号给旧会话的卡片重新签上归属。
-      if (this.entryToken && this.entryToken === localStorage.getItem('erp_token') && this.$can('ai.workspace.use')) return true
+      if (this.loginUnchanged() && this.$can('ai.workspace.use')) return true
       this.notify('登录状态已变化，请刷新工作台后重试。', true)
       return false
     },
@@ -1004,7 +1320,7 @@ export default {
       return Number.isNaN(date.getTime()) ? String(value).replace('T', ' ').slice(0, 16) : date.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
     },
     onResize() {
-      this.closeHandoff()
+      this.closeMessageMenu()
       this.closeModelPanel()
       const narrow = window.innerWidth <= 1180
       if (narrow !== this.narrow) this.historyOpen = !narrow
@@ -1013,7 +1329,7 @@ export default {
     toggleHistory() {
       this.historyOpen = !this.historyOpen
       if (this.narrow) {
-        this.atOpen = false
+        this.closeShortcuts()
         this.$nextTick(() => {
           const target = this.historyOpen ? this.$refs.historyClose : this.$refs.historyToggle
           target?.focus({ preventScroll: true })
@@ -1037,17 +1353,18 @@ export default {
     toggleModelPanel() { if (this.modelOpen) this.closeModelPanel(); else this.openModelPanel() },
     openModelPanel() {
       if (this.generating || !this.providers.length) return
-      this.closeHandoff()
+      this.closeMessageMenu()
+      this.closeShortcuts()
       this.hoveredProviderCode = this.selectedServiceCode || this.providers[0].service_code
       const anchor = this.$refs.modelTrigger.getBoundingClientRect()
-      const width = Math.min(540, window.innerWidth - 32)
+      const width = Math.min(600, window.innerWidth - 32)
       const below = window.innerHeight - anchor.bottom - 24
       const above = anchor.top - 24
       const opensBelow = below >= Math.min(380, above)
       this.modelPosition = {
         transformOrigin: opensBelow ? 'top left' : 'bottom left',
         width: `${width}px`, left: `${Math.max(16, Math.min(anchor.left, window.innerWidth - width - 16))}px`,
-        maxHeight: `${Math.max(0, Math.min(440, opensBelow ? below : above))}px`,
+        maxHeight: `${Math.max(0, Math.min(500, opensBelow ? below : above))}px`,
         ...(opensBelow ? { top: `${anchor.bottom + 8}px` } : { bottom: `${window.innerHeight - anchor.top + 8}px` })
       }
       this.modelOpen = true
@@ -1087,31 +1404,39 @@ export default {
       }
     },
     onOutsideClick(event) {
-      if (!event.target.closest('.handoff-picker')) this.closeHandoff()
+      if (!event.target.closest('.handoff-picker')) this.closeMessageMenu()
+      if (!event.target.closest('.input-box')) this.closeShortcuts()
       if (!event.target.closest('.model-picker, .model-panel')) this.closeModelPanel()
     },
     onGlobalKeydown(event) {
-      if (event.isComposing || event.keyCode === 229) return
+      if (!this.chatVisible || event.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape') {
         if (this.narrow && this.historyOpen && event.target.closest?.('.history-track')) this.toggleHistory()
-        this.closeHandoff()
+        this.closeMessageMenu()
         this.closeModelPanel(true)
-        this.atOpen = false
+        this.closeShortcuts()
         this.archiveId = ''
         this.dragDepth = 0
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        if (this.generating || this.loadingSession || this.pendingTurn || this.previewImage || this.personalKbOpen || this.personalMemoryOpen || this.managerOpen || this.auditOpen || this.actionOpen || this.renameBusy) return
+        if (this.creatingSession || this.loadingSession || this.previewImage || this.myTokensOpen || this.personalKbOpen || this.personalMemoryOpen || this.managerOpen || this.auditOpen || this.actionOpen || this.renameBusy) return
         this.newConversation()
         this.$nextTick(() => this.$refs.composer?.focus())
       }
     },
+    openMyTokens() {
+      if (!this.bootReady || !this.isCurrentLogin()) return
+      this.closeModelPanel()
+      this.closeMessageMenu()
+      this.closeShortcuts()
+      this.myTokensOpen = true
+    },
     openPersonalKb(mode) {
       if (!this.bootReady || !this.isCurrentLogin()) return
       this.closeModelPanel()
-      this.closeHandoff()
-      this.atOpen = false
+      this.closeMessageMenu()
+      this.closeShortcuts()
       this.personalKbMode = mode
       this.personalKbOpen = true
     },
@@ -1123,21 +1448,63 @@ export default {
     openPersonalMemory(message) {
       if (!this.bootReady || (message && !this.canRemember(message)) || !this.isCurrentLogin()) return
       this.closeModelPanel()
-      this.closeHandoff()
-      this.atOpen = false
+      this.closeMessageMenu()
+      this.closeShortcuts()
       this.extractSource = message ? { session_id: this.currentSession.id, message_id: message.id } : null
       this.personalMemoryOpen = true
     },
+    mergeAgent(agent) {
+      const index = this.agents.findIndex(item => item.code === agent.code || (agent.id != null && item.id === agent.id))
+      if (index < 0) this.agents.push(agent)
+      else this.$set(this.agents, index, agent)
+    },
+    removeUnavailableAgent(code) {
+      this.agents = this.agents.filter(agent => agent.code !== code)
+      Object.values(this.activeRuns).forEach(run => {
+        if (run.agentCode === code) run.sessionAgent = null
+      })
+      if (this.currentSession && this.selectedAgentCode === code) {
+        this.sessionAgent = null
+        this.sessionAgentStatus = 'unavailable'
+      }
+    },
+    applySessionModel(serviceCode, modelName) {
+      if (!this.providers.length) {
+        this.pendingSessionModel = { serviceCode, modelName }
+        return
+      }
+      if (!modelName) return
+      const provider = this.providers.find(item => item.service_code === serviceCode && item.models.includes(modelName))
+        || this.providers.find(item => item.models.includes(modelName))
+      // 旧型号下线时保留当前有效选择，不把历史名称写进发送参数。
+      if (!provider) return
+      this.selectedServiceCode = provider.service_code
+      this.selectedModelName = modelName
+    },
+    scrollSelectedAgentIntoView() {
+      this.$nextTick(() => {
+        this.$el.querySelector('.agent-tag-bar .agent-pill.selected')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      })
+    },
     applyRuntime(runtime) {
       this.runtime = runtime
+      if (this.currentSession && this.pendingSessionModel) {
+        const { serviceCode, modelName } = this.pendingSessionModel
+        this.applySessionModel(serviceCode, modelName)
+        this.pendingSessionModel = null
+      }
       if (!this.activeProvider) this.selectedServiceCode = this.providers.find(provider => provider.service_code === runtime.service_code)?.service_code || this.providers[0]?.service_code || ''
       if (!this.providerModels.includes(this.selectedModelName)) this.selectProvider()
       if (this.modelOpen && !this.hoveredProvider) this.closeModelPanel()
     },
+    refreshModelUsage() {
+      if (this.bootReady && this.loginUnchanged()) return this.loadBootstrap({ runtimeOnly: true })
+    },
     async loadBootstrap({ runtimeOnly = false } = {}) {
-      // 上传被拒后仅同步最新模型能力，不重置用户已选智能体、翻页和当前对话。
+      // 后台会话可能同时结算。附件探测可单独更新 runtime，不能因此丢掉最新用量或让旧响应回写权限。
       const request = runtimeOnly ? this.requests.bootstrap : ++this.requests.bootstrap
       const runtimeRequest = ++this.requests.runtime
+      const usageRequest = ++this.requests.usage
       const previousQuota = this.personalKb
       const previousMemory = this.personalMemory
       if (!runtimeOnly) {
@@ -1146,65 +1513,194 @@ export default {
       }
       try {
         const data = unwrap(await getAiBootstrap())
-        if (!this.alive || request !== this.requests.bootstrap) return
+        if (!this.loginUnchanged() || request !== this.requests.bootstrap) return
         if (runtimeRequest === this.requests.runtime) this.applyRuntime(data.runtime)
-        const costRevoked = this.permissions.cost_analyze && !data.permissions?.cost_analyze
-        if (runtimeOnly && !costRevoked) return
+        const latestUsage = usageRequest === this.requests.usage
+        const costRevoked = latestUsage && this.permissions.cost_analyze && !data.permissions?.cost_analyze
         const wasCost = this.isL3Mode
-        this.permissions = data.permissions || {}
-        // 智能体发布也会刷新工作台，迟到的响应不能覆盖弹窗刚同步的配额。
-        if (data.personal_kb && this.personalKb === previousQuota) this.personalKb = data.personal_kb
-        if (this.personalMemory === previousMemory) this.personalMemory = data.personal_memory || emptyMemory()
-        this.agents = data.agents.data || []
-        this.tools = data.tools || []
-        this.agentPage = Math.max(1, Math.ceil((data.agents.to || this.agents.length) / 10))
-        this.agentLastPage = Math.max(1, Math.ceil((data.agents.total || this.agents.length) / 10))
-        this.bootReady = true
-        // 刷新目录发现参谋已不可用时，不能把机密草稿留给自动选中的普通助手。
-        if (wasCost && !this.authorizedCostAgent) {
-          this.newConversation()
-        } else if (!this.currentSession && !this.agents.some(agent => agent.code === this.selectedAgentCode) && this.selectedAgentCode !== 'agent_builder') {
-          this.selectedAgentCode = this.defaultAgentCode()
+        if (latestUsage) {
+          this.modelQuota = data.model_quota || {}
+          this.permissions = data.permissions || {}
+        }
+        if (!runtimeOnly) this.applyWorkspace(data, previousQuota, previousMemory, wasCost)
+        // 静默刷新只在撤销成本权限时清理受影响的数据，不重载其他会话、智能体分页和滚动位置。
+        else if (costRevoked) {
+          this.agents = this.agents.filter(agent => agent.security_level !== 'L3')
+          this.tools = this.tools.filter(tool => tool.sensitivity_level !== 'L3')
+          if (wasCost) this.newConversation({ discardDraft: true, agentCode: this.defaultAgentCode() })
         }
         if (costRevoked) {
-          this.loadSessions()
+          // 静默刷新失败也不能保留已失权的机密标题，或通过运行中的本地快照重开它。
+          this.sessions = this.sessions.filter(session => session.security_level !== 'L3')
+          Object.keys(this.unreadSessionStatus).forEach(id => {
+            if (this.unreadSessionStatus[id].level === 'L3') this.$delete(this.unreadSessionStatus, id)
+          })
+          if (this.departingResult?.level === 'L3') this.departingResult = null
+          Object.values(this.activeRuns).forEach(run => {
+            if (run.session.security_level !== 'L3') return
+            run.controller.abort()
+            this.$delete(this.activeRuns, run.sessionId)
+          })
+          Object.keys(this.pendingTurns).forEach(id => {
+            if (this.pendingTurns[id].preview.security_level !== 'L3') return
+            this.$delete(this.pendingTurns, id)
+            this.$delete(this.syncingTurns, id)
+          })
+          this.loadSessions({ silent: true })
           if (this.managerOpen) this.loadManagedAgents()
           if (this.auditOpen) this.loadAudit()
         }
       } catch (error) { if (!runtimeOnly && this.alive && request === this.requests.bootstrap) this.bootError = this.errorText(error) }
       finally { if (!runtimeOnly && this.alive && request === this.requests.bootstrap) this.bootLoading = false }
     },
+    applyWorkspace(data, previousQuota, previousMemory, wasCost) {
+      // 智能体发布也会刷新工作台，迟到的响应不能覆盖弹窗刚同步的配额。
+      if (data.personal_kb && this.personalKb === previousQuota) this.personalKb = data.personal_kb
+      if (this.personalMemory === previousMemory) this.personalMemory = data.personal_memory || emptyMemory()
+      this.agents = data.agents.data || []
+      this.tools = data.tools || []
+      this.agentPage = Math.max(1, Math.ceil((data.agents.to || this.agents.length) / 10))
+      this.agentLastPage = Math.max(1, Math.ceil((data.agents.total || this.agents.length) / 10))
+      if (this.currentSession && this.selectedAgentCode !== 'agent_builder') {
+        const selected = this.agents.find(agent => agent.code === this.selectedAgentCode)
+        if (selected) {
+          this.sessionAgent = selected
+          this.sessionAgentStatus = 'active'
+        } else if (data.agents.total > this.agents.length) {
+          // 首批只有 50 项，不能因详情先到而丢掉后续页的智能体。合并不得推进分页游标。
+          if (this.sessionAgent?.code === this.selectedAgentCode) this.mergeAgent(this.sessionAgent)
+        } else {
+          this.sessionAgent = null
+          this.sessionAgentStatus = 'unavailable'
+        }
+      }
+      this.bootReady = true
+      // 刷新目录发现参谋已不可用时，不能把机密草稿留给自动选中的普通助手。
+      if (wasCost && !this.authorizedCostAgent) {
+        this.newConversation({ discardDraft: true, agentCode: this.defaultAgentCode() })
+      } else if (!this.currentSession && !this.agents.some(agent => agent.code === this.selectedAgentCode) && this.selectedAgentCode !== 'agent_builder') {
+        this.selectedAgentCode = this.defaultAgentCode()
+      }
+      if (this.currentSession) this.scrollSelectedAgentIntoView()
+    },
     async loadMoreAgents() {
       if (this.loadingMoreAgents) return
       const bootstrapVersion = this.requests.bootstrap
       this.loadingMoreAgents = true
       try {
-        const data = unwrap(await listAiAgents({ page: this.agentPage + 1, per_page: 10 }))
+        const data = unwrap(await listAiAgents({ page: this.agentPage + 1, per_page: 10, workspace_only: 1 }))
         if (!this.alive || bootstrapVersion !== this.requests.bootstrap) return
-        this.agents = Array.from(new Map([...this.agents, ...data.data].map(agent => [agent.id, agent])).values())
+        data.data.forEach(agent => {
+          this.mergeAgent(agent)
+          if (this.currentSession && agent.code === this.selectedAgentCode) {
+            this.sessionAgent = agent
+            this.sessionAgentStatus = 'active'
+          }
+        })
         this.agentPage = data.current_page
         this.agentLastPage = data.last_page
+        if (this.currentSession) this.scrollSelectedAgentIntoView()
       } catch (error) { this.notify(this.errorText(error), true) }
       finally { this.loadingMoreAgents = false }
     },
-    async loadSessions() {
-      const request = ++this.requests.sessions
-      this.sessionsLoading = true
+    isSessionRunning(sessionId) {
+      return !!this.activeRuns[sessionId] || this.compactingSessions.includes(sessionId)
+    },
+    recordTurnResult(sessionId, status, level, reason = '') {
+      if (this.activeSessionId !== sessionId || document.hidden || !this.chatVisible) this.$set(this.unreadSessionStatus, sessionId, { status, level, reason })
+      // 详情加载期间原会话已被遮住。切换成功后才计未读，若加载失败则仍留在原会话。
+      else if (this.loadingSession) this.departingResult = { sessionId, status, level, reason }
+    },
+    sessionRunStatus(sessionId) {
+      const run = this.activeRuns[sessionId]
+      if (run) {
+        if (run.phase === 'thinking') return { kind: 'running', label: '思考中', title: '模型正在思考' }
+        if (run.phase === 'streaming') return { kind: 'running', label: '回复中', title: '正在生成回复' }
+        if (run.phase === 'tool') {
+          if (run.toolName === 'ai.context.compress') return { kind: 'running', label: '压缩中', title: '正在压缩对话上下文' }
+          return { kind: 'running', label: '查资料', title: '正在查询资料' }
+        }
+        return { kind: 'running', label: '连接中', title: '正在连接模型' }
+      }
+      if (this.compactingSessions.includes(sessionId)) return { kind: 'running', label: '压缩中', title: '正在压缩对话上下文' }
+      if (this.pendingTurns[sessionId]) return { kind: 'pending', label: '待确认', title: '生成中断，点击进入确认保存状态' }
+      const status = this.unreadSessionStatus[sessionId]?.status
+      if (status === 'completed') return { kind: 'done', label: '已回复', title: '后台已回复完成，点击查看' }
+      if (status === 'failed') return { kind: 'failed', label: '失败', title: this.unreadSessionStatus[sessionId].reason || '本轮生成未完成，点击查看' }
+      if (this.sessionKey !== String(sessionId) && this.sessionDrafts[String(sessionId)]?.trim()) {
+        return { kind: 'draft', label: '草稿', title: '有未发送的草稿' }
+      }
+      return null
+    },
+    upsertSessionPreview(session, previewTitle) {
+      const run = this.activeRuns[session.id]
+      const agentLevel = run.sessionAgent?.security_level || this.builderAgent.security_level
+      const title = session.title === '新对话' ? Array.from((previewTitle || '').replace(/\s+/g, ' ').trim()).slice(0, 24).join('') : session.title
+      run.preview = {
+        ...session, title: title || session.title, last_message_at: new Date().toISOString(),
+        agent_code: run.agentCode, agent_name_snapshot: run.agentName,
+        security_level: session.security_level > agentLevel ? session.security_level : agentLevel
+      }
+      if (this.sessionPage !== 1 || this.sessionQuery) return
+      this.sessions = [run.preview, ...this.sessions.filter(item => item.id !== session.id)].slice(0, 10)
       this.sessionError = ''
+    },
+    sessionPageRows(rows) {
+      if (this.bootReady && !this.permissions.cost_analyze) rows = rows.filter(session => session.security_level !== 'L3')
+      if (this.sessionPage !== 1 || this.sessionQuery) return rows
+      // 服务端在回答落库时才更新标题和时间。A 结束时的刷新不能挤掉仍在输出或待确认的 B。
+      const previews = [...Object.values(this.activeRuns), ...Object.values(this.pendingTurns)].map(run => run.preview)
+        .sort((left, right) => right.last_message_at.localeCompare(left.last_message_at))
+      const ids = new Set(previews.map(session => session.id))
+      return [...previews, ...rows.filter(session => !ids.has(session.id))].slice(0, 10)
+    },
+    async loadSessions({ silent = false } = {}) {
+      // 搜索、翻页拥有自己的加载态。合并此间发生的后台刷新，避免旧页响应抢占新页。
+      if (silent && this.sessionsLoading) {
+        this.sessionsRefreshQueued = true
+        return
+      }
+      const request = ++this.requests.sessions
+      if (!silent) {
+        this.sessionsLoading = true
+        this.sessionError = ''
+      }
       try {
-        const page = unwrap(await listAiSessions({ page: this.sessionPage, keyword: this.sessionQuery }))
-        if (!this.alive || request !== this.requests.sessions) return
-        this.sessions = page.data
-        this.sessionTotal = page.total
-        if (this.sessionPage > page.last_page) { this.sessionPage = Math.max(1, page.last_page); return this.loadSessions() }
-      } catch (error) { if (this.alive && request === this.requests.sessions) this.sessionError = this.errorText(error) }
-      finally { if (this.alive && request === this.requests.sessions) this.sessionsLoading = false }
+        const keyword = this.sessionQuery
+        const previousTotal = this.sessionTotal
+        let page = unwrap(await listAiSessions({ page: this.sessionPage, keyword }))
+        if (!this.loginUnchanged() || request !== this.requests.sessions) return
+        if (this.sessionPage > page.last_page) {
+          page = unwrap(await listAiSessions({ page: Math.max(1, page.last_page), keyword }))
+          if (!this.loginUnchanged() || request !== this.requests.sessions) return
+          this.sessionPage = page.current_page
+        }
+        const scrollTop = this.$refs.historyList?.scrollTop
+        this.sessions = this.sessionPageRows(page.data)
+        // 旧请求发出后可能又创建了会话，不能用它的旧总数撤销本地增量。
+        this.sessionTotal = this.sessionTotal > previousTotal ? Math.max(page.total, this.sessionTotal) : page.total
+        this.sessionsLoaded = true
+        this.sessionError = ''
+        if (silent && scrollTop != null) this.$nextTick(() => {
+          if (this.loginUnchanged() && request === this.requests.sessions && this.$refs.historyList) this.$refs.historyList.scrollTop = scrollTop
+        })
+      } catch (error) {
+        if (!silent && this.loginUnchanged() && request === this.requests.sessions) this.sessionError = this.errorText(error)
+      } finally {
+        if (!silent && this.loginUnchanged() && request === this.requests.sessions) {
+          this.sessionsLoading = false
+          if (this.sessionsRefreshQueued) {
+            this.sessionsRefreshQueued = false
+            this.loadSessions({ silent: true })
+          }
+        }
+      }
     },
     searchSessions() { this.sessionQuery = this.sessionKeyword.trim(); this.sessionPage = 1; this.loadSessions() },
     clearSessionSearch() { this.sessionKeyword = ''; this.searchSessions() },
     changeSessionPage(page) { this.sessionPage = page; this.loadSessions() },
     startRename(session) {
-      if (this.generating || this.loadingSession || this.renameBusy) return
+      if (this.loadingSession || this.renameBusy) return
       this.renamingId = session.id
       this.renameTitle = session.title
       this.$nextTick(() => { const input = this.$refs.renameInput?.[0]; input?.focus(); input?.select() })
@@ -1219,13 +1715,18 @@ export default {
       this.renameBusy = true
       try {
         const updated = unwrap(await renameAiSession(session.id, title))
-        if (!this.alive) return
+        if (!this.loginUnchanged()) return
         // 重命名响应不含按分支计算的压缩状态。
-        if (this.currentSession?.id === session.id) Object.assign(this.currentSession, updated)
-        this.sessions = this.sessions.map(row => row.id === session.id ? updated : row)
+        const run = this.activeRuns[session.id]
+        if (run) {
+          run.session.title = updated.title
+          run.preview.title = updated.title
+        } else if (this.activeSessionId === session.id) this.currentSession.title = updated.title
+        if (this.pendingTurns[session.id]) this.pendingTurns[session.id].preview.title = updated.title
+        this.sessions = this.sessions.map(row => row.id === session.id ? { ...row, title: updated.title } : row)
         this.renamingId = null
         this.notify('对话已重命名')
-        await this.loadSessions()
+        await this.loadSessions({ silent: true })
       } catch (error) { this.notify(this.errorText(error), true) }
       finally { this.renameBusy = false }
     },
@@ -1242,9 +1743,10 @@ export default {
       this.$set(this.drafts, message._key, { ...draft, scope_type: this.permissions.studio_manage ? draft.scope_type || 'personal' : 'personal',
         tool_codes: draft.tool_codes || [], missing_capabilities: draft.missing_capabilities || [] })
     },
-    initializeBranches(keepSelections = false) {
+    initializeBranches(keepSelections = false, anchor = null) {
       const byId = new Map(this.messages.map(message => [message.id, message]))
-      let last = this.messages.slice().sort((left, right) => Number(right.id) - Number(left.id))[0]
+      // 重新生成可能从旧分支发起。断流恢复要沿该回复回选祖先，不能默认沿最新的另一条链。
+      let last = anchor || this.messages.slice().sort((left, right) => Number(right.id) - Number(left.id))[0]
       if (!keepSelections) this.branchAnchorId = last?.id || null
       const visited = new Set()
       while (last && !visited.has(last.id)) {
@@ -1254,52 +1756,105 @@ export default {
         last = byId.get(last.parent_id)
       }
     },
+    syncRunPosition(run) {
+      if (this.activeSessionId !== run.sessionId) return
+      this.branchAnchorId = run.branchAnchorId
+      this.messagePage = run.messagePage
+      this.messageLastPage = run.messageLastPage
+      this.messageTotal = run.messageTotal
+    },
+    resetSessionView() {
+      this.handoffDraft = false
+      this.clearAttachments()
+      this.closeShortcuts()
+      this.closeMessageMenu()
+      this.previewImage = null
+      this.closeModelPanel()
+      this.editingKey = ''
+      this.editContent = ''
+      this.cancelRename()
+      this.showScrollBottom = false
+      this.stickToBottom = true
+      this.dragDepth = 0
+      this.notice.text = ''
+      this.markdownCache.clear()
+      if (this.narrow) this.historyOpen = false
+      this.restoreSessionDraft()
+    },
     async openSession(session) {
-      if (this.generating || this.loadingSession) return
+      if (this.creatingSession || this.loadingSession || this.renameBusy || this.activeSessionId === session.id || !this.isCurrentLogin()) return
+      this.saveSessionDraft()
       const request = ++this.requests.detail
-      this.loadingSession = true
       this.loadingEarlier = false
+      const run = this.activeRuns[session.id]
+      if (run) {
+        // Vue 2 必须复用同一组响应式引用；重新请求详情只会得到尚未写入本轮回复的旧分支。
+        this.clearContext()
+        this.currentSession = run.session
+        this.messages = run.messages
+        this.branches = run.branches
+        this.syncRunPosition(run)
+        this.selectedAgentCode = run.agentCode
+        this.sessionAgent = run.sessionAgent
+        this.sessionAgentStatus = run.sessionAgent || run.agentCode === 'agent_builder' ? 'active' : 'unavailable'
+        if (this.sessionAgent) this.mergeAgent(this.sessionAgent)
+        this.pendingSessionModel = null
+        this.applySessionModel(run.serviceCode, run.modelName)
+        this.messages.forEach(this.prepareDraft)
+        this.$delete(this.unreadSessionStatus, session.id)
+        this.resetSessionView()
+        this.scrollSelectedAgentIntoView()
+        this.scrollToBottom(true)
+        return
+      }
+      this.loadingSession = true
+      this.departingResult = null
+      const pending = this.pendingTurns[session.id]
       try {
-        const data = unwrap(await getAiSession(session.id, { per_page: 10 }))
-        if (!this.alive || request !== this.requests.detail) return
+        let data = unwrap(await getAiSession(session.id, { per_page: 10 }))
+        if (!this.loginUnchanged() || request !== this.requests.detail) return
+        // 进入会话途中，后台确认可能已经读到更新的落库结果。旧详情不能覆盖刚确认的回复。
+        if (pending && !this.pendingTurns[session.id] && !this.pendingAnswer(pending, data.messages.data)) {
+          data = unwrap(await getAiSession(session.id, { per_page: 10 }))
+          if (!this.loginUnchanged() || request !== this.requests.detail) return
+        }
+        if (data.session.security_level === 'L3' && this.bootReady && !this.permissions.cost_analyze) return
         this.clearContext()
         this.messages = data.messages.data.map(this.normalizeMessage)
         this.branches = {}
-        this.initializeBranches()
-        this.applySessionDetail(data)
+        if (this.pendingTurns[session.id]) this.restorePendingTurn(session.id)
+        else this.initializeBranches()
+        this.applySessionDetail(data, { restoreSelections: true })
+        if (this.departingResult) this.recordTurnResult(this.departingResult.sessionId, this.departingResult.status, this.departingResult.level, this.departingResult.reason)
         this.messagePage = data.messages.current_page
         this.messageLastPage = data.messages.last_page
         this.messageTotal = data.messages.total
-        this.selectedAgentCode = data.session.agent_code
-        this.handoffDraft = false
-        this.pendingTurn = null
-        this.clearAttachments()
-        this.input = ''
-        this.atOpen = false
-        this.mention = null
-        this.handoffKey = ''
-        this.closeModelPanel()
-        this.cancelEdit()
-        this.cancelRename()
-        this.notice.text = ''
-        this.markdownCache.clear()
-        if (this.narrow) this.historyOpen = false
+        this.resetSessionView()
+        // 开流前的拒绝不会形成服务端消息，切回后台会话时单独显示原始原因。
+        const reason = this.unreadSessionStatus[session.id]?.reason
+        if (reason) this.notify(reason, true)
         this.scrollToBottom(true)
-        this.resizeComposer()
-      } catch (error) { this.notify(this.errorText(error), true) }
-      finally { if (this.alive && request === this.requests.detail) this.loadingSession = false }
+      } catch (error) { if (this.loginUnchanged() && request === this.requests.detail) this.notify(this.errorText(error), true) }
+      finally {
+        if (this.loginUnchanged() && request === this.requests.detail) {
+          this.loadingSession = false
+          this.departingResult = null
+          this.onVisibilityChange()
+        }
+      }
     },
     async loadEarlier() {
-      if (this.loadingEarlier || this.generating || !this.currentSession) return
+      if (this.loadingEarlier || this.loadingSession || this.generating || this.syncingTurn || !this.currentSession) return
       const request = this.requests.detail
       const sessionId = this.currentSession.id
+      const pending = this.pendingTurn
       const viewport = this.$refs.stream
       const oldHeight = viewport.scrollHeight
       const oldTop = viewport.scrollTop
       this.loadingEarlier = true
       try {
         const data = unwrap(await getAiSession(sessionId, { page: this.messagePage + 1, per_page: 10 }))
-        if (!this.alive || request !== this.requests.detail || this.currentSession?.id !== sessionId) return
+        if (!this.loginUnchanged() || request !== this.requests.detail || this.activeSessionId !== sessionId || pending !== this.pendingTurn) return
         const previousHead = this.currentBranchHeadId
         const ids = new Set(this.messages.map(message => message.id))
         this.messages = [...data.messages.data.filter(message => !ids.has(message.id)).map(this.normalizeMessage), ...this.messages]
@@ -1309,50 +1864,39 @@ export default {
         this.messageLastPage = data.messages.last_page
         this.messageTotal = data.messages.total
         await this.$nextTick()
-        viewport.scrollTop = oldTop + viewport.scrollHeight - oldHeight
-      } catch (error) { this.notify(this.errorText(error), true) }
+        if (this.loginUnchanged() && request === this.requests.detail) viewport.scrollTop = oldTop + viewport.scrollHeight - oldHeight
+      } catch (error) { if (this.loginUnchanged() && request === this.requests.detail) this.notify(this.errorText(error), true) }
       finally { if (request === this.requests.detail) this.loadingEarlier = false }
     },
     defaultAgentCode() {
-      return this.agents.find(agent => agent.security_level !== 'L3')?.code || 'agent_builder'
+      return this.tagAgents.find(agent => agent.security_level !== 'L3')?.code || 'agent_builder'
     },
-    newConversation() {
-      if (this.generating || this.loadingSession) return
+    newConversation({ agentCode, discardDraft = false } = {}) {
+      if (this.creatingSession || this.loadingSession) return
+      if (!discardDraft) this.saveSessionDraft()
       this.requests.detail++
       this.currentSession = null
+      this.sessionAgent = null
+      this.sessionAgentStatus = 'active'
+      this.pendingSessionModel = null
       this.clearContext()
       this.messages = []
       this.branches = {}
       this.branchAnchorId = null
-      this.pendingTurn = null
-      this.handoffDraft = false
       this.messagePage = 1
       this.messageLastPage = 1
       this.messageTotal = 0
       this.loadingEarlier = false
-      this.clearAttachments()
-      this.input = ''
-      this.atOpen = false
-      this.mention = null
-      this.handoffKey = ''
-      this.closeModelPanel()
-      this.cancelEdit()
-      this.cancelRename()
-      this.showScrollBottom = false
-      this.stickToBottom = true
-      this.dragDepth = 0
-      this.notice.text = ''
-      this.markdownCache.clear()
-      if (!this.agents.some(agent => agent.code === this.selectedAgentCode) && this.selectedAgentCode !== 'agent_builder') this.selectedAgentCode = this.defaultAgentCode()
-      if (this.narrow) this.historyOpen = false
-      this.resizeComposer()
+      if (agentCode) this.selectedAgentCode = agentCode
+      else if (!this.tagAgents.some(agent => agent.code === this.selectedAgentCode) && this.selectedAgentCode !== 'agent_builder') this.selectedAgentCode = this.defaultAgentCode()
+      this.resetSessionView()
     },
     chooseAgent(agent) {
-      if (this.generating || this.loadingSession || agent.code === this.selectedAgentCode) return
-      if (this.pendingTurn || this.syncingTurn) { this.notify('请先刷新对话确认本轮已保存，再切换智能体。'); return }
+      if (this.creatingSession || this.loadingSession || (agent.code === this.selectedAgentCode && !this.sessionAgentUnavailable)) return
       const hasConversation = !!this.currentSession || this.messages.length > 0
-      const toCost = agent.security_level === 'L3'
-      if (toCost !== this.isL3Mode && this.uploading) return this.notify('请等待附件解析完成后再切换智能体。', true)
+      const toCost = agent.security_level === 'L3' || agent.code === 'cost_advisor'
+      const levelChanged = toCost !== this.isL3Mode
+      if (levelChanged && this.uploading) return this.notify('请等待附件解析完成后再切换智能体。', true)
       // 接力会先生成一段可编辑草稿。再次用 Tag 或 @ 切换时，不能把这段结论间接送进成本对话。
       if (!hasConversation && toCost && this.handoffDraft && this.input.trim()) {
         return this.notify('接力结论不能带入成本分析，请清空输入框或开启新对话。', true)
@@ -1360,13 +1904,17 @@ export default {
       if (!hasConversation && this.isL3Mode && (this.input.trim() || this.attachments.length)) {
         return this.notify('为保护成本资料，请先清空草稿并移除附件，或开启新对话后再切换。', true)
       }
-      if (hasConversation) this.newConversation()
+      // 先确定目标密级，再恢复新对话草稿，避免把普通输入带入成本参谋。
+      if (hasConversation) this.newConversation({ agentCode: agent.code })
+      else {
+        this.saveSessionDraft()
+        this.selectedAgentCode = agent.code
+        if (levelChanged) this.restoreSessionDraft()
+      }
       const archives = toCost ? this.attachments.filter(file => file.metadata.kind === 'archive') : []
       archives.forEach(this.removeAttachment)
-      if (toCost !== this.isL3Mode) this.notice.text = ''
-      this.selectedAgentCode = agent.code
-      this.atOpen = false
-      this.mention = null
+      if (levelChanged) this.notice.text = ''
+      this.closeShortcuts()
       if (archives.length) this.notify('已移除暂存的压缩包。成本分析对话请直接上传文档或图片。')
       else this.notify(hasConversation ? `已为「${agent.name}」开启新对话，原对话保留在历史中` : `已切换至「${agent.name}」`)
       this.$nextTick(() => this.$refs.composer?.focus())
@@ -1375,14 +1923,21 @@ export default {
       if (this.isL3Mode || message.agent_code === 'cost_advisor') return []
       return this.tagAgents.filter(agent => agent.security_level !== 'L3' && agent.code !== this.selectedAgentCode && agent.code !== message.agent_code)
     },
-    closeHandoff() { this.handoffKey = '' },
+    closeMessageMenu() {
+      this.handoffKey = ''
+      this.exportKey = ''
+    },
     onOverlayScroll(event) {
-      if (!event.target.closest?.('.handoff-options')) this.closeHandoff()
+      if (!event.target.closest?.('.handoff-options')) this.closeMessageMenu()
       if (!event.target.closest?.('.model-panel')) this.closeModelPanel()
     },
-    toggleHandoff(message, event) {
-      if (this.handoffKey === message._key) { this.closeHandoff(); return }
+    toggleMessageMenu(message, event, type) {
+      const exporting = type === 'export'
+      const wasOpen = (exporting ? this.exportKey : this.handoffKey) === message._key
+      this.closeMessageMenu()
+      if (wasOpen) return
       this.closeModelPanel()
+      this.closeShortcuts()
       const anchor = event.currentTarget.getBoundingClientRect()
       const width = Math.min(240, window.innerWidth - 32)
       const below = window.innerHeight - anchor.bottom - 16
@@ -1394,7 +1949,8 @@ export default {
         maxHeight: `${Math.max(0, Math.min(240, opensBelow ? below : above))}px`,
         ...(opensBelow ? { top: `${anchor.bottom + 6}px` } : { bottom: `${window.innerHeight - anchor.top + 6}px` })
       }
-      this.handoffKey = message._key
+      if (exporting) this.exportKey = message._key
+      else this.handoffKey = message._key
     },
     handoffConclusion(message, agent) {
       if (this.generating || this.loadingSession || this.pendingTurn || this.syncingTurn || !this.handoffAgents(message).some(item => item.code === agent.code)) return
@@ -1403,46 +1959,86 @@ export default {
       if (!text) return
       const characters = Array.from(text)
       const summary = characters.length > 600 ? characters.slice(0, 599).join('') + '…' : text
-      this.newConversation()
-      this.selectedAgentCode = agent.code
+      this.newConversation({ agentCode: agent.code })
       this.handoffDraft = true
       this.input = `参考以下前序结论，请继续处理：\n${summary.split('\n').map(line => `> ${line}`).join('\n')}`
       this.notify(`已带入结论至「${agent.name}」，核对后即可发送`)
       this.resizeComposer()
       this.$nextTick(() => this.$refs.composer?.focus())
     },
-    updateMention() {
+    closeShortcuts() {
+      this.mention = null
+      this.atOpen = false
+      this.slashOpen = false
+    },
+    updateMention(event) {
+      if (this.generating || this.loadingSession || event?.isComposing) return
       const cursor = this.$refs.composer?.selectionStart ?? this.input.length
-      const match = this.input.slice(0, cursor).match(/(?:^|\s)@([^@\s]*)$/)
+      const before = this.input.slice(0, cursor)
+      const slash = before.match(/(?:^|\s)\/([^/\s]*)$/)
+      const match = slash || before.match(/(?:^|\s)@([^@\s]*)$/)
       this.mention = match ? { start: cursor - match[1].length - 1, end: cursor, query: match[1] } : null
-      this.atOpen = !!match
+      this.slashOpen = !!slash
+      this.atOpen = !!match && !slash
       this.atIndex = 0
     },
-    onInput() {
-      if (!this.input.trim()) this.handoffDraft = false
+    onInput(event) {
+      if (event?.target.composing) return
+      this.saveSessionDraft(true)
+      if (this.handoffDraft && !this.input.trim()) {
+        // 清空时更换输入控件，避免撤销操作把接力正文带回可落盘的普通草稿。
+        this.handoffDraft = false
+        this.$nextTick(() => this.$refs.composer?.focus())
+      }
       this.updateMention()
       this.resizeComposer()
     },
-    toggleAt() { this.mention = null; this.atIndex = 0; this.atOpen = !this.atOpen; this.$nextTick(() => this.$refs.composer?.focus()) },
-    pickAtAgent(agent) {
-      if (this.generating || this.loadingSession || this.pendingTurn || this.syncingTurn) return
-      if (this.mention) this.input = this.input.slice(0, this.mention.start) + this.input.slice(this.mention.end)
+    toggleAt() {
+      this.slashOpen = false
       this.mention = null
-      this.atOpen = false
+      this.atIndex = 0
+      this.atOpen = !this.atOpen
+      this.$nextTick(() => this.$refs.composer?.focus())
+    },
+    pickSlashCommand(command) {
+      if (!this.slashOpen || !this.mention || this.generating || this.loadingSession || !this.slashCommands.includes(command)) return
+      const { start, end } = this.mention
+      const prefix = this.input.slice(0, start) + command.prompt + '。'
+      const value = prefix + this.input.slice(end)
+      if (value.length > this.$refs.composer.maxLength) return this.notify('内容过长，请精简后再插入指令。', true)
+      this.input = value
+      this.closeShortcuts()
+      this.saveSessionDraft()
+      this.resizeComposer()
+      this.$nextTick(() => {
+        this.$refs.composer?.focus()
+        this.$refs.composer?.setSelectionRange(prefix.length, prefix.length)
+      })
+    },
+    pickAtAgent(agent) {
+      if (this.creatingSession || this.loadingSession) return
+      if (this.mention) {
+        this.input = this.input.slice(0, this.mention.start) + this.input.slice(this.mention.end)
+        this.saveSessionDraft(true)
+        if (!this.input.trim()) this.handoffDraft = false
+      }
+      this.closeShortcuts()
       this.chooseAgent(agent)
       this.resizeComposer()
     },
     onComposerKeydown(event) {
       if (event.isComposing || event.keyCode === 229) return
-      if (event.key === 'Escape') { this.atOpen = false; return }
-      if (this.atOpen && this.atAgents.length && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+      if (event.key === 'Escape') { this.closeShortcuts(); return }
+      const options = this.slashOpen ? this.slashCommands : this.atOpen ? this.atAgents : []
+      if (options.length && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
         event.preventDefault()
-        this.atIndex = (this.atIndex + (event.key === 'ArrowDown' ? 1 : -1) + this.atAgents.length) % this.atAgents.length
+        this.atIndex = (this.atIndex + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length
         this.$nextTick(() => this.$el.querySelector('.at-option.highlighted')?.scrollIntoView({ block: 'nearest' }))
         return
       }
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault()
+        if (this.slashOpen) { if (options[this.atIndex]) this.pickSlashCommand(options[this.atIndex]); return }
         if (this.atOpen) { if (this.atAgents[this.atIndex]) this.pickAtAgent(this.atAgents[this.atIndex]); return }
         this.sendMessage()
       }
@@ -1463,10 +2059,11 @@ export default {
       this.showScrollBottom = distance > 120
     },
     scrollToBottom(force = false, smooth = false) {
+      const sessionId = this.activeSessionId
       if (force) this.stickToBottom = true
       this.$nextTick(() => {
         const stream = this.$refs.stream
-        if (!this.alive || !stream) return
+        if (!this.loginUnchanged() || sessionId !== this.activeSessionId || !stream) return
         if (this.stickToBottom) {
           stream.scrollTo({ top: stream.scrollHeight, behavior: smooth && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto' })
           if (!smooth) this.showScrollBottom = false
@@ -1545,7 +2142,7 @@ export default {
         const isImage = imageExtensions.some(ext => file.name.toLowerCase().endsWith(ext))
         if (isImage && !this.runtime.vision_configured && !this.runtime.vision_unprobed) {
           if (this.runtime.configured) this.notice = { text: visionNotice, error: false, vision: true }
-          else this.notify('请先在第三方服务中配置并启用可用的 AI 模型。', true)
+          else this.notify(this.runtime.no_authorized_model ? this.noModelNotice : '请先在第三方服务中配置并启用可用的 AI 模型。', true)
           continue
         }
         await this.uploadAttachment(file, isImage)
@@ -1592,18 +2189,34 @@ export default {
       // 发送成功也会清空输入框，此时压缩包仍供模型逐项读取，只有主动移除才删除解析缓存。
       deleteAiAttachment(file.extraction_id).catch(() => { /* 断网时由服务端过期回收。 */ })
     },
+    releaseAttachmentPreviews(files) {
+      files.forEach(file => { if (file.previewUrl) URL.revokeObjectURL(file.previewUrl) })
+    },
     clearAttachments() {
       this.archiveId = ''
-      this.attachments.forEach(file => { if (file.previewUrl) URL.revokeObjectURL(file.previewUrl) })
+      this.releaseAttachmentPreviews(this.attachments)
       this.attachments = []
     },
-    quickSend(prompt) { if (this.canStartTurn) { this.input = prompt; this.sendMessage() } },
+    quickSend(prompt) {
+      if (this.canStartTurn && !this.editingKey) this.runTurn({ content: prompt, parent_id: this.currentBranchHeadId }, { quick: true })
+    },
     sendMessage() {
       if (!this.canStartTurn || this.editingKey || !this.input.trim() && !this.attachments.length) return
       this.runTurn({ content: this.input.trim(), parent_id: this.currentBranchHeadId })
     },
-    applySessionDetail({ session, messages }) {
+    applySessionDetail(data, { restoreSelections = false } = {}) {
+      const { session, messages } = data
       this.currentSession = session
+      const latestAssistant = this.latestBranchAssistant
+      const code = session.agent_code || latestAssistant?.agent_code
+      this.selectedAgentCode = code || this.defaultAgentCode()
+      this.sessionAgent = data.session_agent || null
+      this.sessionAgentStatus = data.session_agent_status || 'active'
+      if (this.sessionAgent) this.mergeAgent(this.sessionAgent)
+      else if (code && this.sessionAgentUnavailable) this.removeUnavailableAgent(code)
+      // 断流后确认保存也会刷新详情，此时保留用户刚手动切换的模型。
+      if (restoreSelections) this.applySessionModel(session.last_service_code, session.last_model_name || latestAssistant?.model_name)
+      this.scrollSelectedAgentIntoView()
       // 未传 parent_id 时详情按最新有效消息取状态，断流恢复或失败分叉可能显示另一条父链。
       const defaultHead = messages.data.find(message => message.status !== 'failed')?.id
       if (defaultHead !== this.currentBranchHeadId) this.refreshCompression(true)
@@ -1618,7 +2231,7 @@ export default {
       if (!head) return
       try {
         const data = unwrap(await getAiSession(session.id, { page: 1, per_page: 10, parent_id: head }))
-        if (!this.alive || this.currentSession !== session || request !== this.requests.compression) return
+        if (!this.loginUnchanged() || this.currentSession !== session || request !== this.requests.compression) return
         if (!this.conversation.some(row => row.message.id === head)) return
         this.$set(session, 'context_compression', data.session.context_compression)
         if (clear) this.$nextTick(this.onStreamScroll)
@@ -1637,6 +2250,7 @@ export default {
         const result = unwrap(await compactAiSession(id, {
           parent_id: head, service_code: this.selectedServiceCode, model_override: this.selectedModelName
         }))
+        if (result.compressed) this.refreshModelUsage()
         if (!this.alive || this.activeSessionId !== id || !this.isCurrentLogin()) return
         if (head !== this.currentBranchHeadId) {
           // 两条分支可能共享压缩终点，只能重新询问当前分支。
@@ -1651,6 +2265,7 @@ export default {
         this.scrollToBottom()
         this.notify(`已压缩较早的 ${result.compressed_count} 条对话（${result.summary_chars} 字前情摘要），继续聊不会忘掉开头内容`)
       } catch (error) {
+        if ([403, 409, 429].includes(error.response?.status)) this.refreshModelUsage()
         if (this.activeSessionId === id && this.currentBranchHeadId === head) this.notify(this.errorText(error), true)
       } finally {
         this.compactingSessions = this.compactingSessions.filter(sessionId => sessionId !== id)
@@ -1663,7 +2278,7 @@ export default {
       if (this.attachments.length) {
         // 新上传的原件必须绑定到新问题分支，不能替换历史问题的原件。沿用编辑发送以保留输入框草稿。
         if (!user) return this.notify('请先加载更早消息，再携带新附件重新生成。', true)
-        return this.runTurn({ content: user.content, parent_id: user.parent_id == null ? 0 : user.parent_id }, true)
+        return this.runTurn({ content: user.content, parent_id: user.parent_id == null ? 0 : user.parent_id }, { editing: true })
       }
       this.runTurn({ regenerate: true, parent_id: message.parent_id })
     },
@@ -1671,9 +2286,20 @@ export default {
       const target = row.branches[row.branchIndex + direction]
       if (!target || this.generating || this.pendingTurn) return
       this.cancelEdit()
-      this.closeHandoff()
+      this.closeMessageMenu()
       this.$set(this.branches, this.branchKey(row.message), target.id)
       this.branchAnchorId = target.id
+      const latest = this.latestBranchAssistant
+      const agent = latest?.agent_code === 'agent_builder' ? this.builderAgent : this.agents.find(item => item.code === latest?.agent_code)
+      const costSession = this.currentSession?.security_level === 'L3'
+      if (agent && (agent.security_level === 'L3') === costSession
+        && (!costSession || (agent.code === 'cost_advisor' && this.permissions.cost_analyze))) {
+        this.selectedAgentCode = agent.code
+        this.sessionAgent = agent.code === 'agent_builder' ? null : agent
+        this.sessionAgentStatus = 'active'
+        this.scrollSelectedAgentIntoView()
+      }
+      if (latest?.model_name) this.applySessionModel(latest.service_code, latest.model_name)
       this.refreshCompression(true)
       this.$nextTick(this.onStreamScroll)
     },
@@ -1687,214 +2313,343 @@ export default {
     submitEdit(message) {
       if (!this.canStartTurn || this.editingKey !== message._key || !this.editContent.trim() && !this.attachments.length) return
       if (message.attachments_json.length && !this.attachments.length) { this.notify('请先重新上传原附件，再保存并重新发送。', true); return }
-      this.runTurn({ content: this.editContent.trim(), parent_id: message.parent_id == null ? 0 : message.parent_id }, true)
+      this.runTurn({ content: this.editContent.trim(), parent_id: message.parent_id == null ? 0 : message.parent_id }, { editing: true })
+    },
+    isReasoningOpen(message) {
+      const expanded = this.reasoningExpanded[message._key]
+      return expanded !== undefined ? expanded : message.streaming && !message.content
+    },
+    toggleReasoning(message) {
+      this.$set(this.reasoningExpanded, message._key, !this.isReasoningOpen(message))
+    },
+    finishReasoning(message) {
+      if (message._reasoningStartedAt && !message._reasoningMs) {
+        message._reasoningMs = Math.max(1000, Date.now() - message._reasoningStartedAt)
+      }
     },
     isConnecting(message) { return message.streaming && !message.content && !message.reasoning_content && !message.tool_trace_json.length && !message.error_message },
-    async runTurn(turn, editing = false) {
+    async runTurn(turn, { editing = false, quick = false } = {}) {
       if (!this.canStartTurn || !this.isCurrentLogin()) return
       if (this.isL3Mode && this.attachments.some(file => file.metadata.kind === 'archive')) return this.notify(costArchiveNotice, true)
       if (this.attachments.some(file => file.expires_at <= Date.now())) { this.notify('附件已过期，请移除后重新上传。', true); return }
-      const controller = new AbortController()
-      this.streamController = controller
-      this.generating = true
-      this.preparingTurn = true
-      this.atOpen = false
+      this.closeShortcuts()
       this.archiveId = ''
       this.closeModelPanel()
-      this.closeHandoff()
+      this.closeMessageMenu()
       this.notice.text = ''
-      const files = this.attachments.slice()
       const agent = this.activeAgent
-      const model = { service_code: this.selectedServiceCode, model_override: this.selectedModelName }
-      let user = null
-      let assistant = null
-      let launched = false
-      let gotMeta = false
-      let gotDone = false
-      let autoCompressed = false
-      const previousAgent = this.conversation.find(row => row.message._key === this.lastAssistantKey)?.message.agent_code
-      const changingBranch = editing || turn.regenerate || (previousAgent && previousAgent !== agent.code)
-      const parent = turn.parent_id === 0 ? null : turn.parent_id
-      const turnBranchKey = this.branchKey({ role: turn.regenerate ? 'assistant' : 'user', parent_id: parent })
-      const previousBranch = this.branches[turnBranchKey]
-      const previousAnchorId = this.branchAnchorId
-      const previousEditingKey = this.editingKey
-      const lastKnownId = Math.max(0, ...this.messages.map(message => Number(message.id) || 0))
-      try {
-        if (!this.currentSession) {
+      const serviceCode = this.selectedServiceCode
+      const modelName = this.selectedModelName
+      const sendingInput = !turn.regenerate && !editing && (!quick || !this.currentSession)
+      // 新建成功后 sessionKey 会变成正式 ID。接力只覆盖输入框，不能清掉原先的普通草稿。
+      const sourceDraftKey = sendingInput && !quick && !this.isL3Mode && !this.handoffDraft ? this.sessionKey : null
+      if (!this.currentSession) {
+        // 只在尚无 ID 时锁住入口。拿到 ID 后，生成、停止和断流确认均以该 ID 为界。
+        this.creatingSession = true
+        try {
           const payload = { agent_code: agent.code }
           if (this.pendingContext) {
             payload.context_ref_type = this.pendingContext.context_ref_type
             payload.context_ref_id = this.pendingContext.context_ref_id
           }
           const session = unwrap(await createAiSession(payload))
-          if (!this.alive) return
+          if (!this.loginUnchanged() || (session.security_level === 'L3' && !this.permissions.cost_analyze)) return
           this.currentSession = session
+          this.sessionAgent = agent.code === 'agent_builder' ? null : agent
           this.clearContext()
+          if (!this.sessionQuery && !this.sessions.some(row => row.id === session.id)) this.sessionTotal += 1
+        } catch (error) {
+          if (this.loginUnchanged()) this.notify(this.errorText(error), true)
+          return
+        } finally {
+          if (this.loginUnchanged()) this.creatingSession = false
         }
-        if (controller.signal.aborted || !this.alive) return
-        if (changingBranch) {
-          // 编辑和重新生成可能在压缩终点之前分叉，不能沿用原分支的标识。
-          this.requests.compression++
-          this.$set(this.currentSession, 'context_compression', null)
+      }
+
+      const sessionId = this.activeSessionId
+      const previousAgent = this.conversation.find(row => row.message._key === this.lastAssistantKey)?.message.agent_code
+      const run = {
+        sessionId, session: this.currentSession, sessionAgent: agent.code === 'agent_builder' ? null : agent,
+        agentCode: agent.code, agentName: agent.name, serviceCode, modelName, preview: null,
+        controller: new AbortController(), phase: 'connecting', toolName: '', preparing: true,
+        messages: this.messages, branches: this.branches, branchAnchorId: this.branchAnchorId,
+        messagePage: this.messagePage, messageLastPage: this.messageLastPage, messageTotal: this.messageTotal,
+        user: null, assistant: null, autoCompressed: false,
+        submittedDraft: sourceDraftKey && !this.isL3Mode ? draftText(this.input) : '',
+        changingBranch: editing || !!turn.regenerate || !!(previousAgent && previousAgent !== agent.code)
+      }
+      const parent = turn.parent_id === 0 ? null : turn.parent_id
+      const branchKey = this.branchKey({ role: turn.regenerate ? 'assistant' : 'user', parent_id: parent })
+      const previousBranch = run.branches[branchKey]
+      const previousAnchorId = run.branchAnchorId
+      const lastKnownId = Math.max(0, ...run.messages.map(message => Number(message.id) || 0))
+      const files = this.attachments
+      const draft = { input: quick ? turn.content : this.input, handoff: !quick && this.handoffDraft, key: this.editingKey, editContent: this.editContent }
+      const detailVersion = this.requests.detail
+      const isLive = () => this.loginUnchanged() && this.activeRuns[sessionId] === run
+      this.$set(this.activeRuns, sessionId, run)
+      if (run.changingBranch) {
+        // 编辑和重新生成可能在压缩终点之前分叉，不能沿用原分支的标识。
+        this.requests.compression++
+        this.$set(run.session, 'context_compression', null)
+      }
+      if (!turn.regenerate) {
+        const branchIndex = Math.max(0, ...run.messages.filter(message => message.role === 'user' && message.parent_id === parent).map(message => message.branch_index || 1)) + 1
+        const defaultPrompt = files.some(file => file.metadata.kind === 'archive') ? '请逐个分析压缩包内的文件及本轮其他资料，并标明出处。'
+          : files.some(usesVision) ? '请分析本轮所附图片和资料。' : '请分析所附文档。'
+        run.user = this.normalizeMessage({ id: 'local-user-' + ++this.localSequence, role: 'user', content: turn.content || defaultPrompt, parent_id: parent, branch_index: branchIndex,
+          attachments_json: files.map(file => file.metadata), created_at: new Date().toISOString() })
+        run.messages.push(run.user)
+        this.$set(run.branches, branchKey, run.user.id)
+      }
+      const parentId = turn.regenerate ? turn.parent_id : run.user.id
+      const branchIndex = Math.max(0, ...run.messages.filter(message => message.role === 'assistant' && message.parent_id === parentId).map(message => message.branch_index || 1)) + 1
+      run.assistant = this.normalizeMessage({ id: 'local-assistant-' + ++this.localSequence, role: 'assistant', parent_id: parentId, branch_index: branchIndex,
+        _reasoningStartedAt: 0, _reasoningMs: 0,
+        streaming: true, status: 'generating', agent_code: run.agentCode, agent_name_snapshot: run.agentName, created_at: new Date().toISOString() })
+      const { user, assistant, controller } = run
+      run.messages.push(assistant)
+      this.$set(run.branches, this.branchKey(assistant), assistant.id)
+      run.branchAnchorId = assistant.id
+      run.preparing = false
+      this.upsertSessionPreview(run.session, user?.content)
+      this.syncRunPosition(run)
+      // 在发出请求前移交附件，不能等 meta 回来再清理另一个会话的草稿。开流被拒时仍可复用预览。
+      if (this.activeSessionId === sessionId) {
+        // 首问取得 ID 后移交到正式会话，直到 meta 或落库确认再清稿，不能误删下一个新对话。
+        if (sourceDraftKey === '__new__' && run.submittedDraft && this.sessionDrafts[sourceDraftKey] === run.submittedDraft) {
+          this.setSessionDraft(String(sessionId), run.submittedDraft, sourceDraftKey)
         }
-        if (!turn.regenerate) {
-          const branchIndex = Math.max(0, ...this.messages.filter(message => message.role === 'user' && message.parent_id === parent).map(message => message.branch_index || 1)) + 1
-          const defaultPrompt = files.some(file => file.metadata.kind === 'archive') ? '请逐个分析压缩包内的文件及本轮其他资料，并标明出处。'
-            : files.some(usesVision) ? '请分析本轮所附图片和资料。' : '请分析所附文档。'
-          user = this.normalizeMessage({ id: `local-user-${++this.localSequence}`, role: 'user', content: turn.content || defaultPrompt, parent_id: parent, branch_index: branchIndex,
-            attachments_json: files.map(file => file.metadata), created_at: new Date().toISOString() })
-          this.messages.push(user)
-          this.$set(this.branches, turnBranchKey, user.id)
-          if (editing) this.editingKey = ''
-        }
-        const parentId = turn.regenerate ? turn.parent_id : user.id
-        const branchIndex = Math.max(0, ...this.messages.filter(message => message.role === 'assistant' && message.parent_id === parentId).map(message => message.branch_index || 1)) + 1
-        assistant = this.normalizeMessage({ id: `local-assistant-${++this.localSequence}`, role: 'assistant', parent_id: parentId, branch_index: branchIndex,
-          streaming: true, status: 'generating', agent_code: agent.code, agent_name_snapshot: agent.name, created_at: new Date().toISOString() })
-        this.messages.push(assistant)
-        this.preparingTurn = false
-        this.$set(this.branches, this.branchKey(assistant), assistant.id)
-        this.branchAnchorId = assistant.id
+        if (sendingInput) { this.input = ''; this.handoffDraft = false }
+        if (editing) { this.editingKey = ''; this.editContent = '' }
+        this.attachments = []
+        this.resizeComposer()
         this.scrollToBottom(true)
-        launched = true
-        await streamAiMessage(this.currentSession.id, { ...turn, agent_code: agent.code, attachment_ids: files.map(file => file.extraction_id),
-          ...model }, {
+      }
+
+      let gotMeta = false
+      let gotDone = false
+      let rejected = false
+      let requestError = null
+      try {
+        await streamAiMessage(sessionId, {
+          ...turn, agent_code: run.agentCode, attachment_ids: files.map(file => file.extraction_id),
+          service_code: run.serviceCode, model_override: run.modelName
+        }, {
           signal: controller.signal,
           onEvent: (event, payload) => {
-            if (!this.alive || controller.signal.aborted) return
+            if (!isLive()) { controller.abort(); return }
+            if (controller.signal.aborted || gotDone) return
             if (event === 'meta') {
               gotMeta = true
-              if (user) {
-                user.id = payload.user_message_id
-                if (Array.isArray(payload.attachments_json)) user.attachments_json = payload.attachments_json
-                this.$set(this.branches, this.branchKey(user), user.id)
-              }
-              assistant.parent_id = payload.parent_id
-              assistant.branch_index = payload.branch_index
-              this.$set(this.branches, this.branchKey(assistant), assistant.id)
-              if (!turn.regenerate && !editing) this.input = ''
-              this.clearAttachments()
-              this.resizeComposer()
-            } else if (event === 'delta') assistant.content += payload.text || ''
-            else if (event === 'reasoning') assistant.reasoning_content += payload.text || ''
-            else if (event === 'tool_start') assistant.tool_trace_json.push({ ...payload, running: true })
-            else if (event === 'tool_done') {
-              if (payload.tool === 'ai.context.compress' && payload.ok === true) autoCompressed = true
+              this.bindRunMessages(run, payload)
+            } else if (event === 'delta') {
+              this.finishReasoning(assistant)
+              run.phase = 'streaming'
+              assistant.content += payload.text || ''
+            } else if (event === 'reasoning') {
+              if (!assistant._reasoningStartedAt) assistant._reasoningStartedAt = Date.now()
+              run.phase = 'thinking'
+              assistant.reasoning_content += payload.text || ''
+            } else if (event === 'tool_start') {
+              run.phase = 'tool'
+              run.toolName = payload.tool || ''
+              assistant.tool_trace_json.push({ ...payload, running: true })
+            } else if (event === 'tool_done') {
+              if (payload.tool === 'ai.context.compress' && payload.ok === true) run.autoCompressed = true
               const index = assistant.tool_trace_json.findIndex(trace => trace.running && trace.tool === payload.tool)
               if (index < 0) assistant.tool_trace_json.push(payload)
               else this.$set(assistant.tool_trace_json, index, { ...payload, running: false })
+              const running = assistant.tool_trace_json.find(trace => trace.running)
+              run.toolName = running?.tool || ''
+              run.phase = running ? 'tool' : 'thinking'
             } else if (event === 'structured_card') {
               assistant.structured_card_json = payload
-              this.prepareDraft(assistant)
-            } else if (event === 'error') assistant.error_message = payload.message || '本轮生成未完成。'
-            else if (event === 'done') {
+              if (this.activeSessionId === sessionId) this.prepareDraft(assistant)
+            } else if (event === 'error') {
+              assistant.error_message = payload.message || '本轮生成未完成。'
+            } else if (event === 'done') {
+              this.finishReasoning(assistant)
               gotDone = true
               assistant.streaming = false
               assistant.status = payload.status
               assistant.model_name = payload.model_name || ''
-              if (payload.message_id) {
+              rejected = !payload.message_id
+              if (!rejected) {
                 assistant.id = payload.message_id
-                this.branchAnchorId = assistant.id
-                assistant.parent_id = payload.parent_id
-                assistant.branch_index = payload.branch_index
-                if (user && payload.parent_id) { user.id = payload.parent_id; this.$set(this.branches, this.branchKey(user), user.id) }
-                this.$set(this.branches, this.branchKey(assistant), assistant.id)
-                this.messageTotal += turn.regenerate ? 1 : 2
-                // tool_done 只有本次增量，归档摘要还可能挂在本轮回复上，须等正式 ID 回填后读取累计值。
-                if (autoCompressed || changingBranch) this.refreshCompression()
-                if (!gotMeta) {
-                  if (!turn.regenerate && !editing) this.input = ''
-                  this.clearAttachments()
-                  this.resizeComposer()
-                }
-              } else {
-                this.messages = this.messages.filter(message => message !== assistant && message !== user)
-                this.notify(assistant.error_message || '本轮未保存，请检查后重试。', true)
+                this.bindRunMessages(run, payload)
+                run.branchAnchorId = assistant.id
+                run.messageTotal += turn.regenerate ? 1 : 2
+                this.syncRunPosition(run)
               }
             }
-            this.scrollToBottom()
+            if (this.activeSessionId === sessionId) this.scrollToBottom()
           }
         })
       } catch (error) {
-        if (!this.alive) return
-        if (assistant) {
-          assistant.status = error.name === 'AbortError' ? 'stopped' : 'failed'
-          if (error.name !== 'AbortError') assistant.error_message = this.errorText(error)
-          // HTTP 校验失败发生在建消息前，可直接重试；断流可能已经落库，禁止自动重发造成重复对话。
-          if (error.status && !gotMeta) {
-            this.messages = this.messages.filter(message => message !== assistant && message !== user)
-            this.notifyAttachmentError(error, files.some(usesVision))
-          }
-        } else if (error.name !== 'AbortError') this.notify(this.errorText(error), true)
+        if (!isLive() || gotDone) return
+        assistant.status = error.name === 'AbortError' ? 'stopped' : 'failed'
+        if (error.name !== 'AbortError') assistant.error_message = this.errorText(error)
+        // HTTP 校验失败发生在建消息前；网络中断或停止则可能已经落库，不能自动重发。
+        rejected = !!error.status && !gotMeta
+        requestError = error
       } finally {
-        if (this.alive) {
-          if (assistant) {
-            assistant.streaming = false
-            assistant.tool_trace_json = assistant.tool_trace_json.map(trace => trace.running ? { ...trace, running: false, interrupted: true } : trace)
-          }
-          this.generating = false
-          this.preparingTurn = false
-          this.streamController = null
-          if (launched && !gotDone && assistant && this.messages.includes(assistant)) {
+        if (isLive()) {
+          const visible = this.activeSessionId === sessionId
+          const preflightDenied = rejected && [403, 409, 429].includes(requestError?.status)
+          if (gotDone || preflightDenied) this.refreshModelUsage()
+          this.finishReasoning(assistant)
+          assistant.streaming = false
+          assistant.tool_trace_json = assistant.tool_trace_json.map(trace => trace.running ? { ...trace, running: false, interrupted: true } : trace)
+          if (rejected) {
+            // 原地回滚，保证切回过该会话的视图仍持有正确的数组引用。
+            run.messages.splice(run.messages.indexOf(user || assistant), user ? 2 : 1)
+            if (user) this.$delete(run.branches, this.branchKey(assistant))
+            if (previousBranch === undefined) this.$delete(run.branches, branchKey)
+            else this.$set(run.branches, branchKey, previousBranch)
+            run.branchAnchorId = previousAnchorId
+            // 拒绝开流时只还给原会话。切走再返回也不能恢复机密输入、接力结论或临时附件。
+            if (visible && detailVersion === this.requests.detail && !this.attachments.length && !this.editingKey && this.input === (sendingInput ? '' : draft.input)) {
+              if (!gotMeta) {
+                this.attachments = files
+                if (sendingInput) { this.input = draft.input; this.handoffDraft = draft.handoff }
+                this.resizeComposer()
+              }
+              if (draft.key) {
+                this.editingKey = draft.key
+                this.editContent = draft.editContent
+              }
+            }
+            // 即使员工已输入下一条草稿也要显示拒绝原因，但绝不覆盖该草稿。
+            if (visible && requestError) this.notifyAttachmentError(requestError, files.some(usesVision))
+            else if (visible) this.notify(assistant.error_message || '本轮未保存，请检查后重试。', true)
+          } else if (!gotDone) {
             if (assistant.status === 'generating') assistant.status = 'failed'
-            this.pendingTurn = { assistantKey: assistant._key, userKey: user?._key, userId: gotMeta ? assistant.parent_id : turn.regenerate ? turn.parent_id : null,
-              branchIndex: assistant.branch_index, lastKnownId, previousParentId: turn.parent_id, content: user?.content, regenerate: !!turn.regenerate, editing, gotMeta }
-            await this.syncPendingTurn()
-          }
-          if (assistant && !this.messages.includes(assistant)) {
-            if (previousBranch === undefined) this.$delete(this.branches, turnBranchKey)
-            else this.$set(this.branches, turnBranchKey, previousBranch)
-            this.branchAnchorId = previousAnchorId
-            if (changingBranch) this.refreshCompression()
-            if (editing) { this.editingKey = previousEditingKey; this.$nextTick(() => this.$refs.messageEditor?.[0]?.focus()) }
+            this.$set(this.pendingTurns, sessionId, {
+              user, assistant, preview: run.preview, userId: gotMeta ? assistant.parent_id : turn.regenerate ? turn.parent_id : null,
+              branchIndex: assistant.branch_index, lastKnownId, previousParentId: turn.parent_id, gotMeta, submittedDraft: run.submittedDraft
+            })
+          } else {
+            run.session.title = run.preview.title
           }
           // 新增消息会改变倒序分页偏移，重新从第一页扩展时按 ID 去重。
-          this.messageLastPage = Math.max(1, Math.ceil(this.messageTotal / 10))
-          this.messagePage = this.messages.filter(message => this.isServerId(message.id)).length >= this.messageTotal ? this.messageLastPage : 1
-          this.loadSessions()
-          this.scrollToBottom()
+          run.messageLastPage = Math.max(1, Math.ceil(run.messageTotal / 10))
+          run.messagePage = run.messages.filter(message => this.isServerId(message.id)).length >= run.messageTotal ? run.messageLastPage : 1
+          this.$delete(this.activeRuns, sessionId)
+          if (visible) {
+            if (rejected && !gotMeta && sourceDraftKey && detailVersion !== this.requests.detail) this.restoreSessionDraft()
+            this.syncRunPosition(run)
+            // tool_done 只有增量，需在正式 ID 回填后读取累计压缩状态。
+            if (run.autoCompressed || run.changingBranch) this.refreshCompression()
+            this.scrollToBottom()
+          }
+          if (gotDone || rejected) this.recordTurnResult(sessionId, !rejected && assistant.status === 'completed' ? 'completed' : 'failed',
+            run.preview.security_level, preflightDenied ? assistant.error_message : '')
+          if (this.pendingTurns[sessionId]) this.syncPendingTurn(sessionId)
+          this.loadSessions({ silent: true })
         }
+        if (this.attachments !== files) this.releaseAttachmentPreviews(files)
       }
     },
-    stopGeneration() { this.streamController?.abort() },
-    async syncPendingTurn() {
-      if (!this.pendingTurn || !this.currentSession || this.syncingTurn) return
-      const pending = this.pendingTurn
-      const sessionId = this.currentSession.id
-      this.syncingTurn = true
+    bindRunMessages(run, payload) {
+      this.confirmSessionDraft(run.sessionId, run.submittedDraft)
+      run.submittedDraft = ''
+      const { user, assistant } = run
+      const oldKey = this.branchKey(assistant)
+      if (user) {
+        user.id = payload.user_message_id || payload.parent_id
+        if (Array.isArray(payload.attachments_json)) user.attachments_json = payload.attachments_json
+        this.$set(run.branches, this.branchKey(user), user.id)
+      }
+      assistant.parent_id = payload.parent_id
+      assistant.branch_index = payload.branch_index
+      const key = this.branchKey(assistant)
+      if (oldKey !== key) this.$delete(run.branches, oldKey)
+      this.$set(run.branches, key, assistant.id)
+    },
+    stopGeneration() { if (!this.loadingSession) this.activeRun?.controller?.abort() },
+    pendingUserId(pending, messages) {
+      if (pending.userId || !pending.user) return pending.userId
+      // meta 帧可能丢失；只认领本轮之后正文和父节点唯一匹配的问题。
+      const candidates = messages.filter(message => message.role === 'user' && message.id > pending.lastKnownId
+        && message.content === pending.user.content && (pending.previousParentId === 0 ? message.parent_id == null : !pending.previousParentId || message.parent_id === pending.previousParentId))
+      return candidates.length === 1 ? candidates[0].id : null
+    },
+    pendingAnswer(pending, messages) {
+      const userId = this.pendingUserId(pending, messages)
+      if (!userId) return null
+      const answers = messages.filter(message => message.role === 'assistant' && message.id > pending.lastKnownId
+        && message.parent_id === userId && (!pending.gotMeta || message.branch_index === pending.branchIndex))
+      return answers.length === 1 ? answers[0] : null
+    },
+    restorePendingTurn(sessionId) {
+      const pending = this.pendingTurns[sessionId]
+      const saved = this.pendingAnswer(pending, this.messages)
+      if (saved) {
+        this.confirmSessionDraft(sessionId, pending.submittedDraft)
+        this.$delete(this.pendingTurns, sessionId)
+        this.$delete(this.syncingTurns, sessionId)
+        this.initializeBranches(false, saved)
+        this.loadSessions({ silent: true })
+        return
+      }
+      // 重开时详情可能只有问题，保留本地半截回复和停止标记，不能重复插入已落库的问题。
+      const userId = this.pendingUserId(pending, this.messages)
+      if (pending.user) {
+        const user = this.messages.find(message => message.id === userId) || pending.user
+        if (userId) { user.id = userId; pending.userId = userId }
+        if (!this.messages.includes(user)) this.messages.push(user)
+        pending.assistant.parent_id = user.id
+      }
+      this.messages.push(pending.assistant)
+      this.prepareDraft(pending.assistant)
+      this.initializeBranches(false, pending.assistant)
+    },
+    async syncPendingTurn(targetSessionId = this.activeSessionId) {
+      const sessionId = targetSessionId
+      const pending = this.pendingTurns[sessionId]
+      if (!pending || this.syncingTurns[sessionId] || !this.loginUnchanged()) return
+      this.$set(this.syncingTurns, sessionId, pending)
       try {
         const data = unwrap(await getAiSession(sessionId, { per_page: 10 }))
-        if (!this.alive || this.currentSession?.id !== sessionId || this.pendingTurn !== pending) return
-        // meta 帧也可能丢失；只在本次请求之后出现、正文和父节点唯一匹配时认领用户消息。
-        if (!pending.userId && pending.userKey) {
-          const candidates = data.messages.data.filter(message => message.role === 'user' && message.id > pending.lastKnownId
-            && message.content === pending.content && (pending.previousParentId === 0 ? message.parent_id == null : !pending.previousParentId || message.parent_id === pending.previousParentId))
-          if (candidates.length === 1) {
-            pending.userId = candidates[0].id
-            const localUser = this.messages.find(message => message._key === pending.userKey)
-            if (localUser) { Object.assign(localUser, this.normalizeMessage({ ...candidates[0], _key: localUser._key })); this.$set(this.branches, this.branchKey(localUser), localUser.id) }
-          }
+        if (!this.loginUnchanged() || this.pendingTurns[sessionId] !== pending) return
+        const saved = this.pendingAnswer(pending, data.messages.data)
+        if (!saved) {
+          if (this.activeSessionId === sessionId) this.notify('服务端尚未确认本轮保存，请稍后再刷新对话。', true)
+          return
         }
-        const savedAnswers = data.messages.data.filter(message => message.role === 'assistant' && message.id > pending.lastKnownId
-          && message.parent_id === pending.userId && (!pending.gotMeta || message.branch_index === pending.branchIndex))
-        const saved = savedAnswers.length === 1 ? savedAnswers[0] : null
-        if (!saved) { this.notify('服务端尚未确认本轮保存，请稍后再刷新对话。', true); return }
-        const local = this.messages.find(message => message._key === pending.assistantKey)
-        if (local) Object.assign(local, this.normalizeMessage({ ...saved, _key: local._key }))
-        this.$set(this.branches, this.branchKey(saved), saved.id)
-        this.branchAnchorId = saved.id
-        this.pendingTurn = null
+        this.confirmSessionDraft(sessionId, pending.submittedDraft)
+        this.$delete(this.pendingTurns, sessionId)
+        this.recordTurnResult(sessionId, saved.status === 'failed' ? 'failed' : 'completed', pending.preview.security_level)
+        if (this.activeSessionId !== sessionId) return
+        // 确认期间允许输入下一条草稿，只合并这一轮消息，保留手选模型、输入框及已加载的早期消息。
+        const savedUser = data.messages.data.find(message => message.id === saved.parent_id)
+        const localUser = this.messages.find(message => message._key === pending.user?._key || message.id === saved.parent_id)
+        if (savedUser && localUser) {
+          Object.assign(localUser, this.normalizeMessage({ ...savedUser, _key: localUser._key }))
+          this.$set(this.branches, this.branchKey(localUser), localUser.id)
+        }
+        const local = this.messages.find(message => message._key === pending.assistant._key || message.id === saved.id)
+        if (local) {
+          const oldKey = this.branchKey(local)
+          Object.assign(local, this.normalizeMessage({ ...saved, _key: local._key }))
+          if (oldKey !== this.branchKey(saved)) this.$delete(this.branches, oldKey)
+        } else this.messages.push(this.normalizeMessage(saved))
+        this.initializeBranches(false, local || saved)
         this.applySessionDetail(data)
         this.messagePage = 1
         this.messageLastPage = data.messages.last_page
         this.messageTotal = data.messages.total
-        if (!pending.regenerate && !pending.editing) this.input = ''
-        this.clearAttachments()
-        this.resizeComposer()
-        this.notify('已确认本轮保存，可以继续对话。')
-      } catch (error) { this.notify(this.errorText(error), true) }
-      finally { this.syncingTurn = false }
+        this.scrollToBottom()
+        if (!this.loadingSession) this.notify('已确认本轮保存，可以继续对话。')
+      } catch (error) {
+        if (this.loginUnchanged() && this.activeSessionId === sessionId && this.pendingTurns[sessionId] === pending) this.notify(this.errorText(error), true)
+      } finally {
+        if (this.loginUnchanged() && this.syncingTurns[sessionId] === pending) {
+          this.$delete(this.syncingTurns, sessionId)
+          if (!this.pendingTurns[sessionId]) this.loadSessions({ silent: true })
+        }
+      }
     },
     messageText(message) { return message.role === 'assistant' ? stripAgentDraft(message.content) : message.content },
     messageHtml(message) {
@@ -1903,6 +2658,59 @@ export default {
       const html = renderAiMarkdown(message.content, { stripDraft: true })
       this.markdownCache.set(message._key, { source: message.content, html })
       return html
+    },
+    canExport(message) {
+      return !this.isL3Mode && message.role === 'assistant' && message.agent_code !== 'cost_advisor'
+        && message.security_level !== 'L3' && !message.streaming && !!this.messageText(message).trim()
+    },
+    wordDocument(message, title) {
+      const content = document.createElement('div')
+      content.innerHTML = this.messageHtml(message)
+      content.querySelectorAll('.ai-table-head, [data-copy-code], [data-copy-table]').forEach(node => node.remove())
+      // 正文已由 Markdown 渲染器转义。对话名和智能体名由用户维护，只能作为纯文本插入。
+      const heading = document.createElement('h1')
+      heading.textContent = title
+      const meta = document.createElement('p')
+      meta.className = 'meta'
+      const agent = message.agent_name_snapshot || (message.agent_code ? this.agentName(message.agent_code) : this.activeAgent.name)
+      meta.textContent = `${agent} · 导出时间 ${new Date().toLocaleString('zh-CN', { hour12: false })}`
+      return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+        <style>
+          body { font-family: "Microsoft YaHei", "微软雅黑", sans-serif; font-size: 11pt; color: #334155; line-height: 1.65; }
+          h1, h2, h3, h4 { color: #14643e; line-height: 1.4; }
+          h1 { font-size: 18pt; }
+          h2 { font-size: 15pt; }
+          h3 { font-size: 13pt; }
+          h4 { font-size: 12pt; }
+          .meta { color: #64748b; font-size: 10pt; border-bottom: 1pt solid #d5e1da; padding-bottom: 8pt; }
+          table { border-collapse: collapse; width: 100%; }
+          th, td { padding: 5pt; border: 1pt solid #bfd4c7; vertical-align: top; }
+          th { background: #edf7f0; }
+          .ai-align-right { text-align: right; }
+          .ai-align-center { text-align: center; }
+          blockquote { margin: 8pt 0; padding: 6pt 10pt; background: #f0fdf4; border-left: 3pt solid #008b4b; }
+          pre { white-space: pre-wrap; background: #f8fafc; padding: 8pt; }
+          code { font-family: Consolas, monospace; }
+        </style></head><body>${heading.outerHTML}${meta.outerHTML}${content.innerHTML}</body></html>`
+    },
+    exportAnswer(message, format) {
+      this.closeMessageMenu()
+      if (!this.canExport(message) || this.loadingSession || !this.messages.includes(message) || !this.isCurrentLogin()) return
+      const title = this.currentSession?.title || 'AI 对话'
+      const name = Array.from(title).slice(0, 70).join('').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim().replace(/[. ]+$/, '')
+      const word = format === 'doc'
+      const body = word ? '\ufeff' + this.wordDocument(message, title) : this.messageText(message)
+      const blob = new Blob([body], { type: word ? 'application/msword;charset=utf-8' : 'text/markdown;charset=utf-8' })
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(blob)
+      link.download = `${name || 'AI 对话'}-回答.${format}`
+      try {
+        document.body.appendChild(link)
+        link.click()
+      } finally {
+        link.remove()
+        URL.revokeObjectURL(link.href)
+      }
     },
     async copyText(text, feedback = '已复制') {
       try {
@@ -1985,7 +2793,7 @@ export default {
       } catch (error) { this.notify(this.errorText(error), true) }
       finally { this.publishingKey = '' }
     },
-    openManager() { this.closeModelPanel(); this.closeHandoff(); this.managerOpen = true; this.loadManagedAgents() },
+    openManager() { this.closeModelPanel(); this.closeMessageMenu(); this.managerOpen = true; this.loadManagedAgents() },
     searchAgents() { this.managerQuery = this.managerKeyword.trim(); this.managerPage = 1; this.loadManagedAgents() },
     changeManagerPage(page) { this.managerPage = page; this.loadManagedAgents() },
     async loadManagedAgents() {
@@ -2007,6 +2815,7 @@ export default {
       this.managerError = ''
       try {
         await updateAiAgent(agent.id, { business_version: agent.business_version, status: agent.status === 'published' ? 'disabled' : 'published' })
+        if (agent.status === 'published') this.removeUnavailableAgent(agent.code)
         await Promise.all([this.loadManagedAgents(), this.loadBootstrap()])
       } catch (error) { this.managerError = this.errorText(error) }
       finally { this.managerBusy = null }
@@ -2023,6 +2832,7 @@ export default {
       else if (codes.length < this.toolLimit) codes.push(code)
     },
     showAction(type, target) {
+      if (type === 'deleteSession' && this.isSessionRunning(target.id)) return
       if (type !== 'deleteSession' && (!target.can_manage || target.security_level === 'L3')) return
       this.actionType = type
       this.actionTarget = { ...target }
@@ -2038,6 +2848,7 @@ export default {
       if (this.actionBusy) return
       const target = this.actionTarget
       const type = this.actionType
+      if (type === 'deleteSession' && this.isSessionRunning(target.id)) { this.actionError = '该对话正在生成中，请先停止或等待完成'; return }
       if (type === 'editAgent' && !this.actionForm.name.trim()) { this.actionError = '名称不能为空。'; return }
       if (type === 'editAgent' && !this.actionForm.system_prompt.trim()) { this.actionError = '系统指引不能为空。'; return }
       this.actionBusy = true
@@ -2045,11 +2856,21 @@ export default {
       try {
         if (type === 'deleteSession') {
           await deleteAiSession(target.id)
-          if (this.currentSession?.id === target.id) this.newConversation()
-          await this.loadSessions()
+          if (!this.loginUnchanged()) return
+          this.$delete(this.pendingTurns, target.id)
+          this.$delete(this.syncingTurns, target.id)
+          this.$delete(this.unreadSessionStatus, target.id)
+          this.sessions = this.sessions.filter(row => row.id !== target.id)
+          this.sessionTotal = Math.max(0, this.sessionTotal - 1)
+          if (this.currentSession?.id === target.id) this.newConversation({ discardDraft: true })
+          this.setSessionDraft(String(target.id), '')
+          if (this.pinnedSessionIds.includes(String(target.id))) this.togglePin(target.id)
+          await this.loadSessions({ silent: true })
         } else {
-          if (type === 'deleteAgent') await deleteAiAgent(target.id, target.business_version)
-          else await updateAiAgent(target.id, {
+          if (type === 'deleteAgent') {
+            await deleteAiAgent(target.id, target.business_version)
+            this.removeUnavailableAgent(target.code)
+          } else await updateAiAgent(target.id, {
             business_version: target.business_version, name: this.actionForm.name.trim(),
             system_prompt: this.actionForm.system_prompt.trim(), tool_codes: this.validAgentTools(this.actionForm.tool_codes)
           })
@@ -2059,7 +2880,7 @@ export default {
       } catch (error) { this.actionError = this.errorText(error) }
       finally { this.actionBusy = false }
     },
-    openAudit() { if (this.permissions.audit_view) { this.closeModelPanel(); this.closeHandoff(); this.auditOpen = true; this.loadAudit() } },
+    openAudit() { if (this.permissions.audit_view) { this.closeModelPanel(); this.closeMessageMenu(); this.auditOpen = true; this.loadAudit() } },
     searchAudit() {
       const keyword = this.auditKeyword.trim()
       if (keyword && this.auditSearchField === 'user_legacy_id' && !/^[1-9]\d*$/.test(keyword)) { this.auditError = '操作人编号必须为正整数。'; return }
@@ -2091,9 +2912,9 @@ export default {
 .ai-workspace,
 .ai-dialog {
   --chat-green: #008b4b;
-  --chat-hover: #00763f;
-  --chat-soft: #f0fdf4;
-  --chat-tint: #edf7f0;
+  --chat-hover: #00733d;
+  --chat-soft: #f3faf6;
+  --chat-tint: #e8f5ee;
   --chat-green-border: #bbf7d0;
   --chat-amber: #92400e;
   --chat-amber-bg: #fffbeb;
@@ -2372,6 +3193,7 @@ export default {
   min-width: 0;
   padding: 10px;
   overflow-y: auto;
+  overflow-anchor: none;
 }
 .history-item {
   position: relative;
@@ -2385,6 +3207,9 @@ export default {
 .history-item:focus-within {
   background: var(--chat-tint);
 }
+.history-item.is-running {
+  border-color: #d7f3e2;
+}
 .history-item.selected {
   border-color: #ccebd7;
   background: var(--chat-soft);
@@ -2395,7 +3220,7 @@ export default {
   flex-direction: column;
   gap: 2px;
   width: 100%;
-  padding: 10px 66px 10px 10px;
+  padding: 10px 12px;
   border: 0;
   background: transparent;
   color: #64748b;
@@ -2415,13 +3240,78 @@ export default {
 .history-item.selected .history-open strong {
   color: var(--chat-hover);
 }
+.history-open .pinned-star {
+  margin-right: 4px;
+  vertical-align: -1px;
+}
+.history-item .pinned-star {
+  color: #008b4b;
+  font-size: 14px;
+}
 
 .history-agent {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  align-self: flex-start;
+  max-width: 100%;
   min-width: 0;
-  gap: 3px 6px;
+  min-height: 18px;
+  gap: 3px 5px;
+}
+.history-agent-name {
+  min-width: 0;
+  flex: 1 1 36px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.history-status {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid #bbf7d0;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.history-status.running {
+  background: #ecfdf5;
+  color: #00763f;
+}
+.status-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #008b4b;
+  animation: ai-status-pulse 1.6s ease-in-out infinite;
+}
+@keyframes ai-status-pulse {
+  0%, 100% { opacity: .5; transform: scale(.8); }
+  50% { opacity: 1; transform: scale(1); }
+}
+.history-status.done {
+  background: #f0fdf4;
+  color: #008b4b;
+}
+.history-status.draft {
+  border-color: #dce7df;
+  background: #f2f6f3;
+  color: #597362;
+}
+.history-status.pending {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+.history-status.failed {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #dc2626;
 }
 
 .history-agent .level-badge {
@@ -2430,23 +3320,42 @@ export default {
   font-size: 10px;
 }
 .history-actions {
+  --action-bg: #edf7f0;
   position: absolute;
-  right: 5px;
-  top: 50%;
-  transform: translateY(-50%);
+  right: 0;
+  top: 0;
+  bottom: 0;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 3px;
-  padding: 0;
+  padding: 0 5px 0 20px;
+  border-radius: 0 8px 8px 0;
+  background: linear-gradient(to right, transparent, var(--action-bg) 20px);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.18s;
+  transition: opacity .16s;
+}
+.history-item.selected .history-actions {
+  --action-bg: #f0fdf4;
 }
 .history-item:hover .history-actions,
-.history-item.selected .history-actions,
 .history-item:focus-within .history-actions {
   opacity: 1;
+}
+.history-item:hover .history-actions button,
+.history-item:focus-within .history-actions button {
   pointer-events: auto;
+}
+@media (hover: hover) {
+  .history-item:hover .history-agent,
+  .history-item:focus-within .history-agent {
+    max-width: calc(100% - 88px);
+  }
+  .history-item:hover .history-agent-name,
+  .history-item:focus-within .history-agent-name {
+    flex-basis: 12px;
+  }
 }
 .inline-rename {
   padding: 8px;
@@ -2514,6 +3423,8 @@ export default {
 }
 .topbar-actions {
   gap: 6px;
+  margin-left: auto;
+  justify-content: flex-end;
 }
 .topbar-actions .ai-button {
   padding-inline: 9px;
@@ -2542,7 +3453,12 @@ export default {
   line-height: 16px;
   font-variant-numeric: tabular-nums;
 }
+.kb-count-chip.token-count {
+  color: var(--chat-hover);
+  background: var(--chat-tint);
+}
 .agent-title {
+  min-width: 0;
   font-size: 14px;
   overflow-wrap: anywhere;
 }
@@ -2560,6 +3476,8 @@ export default {
   line-height: 20px;
   white-space: nowrap;
 }
+.level-badge.unavailable,
+.context-chip.unavailable,
 .level-badge.l3,
 .context-chip.l3,
 .agent-pill.l3,
@@ -2719,6 +3637,45 @@ export default {
   color: var(--chat-green);
   font-weight: 700;
 }
+.quota-chips,
+.account-usage {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.quota-chips {
+  margin-top: 4px;
+}
+.quota-chips small {
+  font-size: 11px;
+  color: var(--chat-hover);
+  background: var(--chat-tint);
+  padding: 2px 7px;
+  border-radius: 8px;
+}
+.account-usage {
+  flex: none;
+  gap: 4px 16px;
+  justify-content: space-between;
+  padding: 10px 14px;
+  font-size: 12px;
+  color: #475569;
+  background: var(--chat-soft);
+  border-top: 1px solid var(--chat-border);
+}
+.account-usage strong {
+  margin-right: 3px;
+  font-weight: 600;
+}
+.account-usage .full,
+.quota-chips small.full {
+  color: var(--chat-amber);
+  background: var(--chat-amber-bg);
+}
 .provider-list button.selected,
 .model-list button.selected,
 .model-list button:hover,
@@ -2848,6 +3805,11 @@ export default {
   border-bottom: 1px solid #fde68a;
   background: #fffbeb;
   color: #92400e;
+}
+.configuration-notice > span,
+.level-badge.unavailable {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .notice {
   border-bottom: 1px solid var(--chat-border);
@@ -3527,7 +4489,15 @@ export default {
   margin-bottom: 14px;
   font-size: 12px;
 }
-.chat-stream summary {
+.reasoning-toggle {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+}
+.chat-stream summary,
+.reasoning-toggle {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -3540,7 +4510,8 @@ export default {
   list-style: none;
   transition: var(--chat-control);
 }
-.chat-stream summary:hover {
+.chat-stream summary:hover,
+.reasoning-toggle:hover {
   background: var(--chat-tint);
 }
 .chat-stream summary::-webkit-details-marker {
@@ -3549,12 +4520,14 @@ export default {
 .chat-stream summary > i {
   flex: none;
 }
-.chat-stream summary > .el-icon-arrow-down {
+.chat-stream summary > .el-icon-arrow-down,
+.reasoning-toggle > .el-icon-arrow-down {
   margin-left: auto;
   font-size: 11px;
   transition: transform .2s var(--chat-ease);
 }
-.chat-stream details[open] > summary > .el-icon-arrow-down {
+.chat-stream details[open] > summary > .el-icon-arrow-down,
+.reasoning-toggle[aria-expanded="true"] > .el-icon-arrow-down {
   transform: rotate(180deg);
 }
 .tool-traces summary {
@@ -4254,6 +5227,23 @@ export default {
 .at-option span {
   flex: none;
   font-size: 11px;
+}
+.slash-popover {
+  width: 420px;
+}
+.slash-popover .at-option {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.slash-popover strong {
+  flex: none;
+  color: var(--chat-hover);
+}
+.slash-popover .at-option span {
+  flex: 1;
+  min-width: 0;
+  color: #64748b;
+  line-height: 1.7;
 }
 .markdown-body {
   min-width: 0;
@@ -5003,7 +5993,8 @@ export default {
     padding-inline: 8px;
   }
   .topbar-actions .ai-button {
-    padding-block: 4px;
+    padding: 4px 7px;
+    gap: 4px;
   }
 }
 
@@ -5019,6 +6010,11 @@ export default {
   .history-track,
   .chat-shell {
     grid-area: 1 / 1;
+  }
+  .history-track,
+  .history-panel {
+    background: #ffffff;
+    border: 1px solid var(--chat-border);
   }
   .history-track {
     z-index: 10;
@@ -5048,6 +6044,11 @@ export default {
   .topbar-identity {
     flex-basis: 100%;
   }
+  .topbar-actions {
+    margin-left: 0;
+    justify-content: flex-start;
+    gap: 5px;
+  }
   .audit-table th,
   .audit-table td {
     padding: 9px 6px;
@@ -5060,6 +6061,9 @@ export default {
   }
 }
 @media (max-width: 780px) {
+  .topbar-actions .ai-button {
+    padding-inline: 6px;
+  }
   .chat-topbar,
   .l3-banner,
   .context-banner,
@@ -5187,6 +6191,13 @@ export default {
   }
 }
 @media (hover: none) {
+  .history-open {
+    padding-right: 96px;
+  }
+  .history-actions {
+    padding-left: 0;
+    background: transparent;
+  }
   .history-actions,
   .message-actions,
   .user .message-actions .action-group {

@@ -368,7 +368,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
           <i class="el-icon-goods" /> 订单商品明细
           <span class="title-sub-count">共 {{ (order.lines || []).length }} 项商品</span>
           <el-button v-if="canViewOperationNotes" type="text" size="mini" icon="el-icon-edit" class="operation-note-link" @click="openOperationNotes">工序备注</el-button>
-          <span v-if="totalLineFilesCount" class="title-sub-count title-sub-count--blue">图纸资料 {{ totalLineFilesCount }} 份</span>
+          <span v-if="totalLineFilesCount" class="title-sub-count title-sub-count--drawing">图纸资料 {{ totalLineFilesCount }} 份</span>
         </div>
         <el-button
           v-if="linesWithFilesCount"
@@ -534,12 +534,12 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
             <button
               type="button"
               class="drawing-count-badge is-clickable"
-              :class="{ 'has-files': lineFiles(row).length > 0 }"
+              :class="{ 'has-files': lineDrawingCount(row) > 0 }"
               title="点击展开/收起本行图纸与技术附件"
               @click.stop="toggleLineDrawingExpand(row)"
             >
-              <i v-if="lineFiles(row).length > 0" class="el-icon-paperclip" />
-              {{ lineFiles(row).length }}
+              <i v-if="lineDrawingCount(row) > 0" class="el-icon-paperclip" />
+              {{ lineDrawingCount(row) }}
               <i :class="isLineDrawingExpanded(row) ? 'el-icon-arrow-up' : 'el-icon-arrow-down'" class="drawing-badge-arrow" />
             </button>
           </template>
@@ -636,7 +636,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
           <legacy-order-history v-if="order.is_legacy_history && activeTab === 'production' && order.id && $can('production.work_order.view')" :order-id="order.id" />
           <order-progress v-if="!order.is_legacy_history && activeTab === 'production' && order.id" ref="orderProgress" :order-id="order.id" @show-work-orders="loadWorkOrders(loadSequence)">
             <template slot="work-orders">
-            <el-table v-loading="workOrderLoading" :data="workOrders" size="small" border empty-text="这张订单没有生产工单（全部用库存、外购或服务）">
+            <el-table v-loading="workOrderLoading" :data="workOrders" size="small" border :empty-text="workOrderEmptyText">
               <el-table-column v-if="$can('production.work_order.view')" label="工单号" min-width="150"><template slot-scope="{ row }"><el-button type="text" class="font-mono" :disabled="!$can('production.work_order.view')" @click="openRelatedRoute(`/production/work-orders/${row.id}`)">{{ row.work_order_no }}</el-button></template></el-table-column>
               <el-table-column label="行号" width="56" align="center"><template slot-scope="{ row }">{{ row.sales_order_line_no || '-' }}</template></el-table-column>
               <el-table-column label="产品" min-width="160"><template slot-scope="{ row }">{{ row.product_name || row.item_name }} × {{ Number(row.planned_qty) }} {{ row.unit_name || '' }}</template></el-table-column>
@@ -890,6 +890,7 @@ import CancellationDispositions from '@/components/production/CancellationDispos
 import SalesOrderChangeLabor from '@/components/sales/SalesOrderChangeLabor.vue'
 import SalesOrderAttachmentPreviewDialog from '@/components/sales/SalesOrderAttachmentPreviewDialog.vue'
 import SalesOrderConfirmedDrawings from '@/components/sales/SalesOrderConfirmedDrawings.vue'
+import { confirmedFileCount } from '@/components/sales/ConfirmedDrawingFilePicker.vue'
 import { selectedBomOptions } from '@/components/sales/orderLineOptions'
 import SalesOrderFinancePanel from '@/components/sales/SalesOrderFinancePanel.vue'
 import SalesOrderInvoicePanel from '@/components/sales/SalesOrderInvoicePanel.vue'
@@ -900,6 +901,7 @@ import AftersalesCaseForm from '../aftersales/AftersalesCaseForm.vue'
 import { listOrderAftersales, getAftersalesEligible } from '@/api/erp/aftersales'
 import { promptAgreedDeposit } from '@/utils/salesAgreedDeposit'
 import { salesOrderOriginalNo } from '@/utils/salesOrderOriginalNo'
+import { checkPlatformPaymentBeforeConfirm } from '@/utils/salesOrderPlatformPayment'
 import { statusTag, statusText, shipmentStatusText, orderStatusText, orderStatusTag } from '@/utils/erpStatus'
 import { listSalesOrderWorkOrders } from '@/api/erp/production'
 
@@ -1046,15 +1048,16 @@ export default {
       return count
     },
     totalLineFilesCount() {
-      return (this.order.lines || []).reduce((sum, line) => sum + this.lineFiles(line).length, 0)
+      return (this.order.lines || []).reduce((sum, line) => sum + this.lineDrawingCount(line), 0)
+    },
+    drawingLineIds() {
+      return (this.order.lines || []).filter(line => line.id != null && this.lineDrawingCount(line) > 0).map(line => line.id)
     },
     linesWithFilesCount() {
-      return (this.order.lines || []).filter(line => this.lineFiles(line).length > 0).length
+      return this.drawingLineIds.length
     },
     allFileLinesExpanded() {
-      const fileLineKeys = (this.order.lines || [])
-        .filter(line => this.lineFiles(line).length > 0 && line.id != null)
-        .map(line => line.id)
+      const fileLineKeys = this.drawingLineIds
       if (!fileLineKeys.length) return false
       return fileLineKeys.every(id => this.expandedLineRowKeys.some(key => String(key) === String(id)))
     },
@@ -1083,6 +1086,11 @@ export default {
     orderApprovalCurrent() { const task=this.order.approval_task||{}; const node=(task.nodes||[]).find(n=>n.node_status==='PENDING'); return node ? node.node_name : (task.task_status==='APPROVED'?'审核完成':task.task_status==='REJECTED'?'已驳回':'—') },
     candidateHistory() { return [...(this.order.change_candidates || [])].sort((a, b) => Number(b.candidate_version || 0) - Number(a.candidate_version || 0)) },
     fulfillmentQuantities() { return this.order.fulfillment_quantities || { totals: {}, lines: [] } },
+    workOrderEmptyText() {
+      if (this.order.order_status === 'confirmed' && ['pending', 'blocked'].includes(this.order.production_confirm_status)
+        && Number(this.fulfillmentQuantities.totals?.pending_production_qty) > 0) return '待生产确认（尚未下达工单）'
+      return '这张订单没有生产工单（全部用库存、外购或服务）'
+    },
     lockLines() { return this.fulfillmentQuantities.lines || [] }
   },
   async created() {
@@ -1252,9 +1260,7 @@ export default {
       if (this.allFileLinesExpanded) {
         this.expandedLineRowKeys = []
       } else {
-        this.expandedLineRowKeys = (this.order.lines || [])
-          .filter(line => this.lineFiles(line).length > 0 && line.id != null)
-          .map(line => line.id)
+        this.expandedLineRowKeys = [...this.drawingLineIds]
       }
     },
     processingStatusText(row) {
@@ -1293,9 +1299,7 @@ export default {
       if (this.$refs.changeLabor) this.$refs.changeLabor.load()
       if (!preserveView) {
         if (this.contractFiles.length) this.attachmentsOpen = true
-        this.expandedLineRowKeys = (data.lines || [])
-          .filter(line => this.lineFiles(line).length > 0 && line.id != null)
-          .map(line => line.id)
+        this.expandedLineRowKeys = [...this.drawingLineIds]
       }
       const progress = this.$refs.orderProgress
       if (progress && progress.orderId === data.id) {
@@ -1334,13 +1338,15 @@ export default {
       }
     },
     async doConfirm() {
+      const orderId = this.order.id
+      if (!await checkPlatformPaymentBeforeConfirm(this, this.order, this.openRelatedRoute)) return
       // 一步确认：服务端先做确认前检查，通过后立即正式确认；未通过不改变订单状态。
       try {
         await this.$confirm('确认后将锁定本次销售单位、默认库存物料、物料基本单位和单位换算比例，订单进入核实期：此时不会生成工单，金额及结算条件修改需财务审核，其他修改按实际影响处理。系统会先自动检查，是否继续？', '确认订单', { type: 'warning' })
       } catch (error) {
         return
       }
-      const orderId = this.order.id
+      if (this.order.id !== orderId) return
       const response = await confirmSalesOrder(orderId)
       const result = response.data && response.data.data ? response.data.data : response.data
       const blocked = (result.checks || []).find(item => item.status === 'blocked')
@@ -1546,6 +1552,9 @@ export default {
         item_name: itemName || null,
         message: line.item_match_block_reason || '历史订单行缺少有效系统 Item 快照'
       }
+    },
+    lineDrawingCount(line) {
+      return this.lineFiles(line).length + confirmedFileCount(line.drawing_snapshot?.confirmed_versions || [])
     },
     lineFiles(line) {
       return this.mergeAttachmentFiles(
@@ -2097,6 +2106,7 @@ export default {
 }
 
 .clean-order-table {
+  container-type: inline-size;
   border-radius: 6px;
   overflow: hidden;
 }
@@ -2177,15 +2187,15 @@ export default {
 }
 
 .drawing-count-badge.has-files {
-  color: #0284c7;
-  background: #e0f2fe;
-  border-color: #bae6fd;
+  color: #00763f;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
   font-weight: 600;
 }
 
 .drawing-count-badge.has-files.is-clickable:hover {
-  background: #bae6fd;
-  border-color: #38bdf8;
+  background: #dcfce7;
+  border-color: #008b4b;
 }
 
 .drawing-badge-arrow {
@@ -2193,9 +2203,9 @@ export default {
   margin-left: 1px;
 }
 
-.title-sub-count--blue {
-  background: #e0f2fe;
-  color: #0284c7;
+.title-sub-count--drawing {
+  background: #f0fdf4;
+  color: #00763f;
 }
 
 .title-sub-count--orange {
@@ -2203,8 +2213,18 @@ export default {
   color: #ea580c;
 }
 
+.clean-order-table ::v-deep .el-table__expanded-cell {
+  padding: 0;
+  overflow: visible;
+}
+
+/* 明细主表可横向滚动，展开的图纸资料始终按表格可见宽度排版。 */
 .line-expand-box {
-  margin: 8px 12px 10px 40px;
+  box-sizing: border-box;
+  position: sticky;
+  left: 12px;
+  width: calc(100cqw - 24px);
+  margin: 8px 12px 10px;
   padding: 12px 14px;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
@@ -2215,6 +2235,8 @@ export default {
 
 .line-expand-head {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 8px;
   margin-bottom: 12px;
@@ -2309,7 +2331,18 @@ export default {
 }
 
 .drawing-section-title i {
-  color: #0284c7;
+  color: #008b4b;
+}
+
+@container (max-width: 800px) {
+  .line-expand-compact {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 540px) {
+  .line-expand-compact {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .share-users-tags {

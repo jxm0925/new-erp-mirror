@@ -3,15 +3,20 @@
     <template v-if="inline">
       <div class="inline-drawing-files">
         <slot name="heading" />
-        <span v-for="version in versions" :key="version.request_revision_id" class="drawing-pill">
-          <span class="drawing-tag is-confirmed" :title="confirmationTitle(version)">确认 V{{ version.version_no }}</span>
-          <span v-for="file in drawingFiles(version)" :key="file.file_id || 0" class="drawing-part">
-            <span class="drawing-name" :title="file.original_name || versionLabel(version)">{{ file.original_name || versionLabel(version) }}</span>
-            <button v-if="canReadFiles && previewable(file)" type="button" @click="preview(file)">预览</button>
-            <button v-if="canReadFiles" type="button" @click="download(file)">下载</button>
+        <template v-for="version in versions">
+          <span
+            v-for="file in confirmedFiles(version)"
+            :key="version.request_revision_id + ':' + file.id"
+            class="drawing-pill confirmed-pill"
+            :title="confirmationTitle(version)"
+          >
+            <span class="drawing-tag is-confirmed">确认 V{{ version.version_no }}</span>
+            <span class="drawing-name" :title="[file.original_name, confirmationTitle(version)].join(' · ')">{{ file.original_name || versionLabel(version) }}</span>
+            <button v-if="canReadFiles && previewable(file)" type="button" @click="preview(version, file)">预览</button>
+            <button v-if="canReadFiles" type="button" @click="download(version, file)">下载</button>
+            <button v-if="editable" type="button" class="drawing-remove" @click="remove(version, file)">移除</button>
           </span>
-          <button v-if="editable" type="button" class="drawing-remove" title="移除整个确认版本" @click="remove(version)">移除</button>
-        </span>
+        </template>
         <slot />
       </div>
       <slot name="actions" :openPicker="openPicker" />
@@ -21,12 +26,12 @@
         <div class="confirmed-drawings-title">
           <i class="el-icon-document-checked" />
           <strong>客户确认的方案 / 图纸</strong>
-          <span class="confirmed-drawings-count">{{ versions.length }} 份</span>
+          <span class="confirmed-drawings-count">{{ fileCount }} 份图纸</span>
         </div>
-        <el-button v-if="editable" class="pick-version" size="small" type="success" plain :disabled="!customerId" @click="openPicker">选择客户确认版本</el-button>
+        <el-button v-if="editable" class="pick-version" size="small" type="success" plain :disabled="!customerId" @click="openPicker">关联客户确认图纸</el-button>
       </div>
       <el-table v-if="versions.length" class="confirmed-drawings-table" :data="versions" size="mini" :cell-style="drawingCellStyle">
-        <el-table-column label="来源需求" min-width="150">
+        <el-table-column label="来源需求" min-width="176">
           <template slot-scope="{row}">
             <div>{{ row.request_no || `需求 #${row.request_id}` }}<div class="drawing-secondary">{{ row.title || '' }}</div></div>
           </template>
@@ -35,10 +40,11 @@
           <template slot-scope="{row}">
             <div>
               {{ row.drawing_no }} · {{ row.drawing_name }}
-              <div v-for="file in drawingFiles(row)" :key="file.file_id || 0" class="confirmed-drawing-file">
+              <div v-for="file in confirmedFiles(row)" :key="file.id" class="confirmed-drawing-file">
                 <span class="drawing-secondary">{{ [file.file_type_label, file.original_name].filter(Boolean).join(' · ') }}</span>
-                <el-button v-if="canReadFiles && previewable(file)" size="mini" type="text" @click="preview(file)">预览</el-button>
-                <el-button v-if="canReadFiles" size="mini" type="text" @click="download(file)">下载</el-button>
+                <el-button v-if="canReadFiles && previewable(file)" size="mini" type="text" @click="preview(row, file)">预览</el-button>
+                <el-button v-if="canReadFiles" size="mini" type="text" @click="download(row, file)">下载</el-button>
+                <el-button v-if="editable" size="mini" type="text" class="remove-version" @click="remove(row, file)">移除</el-button>
               </div>
             </div>
           </template>
@@ -51,28 +57,44 @@
         </el-table-column>
         <el-table-column v-if="editable" label="操作" width="70" align="center">
           <template slot-scope="{row}">
-            <el-button v-if="editable" size="mini" type="text" class="remove-version" @click="remove(row)">移除</el-button>
+            <el-button size="mini" type="text" class="remove-version" @click="remove(row)">移除整版</el-button>
           </template>
         </el-table-column>
       </el-table>
-      <div v-else class="confirmed-drawings-empty">本行尚未关联客户确认版本</div>
+      <div v-else class="confirmed-drawings-empty">本行尚未关联客户确认图纸</div>
     </template>
-    <system-record-picker :visible.sync="pickerVisible" :request="requestCandidates" :params="pickerParams" :value="versions" value-key="request_revision_id" :columns="columns" :label="versionLabel" :selectable="selectable" :config="{title: '为本订单明细选择客户确认版本', placeholder: '图纸编号 / 名称'}" @confirm="picked" />
+    <confirmed-drawing-file-picker
+      v-if="editable"
+      :visible.sync="pickerVisible"
+      :params="pickerParams"
+      :other-line-drawings="otherLineDrawings"
+      :value="versions"
+      :selectable="selectable"
+      @confirm="picked"
+    >
+      <template slot="actions" slot-scope="{ row, file }">
+        <div v-if="canReadFiles" class="candidate-actions">
+          <el-button v-if="previewable(file)" type="text" size="mini" :disabled="file.can_download === false" @click="preview(row, file)">预览</el-button>
+          <el-button type="text" size="mini" :disabled="file.can_download === false" @click="download(row, file)">下载</el-button>
+        </div>
+      </template>
+    </confirmed-drawing-file-picker>
     <sales-order-attachment-preview-dialog :visible.sync="previewVisible" :file="previewFile" :preview-request="previewRequest" :download-request="downloadRequest" />
   </section>
 </template>
 
 <script>
-import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
+import ConfirmedDrawingFilePicker, { confirmedFileCount, confirmedFiles, selectedVersion } from './ConfirmedDrawingFilePicker.vue'
 import SalesOrderAttachmentPreviewDialog from './SalesOrderAttachmentPreviewDialog.vue'
-import { listConfirmedDrawingVersions, readOrderConfirmedDrawing, readConfirmedDrawingCandidate } from '@/api/erp/sales'
+import { readOrderConfirmedDrawing, readConfirmedDrawingCandidate } from '@/api/erp/sales'
 
 export default {
   name: 'SalesOrderConfirmedDrawings',
-  components: { SystemRecordPicker, SalesOrderAttachmentPreviewDialog },
+  components: { ConfirmedDrawingFilePicker, SalesOrderAttachmentPreviewDialog },
   props: {
     line: { type: Object, required: true },
     orderId: { type: [Number, String], default: null },
+    otherLineDrawings: { type: Array, default: () => [] },
     customerId: { type: [Number, String], default: null },
     opportunityId: { type: [Number, String], default: null },
     inline: Boolean,
@@ -82,21 +104,20 @@ export default {
   data: () => ({ pickerVisible: false, openedContext: '', previewVisible: false, previewFile: null }),
   computed: {
     versions() { return (this.line.drawing_snapshot && this.line.drawing_snapshot.confirmed_versions) || [] },
-    pickerParams() { return { customer_id: this.customerId, opportunity_id: this.opportunityId || undefined } },
+    pickerParams() {
+      return {
+        customer_id: this.customerId,
+        opportunity_id: this.opportunityId || undefined,
+        exclude_order_id: this.orderId || undefined
+      }
+    },
     context() { return JSON.stringify([this.orderId, this.customerId, this.opportunityId, this.line.id || this.line.line_uuid]) },
     canReadFiles() { return !this.$can || this.$can('sales_order.view_attachment') },
-    columns() { return [
-      { prop: 'request_no', label: '来源需求', width: 160 },
-      { prop: 'drawing_no', label: '图纸编号', width: 150 },
-      { prop: 'drawing_name', label: '图纸名称', width: 180 },
-      { prop: 'version_no', label: '版本', width: 65, format: row => `V${row.version_no}` },
-      { prop: 'confirmed_by_name', label: '确认记录人', width: 110 },
-      { prop: 'confirmed_at', label: '客户确认时间', width: 160 }
-    ] }
+    fileCount() { return confirmedFileCount(this.versions) }
   },
   watch: { context() { this.pickerVisible = false; this.previewVisible = false } },
   methods: {
-    requestCandidates: listConfirmedDrawingVersions,
+    confirmedFiles,
     drawingCellStyle({ column }) {
       return { '--drawing-label': JSON.stringify(column.label) }
     },
@@ -107,33 +128,41 @@ export default {
     selectable(row) { return Boolean(row.confirmed_at) && Number(row.customer_id) === Number(this.customerId) },
     openPicker() { this.openedContext = this.context; this.pickerVisible = true },
     picked(rows) {
-      if (this.openedContext !== this.context) return
-      if (rows.some(row => !this.selectable(row))) return this.$message.error('请先移除其他客户的图纸，再选择本客户确认版本')
-      this.$emit('change', rows.map(row => ({ ...row })).sort((a, b) => Number(a.request_revision_id) - Number(b.request_revision_id)))
+      if (this.openedContext !== this.context || !this.editable) return
+      this.$emit('change', rows.slice().sort((a, b) => a.request_revision_id - b.request_revision_id))
     },
-    remove(row) { this.$emit('change', this.versions.filter(item => Number(item.request_revision_id) !== Number(row.request_revision_id))) },
-    drawingFiles(row) {
-      if (!row.files || !row.files.length) return [row]
-      return row.files.map(file => ({ ...file, file_id: file.id, revision_id: row.revision_id, request_revision_id: row.request_revision_id, usage_id: row.usage_id }))
+    remove(row, file) {
+      const remaining = file ? confirmedFiles(row).filter(item => item.id !== file.id) : []
+      this.$emit('change', this.versions.flatMap(version => {
+        if (version.request_revision_id !== row.request_revision_id) return [version]
+        return remaining.length ? [selectedVersion(version, remaining)] : []
+      }))
     },
     previewable(row) { return ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(row.mime_type) },
-    requestFile(file, preview) {
-      const sourceLine = this.frozenSources[file.request_revision_id] || (!this.editable ? this.line.id : null)
-      if (this.orderId && sourceLine) return readOrderConfirmedDrawing(this.orderId, sourceLine, file.request_revision_id, preview, file.file_id)
-      return readConfirmedDrawingCandidate(file)
+    requestFile(row, file, preview) {
+      // 同版不同设备的冻结范围按行独立。即使别的行已存这份文件，本行新勾选仍用 CRM 的候选权限。
+      const lines = this.frozenSources[`${row.request_revision_id}:${file.id}`] || []
+      if (this.orderId && this.line.id && (!this.editable || lines.includes(this.line.id))) {
+        return readOrderConfirmedDrawing(this.orderId, this.line.id, row.request_revision_id, preview, file.id)
+      }
+      return readConfirmedDrawingCandidate({ ...row, file_id: file.id })
     },
-    preview(row) {
-      this.previewFile = { ...row, _version: { ...row }, attachment_id: row.request_revision_id, file_name: row.original_name || this.versionLabel(row), can_preview: true, can_download: true }
-      this.previewVisible = true
+    preview(row, file) {
+      const target = { ...file, _version: row, attachment_id: row.request_revision_id, file_name: file.original_name || this.versionLabel(row), can_preview: true, can_download: true }
+      this.previewFile = target
+      // 公共预览弹窗分别监听 file 和 visible。先更新文件再打开，避免大图被重复请求。
+      this.$nextTick(() => {
+        if (this.previewFile === target) this.previewVisible = true
+      })
     },
-    previewRequest() { return this.requestFile(this.previewFile._version, true) },
-    downloadRequest() { return this.requestFile(this.previewFile._version, false) },
-    async download(row) {
+    previewRequest() { return this.requestFile(this.previewFile._version, this.previewFile, true) },
+    downloadRequest() { return this.requestFile(this.previewFile._version, this.previewFile, false) },
+    async download(row, file) {
       try {
-        const { data } = await this.requestFile(row, false)
-        const url = URL.createObjectURL(new Blob([data], { type: row.mime_type || 'application/octet-stream' }))
+        const { data } = await this.requestFile(row, file, false)
+        const url = URL.createObjectURL(new Blob([data], { type: file.mime_type || 'application/octet-stream' }))
         const link = document.createElement('a')
-        link.href = url; link.download = row.original_name || this.versionLabel(row)
+        link.href = url; link.download = file.original_name || this.versionLabel(row)
         document.body.appendChild(link); link.click(); link.remove()
         window.setTimeout(() => URL.revokeObjectURL(url), 30000)
       } catch (error) { this.$message.error(error.userMessage || '图纸下载失败，请稍后重试') }
@@ -145,8 +174,7 @@ export default {
 <style scoped>
 .inline-drawings,
 .inline-drawing-files,
-.inline-drawing-files ::v-deep .drawing-pill,
-.inline-drawing-files ::v-deep .drawing-part {
+.inline-drawing-files ::v-deep .drawing-pill {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -158,6 +186,11 @@ export default {
 }
 .inline-drawing-files {
   flex: 1 1 300px;
+  container-type: inline-size;
+}
+.candidate-actions {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .inline-drawing-files ::v-deep .drawing-pill {
   min-height: 30px;
@@ -204,6 +237,15 @@ export default {
 }
 .inline-drawing-files ::v-deep .drawing-pill button:hover:not(:disabled) {
   text-decoration: underline;
+}
+@container (min-width: 300px) {
+  .inline-drawing-files .drawing-pill.confirmed-pill {
+    flex-wrap: nowrap;
+  }
+  .confirmed-pill .drawing-tag,
+  .confirmed-pill button {
+    flex-shrink: 0;
+  }
 }
 
 .confirmed-drawings {
@@ -351,7 +393,7 @@ export default {
   }
   .confirmed-drawings-table ::v-deep td .cell {
     display: grid;
-    grid-template-columns: 76px minmax(0, 1fr);
+    grid-template-columns: 94px minmax(0, 1fr);
     justify-items: start;
     padding: 0;
   }

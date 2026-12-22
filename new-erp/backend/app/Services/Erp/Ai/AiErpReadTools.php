@@ -5,13 +5,13 @@ declare(strict_types=1);
 namespace App\Services\Erp\Ai;
 
 use App\Models\Erp\{CrmDailyReport, MfgLaborSession, MfgWorkOrder, MfgWorkOrderOperation, SalesOrder, Sku};
-use App\Services\Erp\{AuthContextService, BomExplosionEngine, MasterDataAccessService, SalesOrderVisibilityService};
+use App\Services\Erp\{AuthContextService, BomExplosionEngine, SalesOrderVisibilityService};
 use App\Services\Erp\Crm\{CrmAssignmentAccessService, CrmDailyFacts, CrmDailyReportService, CrmDashboardScopeService};
 use App\Services\Erp\DingTalk\DingTalkAttendanceService;
-use App\Services\Erp\Manufacturing\{OrderProgressQueryService, TaskService, WorkOrderReadAccessService};
+use App\Services\Erp\Manufacturing\{OrderProgressQueryService, TaskService};
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Http\Request;
 
 /** 业务读取均显式投影字段；禁止调用会刷新状态、补档案或回写快照的列表服务。 */
 final class AiErpReadTools
@@ -182,11 +182,19 @@ final class AiErpReadTools
             && in_array($permission, $this->auth->permissionCodes($actor), true);
     }
 
+    private function visibleSalesOrders(object $actor): Builder
+    {
+        $query = SalesOrder::query();
+        // AI 的本人范围不扩展到代建、共享或代班订单，销售订单与生产进度共用这一约束。
+        if ($this->auth->dataScope($actor) === 'self') return $query->where('sales_user_legacy_id', $actor->legacy_id);
+        app(SalesOrderVisibilityService::class)->apply($query, $actor, true);
+        return $query;
+    }
+
     public function salesOrders(array $args, object $actor, ?array $permCodes = null): array
     {
         [$page, $limit] = $this->pagination($args);
-        $query = SalesOrder::query();
-        app(SalesOrderVisibilityService::class)->apply($query, $actor, true);
+        $query = $this->visibleSalesOrders($actor);
         $this->keyword($query, ['sales_order_no', 'customer_name'], trim($args['keyword'] ?? ''));
         $fields = ['id', 'sales_order_no', 'customer_name', 'order_date', 'required_delivery_date', 'order_status', 'shipment_status', 'fulfillment_status'];
         if ($this->canReadAmounts($actor, $permCodes)) $fields = array_merge($fields, ['total_amount', 'final_receivable_amount', 'currency']);
@@ -238,10 +246,13 @@ final class AiErpReadTools
         abort_if($entity !== null && !in_array($entity, self::CRM_ENTITIES, true), 422, '客户、商机或跟进类别无效。');
         $keyword = trim($args['keyword'] ?? '');
         [$page, $limit] = $this->pagination($args);
-        $customers = $entity === 'opportunity' ? null : $this->scope->customers($actor);
-        $opportunities = $entity === 'customer' ? null : $this->scope->opportunities($actor);
-        $followups = $entity === null || $entity === 'followup' ? $this->scope->followups($actor) : null;
+        // 先按归属收窄看板范围，再搜索、计数和翻页。本人名下的客户也可能有其他员工的跟进。
+        $filters = $this->auth->dataScope($actor) === 'self' ? ['sales_user_legacy_id' => (int) $actor->legacy_id] : [];
+        $customers = $entity === 'opportunity' ? null : $this->scope->customers($actor, $filters);
+        $opportunities = $entity === 'customer' ? null : $this->scope->opportunities($actor, $filters);
+        $followups = $entity === null || $entity === 'followup' ? $this->scope->followups($actor, $filters) : null;
         if ($followups) {
+            if ($filters) $followups->where('operator_legacy_id', $actor->legacy_id);
             // 跟进可见不代表关联客户可见。复制各自未加关键词的可见范围，只读该条跟进关联的名称，
             // 避免内容命中但名称被关键词过滤，也不能用历史快照绕过当前数据范围。
             $followups->select(['id', 'subject_type', 'subject_id', 'customer_id', 'contacted_at', 'content', 'result', 'next_plan', 'operator_name']);
@@ -334,15 +345,25 @@ final class AiErpReadTools
     {
         [$page, $limit] = $this->pagination($args);
         $scope = $args['scope'] ?? 'sales';
+        // 车间、技术、履约和仓储岗位沿用公共生产进度。销售与主管按销售订单范围，
+        // 不能通过备货工单入口直接读取别人的子工单，也不能用 order_id 绕过列表。
+        $workshop = $this->auth->dataScope($actor) === 'all' || array_intersect(
+            ['production_manager', 'production_operator', 'technology_user', 'fulfillment_manager', 'warehouse_manager'],
+            $this->auth->roleCodes($actor),
+        );
+        $orders = $workshop ? SalesOrder::query() : $this->visibleSalesOrders($actor);
+        if (!$workshop && ($scope === 'stock' || (!empty($args['order_id']) && !$orders->whereKey((int) $args['order_id'])->exists()))) {
+            return $this->pageInfo($page, $limit, 0) + ['items' => [], 'note' => '未找到当前销售订单范围内的生产进度。'];
+        }
         if (empty($args['order_id'])) {
-            // 公共车间进度原本向登录员工开放；默认只看未完工订单，避免最新已完工订单淹没在制风险。
+            // 默认只看未完工订单，避免最新已完工订单淹没在制风险。
             $active = MfgWorkOrder::query()->whereIn('status', ['planned', 'released', 'in_progress']);
             if ($scope === 'stock') {
                 $query = $active->where('source_type', 'stock')->whereNotExists(fn ($q) => $q->from('erp_mfg_work_order_links as l')
                     ->selectRaw('1')->whereColumn('l.child_work_order_id', 'erp_mfg_work_orders.id'));
                 $this->keyword($query, ['work_order_no', 'product_name', 'sku_name', 'item_name'], trim($args['keyword'] ?? ''));
             } else {
-                $query = SalesOrder::query()->where('order_status', 'confirmed')->whereIn('id', $active->where('source_type', 'sales_order')->select('sales_order_id'));
+                $query = $orders->where('order_status', 'confirmed')->whereIn('id', $active->where('source_type', 'sales_order')->select('sales_order_id'));
                 $keyword = trim($args['keyword'] ?? '');
                 if ($keyword !== '') {
                     $like = '%'.addcslashes($keyword, '\\%_').'%';
@@ -353,15 +374,20 @@ final class AiErpReadTools
             $total = (clone $query)->count();
             $items = [];
             foreach ($query->orderByDesc('id')->forPage($page, $limit)->pluck('id') as $orderId) {
-                $detail = $this->orderProgress(['order_id' => (int) $orderId, 'scope' => $scope, 'limit' => 20], $actor);
+                $detail = $this->orderProgressDetail((int) $orderId, $scope, $actor, 1, 20);
                 $items[] = ['id' => $orderId, 'scope' => $scope, 'order_no' => $detail['order_no'],
                     'work_orders' => $detail['items'], 'tree_truncated' => $detail['has_more']];
             }
             return $this->pageInfo($page, $limit, $total) + ['items' => $items,
-                'note' => '未完工公共生产订单；每单先展示 20 张主子工单，传入 order_id 可继续读取，子工单通过 parent_id 关联。'];
+                'note' => '当前可见的未完工生产订单；每单先展示 20 张主子工单，传入 order_id 可继续读取，子工单通过 parent_id 关联。'];
         }
+        return $this->orderProgressDetail((int) $args['order_id'], $scope, $actor, $page, $limit);
+    }
+
+    private function orderProgressDetail(int $orderId, string $scope, object $actor, int $page, int $limit): array
+    {
         $progress = app(OrderProgressQueryService::class);
-        $detail = $progress->show((int) $args['order_id'], null, $scope, $actor);
+        $detail = $progress->show($orderId, null, $scope, $actor);
         // 单订单按工单树的先序顺序分页，用实际每页上限算偏移，跨页的子工单仍携带原 parent_id。
         $limit = min(200, $limit);
         $offset = ($page - 1) * $limit;
@@ -398,10 +424,9 @@ final class AiErpReadTools
             'note' => '每页至多 200 张工单，每张工单至多 100 条设备明细，每页至多查询 200 道未完成工序的缺件提醒。'];
     }
 
-    public function reworkAndLabor(array $args, object $actor, bool $tablePage = false, bool $customAccess = false): array
+    public function reworkAndLabor(array $args, object $actor, bool $tablePage = false): array
     {
-        // 管理员显式配置的开放范围由注册表复核，取代同一组工单入口权限，不改变报工投影。
-        if (!$customAccess) app(WorkOrderReadAccessService::class)->assertView($actor, true);
+        // 注册表已按岗位或菜单权限复核。生产技术也能读工时摘要，不要求能进入完整工单。
         $entity = $args['entity'] ?? null;
         abort_if($entity !== null && !in_array($entity, self::MFG_ENTITIES, true), 422, '返工或工时类别无效。');
         [$page, $limit] = $this->pagination($args);
@@ -450,22 +475,18 @@ final class AiErpReadTools
             'note' => '返工按期间统计；工时为所列在制工单累计人分钟，进行中计时按原自动停表上限估算，缺标准不当作零。'];
     }
 
-    public function productsSkusBoms(array $args, object $actor, bool $customAccess = false): array
+    public function productsSkusBoms(array $args, object $actor): array
     {
         [$page, $limit] = $this->pagination($args);
-        // 自定义授权只替代 SKU 入口权限，BOM 明细仍按当前员工实际权限单独判断。
+        // SKU 摘要统一按注册表授权，不要求采购等岗位能进入主数据页。BOM 组成另行鉴权，
+        // 无权时在查 ID 前返回相同结果，既不泄露 BOM 是否存在，也不阻断 SKU 查询。
         $bomAllowed = $this->can($actor, ['bom.manage', 'bom.manage.view', 'bom.expand']);
-        if (isset($args['bom_id'])) abort_unless($bomAllowed, 403, '没有 BOM 阅读权限。');
-        if (!$customAccess) {
-            $request = Request::create('/');
-            $request->setUserResolver(fn () => (object) ['source_user_id' => (int) $actor->legacy_id]);
-            $access = app(MasterDataAccessService::class);
-            $access->authorizeRead($request, 'products');
-            $access->authorizeRead($request, 'skus');
-            if (isset($args['bom_id'])) $access->authorizeRead($request, 'items');
-        }
         $keyword = trim($args['keyword'] ?? '');
         abort_if(isset($args['bom_id'], $args['spec_keyword']), 422, 'BOM 物料明细不支持 SKU 规格筛选。');
+        if (isset($args['bom_id']) && !$bomAllowed) {
+            return $this->pageInfo($page, $limit, 0) + ['items' => [], 'mode' => 'bom_materials', 'bom_visible' => false,
+                'note' => '当前账号可查询商品和 SKU，未开通 BOM 明细阅读权限。'];
+        }
         if (isset($args['bom_id'])) return $this->bomMaterials((int) $args['bom_id'], $keyword, $page, $limit);
 
         $query = Sku::query()->join('erp_products as p', 'p.id', '=', 'erp_skus.product_id')->where('erp_skus.status', 'enabled')->where('p.status', 'enabled');

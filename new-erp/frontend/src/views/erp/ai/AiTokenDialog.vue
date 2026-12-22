@@ -2,8 +2,8 @@
   <el-dialog
     class="mcp-dialog" :class="{ 'connect-dialog': showConfig }" append-to-body top="0"
     :width="showConfig ? 'min(860px, calc(100vw - 32px))' : '880px'"
-    :visible="true" :title="title" :show-close="!saving && !issued"
-    :close-on-click-modal="false" :close-on-press-escape="!saving && !issued" @close="close"
+    :visible="true" :title="title" :show-close="!saving && !hasSecret"
+    :close-on-click-modal="false" :close-on-press-escape="!saving && !hasSecret" @close="close"
   >
     <div v-if="showConfig" slot="title" class="inline connect-title">
       <strong>{{ title }}</strong>
@@ -11,10 +11,14 @@
       <span class="badge slate">通道：{{ channelNames }}</span>
     </div>
     <div v-if="showConfig" class="connect-body">
-      <template v-if="issued">
+      <div v-if="handoff" ref="notice" class="token-card token-info" role="status">
+        <strong>已为员工「{{ handoff.name }}」{{ row ? '重新生成' : '创建' }}接入密钥（前缀 {{ handoff.prefix }}）</strong>
+        <span>为保护密钥安全，明文仅限本人领取。请通知该员工在 AI 工作台右上角「我的密钥」中打开接入说明，点击「重新生成密钥」领取本人明文密钥与客户端配置。</span>
+      </div>
+      <template v-else-if="hasSecret">
         <div ref="notice" class="warn-box" role="alert">
           <i class="el-icon-warning-outline" aria-hidden="true"></i>
-          密钥明文仅在本次展示一次，关闭弹窗后无法再次查看；如忘记可在「接入说明」中直接重新生成。
+          密钥明文仅在本次展示，请妥善保存配置。关闭后如有需要，可在「接入说明」中重新生成。
         </div>
         <div class="token-card inline spread">
           <div class="token-info">
@@ -29,11 +33,12 @@
       </template>
       <div v-else-if="tokenStatus === 'active'" class="token-card existing inline spread">
         <div class="token-info">
-          <strong>原密钥已加密隐藏（前缀：{{ row.token_prefix }}）</strong>
+          <strong>原密钥明文不可查看（前缀 {{ row.token_prefix }}）</strong>
           <span v-if="personalLocked">个人知识库密钥仅允许本人重新生成，不可代为重置。</span>
-          <span v-else>忘记密钥无需吊销重配——重新生成后旧密钥将立即失效，原员工与工具权限全部保留。</span>
+          <span v-else-if="selfService">点击「重新生成密钥」领取一次性明文和完整配置。旧密钥会立即失效，工具权限保留。</span>
+          <span v-else>重新生成后旧密钥立即失效，原员工与工具权限保留。为他人操作时，仍需本人到「我的密钥」中重新生成并领取。</span>
         </div>
-        <div v-if="!personalLocked && !stale" class="inline rotate-actions">
+        <div v-if="!personalLocked && !stale && (!selfService || row.can_rotate)" class="inline rotate-actions">
           <template v-if="confirmRotate">
             <button key="confirm" class="btn btn-primary" :disabled="saving" @click="rotate">
               {{ saving ? '正在重新生成…' : '确认重新生成（旧密钥将失效）' }}
@@ -59,29 +64,37 @@
 
       <section class="client-section">
         <div class="inline spread">
-          <strong>选择你要接入的 AI 客户端</strong>
+          <strong>选择接入格式</strong>
           <small>所有配置均按当前访问域名实时生成，线上 / 线下自动匹配</small>
         </div>
-        <div class="client-tabs" role="group" aria-label="选择客户端">
-          <button v-for="item in clients" :key="item.id" class="client-tab" :class="{ active: client === item.id }"
-                  :aria-pressed="client === item.id" @click="client = item.id">
-            <strong>{{ item.name }}</strong>
-            <span>{{ item.sub }}</span>
-          </button>
+        <div class="client-tabs" role="group" aria-label="选择接入格式">
+          <div v-for="item in clients" :key="item.id" class="client-option">
+            <button type="button" class="client-tab" :class="{ active: client === item.id }"
+                    :aria-pressed="client === item.id" @click="client = item.id">
+              <strong>{{ item.name }}</strong>
+              <span>{{ item.sub }}</span>
+            </button>
+            <el-tooltip effect="dark" placement="top">
+              <span slot="content" class="client-tip">{{ item.tip }}</span>
+              <button type="button" class="client-help" :aria-label="item.name + ' 支持的客户端'" @click.stop>?</button>
+            </el-tooltip>
+          </div>
         </div>
         <div :key="client" class="guide-panel mcp-reveal">
-          <div class="inline">
-            <strong>{{ guideClient.name }} 接入方式</strong>
-            <span class="badge green">{{ guideClient.badge }}</span>
+          <div class="inline spread">
+            <div class="inline">
+              <strong>{{ guideClient.fields ? '接入参数' : guideClient.name }}</strong>
+              <span class="badge green">{{ guideClient.badge }}</span>
+            </div>
+            <button v-if="guideAvailable && tokenStatus === 'active' && guideFields.length"
+                    class="btn btn-primary" :disabled="!ready" @click="copy('connection')">复制地址和请求头</button>
           </div>
-          <ol>
-            <li v-for="step in guideClient.steps" :key="step">{{ step }}</li>
-          </ol>
+          <p class="guide-hint">{{ guideClient.hint }}</p>
           <div v-if="local && guideClient.cloud" class="warn-box" role="status">
             {{ guideClient.name }} 云端服务无法直接访问本地或内网地址。请在线上公网域名打开 ERP，再复制接入配置。
           </div>
           <div v-if="!guideAvailable" class="warn-box" role="status">
-            {{ guideClient.channel === 'openapi' ? 'OpenAPI' : 'MCP' }} 通道未授权，请先在「改权限」中开通。
+            {{ guideClient.channel === 'openapi' ? 'OpenAPI' : 'MCP' }} 通道未授权，{{ selfService ? '请申请含该通道的新密钥或联系管理员' : '请先在「改权限」中开通' }}。
           </div>
           <template v-else-if="tokenStatus === 'active'">
             <div v-if="guideFields.length" class="guide-fields">
@@ -93,13 +106,24 @@
                 <button class="btn" :disabled="!ready" @click="copy(field)">复制</button>
               </div>
             </div>
-            <div v-if="guideClient.json && channels.includes('mcp')" class="config-code">
+            <div v-for="block in guideClient.blocks" :key="block.key" class="config-code">
               <div class="inline spread">
-                <span>{{ guideClient.name }} MCP 配置（JSON）</span>
-                <button class="btn btn-primary" :disabled="!ready" @click="copy('config')">复制 {{ guideClient.name }} 配置</button>
+                <strong>{{ block.title }}</strong>
+                <button class="btn btn-primary" :disabled="!ready" @click="copy(block.key)">复制 {{ fieldLabels[block.key] }}</button>
               </div>
-              <pre class="code-box">{{ clientConfig() }}</pre>
+              <pre class="code-box">{{ fieldValue(block.key) }}</pre>
             </div>
+            <details v-if="client === 'mcp-direct'" class="bridge-details">
+              <summary>Claude Desktop 本地桥接配置（mcp-remote JSON）</summary>
+              <div class="config-code">
+                <p class="guide-hint">请先安装可信的 mcp-remote，使用 HTTPS 或本机回环地址。将配置合并到 claude_desktop_config.json 后重启客户端。</p>
+                <div class="inline spread">
+                  <span>通过环境变量 JIANTAN_AUTH 传入请求头</span>
+                  <button class="btn btn-primary" :disabled="!ready" @click="copy('bridge')">复制桥接 JSON</button>
+                </div>
+                <pre class="code-box">{{ fieldValue('bridge') }}</pre>
+              </div>
+            </details>
           </template>
         </div>
       </section>
@@ -203,9 +227,9 @@
     <div slot="footer" class="dialog-foot">
       <span v-if="error" class="error-text" role="alert">{{ error }}</span>
       <span v-else-if="showConfig" class="footer-hint">
-        {{ guide && !issued && ready ? '请将配置中的 <你的密钥> 替换为自己的密钥。' : '权限与角色隔离均由 ERP 实时校验' }}
+        {{ !hasSecret && ready ? '模板中的 <你的密钥> 需要由本人替换。' : '权限与角色隔离均由 ERP 实时校验' }}
       </span>
-      <button v-if="showConfig" class="btn btn-primary" :disabled="saving" @click="close">{{ issued ? '我已保存，关闭' : '关闭' }}</button>
+      <button v-if="showConfig" class="btn btn-primary" :disabled="saving" @click="close">{{ hasSecret ? '我已保存，' : '' }}{{ selfService ? '返回列表' : '关闭' }}</button>
       <template v-else>
         <button class="btn" :disabled="saving" @click="close">取消</button>
         <button class="btn btn-primary" :disabled="saving || stale || toolsLoading || !!toolsError" @click="save">
@@ -217,51 +241,37 @@
 </template>
 
 <script>
-import { issueAiToken, rotateAiToken, updateAiToken, searchAiTokenEmployees, listAiTools } from '../../../api/erp/ai'
-import { copyText, employeeId, errorText, isLocalOrigin, resolveAiMcpEndpoint, resolveAiOpenApiUrl } from './aiMcpUtils'
+import { issueAiToken, rotateAiToken, rotateMyAiToken, updateAiToken, searchAiTokenEmployees, listAiTools } from '../../../api/erp/ai'
+import { clientMcpConfig, codexMcpCommand, codexMcpToml, copyText, employeeId, errorText, isLocalOrigin, resolveAiMcpEndpoint, resolveAiOpenApiUrl } from './aiMcpUtils'
 import AiMcpPager from './AiMcpPager.vue'
 
 const clients = [
   {
-    id: 'workbuddy', name: 'WorkBuddy', sub: 'MCP 直连', badge: 'Streamable HTTP MCP', channel: 'mcp', json: true,
-    steps: ['打开 WorkBuddy 的 MCP 设置，添加自定义 MCP 服务。', '粘贴下方 JSON，填入自己的密钥并保存，刷新工具列表。']
+    id: 'mcp-json', name: '通用 MCP (JSON)', sub: 'JSON 配置直连', badge: 'Streamable HTTP MCP', channel: 'mcp',
+    tip: '支持 WorkBuddy、Cursor、Claude Code、Windsurf、Cline、Trae、通义千问等主流支持远程 Streamable HTTP MCP JSON 的客户端。',
+    hint: 'WorkBuddy / Cursor / Windsurf 等直接粘贴合并到 mcpServers 即可；Claude Code 粘贴到个人 .mcp.json 时将 type 改为 "http" 即可（切勿提交到代码库）。',
+    blocks: [{ key: 'config', title: 'mcpServers · JSON' }]
   },
   {
-    id: 'chatgpt', name: 'ChatGPT', sub: 'OpenAPI / MCP', badge: 'GPT Actions / MCP', cloud: true,
-    fields: ['openapi', 'token', 'mcp'],
-    steps: [
-      '在 GPT 的 Actions 中导入 OpenAPI Schema，或在支持 Bearer 的远程 MCP 连接器里填写 MCP URL。',
-      '认证选择 API Key → Bearer，粘贴密钥值。读取 Schema 也需认证，若无法带密钥导入，请先带请求头获取文档再粘贴。'
+    id: 'codex', name: 'Codex (TOML)', sub: 'CLI / config.toml', badge: 'Streamable HTTP MCP', channel: 'mcp',
+    tip: '支持 OpenAI Codex CLI 与 Codex Desktop App（原生远程 MCP，使用 TOML 与环境变量鉴权，密钥明文不写入配置文件）。',
+    hint: '先执行环境变量与 codex mcp add 命令（或将下方 TOML 合并到 ~/.codex/config.toml），重启 Codex 即可自动加载已授权的 ERP 工具。',
+    blocks: [
+      { key: 'command', title: '1. PowerShell 一键配置' },
+      { key: 'toml', title: '2. 或写入 ~/.codex/config.toml（仍需执行第一行设置环境变量）' }
     ]
   },
   {
-    id: 'qwen', name: '通义千问', sub: '百炼 / MCP', badge: 'MCP / OpenAPI', cloud: true, json: true,
-    fields: ['mcp', 'header', 'openapi'],
-    steps: [
-      '在百炼智能体的工具中添加自定义 MCP 服务，选择 Streamable HTTP，或通过插件导入 OpenAPI。',
-      '填写地址和请求头，读取 Schema 时也要带上请求头。使用 MCP 时可直接粘贴 JSON。'
-    ]
+    id: 'mcp-direct', name: 'MCP 表单 / 桥接', sub: 'URL + Header / 桥接', badge: 'Streamable HTTP / mcp-remote', channel: 'mcp',
+    tip: '支持 Cherry Studio、ChatGPT 远程 MCP、扣子（Coze）/ 百炼表单填写模式；下方也附带 Claude Desktop 本地 mcp-remote 桥接配置。',
+    hint: '新增 Streamable HTTP 服务，填写 MCP URL 和 Authorization 请求头，保存并启用。',
+    fields: ['mcp', 'header']
   },
   {
-    id: 'doubao', name: '豆包/扣子', sub: 'Coze / MCP', badge: 'OpenAPI 插件 / MCP', cloud: true,
-    fields: ['openapi', 'headerName', 'headerValue', 'mcp'],
-    steps: [
-      '在扣子资源库新建插件，选择通过 OpenAPI 导入，或添加远程 MCP 服务。',
-      '填入已开通通道的地址，按下方名称和值设置 Header 鉴权。导入 Schema 时也要带上这个请求头。'
-    ]
-  },
-  {
-    id: 'cursor', name: 'Cursor/Claude', sub: 'MCP JSON', badge: 'Streamable HTTP MCP', channel: 'mcp', json: true,
-    steps: ['打开 Cursor 或 Claude 中支持远程 HTTP 的 MCP 配置。', '将下方服务合并到 mcpServers，确认密钥后保存，刷新工具列表。']
-  },
-  {
-    id: 'gemini', name: 'Gemini', sub: 'CLI MCP', badge: 'Streamable HTTP MCP', channel: 'mcp', json: true,
-    steps: ['打开本机 ~/.gemini/settings.json，将下方服务合并到 mcpServers。', '确认密钥后保存，重启 Gemini CLI，查看 jiantan-erp 下的工具。']
-  },
-  {
-    id: 'openapi', name: '通用/Dify', sub: 'OpenAPI 3.1', badge: '标准 OpenAPI / HTTP', channel: 'openapi',
-    fields: ['openapi', 'header', 'mcp'],
-    steps: ['在 Dify 或其他支持 OpenAPI 3.1 的平台新建自定义工具。', '用下方请求头获取并导入 Schema，调用工具时也要配置相同的 Bearer 鉴权。']
+    id: 'openapi', name: 'OpenAPI 3.1', sub: 'Dify / 插件 / HTTP', badge: 'OpenAPI 3.1', channel: 'openapi', cloud: true,
+    tip: '支持 Dify 自定义工具、ChatGPT Actions、扣子（Coze）插件、通义百炼及自研系统的标准 HTTP 调用。',
+    hint: '使用下方请求头读取并导入 OpenAPI Schema。选择 Bearer 认证时，只需粘贴密钥值。',
+    fields: ['openapi', 'header', 'token']
   }
 ]
 
@@ -270,20 +280,22 @@ export default {
   components: { AiMcpPager },
   props: {
     row: { type: Object, default: null },
-    guide: Boolean
+    guide: Boolean,
+    selfService: Boolean,
+    takeCredentials: Function
   },
   data() {
     const row = this.row
     const endpoint = resolveAiMcpEndpoint()
     return {
-      saving: false, issued: false, stale: false, error: '',
+      saving: false, issued: false, handoff: null, stale: false, error: '',
       confirmRotate: false, masked: false, currentVersion: row?.business_version,
       endpoint, schema: resolveAiOpenApiUrl(), local: isLocalOrigin(endpoint),
       levels: { L1: '仅 L1 一般', L2: 'L2 内部运营' },
-      clients, client: row && !row.channels.includes('mcp') ? 'openapi' : 'workbuddy',
+      clients, client: row && !row.channels.includes('mcp') ? 'openapi' : 'mcp-json',
       fieldLabels: {
-        mcp: 'MCP URL', openapi: 'OpenAPI Schema', token: 'Bearer 密钥值',
-        header: 'Authorization 请求头', headerName: 'Header 名称', headerValue: 'Header 值'
+        mcp: 'MCP URL', openapi: 'OpenAPI Schema', token: 'Bearer 密钥值', header: 'Authorization 请求头',
+        config: 'JSON 配置', command: '命令', toml: 'TOML 配置', bridge: '桥接 JSON', connection: '地址和请求头'
       },
       name: row?.name || '', tokenStatus: row?.status || '', channels: row ? [...row.channels] : ['mcp', 'openapi'],
       level: row?.max_security_level || 'L1', rate: row?.rate_limit_per_min || 30,
@@ -298,6 +310,9 @@ export default {
     showConfig() {
       return this.guide || this.issued
     },
+    hasSecret() {
+      return this.issued && !this.handoff
+    },
     title() {
       if (this.showConfig) return (this.issued ? '接入配置 · ' : '接入说明 · ') + this.name
       return this.row ? '修改密钥权限' : '颁发新密钥'
@@ -306,7 +321,8 @@ export default {
       return this.tokenStatus === 'active' && !this.stale && !this.saving
     },
     personalLocked() {
-      return this.row?.allowed_tools?.includes('erp.personal.knowledge') && Number(this.row.user_legacy_id) !== employeeId()
+      return !this.selfService && this.row?.allowed_tools?.some(code => ['erp.personal.knowledge', 'erp.personal.memory_profile'].includes(code))
+        && Number(this.row.user_legacy_id) !== employeeId()
     },
     endpoints() {
       return [
@@ -338,7 +354,11 @@ export default {
     window.addEventListener('storage', this.sessionChanged)
     window.addEventListener('erp:session-cleared', this.discard)
     window.addEventListener('pagehide', this.discard)
-    if (this.guide) return
+    if (this.guide) {
+      const data = this.selfService && this.takeCredentials?.()
+      if (data) this.showCredentials(data, true)
+      return
+    }
     if (!this.row) this.loadEmployees(1)
     this.loadTools()
   },
@@ -401,15 +421,15 @@ export default {
       this.tools = []
       this.loadTools()
     },
-    async loadTools(target = 1) {
+    async loadTools(target = 10) {
       if (this.toolsLoading) return
       this.toolsLoading = true
       this.toolsError = ''
       try {
-        // 接口按 100 条分批，弹窗按 10 条展示。编辑时必须找齐原授权，不能因第一页没有就撤掉它。
+        // 编辑时必须找齐原授权，不能因第一页没有就撤掉它。
         const codes = new Set(this.tools.map(t => t.code))
         do {
-          const params = { enabled: 1, allow_external_mcp: 1, per_page: 100, page: this.batches + 1 }
+          const params = { enabled: 1, allow_external_mcp: 1, per_page: 10, page: this.batches + 1 }
           if (this.level === 'L1') params.security_level = 'L1'
           const response = await listAiTools(params)
           if (this._closed) return
@@ -421,7 +441,7 @@ export default {
             codes.add(code)
             this.tools.push({ code, name, security_level })
           }
-          this.toolTotal = this.tools.length + Math.max(0, total - this.batches * 100)
+          this.toolTotal = this.tools.length + Math.max(0, total - this.batches * 10)
         } while (this.tools.length < this.toolTotal && (this.tools.length < target || this.selected.some(c => !codes.has(c))))
         this.selected = this.selected.filter(c => codes.has(c))
       } catch (e) {
@@ -507,25 +527,33 @@ export default {
       this.stale = true
       this.$emit('stale')
     },
-    showCredentials(data) {
+    showCredentials(data, initial = false) {
       const owner = this.row?.user_legacy_id || this.employee?.legacy_id
-      if (!/^jterp_pat_[0-9a-f]{40}$/.test(data?.plain_token) || !data.mcp_config || !data.openapi_url ||
+      // 代签/代轮换的响应只有元数据。绝不把缺失明文误判成失败，引导管理员重复签发。
+      const handoff = !this.selfService && data?.owner_rotation_required === true
+      const validSecret = /^jterp_pat_[0-9a-f]{40}$/.test(data?.plain_token) && data.mcp_config && data.openapi_url &&
+        this._owner === employeeId() && Number(owner) === this._owner
+      if (!(handoff ? data.token_prefix : validSecret) ||
           data.status !== 'active' || !Array.isArray(data.channels) || !data.channels.length ||
           Number(data.user_legacy_id) !== Number(owner) || !Number.isInteger(data.business_version) ||
-          (this.row && (data.id !== this.row.id || data.business_version !== this.currentVersion + 1))) {
+          (this.row && (data.id !== this.row.id || data.business_version !== this.currentVersion + (initial ? 0 : 1)))) {
         this.markStale('未取得完整的密钥配置，操作可能已生效。请关闭后核对列表，再从「接入说明」重新生成。')
         return
       }
       // 只在当前弹窗保留一次明文，客户端配置按需生成，避免响应式数据、事件或计算属性缓存保存凭据。
-      this._credentials = { plain_token: data.plain_token }
+      if (handoff) {
+        this.handoff = { name: data.user_name_snapshot || this.employee?.name || '员工 ' + owner, prefix: data.token_prefix }
+      } else {
+        this._credentials = { plain_token: data.plain_token, templates: data.mcp_config }
+      }
       this.currentVersion = data.business_version
       this.tokenStatus = data.status
       this.channels = data.channels
       if (!this.channels.includes('mcp')) this.client = 'openapi'
       this.issued = true
       this.masked = false
-      this.$emit('saved')
-      if (this.row) this.$emit('toast', '已重新生成新密钥，旧密钥已失效')
+      if (!initial) this.$emit('saved')
+      if (this.row && !initial) this.$emit('toast', '已重新生成新密钥，旧密钥已失效')
       this.$nextTick(() => this.$refs.notice?.scrollIntoView({ block: 'nearest' }))
     },
     async rotate() {
@@ -533,7 +561,8 @@ export default {
       this.saving = true
       this.error = ''
       try {
-        const response = await rotateAiToken(this.row.id, this.currentVersion)
+        const rotate = this.selfService ? rotateMyAiToken : rotateAiToken
+        const response = await rotate(this.row.id, this.currentVersion)
         if (!this._closed) this.showCredentials(response.data?.data)
       } catch (e) {
         if (this._closed) return
@@ -555,19 +584,15 @@ export default {
       if (!this._credentials) return '<你的密钥>'
       return this.masked && !forCopy ? '••••••••••••••••' : this._credentials.plain_token
     },
-    clientConfig(forCopy = false) {
-      const server = this.client === 'gemini' ? { httpUrl: this.endpoint } : { url: this.endpoint }
-      if (['workbuddy', 'qwen'].includes(this.client)) server.type = 'streamableHttp'
-      server.headers = { Authorization: 'Bearer ' + this.bearerToken(forCopy) }
-      return JSON.stringify({ mcpServers: { 'jiantan-erp': server } }, null, 2)
-    },
     fieldValue(field, forCopy = false) {
       switch (field) {
         case 'mcp': return this.endpoint
         case 'openapi': return this.schema
-        case 'config': return this.clientConfig(forCopy)
-        case 'headerName': return 'Authorization'
-        case 'headerValue': return 'Bearer ' + this.bearerToken(forCopy)
+        case 'connection': return [this.fieldValue(this.guideClient.channel), this.fieldValue('header', forCopy)].join('\n')
+        case 'config': return clientMcpConfig('workbuddy', this._credentials?.templates, this.bearerToken(forCopy))
+        case 'bridge': return clientMcpConfig('claude-desktop', this._credentials?.templates, this.bearerToken(forCopy))
+        case 'command': return codexMcpCommand(this.bearerToken(forCopy))
+        case 'toml': return codexMcpToml()
         case 'header': return 'Authorization: Bearer ' + this.bearerToken(forCopy)
         case 'token': return this.bearerToken(forCopy)
       }
@@ -575,10 +600,11 @@ export default {
     async copy(kind) {
       if (!this.ready || this._closed) return
       if (['mcp', 'openapi'].includes(kind) && !this.channels.includes(kind)) return
-      if (kind === 'config' && !this.channels.includes('mcp')) return
+      if (['config', 'bridge', 'command', 'toml'].includes(kind) && !this.channels.includes('mcp')) return
+      if (['connection', 'header'].includes(kind) && !this.guideAvailable) return
       this.error = ''
-      const label = kind === 'config' ? this.guideClient.name + ' 配置' : this.fieldLabels[kind]
-      const template = !this.issued && ['config', 'header', 'headerValue', 'token'].includes(kind)
+      const label = this.fieldLabels[kind]
+      const template = !this.hasSecret && !['mcp', 'openapi', 'toml'].includes(kind)
       try {
         await copyText(this.fieldValue(kind, true))
         if (!this._closed) this.$emit('toast', template ? '已复制模板，请替换 <你的密钥>' : '已复制' + label)
@@ -600,6 +626,11 @@ export default {
   padding: 0;
   margin: 0;
   border: 0;
+}
+
+.mcp-dialog {
+  --green-hover: #00733d;
+  --green-soft: #e8f5ee;
 }
 
 .spread, .employee-trigger {
@@ -667,7 +698,7 @@ export default {
 }
 
 .connect-body {
-  --green-soft: #eef8f2;
+  --green-soft: #f3faf6;
   --green-border: #bfe3cd;
   --border: #dfe8e2;
   --amber-bg: #fff9eb;
@@ -692,8 +723,11 @@ export default {
   font-size: 12px;
 }
 
-.token-info {
+.token-card .token-info {
   flex: 1 1 320px;
+}
+
+.token-info {
   gap: 3px;
 }
 
@@ -708,7 +742,7 @@ export default {
   color: var(--text);
 }
 
-.token-info span, .guide-panel ol, .config-code {
+.token-info span, .guide-hint, .config-code {
   color: #475569;
 }
 
@@ -766,38 +800,40 @@ export default {
 }
 
 .client-tabs {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 6px;
-  overflow-x: auto;
-  padding-bottom: 2px;
-  scrollbar-width: thin;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.client-option {
+  display: grid;
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .client-tab {
-  flex: 1 0 auto;
-  white-space: nowrap;
   display: flex;
   flex-direction: column;
   justify-content: center;
   align-items: center;
   gap: 2px;
-  padding: 7px 10px;
+  padding: 9px 29px 9px 13px;
   border-radius: 8px;
   border: 1px solid #d7e4dc;
   background: #fff;
   color: var(--text);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   transition: var(--mcp-control);
 }
 
 .client-tab span {
   color: var(--text-sub);
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .client-tab:hover {
+  color: var(--green-hover);
   background: var(--green-soft);
   border-color: var(--green);
 }
@@ -813,6 +849,45 @@ export default {
   color: #d6f5e5;
 }
 
+.client-help {
+  position: absolute;
+  top: 11px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--text-sub);
+  font: 600 11px/1 Arial, sans-serif;
+  cursor: help;
+  transition: var(--mcp-control);
+}
+
+.client-tab.active + .client-help,
+.client-help:hover,
+.client-help:focus-visible {
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.client-tab:focus-visible,
+.client-help:focus-visible,
+.bridge-details summary:focus-visible {
+  outline: 2px solid var(--green-hover);
+  outline-offset: 2px;
+}
+
+.client-tip {
+  display: block;
+  max-width: min(320px, calc(100vw - 48px));
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
 .guide-panel {
   padding: 13px 14px;
   gap: 11px;
@@ -822,11 +897,8 @@ export default {
   font-size: 13px;
 }
 
-.guide-panel ol {
-  display: grid;
-  gap: 4px;
+.guide-hint {
   margin: 0;
-  padding-left: 18px;
   font-size: 12.5px;
 }
 
@@ -842,6 +914,25 @@ export default {
 .guide-row strong {
   color: var(--text-sub);
   font-size: 11.5px;
+}
+
+.bridge-details {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.bridge-details summary {
+  color: var(--green);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bridge-details summary:hover {
+  color: var(--green-hover);
+}
+
+.bridge-details .config-code {
+  margin-top: 8px;
 }
 
 .code-box {
@@ -861,6 +952,7 @@ export default {
 }
 
 @media (max-width: 780px) {
+  .client-tabs,
   .employee-list {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -877,6 +969,12 @@ export default {
 
   .guide-row > div {
     flex-basis: 120px;
+  }
+}
+
+@media (max-width: 520px) {
+  .client-tabs {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

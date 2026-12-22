@@ -29,7 +29,9 @@ class OrderBrief
         foreach ($ids as $id) $this->orders[$id] = null;
         $orders = DB::table('erp_sales_orders')->whereIn('id', $ids)->get();
         foreach ($orders as $order) $this->orders[(int) $order->id] = $order;
-        foreach (DB::table('erp_sales_order_lines')->whereIn('sales_order_id', $ids)->get() as $line) $this->lines[(int) $line->id] = $line;
+        foreach (DB::table('erp_sales_order_lines')->whereIn('sales_order_id', $ids)->orderBy('sort_order')->orderBy('id')->get() as $line) {
+            $this->lines[(int) $line->sales_order_id][(int) $line->id] = $line;
+        }
         $this->salespeople += app(ErpUserProjectionService::class)->many($orders->pluck('sales_user_legacy_id')->filter()->all());
         foreach (\App\Models\Erp\OperationNote::query()->whereIn('sales_order_id', $ids)->where('note_source', 'sales')->where('is_modified', true)->orderBy('id')->get() as $note) {
             $this->noteChanges[(int) $note->sales_order_id][] = app(\App\Services\Erp\OperationNoteService::class)->presentNote($note);
@@ -73,7 +75,7 @@ class OrderBrief
     public const WATCHED = [
         'customer_name' => '客户', 'contact_name' => '联系人', 'contact_phone' => '联系电话', 'address' => '收货地址',
         'order_remark' => '订单备注', 'customer_remark' => '客户备注', 'logistics_requirement' => '物流要求', 'line_remark' => '本行备注',
-        'required_delivery_date' => '要求交期',
+        'required_delivery_date' => '要求交期', 'bom_options_text' => '配置选配',
     ];
 
     public function forWorkOrder(MfgWorkOrder $wo): ?array
@@ -88,37 +90,61 @@ class OrderBrief
             $snapshot = $this->watched($info) + ['sales_order_id' => $orderId, 'taken_at' => now()->toDateTimeString()];
             MfgWorkOrder::query()->whereKey($wo->id)->update(['order_info_snapshot' => json_encode($snapshot, JSON_UNESCAPED_UNICODE)]);
             $wo->setAttribute('order_info_snapshot', $snapshot);
+            if ($wo->sales_order_id) $this->snapshots[$orderId][(int) $lineId] ??= $snapshot;
         }
-        $changed = [];
-        foreach (self::WATCHED as $key => $label) {
-            $before = trim((string) ($snapshot[$key] ?? ''));
-            $after = trim((string) ($info[$key] ?? ''));
-            if ($before !== $after) $changed[] = ['field' => $key, 'label' => $label, 'before' => $before !== '' ? $before : '（空）', 'after' => $after !== '' ? $after : '（空）'];
-        }
-        return $info + ['changed' => $changed, 'snapshot_at' => $snapshot['taken_at'] ?? null];
+        return $info + ['changed' => $this->changes($snapshot, $info), 'snapshot_at' => $snapshot['taken_at'] ?? null];
     }
 
     /** 发货单与订单进度：按订单取实时信息；若该订单已有工单快照则复用最早快照比对销售变更。 */
-    public function forSalesOrder(int $orderId, ?int $lineId = null): ?array
+    public function forSalesOrder(int $orderId, ?int $lineId = null, ?array $visibleLineIds = null): ?array
     {
         $info = $this->current($orderId, $lineId);
         if (! $info) return null;
         $snapshots = $this->snapshots[$orderId] ?? [];
-        // 商品行备注必须和同一行快照比，不能拿另一商品的备注制造虚假的修改提醒。
+        // 整单客户、地址等仍对比最早快照。行备注和选配只能和同一商品行的快照比。
         $snapshot = $lineId ? ($snapshots[$lineId] ?? null) : (reset($snapshots) ?: null);
-        if (! is_array($snapshot) || (int) ($snapshot['sales_order_id'] ?? 0) !== $orderId) {
-            return $info + ['changed' => [], 'snapshot_at' => null];
+        $changed = $this->changes($snapshot, $info, $lineId === null);
+        if ($lineId === null) {
+            $lines = array_filter($this->lines[$orderId] ?? [], fn ($line) => $line->line_status !== 'removed');
+            if ($visibleLineIds !== null) $lines = array_intersect_key($lines, array_flip($visibleLineIds));
+            $before = $after = [];
+            foreach ($lines as $id => $line) {
+                $config = BomOptionDisplay::forLine($line);
+                // 合包/多商品不能把首行的配置套给整单，商品明细各自展示。
+                if ($config['bom_option_items']) {
+                    $info = count($lines) === 1 ? $config + $info
+                        : ['electric' => null, 'need_pump' => null, 'pump_label' => null, 'config_summary' => null] + $info;
+                }
+                $old = $snapshots[$id] ?? null;
+                if (! is_array($old) || (int) ($old['sales_order_id'] ?? 0) !== $orderId || ! array_key_exists('bom_options_text', $old)) continue;
+                $previous = trim((string) $old['bom_options_text']);
+                $current = (string) $config['bom_options_text'];
+                if ($previous === $current) continue;
+                $prefix = count($lines) === 1 ? '' : '第'.($line->line_no ?: $id).'行 ';
+                $before[] = $prefix.($previous !== '' ? $previous : '（空）');
+                $after[] = $prefix.($current !== '' ? $current : '（空）');
+            }
+            if ($before) $changed[] = ['field' => 'bom_options_text', 'label' => self::WATCHED['bom_options_text'],
+                'before' => implode('；', $before), 'after' => implode('；', $after)];
         }
+        return $info + ['changed' => $changed, 'snapshot_at' => $snapshot['taken_at'] ?? null];
+    }
+
+    private function changes(mixed $snapshot, array $info, bool $orderOnly = false): array
+    {
+        if (! is_array($snapshot) || (int) ($snapshot['sales_order_id'] ?? 0) !== $info['sales_order_id']) return [];
         $changed = [];
         foreach (self::WATCHED as $key => $label) {
-            if ($lineId === null && $key === 'line_remark') continue;
+            if ($orderOnly && in_array($key, ['line_remark', 'bom_options_text'], true)) continue;
+            // 旧快照没有选配基准，不能把第一次展示当作销售改过。新快照显式存 null 仍可检测首次选配。
+            if ($key === 'bom_options_text' && ! array_key_exists($key, $snapshot)) continue;
             $before = trim((string) ($snapshot[$key] ?? ''));
             $after = trim((string) ($info[$key] ?? ''));
             if ($before !== $after) {
                 $changed[] = ['field' => $key, 'label' => $label, 'before' => $before !== '' ? $before : '（空）', 'after' => $after !== '' ? $after : '（空）'];
             }
         }
-        return $info + ['changed' => $changed, 'snapshot_at' => $snapshot['taken_at'] ?? null];
+        return $changed;
     }
 
     /** @return array{0: ?int, 1: ?int} [订单 ID, 订单行 ID] */
@@ -133,14 +159,14 @@ class OrderBrief
         $this->preload([$orderId]);
         $o = $this->orders[$orderId] ?? null;
         if (! $o) return null;
-        $line = $lineId ? ($this->lines[$lineId] ?? null) : null;
-        if ($line && (int) $line->sales_order_id !== $orderId) $line = null;
+        $line = $lineId ? ($this->lines[$orderId][$lineId] ?? null) : null;
         $sales = $this->salespeople[$o->sales_user_legacy_id] ?? null;
         $text = fn ($v) => ($v = trim((string) $v)) !== '' ? $v : null;
         $electric = ($line ? $text($line->electric ?? null) : null) ?? $text($o->electric ?? null);
         $hasLinePump = $line && $line->need_pump !== null;
         $needPump = $hasLinePump ? (bool) $line->need_pump : (bool) ($o->need_pump ?? false);
-        $pumpLabel = $needPump ? '需控原水泵' : ($hasLinePump ? '无需控制原水泵' : null);
+        $pumpLabel = BomOptionDisplay::pumpLabel($hasLinePump || $needPump ? $needPump : null);
+        $config = BomOptionDisplay::forLine($line);
         $due = $o->required_delivery_date ? substr((string) $o->required_delivery_date, 0, 10) : null;
         $delayDate = $o->delay_date ? substr((string) $o->delay_date, 0, 10) : null;
         $isDelay = (bool) (($o->is_delay ?? false) || ($o->delay ?? false));
@@ -174,7 +200,9 @@ class OrderBrief
             'electric' => $electric,
             'need_pump' => $needPump,
             'pump_label' => $pumpLabel,
-            'config_summary' => implode(' · ', array_filter([$electric, $pumpLabel])) ?: ($line ? $text($line->sku_name ?? null) : null),
+            'bom_option_items' => $config['bom_option_items'],
+            'bom_options_text' => $config['bom_options_text'],
+            'config_summary' => $config['bom_options_text'] ?? (implode(' · ', array_filter([$electric, $pumpLabel])) ?: $text($line?->sku_name)),
             'shipment_funding_status' => $fundingStatus,
             'operation_note_changes' => array_values(array_filter($this->noteChanges[$orderId] ?? [], fn ($note) => ! $lineId || (int) ($note['sales_order_line_id'] ?? 0) === $lineId)),
             'funding_ready' => $fundingReady,

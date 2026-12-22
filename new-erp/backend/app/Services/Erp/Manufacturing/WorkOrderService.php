@@ -1505,11 +1505,10 @@ final class WorkOrderService
     {
         $parts = array_filter([
             $line->customization_description,
-            $line->electric ? '电压：'.$line->electric : null,
-            $line->need_pump === null ? null : ($line->need_pump ? '配水泵' : null),
+            ...BomOptionDisplay::requirementParts($line, BomOptionDisplay::forLine($line)['bom_option_items']),
             $line->remark,
         ], fn ($v) => filled($v));
-        return $parts ? implode('；', $parts) : null;
+        return $parts ? implode('；', array_unique($parts)) : null;
     }
 
     private function changeText(array $changes): string

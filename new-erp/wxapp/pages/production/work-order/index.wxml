@@ -26,6 +26,9 @@
           <text class="wo-mc-qty">× {{wo.plannedText}} {{wo.unit_name || '台'}}</text>
         </view>
         <view class="wo-mc-spec">规格型号：{{wo.specText || '标准规格'}}</view>
+        <view wx:if="{{wo.configTags.length}}" class="wo-config-tags">
+          <text wx:for="{{wo.configTags}}" wx:key="text" class="wo-mini-tag config">{{item.text}}</text>
+        </view>
       </view>
 
       <!-- 结构化 2×2 关联信息网格 -->

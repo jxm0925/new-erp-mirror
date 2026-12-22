@@ -155,13 +155,16 @@ final class WorkOrderQueryService
         ])->values()->all();
         $row['operations'] = $this->operationProgress($wo, $row['operations']);
         $row['work_order_drawings'] = app(WorkOrderDrawingService::class)->activeForWorkOrder($id);
-        $row['tech'] = $this->techSummary($wo, $row['work_order_drawings']);
+        // 普通订单也可逐份关联确认图，不能以存在定制技术单作为工单图纸入口的前提。
+        $drawings = $this->withConfirmedDrawings($wo, $row['work_order_drawings']);
+        $row['tech'] = $this->techSummary($wo, $drawings);
         $row['is_custom'] = $row['tech'] !== null || $wo->customizedLine !== null;
         $row['technical_drawings'] = app(\App\Services\Erp\TechnicalDrawingSourceService::class)->forSource('work_order', $wo->id);
-        $row['technical_drawings'] = collect([...$row['technical_drawings'], ...array_column($row['tech']['drawings'] ?? $row['work_order_drawings'], 'technical_drawing')])
-            ->filter()->unique('revision_id')->values()->all();
+        $row['technical_drawings'] = collect([...$row['technical_drawings'], ...array_column($drawings, 'technical_drawing')])
+            ->filter(fn ($version) => !empty($version['files']))->unique('revision_id')->values()->all();
         // 订单信息（销售员、客户、电话、地址、各种备注），取订单现在的内容，销售改过的标出来
         $row['order_info'] = app(OrderBrief::class)->forWorkOrder($wo);
+        $row += BomOptionDisplay::forWorkOrder($row['order_info'], $wo->bom_snapshot);
         $row['workshop_reference'] = app(WorkshopReferenceService::class)->forWorkOrder($wo, null, $row['work_order_drawings']);
         $row['shipment_repairs'] = self::shipmentRepairs($wo);
         $row['logs'] = MfgWorkOrderLog::query()->where('work_order_id', $wo->id)->orderByDesc('id')->limit(30)->get()
@@ -285,17 +288,23 @@ final class WorkOrderQueryService
         }, $operations);
     }
 
-    private function techSummary(MfgWorkOrder $wo, array $rows): ?array
+    private function withConfirmedDrawings(MfgWorkOrder $wo, array $rows): array
     {
-        $tech = MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->first();
-        if (! $tech) return null;
         $drawingSources = app(\App\Services\Erp\TechnicalDrawingSourceService::class);
         $confirmed = $drawingSources->confirmedVersionsForWorkOrder($wo);
         $represented = array_column(array_column($rows, 'technical_drawing'), 'revision_id');
         foreach (\App\Models\Erp\TechnicalDrawingRevision::query()->with('drawing')->whereIn('id', array_diff(array_keys($confirmed), $represented))->get() as $revision) {
             $version = $drawingSources->confirmedWorkOrderRow($wo, $revision, $confirmed[$revision->id]);
+            if (!$version) continue;
             $rows[] = array_replace($version, ['id' => 'confirmed-'.$revision->id, 'technical_drawing' => $version, 'url' => $version['files'][0]['download_url']]);
         }
+        return $rows;
+    }
+
+    private function techSummary(MfgWorkOrder $wo, array $rows): ?array
+    {
+        $tech = MfgWorkOrderTech::query()->where('work_order_id', $wo->id)->first();
+        if (! $tech) return null;
         return ['status' => $tech->status, 'status_label' => TechService::STATUS_LABELS[$tech->status] ?? $tech->status, 'tech_owner_name' => $tech->tech_owner_name,
             'released_at' => $tech->released_at?->toDateTimeString(), 'drawings_updated_at' => $tech->drawings_updated_at?->toDateTimeString(),
             'drawings' => $rows];

@@ -1071,6 +1071,16 @@ Route::prefix('v1/erp/ai')->group(function () {
     });
 
     Route::controller(AiToolsMcpController::class)->group(function () {
+        Route::get('my-tokens', 'myTokens');
+        Route::post('my-tokens', 'issueMyToken');
+        Route::post('my-tokens/{id}/rotate', 'rotateMyToken')->whereNumber('id');
+        Route::post('my-tokens/{id}/revoke', 'revokeMyToken')->whereNumber('id');
+
+        Route::get('model-policy', 'modelPolicy');
+        Route::put('model-policy', 'saveModelPolicy');
+        Route::get('model-usage/users', 'modelUsageUsers');
+        Route::put('model-usage/users/{userLegacyId}/override', 'saveModelUserOverride')->whereNumber('userLegacyId');
+
         Route::get('storage/users', 'storageUsers');
         Route::patch('storage/users/{userLegacyId}/quota', 'storageQuota')->whereNumber('userLegacyId');
         Route::get('storage/users/{userLegacyId}/chat-attachments', 'chatAttachments')->whereNumber('userLegacyId');
@@ -1079,6 +1089,8 @@ Route::prefix('v1/erp/ai')->group(function () {
 
         Route::get('tools', 'tools');
         Route::get('tools/meta', 'meta');
+        Route::get('tools/role-bindings', 'roleBindings');
+        Route::put('tools/role-bindings', 'saveRoleBindings');
         Route::get('tools/permissions', 'toolPermissions');
         Route::post('tools/dify-datasets', 'difyDatasets');
         Route::post('tools', 'createTool');

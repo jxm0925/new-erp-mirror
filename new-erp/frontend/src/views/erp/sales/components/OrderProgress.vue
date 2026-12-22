@@ -75,7 +75,7 @@
         </div>
       </aside>
 
-      <section v-loading="detailLoading" class="progress-detail progress-card">
+      <section v-loading="detailLoading" class="progress-detail progress-card" :class="{ 'has-preview': detail && detail.preview_mode }">
         <div v-if="detailError" class="progress-empty">
           <p>{{ detailError }}</p>
           <el-button size="mini" @click="selectNode(selectedNode)"
@@ -328,8 +328,16 @@
             </el-collapse-transition>
           </div>
 
-          <template v-if="!quantitySummary || quantitySummary.requires_delivery">
-            <div v-if="overviewGroups.length" class="tl-overview">
+          <div v-if="detail.preview_mode && detail.preview_mode !== 'planned_routing'" class="routing-guide">
+            <i class="el-icon-guide" aria-hidden="true" />
+            <span>{{ detail.preview_notice }}</span>
+          </div>
+          <template v-else-if="!quantitySummary || quantitySummary.requires_delivery">
+            <div v-if="overviewGroups.length" class="tl-overview" :class="{ 'is-preview': detail.preview_mode }">
+              <div v-if="detail.preview_mode" class="routing-heading">
+                <i class="el-icon-time" aria-hidden="true" />
+                <span>{{ detail.preview_notice }}</span>
+              </div>
               <template v-for="(group, gi) in overviewGroups">
                 <div
                   v-if="gi"
@@ -337,7 +345,7 @@
                   class="tl-sep"
                   :class="{ 'is-gray': !overviewGroups[gi - 1].done }"
                 />
-                <div :key="group.key" class="tl-grp">
+                <div :key="group.key" class="tl-grp" :style="detail.preview_mode ? { flexGrow: group.steps.length } : null">
                   <span class="tl-grp-label" :class="'is-' + group.key">{{
                     group.label
                   }}</span>
@@ -373,7 +381,7 @@
               >
             </div>
 
-            <div class="tl-filter">
+            <div v-if="!detail.preview_mode" class="tl-filter">
               <h3>处理过程</h3>
               <button
                 v-for="option in filterOptions"
@@ -388,7 +396,7 @@
               <span class="tl-hint">最新在上</span>
             </div>
 
-            <div v-if="filteredTimeline.length" class="tl">
+            <div v-if="!detail.preview_mode && filteredTimeline.length" class="tl">
               <div
                 v-for="item in filteredTimeline"
                 :key="item.key"
@@ -589,10 +597,10 @@
                 </div>
               </div>
             </div>
-            <div v-else class="progress-empty">
+            <div v-else-if="!detail.preview_mode" class="progress-empty">
               {{ timelineAll.length ? '没有符合条件的记录' : '暂无处理记录，接单后这里按时间显示每一步。' }}
             </div>
-            <p v-if="detail.notice" class="progress-notice">
+            <p v-if="!detail.preview_mode && detail.notice" class="progress-notice">
               {{ detail.notice }}
             </p>
           </template>
@@ -821,6 +829,7 @@ export default {
       )
     },
     stepText(node) {
+      if (node.is_preview) return node.status_label
       if (this.isWorkOrder || this.detail.units_mode === 'quantity')
         return `${node.progress_label || this.quantityLabel(node)}${
           node.rework_count ? ` · 返工 ${node.rework_count}` : ''
@@ -1180,6 +1189,7 @@ export default {
 }
 .progress-tag {
   display: inline-block;
+  flex: none;
   padding: 2px 6px;
   border-radius: 3px;
   white-space: nowrap;
@@ -1539,6 +1549,85 @@ export default {
   background: #fffbeb;
 }
 .tl-pin.is-cancelled {
+  border-color: #e2e8f0;
+  background: #f8fafc;
+}
+.progress-detail.has-preview {
+  align-self: start;
+  min-height: 0;
+}
+.has-preview .progress-notice {
+  padding: 0;
+  background: transparent;
+  color: #475569;
+}
+.routing-guide,
+.tl-overview.is-preview {
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #475569;
+  overflow-wrap: anywhere;
+}
+.routing-guide,
+.routing-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+.routing-guide i,
+.routing-heading i {
+  flex: none;
+  font-size: 16px;
+  color: #008b4b;
+}
+.routing-heading {
+  flex: 0 0 100%;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.tl-overview.is-preview {
+  flex-wrap: wrap;
+  row-gap: 14px;
+  overflow: visible;
+}
+/* 两组按实际工序数分配剩余空间，给竖排阶段名预留等宽位置。 */
+.is-preview .tl-grp {
+  flex-basis: 26px;
+}
+.is-preview .tl-grp-label {
+  flex: none;
+  margin-right: 4px;
+  background: #e2e8f0;
+  color: #475569;
+}
+.is-preview .tl-step {
+  flex: 1 1 0;
+  width: auto;
+}
+.is-preview .tl-step b {
+  color: #475569;
+}
+.is-preview .tl-dot {
+  border-style: dashed;
+  border-color: #94a3b8;
+}
+.is-preview .tl-step:not(:last-child)::after,
+.is-preview .tl-sep {
+  height: 0;
+  border-top: 1px dashed #94a3b8;
+  background: none;
+}
+.is-preview .tl-sep {
+  width: 12px;
+}
+.tl-pin.is-preview {
+  color: #475569;
   border-color: #e2e8f0;
   background: #f8fafc;
 }
@@ -1920,6 +2009,12 @@ button:focus-visible {
   }
 }
 @media (max-width: 780px) {
+  .is-preview .tl-grp {
+    flex-basis: 100%;
+  }
+  .is-preview .tl-sep {
+    display: none;
+  }
   .progress-detail {
     padding: 12px;
   }

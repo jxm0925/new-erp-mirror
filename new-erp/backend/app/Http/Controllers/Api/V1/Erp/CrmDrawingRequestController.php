@@ -34,8 +34,13 @@ final class CrmDrawingRequestController extends Controller
 
     public function confirmedRevisions(Request $request)
     {
-        return response()->json($this->service->confirmedCandidates($request->validate($this->selectorRules() + ['customer_id' => 'required|integer|min:1',
-            'opportunity_id' => 'nullable|integer|min:1', 'lead_id' => 'nullable|integer|min:1']), $this->actor($request)));
+        $filters = $request->validate($this->selectorRules() + [
+            'customer_id' => 'required|integer|min:1',
+            'opportunity_id' => 'nullable|integer|min:1',
+            'lead_id' => 'nullable|integer|min:1',
+            'exclude_order_id' => 'nullable|integer|min:1',
+        ]);
+        return response()->json($this->service->confirmedCandidates($filters, $this->actor($request)));
     }
 
     public function show(Request $request, int $id)

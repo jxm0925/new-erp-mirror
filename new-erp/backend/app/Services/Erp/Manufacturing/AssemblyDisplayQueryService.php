@@ -16,6 +16,7 @@ use App\Models\Erp\SalesOrderChange;
 use App\Services\Erp\ErpUserProjectionService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -27,6 +28,8 @@ use Illuminate\Support\Facades\Storage;
  */
 final class AssemblyDisplayQueryService
 {
+    private const CONFIG_FIELDS = ['bom_option_items', 'bom_options_text', 'config_summary'];
+
     private const STATES = [
         'wait' => ['released'],
         'accept' => ['in_progress', 'paused'],
@@ -154,6 +157,7 @@ final class AssemblyDisplayQueryService
             $groupRow['device_name'] = $selectedWo['product_name'];
             $groupRow['quantity'] = $selectedWo['planned_qty'];
             $groupRow['unit'] = $selectedWo['unit_name'];
+            $groupRow = array_replace($groupRow, Arr::only($selectedWo, self::CONFIG_FIELDS));
         }
 
         return $groupRow;
@@ -358,10 +362,23 @@ final class AssemblyDisplayQueryService
                 $roots = $groupWos->values();
             }
 
+            $primaryWo = $roots->first();
+            $baseRow = $this->legacyRow(
+                $primaryWo,
+                $salespeople,
+                $shippingStages[$primaryWo->id] ?? null,
+                $woDrawings[$primaryWo->id] ?? [],
+                $order,
+                $orderAttachments[$order?->id ?? 0] ?? []
+            );
+            // 多商品订单的选配可能互斥，子工单只继承所属主工单的销售行，不能借用整单第一行。
+            $configsByLine = $order ? collect($baseRow['products'])->keyBy('id')
+                ->map(fn ($product) => Arr::only($product, self::CONFIG_FIELDS))->all() : [];
+
             // 按树形前序遍历展开：主工单 -> 子工单（半成品/返工）
             $orderedWoNodes = [];
             $visited = [];
-            $walk = function (MfgWorkOrder $wo, int $depth, ?MfgWorkOrder $parentWo) use (
+            $walk = function (MfgWorkOrder $wo, int $depth, ?MfgWorkOrder $parentWo, ?int $lineId = null) use (
                 &$walk,
                 &$orderedWoNodes,
                 &$visited,
@@ -373,6 +390,7 @@ final class AssemblyDisplayQueryService
                 $shippingStages,
                 $woDrawings,
                 $order,
+                $configsByLine,
                 $orderAttachments
             ) {
                 if (isset($visited[$wo->id])) {
@@ -386,6 +404,7 @@ final class AssemblyDisplayQueryService
                 ));
                 $childModels = collect($childIds)->map(fn ($cid) => $groupWos->get($cid))->filter()->values();
 
+                $lineId = $wo->sales_order_line_id ?: $lineId;
                 $orderedWoNodes[] = $this->formatWorkOrderNode(
                     $wo,
                     $depth,
@@ -398,10 +417,10 @@ final class AssemblyDisplayQueryService
                     $woDrawings[$wo->id] ?? [],
                     $order,
                     $orderAttachments[$order?->id ?? 0] ?? []
-                );
+                ) + ($configsByLine[$lineId] ?? BomOptionDisplay::fromSnapshot($wo->bom_snapshot));
 
                 foreach ($childModels as $childWo) {
-                    $walk($childWo, $depth + 1, $wo);
+                    $walk($childWo, $depth + 1, $wo, $lineId);
                 }
             };
 
@@ -414,16 +433,6 @@ final class AssemblyDisplayQueryService
                     $walk($leftoverWo, 0, null);
                 }
             }
-
-            $primaryWo = $roots->first();
-            $baseRow = $this->legacyRow(
-                $primaryWo,
-                $salespeople,
-                $shippingStages[$primaryWo->id] ?? null,
-                $woDrawings[$primaryWo->id] ?? [],
-                $order,
-                $orderAttachments[$order?->id ?? 0] ?? []
-            );
 
             // 汇总整张订单（含订单级、订单行级、主工单、子工单）的全部设计图纸与技术附件
             $allOrderDrawings = collect();
@@ -474,21 +483,28 @@ final class AssemblyDisplayQueryService
                     $lNo = $line->line_no ?: 1;
                     $customDesc = trim((string) ($line->customization_description ?: data_get($line->configuration_snapshot, 'special_custom_description')));
                     $lRemark = trim((string) $line->remark);
+                    // 看板已有独立电压、水泵标签，行说明只追加其余选配。
+                    $options = array_column($configsByLine[$line->id]['bom_option_items'] ?? [], 'text', 'code');
                     $parts = array_filter([
                         $lRemark !== '' ? $lRemark : null,
                         $customDesc !== '' ? '定制：'.$customDesc : null,
+                        ...array_values(Arr::except($options, ['electric', 'need_pump'])),
                     ]);
                     if ($parts) {
-                        $lineRemarks[] = "第{$lNo}行 [{$lName}]：".implode('；', $parts);
+                        $lineRemarks[] = "第{$lNo}行 [{$lName}]：".implode('；', array_unique($parts));
                     }
-                    if (filled($line->electric)) {
-                        $electricLabels[] = trim((string) $line->electric);
+                    $electric = $options['electric'] ?? $line->electric;
+                    if (filled($electric)) {
+                        $electricLabels[] = trim((string) $electric);
                     }
-                    $pLabel = $this->pumpLabel($line->need_pump);
+                    $pLabel = $options['need_pump'] ?? $this->pumpLabel($line->need_pump);
                     if ($pLabel) {
                         $pumpLabels[] = $pLabel;
                     }
                 }
+            } else {
+                $options = array_column($baseRow['bom_option_items'], 'text', 'code');
+                $lineRemarks = array_values(Arr::except($options, ['electric', 'need_pump']));
             }
 
             $changesForOrder = $soId ? ($orderChanges->get($soId) ?? collect()) : collect();
@@ -1160,6 +1176,9 @@ final class AssemblyDisplayQueryService
 
         $snapshot = $this->snapshot($data);
         $products = $snapshot['products'];
+        $matchedProduct = $line ? collect($products)->firstWhere('id', $line->id) : null;
+        $config = $matchedProduct ? Arr::only($matchedProduct, self::CONFIG_FIELDS) : BomOptionDisplay::fromSnapshot($wo->bom_snapshot);
+        $options = array_column($config['bom_option_items'], 'text', 'code');
         if (! $order) {
             $products = [[
                 'id' => $wo->id,
@@ -1167,9 +1186,11 @@ final class AssemblyDisplayQueryService
                 'quantity' => $wo->planned_qty,
                 'unit' => $wo->unit_name,
                 'unit_price' => null,
-                'remark' => $wo->special_requirement,
+                'remark' => $config['bom_options_text']
+                    ? collect([$wo->special_requirement, $config['bom_options_text']])->filter(fn ($part) => filled($part))->unique()->implode("\n")
+                    : $wo->special_requirement,
                 'attachments' => $drawings,
-            ]];
+            ] + $config];
         } else {
             foreach ($products as &$product) {
                 $lineId = $product['id'] ?? null;
@@ -1206,14 +1227,14 @@ final class AssemblyDisplayQueryService
                 $wo->remark,
                 $wo->special_requirement ? '工单特殊要求：'.$wo->special_requirement : null,
             ])->filter()->unique()->implode("\n") ?: null,
-            'need_pump_label' => $this->pumpLabel($wo->sales_order_line_id ? $line?->need_pump : $order?->need_pump),
-            'electric_label' => $line?->electric ?: $order?->electric,
+            'need_pump_label' => $options['need_pump'] ?? $this->pumpLabel($wo->sales_order_line_id ? $line?->need_pump : $order?->need_pump),
+            'electric_label' => $options['electric'] ?? ($line?->electric ?: $order?->electric),
             'platform_name' => $order?->sales_channel_name_snapshot ?: $order?->platform,
             'address' => $snapshot['address'],
             'stage_name' => $shippingStage ?: implode('、', $stages),
             'created_at' => ($order?->created_at ?? $wo->created_at)?->toIso8601String(),
             'products' => $products,
-        ];
+        ] + $config;
     }
 
     private function snapshot(array $data): array
@@ -1225,15 +1246,7 @@ final class AssemblyDisplayQueryService
             'order_note' => ($data['order_remark'] ?? null) ?: ($data['remark'] ?? null),
             'products' => collect($data['lines'] ?? [])
                 ->reject(fn ($line) => ($line['line_status'] ?? null) === 'removed')
-                ->map(fn ($line) => [
-                    'id' => $line['id'] ?? null,
-                    'name' => $line['product_name'] ?? $line['item_name'] ?? $line['sku_name'] ?? null,
-                    'quantity' => $line['order_qty'] ?? null,
-                    'unit' => $line['unit_name_snapshot'] ?? null,
-                    'unit_price' => $line['unit_price'] ?? null,
-                    'remark' => $this->productRemark($line),
-                    'attachments' => $this->attachments($line),
-                ])->values()->all(),
+                ->map(fn ($line) => $this->product($line))->values()->all(),
         ];
     }
 
@@ -1246,14 +1259,28 @@ final class AssemblyDisplayQueryService
         };
     }
 
-    private function productRemark(array $line): ?string
+    private function product(array $line): array
     {
-        return collect([
-            $line['remark'] ?? null,
-            $line['customization_description'] ?? data_get($line, 'configuration_snapshot.special_custom_description'),
+        $config = BomOptionDisplay::fromSnapshot($line['configuration_snapshot'] ?? null, $line['electric'] ?? null, $line['need_pump'] ?? null);
+        $parts = array_column($config['bom_option_items'], 'text') ?: [
             filled($line['electric'] ?? null) ? '电压：'.$line['electric'] : null,
             $this->pumpLabel($line['need_pump'] ?? null),
+        ];
+        $remark = collect([
+            $line['remark'] ?? null,
+            $line['customization_description'] ?? data_get($line, 'configuration_snapshot.special_custom_description'),
+            ...$parts,
         ])->filter(fn ($part) => filled($part))->unique()->implode("\n") ?: null;
+
+        return [
+            'id' => $line['id'] ?? null,
+            'name' => $line['product_name'] ?? $line['item_name'] ?? $line['sku_name'] ?? null,
+            'quantity' => $line['order_qty'] ?? null,
+            'unit' => $line['unit_name_snapshot'] ?? null,
+            'unit_price' => $line['unit_price'] ?? null,
+            'remark' => $remark,
+            'attachments' => $this->attachments($line),
+        ] + $config;
     }
 
     private function attachments(array $line): array

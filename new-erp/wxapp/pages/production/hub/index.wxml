@@ -200,6 +200,7 @@
             <text class="recent-code">{{item.code}}</text>
           </view>
           <text class="recent-desc">{{item.desc}}</text>
+          <text wx:if="{{item.configText}}" class="recent-config">{{item.configText}}</text>
         </view>
         <view class="recent-btn {{item.btnClass}}">{{item.btnText}}</view>
       </view>

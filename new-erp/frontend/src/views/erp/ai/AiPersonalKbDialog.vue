@@ -225,7 +225,7 @@
         <button class="btn btn-danger-outline" :disabled="writing" @click="changeRow(deleting, true)">{{ writing ? '正在删除…' : '确认删除' }}</button>
       </div>
     </el-dialog>
-    <el-dialog v-if="preview" class="mcp-dialog" append-to-body width="900px" top="0" :visible="true"
+    <el-dialog v-if="preview" class="mcp-dialog" append-to-body width="900px" top="0" :visible="true" :close-on-click-modal="false"
       :title="preview.name" @close="preview = null">
       <img class="full-image" :src="preview.preview_url" :alt="preview.name">
     </el-dialog>
@@ -245,7 +245,7 @@
     <div class="form-item">
       <strong>MCP 端点</strong>
       <code>{{ buddy.endpoint }}</code>
-      <span>在本机 WorkBuddy 或 Cursor 的 MCP 设置中添加 Streamable HTTP 服务。此 L1 密钥仅可读取本人已启用的{{ buddyScope }}，每分钟最多调用 30 次。</span>
+      <span>在本机 WorkBuddy 或 Cursor 的 MCP 设置中添加 Streamable HTTP 服务。此 L1 密钥仅可读取本人已启用的{{ buddyScope }}，{{ buddy.issued || canManageTokens ? '每分钟最多调用 ' + buddy.rate + ' 次' : '按角色限流，每分钟不超过 30 次' }}。</span>
     </div>
     <template v-if="buddy.issued">
       <div class="warn-box">密钥和配置仅显示一次。请复制到本人设备，关闭后无法再次查看。</div>
@@ -275,8 +275,8 @@
 
 <script>
 import { listPersonalKb, getPersonalKb, createPersonalKb, updatePersonalKb, togglePersonalKbStatus, deletePersonalKb } from '../../../api/erp/ai'
-import { extractPersonalKbDocument, uploadPersonalKbMedia, deletePersonalKbMedia, createAiToken } from '../../../api/erp/ai'
-import { copyText, employeeId, errorText, resolveAiMcpEndpoint } from './aiMcpUtils'
+import { extractPersonalKbDocument, uploadPersonalKbMedia, deletePersonalKbMedia, createAiToken, listMyAiTokens } from '../../../api/erp/ai'
+import { clientMcpConfig, copyText, employeeId, errorText, resolveAiMcpEndpoint } from './aiMcpUtils'
 import { formatStorageBytes, formatStorageQuota } from './aiStorageFormat'
 import AiMcpPager from './AiMcpPager.vue'
 
@@ -311,6 +311,7 @@ export default {
   components: { AiMcpPager },
   props: {
     visible: Boolean,
+    canManageTokens: Boolean,
     initialMode: { type: String, default: 'list', validator: value => ['list', 'create', 'memory-mcp'].includes(value) }
   },
   data: () => ({
@@ -724,7 +725,7 @@ export default {
     openBuddy() {
       this.buddy = {
         uid: employeeId(), endpoint: resolveAiMcpEndpoint(),
-        client: 'WorkBuddy', includeMemory: false,
+        client: 'WorkBuddy', includeMemory: false, rate: 30,
         issuing: false, issued: false, error: '', stale: false
       }
     },
@@ -738,7 +739,8 @@ export default {
       this.buddy = null
     },
     credentials() {
-      return { token: this._credentials.token, config: this._credentials[this.buddy.client] }
+      const { token, templates } = this._credentials
+      return { token, config: clientMcpConfig(this.buddy.client.toLowerCase(), templates, token) }
     },
     async issueToken() {
       const buddy = this.buddy
@@ -749,13 +751,22 @@ export default {
       }
       buddy.issuing = true
       buddy.error = ''
+      let submitted = false
       try {
+        // 普通员工的旧入口也走本人策略，兼顾个人专用密钥每分钟 30 次的独立上限。
+        if (!this.canManageTokens) {
+          const { data: { data } } = await listMyAiTokens({ page: 1, per_page: 10 })
+          if (this.buddy !== buddy || buddy.uid !== employeeId()) return
+          const policy = data.self_service_policy
+          buddy.rate = policy.enabled ? Math.min(30, policy.rate_limit_per_min) : 30
+        }
         // 记忆入口只授权读取记忆。知识库入口每次都由本人主动选择是否扩大读取范围。
         const allowedTools = this.memoryOnly ? [] : ['erp.personal.knowledge']
         if (this.memoryOnly || buddy.includeMemory) allowedTools.push('erp.personal.memory_profile')
+        submitted = true
         const { data: { data } } = await createAiToken({
           name: '我的' + this.buddyScope + ' MCP', user_legacy_id: buddy.uid, channels: ['mcp'],
-          max_security_level: 'L1', allowed_tools: allowedTools, rate_limit_per_min: 30
+          max_security_level: 'L1', allowed_tools: allowedTools, rate_limit_per_min: buddy.rate
         })
         if (this.buddy !== buddy) return
         const workbuddy = data?.mcp_config?.workbuddy?.mcpServers?.['jiantan-erp']
@@ -770,15 +781,15 @@ export default {
           buddy.error = '未取得可用的本人配置，请先核对此次密钥签发结果。'
           return
         }
-        // 沿用服务端各客户端的配置，仅将反代后的内部端点替换为当前站点地址。明文在关闭时统一清理。
+        // 不缓存多份带明文的 JSON，切换客户端时按需填充，关闭时统一清理。
         buddy.endpoint = resolveAiMcpEndpoint()
-        const config = server => JSON.stringify({ mcpServers: { 'jiantan-erp': { ...server, url: buddy.endpoint } } }, null, 2)
-        this._credentials = { token: data.plain_token, WorkBuddy: config(workbuddy), Cursor: config(cursor) }
+        this._credentials = { token: data.plain_token, templates: data.mcp_config }
         buddy.issued = true
+        this.$emit('token-updated')
       } catch (e) {
         if (this.buddy !== buddy) return
         buddy.error = errorText(e)
-        if (!e.response || e.response.status === 408 || e.response.status >= 500) {
+        if (submitted && (!e.response || e.response.status === 408 || e.response.status >= 500)) {
           buddy.stale = true
           buddy.error = '无法确认密钥是否已生成，请先核对签发结果，避免重复生成。'
         }

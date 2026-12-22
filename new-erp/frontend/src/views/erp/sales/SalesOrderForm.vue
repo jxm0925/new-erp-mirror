@@ -112,19 +112,19 @@ Do not change layout without approval.
                   <label>订单号 <span v-if="form.sales_order_no" class="field-label-tag">已预占</span></label>
                   <el-input :value="form.sales_order_no || '保存后系统生成'" size="small" disabled class="erp-system-number" />
                 </div>
-                <div class="field">
+                <order-field v-bind="errorField('origin_order_no')" class="field">
                   <label for="sales-original-order-no" :class="{ required: isOnlinePlatform }">原始单号</label>
                   <el-input id="sales-original-order-no" v-model.trim="form.origin_order_no" size="small" maxlength="120" :placeholder="isOnlinePlatform ? '请填写原始单号' : '原始单号（选填）'" :required="isOnlinePlatform" :disabled="platformPaymentOnly" />
-                </div>
-                <div v-if="!platformPaymentOnly" class="field">
+                </order-field>
+                <order-field v-bind="errorField('order_time')" v-if="!platformPaymentOnly" class="field">
                   <label class="required">下单时间</label>
                   <el-date-picker v-model="form.order_time" type="datetime" size="small" value-format="yyyy-MM-dd HH:mm:ss" placeholder="选择下单时间" />
-                </div>
-                <div v-if="!platformPaymentOnly" class="field">
+                </order-field>
+                <order-field v-bind="errorField('sales_user_legacy_id')" v-if="!platformPaymentOnly" class="field">
                   <label class="required">销售人员</label>
                   <el-input :value="selectedSalesUser && (selectedSalesUser.nickname || selectedSalesUser.username)" size="small" readonly :disabled="salesUserLocked" placeholder="请选择销售" suffix-icon="el-icon-search" @focus="openSalesUserPicker" @click.native="openSalesUserPicker" />
                   <span v-if="effectiveDelegatedSalesUser" class="platform-inline-meta">代班办理，销售归属{{ effectiveDelegatedSalesUser.nickname }}</span>
-                </div>
+                </order-field>
                 <div v-if="!platformPaymentOnly" class="field">
                   <label class="required">订单来源</label>
                   <el-select v-model="form.order_source" size="small" :disabled="!!form.opportunity_id">
@@ -142,24 +142,30 @@ Do not change layout without approval.
                     <el-radio-button label="foreign">外贸出口</el-radio-button>
                   </el-radio-group>
                 </div>
-                <div class="field span-2">
+                <div class="field span-2" :class="{ 'invalid-channel': fieldErrors.platform || fieldErrors.platform2 }">
                   <label class="required">成交平台与子渠道</label>
                   <div class="platform-inline-row">
                     <el-input v-if="platformPaymentOnly" :value="editOrderMeta.platform_label" size="small" disabled class="platform-select-item" />
                     <template v-else>
-                      <el-select v-model="form.platform" size="small" filterable :placeholder="form.trade_type === 'foreign' ? '国外交易平台' : '国内交易平台'" clearable class="platform-select-item" @change="handlePlatformChange">
-                        <el-option v-for="item in platformOptions" :key="item.id" :label="item.name" :value="String(item.id)" />
-                      </el-select>
-                      <el-select v-if="platformChildrenOptions.length" v-model="form.platform2" size="small" filterable placeholder="请选择子平台（必选）" clearable class="platform-select-item" @change="resetPlatformPaymentCheck">
-                        <el-option v-for="item in platformChildrenOptions" :key="item.id" :label="item.name" :value="String(item.id)" />
-                      </el-select>
+                      <order-field v-bind="errorField('platform')" class="platform-select-item">
+                        <el-select v-model="form.platform" size="small" filterable :placeholder="form.trade_type === 'foreign' ? '国外交易平台' : '国内交易平台'" clearable @change="handlePlatformChange">
+                          <el-option v-for="item in platformOptions" :key="item.id" :label="item.name" :value="String(item.id)" />
+                        </el-select>
+                      </order-field>
+                      <order-field v-if="platformChildrenOptions.length" v-bind="errorField('platform2')" class="platform-select-item">
+                        <el-select v-model="form.platform2" size="small" filterable placeholder="请选择子平台（必选）" clearable @change="resetPlatformPaymentCheck">
+                          <el-option v-for="item in platformChildrenOptions" :key="item.id" :label="item.name" :value="String(item.id)" />
+                        </el-select>
+                      </order-field>
                     </template>
-                    <div v-if="isOnlinePlatform || platformPaymentOnly" class="platform-payment-inline">
-                      <el-checkbox v-model="platformPaymentChecked" :disabled="!canCheckPlatformPayment || platformPaymentSaving">已核对买家在平台付清</el-checkbox>
-                      <span v-if="platformPaymentDisabledReason" class="platform-inline-meta" :title="platformPaymentDisabledReason">· {{ platformPaymentDisabledReason }}</span>
-                      <span v-else class="platform-inline-meta">· 应收 <strong class="platform-amount">{{ money(platformPaymentAmount) }}</strong> {{ form.currency || 'CNY' }}</span>
-                      <el-button v-if="standalonePlatformPayment && canCheckPlatformPayment" size="mini" type="success" class="btn-emerald-primary platform-save-btn" :loading="platformPaymentSaving" :disabled="saving || !platformPaymentChoiceChanged" @click="savePlatformPayment">{{ !platformPaymentChecked && savedPlatformReceipt ? '撤销原核对' : '保存核对' }}</el-button>
-                    </div>
+                    <order-field v-if="isOnlinePlatform || platformPaymentOnly" v-bind="errorField('platform_payment_confirmed')" class="platform-payment-field">
+                      <div class="platform-payment-inline">
+                        <el-checkbox v-model="platformPaymentChecked" :disabled="!canCheckPlatformPayment || platformPaymentSaving">已核对买家在平台付清</el-checkbox>
+                        <span v-if="platformPaymentDisabledReason" class="platform-inline-meta" :title="platformPaymentDisabledReason">· {{ platformPaymentDisabledReason }}</span>
+                        <span v-else class="platform-inline-meta">· 应收 <strong class="platform-amount">{{ money(platformPaymentAmount) }}</strong> {{ form.currency || 'CNY' }}</span>
+                        <el-button v-if="standalonePlatformPayment && canCheckPlatformPayment" size="mini" type="success" class="btn-emerald-primary platform-save-btn" :loading="platformPaymentSaving" :disabled="saving || !platformPaymentChoiceChanged" @click="savePlatformPayment">{{ !platformPaymentChecked && savedPlatformReceipt ? '撤销原核对' : '保存核对' }}</el-button>
+                      </div>
+                    </order-field>
                   </div>
                 </div>
               </div>
@@ -171,19 +177,19 @@ Do not change layout without approval.
                 <span>收款条款与交期控制</span>
               </div>
               <div class="field-grid grid-cols-4">
-                <div class="field">
+                <order-field v-bind="errorField('payment_method_id')" class="field">
                   <label class="required">付款方式</label>
                   <el-select v-model="form.payment_method_id" size="small" placeholder="请选择付款方式" clearable>
                     <el-option v-for="item in payTypeOptions" :key="item.id" :label="item.name" :value="String(item.id)" />
                   </el-select>
-                </div>
-                <div class="field">
+                </order-field>
+                <order-field v-bind="errorField('funding_policy_id')" class="field">
                   <label>付款条件</label>
                   <el-select v-model="form.funding_policy_id" size="small" placeholder="请选择付款条件">
                     <el-option v-for="item in fundingPolicyOptions" :key="item.id" :label="item.policy_code === 'FULL_PREPAY' ? '全额付款' : item.policy_name" :value="item.id" />
                   </el-select>
-                </div>
-                <div class="field">
+                </order-field>
+                <order-field v-bind="errorField('agreed_deposit_amount')" class="field">
                   <label>
                     <span>约定定金</span>
                     <span v-if="depositSupported && !depositEdited" class="field-label-tag">默认 {{ defaultDepositText }}</span>
@@ -194,11 +200,11 @@ Do not change layout without approval.
                     <el-input-number :value="depositInput" size="small" :min="0" :precision="2" :controls="false" placeholder="与客户约定的定金" @change="changeDeposit" />
                   </div>
                   <el-input v-else value="全额付款无需定金" size="small" disabled />
-                </div>
-                <div class="field">
+                </order-field>
+                <order-field v-bind="errorField('required_delivery_date')" class="field">
                   <label>要求交期</label>
                   <el-date-picker v-model="form.required_delivery_date" :class="{ 'ai-review-field': aiPrefill && !form.required_delivery_date }" size="small" value-format="yyyy-MM-dd" placeholder="选择日期" />
-                </div>
+                </order-field>
                 <div class="field span-2">
                   <label>加急 / 延期设置</label>
                   <div class="switch-card-pair">
@@ -212,10 +218,10 @@ Do not change layout without approval.
                     </div>
                   </div>
                 </div>
-                <div class="field span-2">
+                <order-field v-bind="errorField('delay_date')" class="field span-2">
                   <label>延期发货日期</label>
                   <el-date-picker v-model="form.delay_date" size="small" value-format="yyyy-MM-dd" :disabled="!form.is_delay" placeholder="开启延期后选择" />
-                </div>
+                </order-field>
                 <div class="field span-full">
                   <label>订单备注</label>
                   <el-input v-model="form.remark" size="small" maxlength="200" show-word-limit placeholder="填写整单生产、包装或商务注意事项（选填）" />
@@ -240,14 +246,14 @@ Do not change layout without approval.
               <el-input v-model="customerRawText" type="textarea" :rows="2" :disabled="opportunityContextLoading" placeholder="粘贴姓名、电话、地址，自动识别并回填" @input="recognizeCustomerInfo" />
             </div>
             <div class="field-grid grid-cols-2">
-              <div class="field span-2">
+              <order-field v-bind="errorField('customer_id')" class="field span-2">
                 <label class="required">客户名称</label>
                 <el-input v-if="customerLocked" :value="form.customer_name" size="small" prefix-icon="el-icon-lock" placeholder="商机关联客户" readonly disabled />
                 <div v-else class="inline-pair">
                   <el-input :value="form.customer_name" size="small" placeholder="点击选择客户" readonly @click.native="openCustomerPicker" />
                   <el-button size="small" plain type="success" class="btn-emerald-plain" @click="openCustomerPicker">选择客户</el-button>
                 </div>
-              </div>
+              </order-field>
               <div class="field">
                 <label>客户类型</label>
                 <el-radio-group v-model="form.customer_kind" size="small" class="erp-segmented-radio">
@@ -255,22 +261,22 @@ Do not change layout without approval.
                   <el-radio-button label="enterprise">企业单位</el-radio-button>
                 </el-radio-group>
               </div>
-              <div class="field">
+              <order-field v-bind="errorField('platform_buyer_id')" class="field">
                 <label>平台买家 ID</label>
                 <el-input v-model.trim="form.platform_buyer_id" size="small" placeholder="选填，个人客户查重" />
-              </div>
-              <div class="field">
+              </order-field>
+              <order-field v-bind="errorField('contact_name')" class="field">
                 <label>收货联系人</label>
                 <el-input v-model="form.contact_name" size="small" placeholder="企业联系人或收件人" />
-              </div>
-              <div class="field">
+              </order-field>
+              <order-field v-bind="errorField('customer_phone')" class="field">
                 <label>联系电话</label>
                 <el-input v-model="form.customer_phone" :class="{ 'ai-review-field': aiPrefill }" size="small" placeholder="手机或固话" />
-              </div>
-              <div class="field span-full">
+              </order-field>
+              <order-field v-bind="errorField('full_address')" class="field span-full">
                 <label>收货详细地址</label>
                 <el-input v-model="form.full_address" type="textarea" :rows="2" placeholder="省 / 市 / 区 / 详细地址" />
-              </div>
+              </order-field>
             </div>
           </div>
         </section>
@@ -291,51 +297,54 @@ Do not change layout without approval.
             <el-button size="small" type="success" icon="el-icon-plus" @click="addLine">添加订单行</el-button>
           </div>
         </div>
+        <order-field v-if="fieldErrors.lines" class="lines-error" v-bind="errorField('lines')" tabindex="-1" />
         <div class="order-line-strips">
           <article
             v-for="(row, $index) in form.lines"
             :key="lineKey(row)"
             class="order-line-strip"
-            :class="{ 'is-selected': selectedLine === row, 'is-expanded': isLineExpanded(row) }"
+            :class="{ 'is-selected': selectedLine === row, 'is-expanded': isLineExpanded(row), 'is-invalid': invalidLineKeys.has(lineKey(row)) }"
             :data-line-uuid="lineKey(row)"
             @click="selectLine(row)"
           >
             <div class="strip-main">
-              <div class="strip-product">
-                <span class="strip-index">{{ String($index + 1).padStart(2, '0') }}</span>
-                <template v-if="row.product_name">
-                  <div class="strip-thumbnail">
-                    <el-image v-if="lineSnapshotImage(row)" :src="ossImageThumbUrl(lineSnapshotImage(row), { width: 96 })" :preview-src-list="[legacyMediaUrl(lineSnapshotImage(row))]" fit="contain" :alt="row.product_name">
-                      <span slot="placeholder" class="product-image-state"><i class="el-icon-loading" aria-label="图片加载中" /></span>
-                      <span slot="error" class="product-image-state"><i class="el-icon-box" aria-label="图片加载失败" /></span>
-                    </el-image>
-                    <i v-else class="el-icon-box" />
-                  </div>
-                  <div class="strip-identity">
-                    <div class="strip-name">
-                      <button type="button" :title="row.product_name" :disabled="!canEditOrder" @click="openProductPicker(row)">{{ row.product_name }}</button>
-                      <span v-if="row.product_code_snapshot" class="strip-code" :title="row.product_code_snapshot">{{ row.product_code_snapshot }}</span>
+              <order-field v-bind="errorField('sku_id', row)" class="strip-choice">
+                <div class="strip-product">
+                  <span class="strip-index">{{ String($index + 1).padStart(2, '0') }}</span>
+                  <template v-if="row.product_name">
+                    <div class="strip-thumbnail">
+                      <el-image v-if="lineSnapshotImage(row)" :src="ossImageThumbUrl(lineSnapshotImage(row), { width: 96 })" :preview-src-list="[legacyMediaUrl(lineSnapshotImage(row))]" fit="contain" :alt="row.product_name">
+                        <span slot="placeholder" class="product-image-state"><i class="el-icon-loading" aria-label="图片加载中" /></span>
+                        <span slot="error" class="product-image-state"><i class="el-icon-box" aria-label="图片加载失败" /></span>
+                      </el-image>
+                      <i v-else class="el-icon-box" />
                     </div>
-                    <button
-                      type="button"
-                      class="strip-spec"
-                      :class="{ 'sku-prompt': !row.sku_name }"
-                      :title="[row.sku_name, row.spec_text_snapshot].filter(Boolean).join(' · ') || '选择规格'"
-                      :disabled="!canEditOrder"
-                      @click="openSkuPicker(row)"
-                    >
-                      {{ stripSkuName(row) }}
-                      <span v-if="row.sku_id && lineNeedsItem(row)" class="strip-item" :title="lineItemTitle(row)">· {{ row.item_match_status === 'matched' ? row.item_code_preview || row.item_name : '待匹配' }}</span>
-                      <span v-if="row.is_customized || row.is_special_customized" class="strip-tag is-custom">定制</span>
-                      <span v-for="option in lineOptionTags(row)" :key="option.code" class="strip-tag is-electric" :title="option.name ? option.name + '：' + option.text : option.text">{{ option.short }}</span>
-                    </button>
+                    <div class="strip-identity">
+                      <div class="strip-name">
+                        <button type="button" :title="row.product_name" :disabled="!canEditOrder" @click="openProductPicker(row)">{{ row.product_name }}</button>
+                        <span v-if="row.product_code_snapshot" class="strip-code" :title="row.product_code_snapshot">{{ row.product_code_snapshot }}</span>
+                      </div>
+                      <button
+                        type="button"
+                        class="strip-spec"
+                        :class="{ 'sku-prompt': !row.sku_name }"
+                        :title="[row.sku_name, row.spec_text_snapshot].filter(Boolean).join(' · ') || '选择规格'"
+                        :disabled="!canEditOrder"
+                        @click="openSkuPicker(row)"
+                      >
+                        {{ stripSkuName(row) }}
+                        <span v-if="row.sku_id && lineNeedsItem(row)" class="strip-item" :title="lineItemTitle(row)">· {{ row.item_match_status === 'matched' ? row.item_code_preview || row.item_name : '待匹配' }}</span>
+                        <span v-if="row.is_customized || row.is_special_customized" class="strip-tag is-custom">定制</span>
+                        <span v-for="option in lineOptionTags(row)" :key="option.code" class="strip-tag is-electric" :title="option.name ? option.name + '：' + option.text : option.text">{{ option.short }}</span>
+                      </button>
+                    </div>
+                  </template>
+                  <div v-else class="strip-draft">
+                    <button type="button" :disabled="!canEditOrder" @click="openProductPicker(row)">+ 选择产品</button>
+                    <button type="button" :disabled="!canEditOrder" @click="openSkuPicker(row)">+ 选择规格</button>
                   </div>
-                </template>
-                <div v-else class="strip-draft">
-                  <button type="button" :disabled="!canEditOrder" @click="openProductPicker(row)">+ 选择产品</button>
-                  <button type="button" :disabled="!canEditOrder" @click="openSkuPicker(row)">+ 选择规格</button>
                 </div>
-              </div>
+              </order-field>
 
               <div v-if="row.sku_id || row.product_id" class="strip-signals">
                 <div v-for="signal in lineSignals(row)" :key="signal.label" class="strip-signal">
@@ -357,35 +366,39 @@ Do not change layout without approval.
               <div v-else class="strip-signals is-empty">选品后自动带出可用库存、履约建议与参考价</div>
 
               <div class="strip-math">
-                <div class="strip-input">
-                  <el-input
-                    v-model="row.order_qty"
-                    size="small"
-                    inputmode="decimal"
-                    aria-label="销售数量"
-                    :disabled="!canEditOrder"
-                    @focus="selectLine(row)"
-                    @input="recalc"
-                    @change="normalizeLineQuantity(row)"
-                  />
-                  <span class="strip-unit" :title="salesUnitName(row)">{{ salesUnitName(row) }}</span>
-                </div>
+                <order-field v-bind="errorField('order_qty', row)">
+                  <div class="strip-input">
+                    <el-input
+                      v-model="row.order_qty"
+                      size="small"
+                      inputmode="decimal"
+                      aria-label="销售数量"
+                      :disabled="!canEditOrder"
+                      @focus="selectLine(row)"
+                      @input="recalc"
+                      @change="normalizeLineQuantity(row)"
+                    />
+                    <span class="strip-unit" :title="salesUnitName(row)">{{ salesUnitName(row) }}</span>
+                  </div>
+                </order-field>
                 <span class="strip-symbol">×</span>
-                <div class="strip-input" :title="row.line_type === 'deduction' ? '扣减金额，填正数自动减钱' : '销售单价'">
-                  <span class="strip-currency">¥</span>
-                  <erp-money-input
-                    v-model="row.unit_price"
-                    size="small"
-                    inputmode="decimal"
-                    :aria-label="row.line_type === 'deduction' ? '扣减金额' : '销售单价'"
-                    :class="{ 'ai-review-field': aiPrefill && linePriceEmpty(row) }"
-                    :disabled="!canEditOrder"
-                    placeholder="填写单价"
-                    @focusin.native="selectLine(row)"
-                    @input="recalc"
-                    @change="normalizeLinePrice(row)"
-                  />
-                </div>
+                <order-field v-bind="errorField('unit_price', row)">
+                  <div class="strip-input" :title="row.line_type === 'deduction' ? '扣减金额，填正数自动减钱' : '销售单价'">
+                    <span class="strip-currency">¥</span>
+                    <erp-money-input
+                      v-model="row.unit_price"
+                      size="small"
+                      inputmode="decimal"
+                      :aria-label="row.line_type === 'deduction' ? '扣减金额' : '销售单价'"
+                      :class="{ 'ai-review-field': aiPrefill && linePriceEmpty(row) }"
+                      :disabled="!canEditOrder"
+                      placeholder="填写单价"
+                      @focusin.native="selectLine(row)"
+                      @input="recalc"
+                      @change="normalizeLinePrice(row)"
+                    />
+                  </div>
+                </order-field>
                 <span class="strip-symbol">→</span>
                 <strong class="strip-subtotal" :class="{ 'is-pending': linePriceEmpty(row), 'is-deduction': row.line_type === 'deduction' }" :title="lineAmountText(row)">{{ lineAmountText(row) }}</strong>
               </div>
@@ -400,7 +413,7 @@ Do not change layout without approval.
             <div v-if="isLineExpanded(row)" class="strip-config">
               <div class="strip-config-fields" :class="{ 'has-custom': row.is_customized || row.is_special_customized, 'has-options': row.bom_option_definitions_preview.length }">
                 <template v-if="row.bom_option_definitions_preview.length">
-                  <div v-for="option in row.bom_option_definitions_preview" :key="option.option_code" class="field">
+                  <order-field v-bind="errorField('bom:' + option.option_code, row)" v-for="option in row.bom_option_definitions_preview" :key="option.option_code" class="field">
                     <label :class="{ required: option.is_required }">{{ option.option_name }}</label>
                     <el-select
                       :value="bomOptionValue(row, option)"
@@ -415,29 +428,29 @@ Do not change layout without approval.
                     >
                       <el-option v-for="value in option.option_values" :key="value" :label="value" :value="value" />
                     </el-select>
-                  </div>
+                  </order-field>
                 </template>
                 <template v-else>
-                  <div class="field">
+                  <order-field v-bind="errorField('electric', row)" class="field">
                     <label :class="{ required: lineElectricRequired(row) }">工作电压</label>
                     <el-select v-model="row.electric" size="small" clearable :disabled="!canEditOrder || !lineSupportsElectric(row)" :placeholder="lineSupportsElectric(row) ? '请选择电压' : '无需配置'" @change="configureBomOptions(row)">
                       <el-option v-for="option in lineElectricOptions(row)" :key="option" :label="option" :value="option" />
                     </el-select>
-                  </div>
-                  <div class="field">
+                  </order-field>
+                  <order-field v-bind="errorField('need_pump', row)" class="field">
                     <label :class="{ required: lineNeedPumpRequired(row) }">原水泵控制</label>
                     <el-select v-model="row.need_pump" size="small" clearable :disabled="!canEditOrder || !lineSupportsNeedPump(row)" :placeholder="lineSupportsNeedPump(row) ? '请选择' : '无需配置'" @change="configureBomOptions(row)">
                       <el-option label="需要控制水泵" :value="true" />
                       <el-option label="不需要控制水泵" :value="false" />
                     </el-select>
-                  </div>
+                  </order-field>
                 </template>
-                <div class="field">
+                <order-field v-bind="errorField('valid_days', row)" class="field">
                   <label>报价有效期</label>
-                  <el-input v-model="row.configuration_snapshot.valid_days" size="small" :disabled="!canEditOrder" placeholder="如 60天" />
-                </div>
-                <div v-if="row.is_customized || row.is_special_customized" class="field">
-                  <label>定制说明{{ row.is_special_customized ? (legacyDescriptionLocked(row) ? '（只读）' : '（历史记录待补充）') : '' }}</label>
+                  <el-input v-model="row.configuration_snapshot.valid_days" size="small" :disabled="!canEditOrder" maxlength="120" placeholder="如 60天" />
+                </order-field>
+                <order-field v-bind="errorField('customization_description', row)" v-if="row.is_customized || row.is_special_customized" class="field">
+                  <label :class="{ required: row.is_special_customized }">定制说明{{ row.is_special_customized ? (legacyDescriptionLocked(row) ? '（只读）' : '（历史记录待补充）') : '' }}</label>
                   <el-input
                     :value="row.customization_description"
                     size="small"
@@ -449,11 +462,11 @@ Do not change layout without approval.
                     placeholder="填写客户的定制要求"
                     @input="setCustomizationDescription(row, $event)"
                   />
-                </div>
-                <div class="field strip-remark">
+                </order-field>
+                <order-field v-bind="errorField('remark', row)" class="field strip-remark">
                   <label>行备注</label>
                   <el-input v-model="row.remark" size="small" :disabled="!canEditOrder" placeholder="包装、备货或交付要求" />
-                </div>
+                </order-field>
                 <div class="strip-custom">
                   <span v-if="row.is_special_customized" class="strip-tag is-custom">历史记录</span>
                   <template v-else>
@@ -467,11 +480,13 @@ Do not change layout without approval.
                 库存换算：1 {{ salesUnitName(row) }} = {{ fulfillmentFactor(row).toLocaleString('zh-CN', { maximumFractionDigits: 6 }) }} {{ itemBaseUnitName(row) }} · 基本需求量 {{ itemBaseRequiredQty(row) }} {{ itemBaseUnitName(row) }}
               </div>
 
+              <order-field v-if="errorField('drawings', row).message" v-bind="errorField('drawings', row)" tabindex="-1" />
               <sales-order-confirmed-drawings
                 inline
                 class="strip-drawings-bar"
                 :line="row"
                 :order-id="form.id"
+                :other-line-drawings="otherLineDrawings(row)"
                 :customer-id="form.customer_id"
                 :opportunity-id="form.opportunity_id"
                 :editable="canEditOrder"
@@ -491,17 +506,14 @@ Do not change layout without approval.
                 </span>
                 <template slot="actions" slot-scope="{ openPicker }">
                   <div v-if="canEditOrder" class="strip-drawing-actions">
-                    <el-select v-if="canUploadAttachment" v-model="fileCategory" class="strip-category" size="small" aria-label="图纸类型" :title="fileCategory">
-                      <el-option label="设计图纸" value="设计图纸" />
-                      <el-option label="客户图纸" value="客户图纸" />
-                      <el-option label="技术协议" value="技术协议" />
-                      <el-option label="配置说明" value="配置说明" />
-                      <el-option label="其他技术附件" value="其他技术附件" />
+                    <el-select v-if="canUploadAttachment" v-model="fileCategory" class="strip-category" size="small" aria-label="图纸类型" :title="lineAttachmentRule.title">
+                      <el-option v-for="rule in lineAttachmentRules" :key="rule.type" :label="rule.label" :value="rule.label" />
                     </el-select>
-                    <el-button size="small" :disabled="!form.customer_id" :title="form.customer_id ? '关联客户确认版本' : '请先选择客户'" @click="openPicker">关联客户版</el-button>
-                    <el-upload v-if="canUploadAttachment" action="#" :auto-upload="false" :show-file-list="false" :on-change="file => addLineFileForRow(file, row)">
-                      <el-button size="small" type="success" icon="el-icon-plus">上传图纸</el-button>
+                    <el-button size="small" :disabled="!form.customer_id" :title="form.customer_id ? '关联客户确认图纸' : '请先选择客户'" @click="openPicker">关联客户确认图纸</el-button>
+                    <el-upload v-if="canUploadAttachment" action="#" :accept="lineAttachmentRule.accept" :auto-upload="false" :show-file-list="false" :on-change="file => addLineFileForRow(file, row)">
+                      <el-button size="small" type="success" icon="el-icon-plus" :title="lineAttachmentRule.title">{{ lineAttachmentRule.button }}</el-button>
                     </el-upload>
+                    <small v-if="canUploadAttachment" class="strip-upload-hint" :title="lineAttachmentRule.title">{{ lineAttachmentRule.hint }}</small>
                   </div>
                 </template>
               </sales-order-confirmed-drawings>
@@ -529,13 +541,13 @@ Do not change layout without approval.
             </div>
           </div>
           <div class="field-grid grid-cols-3 compact">
-            <div class="field span-2">
+            <order-field v-bind="errorField('default_carrier_id')" class="field span-2">
               <label>客户指定物流</label>
               <div class="inline-pair">
                 <el-input :value="selectedCarrier && selectedCarrier.name" size="small" readonly placeholder="选填，发货时预填快递公司" suffix-icon="el-icon-search" @focus="carrierPickerVisible = true" @click.native="carrierPickerVisible = true" />
                 <el-button v-if="form.carrier_id" size="small" type="text" @click="clearCarrier">清除</el-button>
               </div>
-            </div>
+            </order-field>
             <div class="field">
               <label>是否客户自提</label>
               <div class="inline-switch-box">
@@ -590,25 +602,11 @@ Do not change layout without approval.
             <el-button size="mini" plain icon="el-icon-folder-opened" @click="contractDialogVisible=true">查看清单 ({{ contractFiles.length }})</el-button>
           </div>
           <div v-if="canUploadAttachment" class="contract-upload-list">
-            <el-upload action="#" :auto-upload="false" :show-file-list="false" :on-change="file => addContractFile(file, '合同图片 / PDF')">
-              <button type="button" class="upload-tile">
-                <span class="tile-icon"><i class="el-icon-document" /></span>
-                <span>合同图片 / PDF</span>
-                <small>jpg / png / pdf</small>
-              </button>
-            </el-upload>
-            <el-upload action="#" :auto-upload="false" :show-file-list="false" :on-change="file => addContractFile(file, '客户技术协议')">
-              <button type="button" class="upload-tile">
-                <span class="tile-icon"><i class="el-icon-tickets" /></span>
-                <span>客户技术协议</span>
-                <small>技术协议文件</small>
-              </button>
-            </el-upload>
-            <el-upload action="#" :auto-upload="false" :show-file-list="false" :on-change="file => addContractFile(file, '订单附件')">
-              <button type="button" class="upload-tile">
-                <span class="tile-icon"><i class="el-icon-paperclip" /></span>
-                <span>订单附件</span>
-                <small>报价单 / 沟通凭单</small>
+            <el-upload v-for="rule in contractAttachmentRules" :key="rule.type" action="#" :accept="rule.accept" :auto-upload="false" :show-file-list="false" :on-change="file => addContractFile(file, rule)">
+              <button type="button" class="upload-tile" :title="rule.title">
+                <span class="tile-icon"><i :class="rule.icon" /></span>
+                <span>{{ rule.label }}</span>
+                <small :title="rule.title">{{ rule.hint }}</small>
               </button>
             </el-upload>
           </div>
@@ -659,7 +657,10 @@ import cachedPageRoute from '@/utils/cachedPageRoute'
 import ProductSkuPicker from '@/components/sales/ProductSkuPicker.vue'
 import { bomOptionValue, configureBomOptions, selectedBomOptions } from '@/components/sales/orderLineOptions'
 import SalesOrderAttachmentPreviewDialog from '@/components/sales/SalesOrderAttachmentPreviewDialog.vue'
+import { attachmentError, contractAttachmentRules, lineAttachmentRules } from '@/components/sales/attachmentRules'
 import SalesOrderConfirmedDrawings from '@/components/sales/SalesOrderConfirmedDrawings.vue'
+import OrderField from '@/components/sales/OrderField.vue'
+import { confirmedFileCount, confirmedFiles } from '@/components/sales/ConfirmedDrawingFilePicker.vue'
 import OrderEditImpactDialog from '@/components/sales/OrderEditImpactDialog.vue'
 import { legacyMediaUrl, ossImageThumbUrl } from '@/utils/legacyMedia'
 import CustomerPicker from '@/components/sales/CustomerPicker.vue'
@@ -689,6 +690,10 @@ const withoutInternalFreight = source => {
 const customizationDescription = line => String(line?.customization_description || '').trim() || String(line?.configuration_snapshot?.special_custom_description || '').trim()
 
 const stockQuantity = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 8 })
+const validNumber = value => /^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i.test(String(value).trim()) && Number.isFinite(Number(value))
+// 新增页与编辑页是两个独立的缓存实例。确认失败时只在内存中向新草稿传一次校验结果。
+let pendingDraftValidation = null
+
 const emptyLineHints = {
   product_electric_mode: null,
   product_need_pump_mode: null,
@@ -704,6 +709,18 @@ const withoutLineHints = line => {
   const result = { ...line }
   for (const key of Object.keys(emptyLineHints)) delete result[key]
   return result
+}
+
+const drawingSelections = versions => {
+  const selections = versions.map(version => ({
+    request_revision_id: Number(version.request_revision_id),
+    // 老快照只有版本级元信息时保留整版含义，不用展示占位 ID 推断实际文件。
+    file_ids: version.selected_file_ids ?? (version.files?.length ? version.files.map(file => Number(file.id)).sort((a, b) => a - b) : null)
+  }))
+  return {
+    confirmed_drawing_selections: selections,
+    confirmed_drawing_revision_ids: selections.map(selection => selection.request_revision_id)
+  }
 }
 
 const emptyLine = () => ({
@@ -738,7 +755,7 @@ const emptyLine = () => ({
   configuration_snapshot: { special_custom_description: '' },
   bom_snapshot: null,
   drawing_snapshot: { files: [] },
-  confirmed_drawing_revision_ids: [],
+  ...drawingSelections([]),
   technical_attachment_snapshot: { files: [] },
   inspection_snapshot: null,
   remark: ''
@@ -746,8 +763,9 @@ const emptyLine = () => ({
 
 export default {
   mixins: [cachedPageRoute],
-  components: { EntityDetailDialogHost, ProductSkuPicker, CustomerPicker, CrmIdentityReviewDialog, WarehouseManagerPicker, SalesCarrierPicker, SystemRecordPicker, SalesOrderAttachmentPreviewDialog, SalesOrderConfirmedDrawings, OrderEditImpactDialog },
+  components: { EntityDetailDialogHost, ProductSkuPicker, CustomerPicker, CrmIdentityReviewDialog, WarehouseManagerPicker, SalesCarrierPicker, SystemRecordPicker, SalesOrderAttachmentPreviewDialog, SalesOrderConfirmedDrawings, OrderEditImpactDialog, OrderField },
   data: () => ({
+    fieldErrors: {},
     aiPrefilling: false,
     aiPrefill: null,
     selectedLine: null,
@@ -758,7 +776,9 @@ export default {
     carrierPickerVisible: false,
     selectedCarrier: null,
     expandedLineKeys: [],
-    fileCategory: '设计图纸',
+    contractAttachmentRules,
+    lineAttachmentRules,
+    fileCategory: lineAttachmentRules[0].label,
     customerRawText: '',
     shareDialogVisible: false,
     shareDepartments: [],
@@ -797,6 +817,7 @@ export default {
     platformRawOptions: [],
     savedPlatformPaymentBasis: null,
     checkedPlatformPaymentBasis: null,
+    platformPaymentAutoReset: false,
     platformPaymentSaving: false,
     saving: false,
     reservingNumber: false,
@@ -848,6 +869,36 @@ export default {
     }
   }),
   computed: {
+    invalidLineKeys() {
+      return new Set(Object.keys(this.fieldErrors).filter(key => key.startsWith('line:')).map(key => key.split(':')[1]))
+    },
+    // 只跟踪报错项的值，兼顾选择器回填、指导价、自动解析地址和切换 SKU，不深度监听整份订单。
+    invalidValues() {
+      const values = {}
+      const rows = new Map()
+      if (this.invalidLineKeys.size) this.form.lines.forEach(row => rows.set(this.lineKey(row), row))
+      for (const key of Object.keys(this.fieldErrors)) {
+        if (!key.startsWith('line:')) {
+          if (key === 'lines') values[key] = [this.form.lines.length, this.totalAmount].join('|')
+          else if (key === 'agreed_deposit_amount') values[key] = this.agreedDepositPayload
+          else if (key === 'default_carrier_id') values[key] = this.form.carrier_id
+          else if (key === 'platform_payment_confirmed') values[key] = this.platformPaymentChecked
+          else values[key] = this.form[key]
+          continue
+        }
+        const [, id, field, code] = key.split(':')
+        const row = rows.get(id)
+        if (!row) continue
+        if (field === 'bom') {
+          const option = row.bom_option_definitions_preview.find(item => item.option_code === code)
+          if (option) values[key] = bomOptionValue(row, option)
+        } else if (field === 'drawings') values[key] = row.drawing_snapshot
+        else if (field === 'valid_days') values[key] = row.configuration_snapshot.valid_days
+        else if (field === 'sku_id') values[key] = [row.product_id, row.sku_id].join('|')
+        else values[key] = row[field]
+      }
+      return values
+    },
     isEdit() {
       return Boolean(this.pageRoute.params.id)
     },
@@ -877,6 +928,9 @@ export default {
     canUploadAttachment() {
       return this.canEditOrder && this.$can('sales_order.upload_attachment') &&
         (!this.isEdit || this.editOrderMeta?.allowed_actions?.upload_attachment === true)
+    },
+    lineAttachmentRule() {
+      return lineAttachmentRules.find(rule => rule.label === this.fileCategory) || lineAttachmentRules[0]
     },
     returnPath() {
       if (!this.$can('sales_order.view')) return '/console'
@@ -946,6 +1000,11 @@ export default {
     canCheckPlatformPayment() {
       return !this.platformPaymentDisabledReason
     },
+    platformPaymentError() {
+      if (this.platformPaymentDisabledReason) return '请先补全线上平台与原始单号，再核对并勾选“已核对买家在平台付清”'
+      if (this.platformPaymentAutoReset) return '订单金额或平台信息已变更，请重新核对并勾选“已核对买家在平台付清”'
+      return '线上平台订单确认前请先核对并勾选“已核对买家在平台付清”'
+    },
     platformPaymentFormAmount() {
       // 草稿按含税价核对，已保存订单的应收以服务端结算为准。
       const round = value => Math.sign(value) * Math.round(Math.abs(value) * 10000) / 10000
@@ -971,7 +1030,10 @@ export default {
     },
     platformPaymentChecked: {
       get() { return Boolean(this.checkedPlatformPaymentBasis) && this.checkedPlatformPaymentBasis === this.platformPaymentSelectionBasis },
-      set(checked) { this.checkedPlatformPaymentBasis = checked ? this.platformPaymentSelectionBasis : null }
+      set(checked) {
+        this.platformPaymentAutoReset = false
+        this.checkedPlatformPaymentBasis = checked ? this.platformPaymentSelectionBasis : null
+      }
     },
     platformPaymentSelectionBasis() {
       return this.platformPaymentOnly ? this.savedPlatformPaymentBasis : this.platformPaymentBasis
@@ -1015,7 +1077,7 @@ export default {
       return this.form.lines.filter(line => line.is_purchase_fulfilled).length
     },
     missingDataCount() {
-      return this.form.lines.filter(line => line.sku_id && (this.lineAttributeMessage(line) || (this.lineNeedsItem(line) && line.item_match_status !== 'matched'))).length
+      return this.form.lines.filter(line => line.sku_id && (Object.keys(this.lineAttributeErrors(line)).length || (this.lineNeedsItem(line) && line.item_match_status !== 'matched'))).length
     },
     // 订单原选的平台已停用时不在可选项里，补一条只读项，保证编辑时仍显示原名称。
     platformAllOptions() {
@@ -1084,18 +1146,29 @@ export default {
     this.$nextTick(() => window.setTimeout(() => this.focusRequestedField(), 300))
   },
   watch: {
-    platformPaymentBasis(basis) {
-      if (!this.standalonePlatformPayment && this.checkedPlatformPaymentBasis !== basis) this.checkedPlatformPaymentBasis = null
+    invalidValues(current, previous) {
+      for (const key of Object.keys(previous)) {
+        if (!(key in current) || current[key] !== previous[key]) this.$delete(this.fieldErrors, key)
+      }
+    },
+    isOnlinePlatform(online) {
+      if (!online) this.$delete(this.fieldErrors, 'platform_payment_confirmed')
+      if (!online && [...this.form.origin_order_no.trim()].length <= 120) this.$delete(this.fieldErrors, 'origin_order_no')
+    },
+    platformPaymentError(message, previous) {
+      if (this.fieldErrors.platform_payment_confirmed === previous) this.fieldErrors.platform_payment_confirmed = message
+    },
+    platformPaymentBasis() {
+      if (!this.standalonePlatformPayment) this.resetPlatformPaymentCheck()
     },
     'form.trade_type'() {
       if (this.form.platform && !this.platformOptions.some(item => String(item.id) === String(this.form.platform))) {
         this.form.platform = ''
-        this.form.platform2 = ''
-        this.resetPlatformPaymentCheck()
+        this.handlePlatformChange()
       }
     },
     selectedLine(row) {
-      if (!row || !this.isLineExpanded(row)) this.expandedLineKeys = []
+      if (!row || !this.isLineExpanded(row)) this.expandedLineKeys = this.expandedLineKeys.filter(key => this.invalidLineKeys.has(key))
     },
     'pageRoute.params.id': {
       async handler() {
@@ -1250,6 +1323,7 @@ export default {
       this.aiPrefill = null
     },
     async initializeCreateForm() {
+      this.fieldErrors = {}
       this.aiPrefill = null
       this.aiPrefilling = false
       const form = this.emptyForm()
@@ -1492,7 +1566,7 @@ export default {
           customization_description: customizationDescription(line),
           configuration_snapshot: { ...line.configuration_snapshot, special_custom_description: customizationDescription(line) },
           drawing_snapshot: line.drawing_snapshot || { files: [] },
-          confirmed_drawing_revision_ids: ((line.drawing_snapshot && line.drawing_snapshot.confirmed_versions) || []).map(version => Number(version.request_revision_id)),
+          ...drawingSelections(line.drawing_snapshot?.confirmed_versions || []),
           technical_attachment_snapshot: { files: this.mergeAttachmentFiles((line.technical_attachment_snapshot && line.technical_attachment_snapshot.files) || [], (line.attachments || []).map(this.mapAttachment)) }
         }))
       }
@@ -1501,7 +1575,14 @@ export default {
         this.form.lines.forEach(line => configureBomOptions(line))
       }
       this.frozenDrawingSources = (data.lines || []).reduce((sources, line) => {
-        ;((line.drawing_snapshot && line.drawing_snapshot.confirmed_versions) || []).forEach(version => { sources[version.request_revision_id] = line.id })
+        for (const version of line.drawing_snapshot?.confirmed_versions || []) {
+          sources[version.request_revision_id] = line.id
+          for (const file of confirmedFiles(version)) {
+            const key = `${version.request_revision_id}:${file.id}`
+            if (!sources[key]) sources[key] = []
+            sources[key].push(line.id)
+          }
+        }
         return sources
       }, {})
       this.savedPlatformPaymentBasis = this.platformPaymentBasis
@@ -1524,6 +1605,12 @@ export default {
       this.selectedCarrier = this.form.carrier_id ? { carrier_option_id: Number(this.form.carrier_id), name: data.default_carrier_name_snapshot || (data.shipping_snapshot || {}).default_carrier_name || (data.shipping_snapshot || {}).carrier_name || '' } : null
       this.selectedLine = this.form.lines[0] || null
       this.loadOpportunitySource()
+      this.fieldErrors = {}
+      if (pendingDraftValidation?.id === data.id) {
+        const { issues, message } = pendingDraftValidation
+        pendingDraftValidation = null
+        if (!this.showServerErrors(issues)) this.$message.error(message)
+      }
       return true
       } catch (error) {
         if (!this.isPageRouteActive) return false
@@ -1573,6 +1660,13 @@ export default {
     lineKey(row) {
       // 旧单可能没有 UUID，仅在视图中以已保存行的 ID 区分，不能改写附件关联键。
       return row.line_uuid || `saved-${row.id}`
+    },
+    otherLineDrawings(row) {
+      return this.form.lines.flatMap((line, index) => {
+        const versions = line.drawing_snapshot?.confirmed_versions
+        if (line === row || line.line_status === 'removed' || !versions?.length) return []
+        return [{ line_no: index + 1, product_name: line.product_name, sku_name: line.sku_name, versions }]
+      })
     },
     isLineExpanded(row) {
       return this.expandedLineKeys.includes(this.lineKey(row))
@@ -1641,33 +1735,30 @@ export default {
       const text = [row.electric, pump].filter(Boolean).join(' · ')
       return text ? [{ code: 'electric', text, short: text }] : []
     },
-    // Element 会同步回填输入框，逐键转数字会吞掉尚未输完的小数点。失焦后再应用原数量精度和保护下限。
+    // 不把 0、负数或低于保护量的输入静默改成下限，否则提交时会误存成有效数量。
     normalizeLineQuantity(row) {
       const qty = Number(row.order_qty)
-      if (!String(row.order_qty).trim() || !Number.isFinite(qty)) return
-      const min = Math.max(0.0001, Number(row.edit_protected_qty || 0))
-      row.order_qty = Math.max(min, Math.round(qty * 10000) / 10000)
+      if (validNumber(row.order_qty) && qty >= 0.0001) row.order_qty = Math.round(qty * 10000) / 10000
     },
     normalizeLinePrice(row) {
-      if (!this.linePriceEmpty(row) && Number.isFinite(Number(row.unit_price))) row.unit_price = Number(row.unit_price)
-    },
-    showLineError(row, message) {
-      this.openLineDetail(row)
-      this.$message.error(`订单行 ${this.form.lines.indexOf(row) + 1}：${message}`)
+      if (validNumber(row.unit_price)) row.unit_price = Number(row.unit_price)
     },
     toggleLineDetail(row) {
       if (!row) return
       if (this.isLineExpanded(row)) {
-        this.expandedLineKeys = []
+        this.expandedLineKeys = this.expandedLineKeys.filter(key => key !== this.lineKey(row))
       } else {
         this.openLineDetail(row)
       }
     },
-    openLineDetail(row) {
+    openLineDetail(row, forValidation = false) {
       if (!row) return
-      this.selectedLine = row
       const key = this.lineKey(row)
-      this.expandedLineKeys = [key]
+      if (!this.isLineExpanded(row)) {
+        this.expandedLineKeys = [...this.expandedLineKeys.filter(id => forValidation || this.invalidLineKeys.has(id)), key]
+      }
+      if (forValidation) return
+      this.selectedLine = row
       this.$nextTick(() => {
         if (this._isDestroyed || !this.isPageRouteActive) return
         const detail = this.$el.querySelector(`[data-line-uuid="${CSS.escape(key)}"] .strip-config`)
@@ -1709,13 +1800,20 @@ export default {
       }
     },
     handlePlatformChange() {
+      this.$delete(this.fieldErrors, 'platform2')
       if (!this.platformChildrenOptions.some(item => String(item.id) === String(this.form.platform2))) {
         this.form.platform2 = ''
       }
       this.resetPlatformPaymentCheck()
     },
     resetPlatformPaymentCheck() {
-      this.platformPaymentChecked = !this.platformPaymentBasisChanged && this.savedPlatformPayment
+      if (this.standalonePlatformPayment) {
+        this.platformPaymentChecked = !this.platformPaymentBasisChanged && this.savedPlatformPayment
+      } else if (this.checkedPlatformPaymentBasis && this.checkedPlatformPaymentBasis !== this.platformPaymentBasis) {
+        // 平台选择事件可能早于金额等字段的侦听器执行。只记录真实失效，手工取消不提示金额变更。
+        this.platformPaymentAutoReset = true
+        this.checkedPlatformPaymentBasis = null
+      }
     },
     openSalesUserPicker() {
       if (!this.salesUserLocked) this.salesUserPickerVisible = true
@@ -1752,6 +1850,10 @@ export default {
     applyPicker({ mode, row }) {
       const line = this.pickerLine || this.selectedLine
       if (!line) return
+      // 换品会重建配置，旧 SKU 的选配错误不能留在新规格上。
+      for (const key of Object.keys(this.fieldErrors)) {
+        if (key.startsWith(this.lineField(line, '')) && /:(bom:|electric$|need_pump$|customization_description$)/.test(key)) this.$delete(this.fieldErrors, key)
+      }
       // 更换 SKU 后不能再从旧关联对象回退到上一件商品的图片。
       line.sku = null
       line.product = null
@@ -1909,13 +2011,13 @@ export default {
       return (line.technical_attachment_snapshot && line.technical_attachment_snapshot.files) || []
     },
     totalLineDrawingCount(row) {
-      return this.files(row).length + (row.drawing_snapshot?.confirmed_versions?.length || 0)
+      return this.files(row).length + confirmedFileCount(row.drawing_snapshot?.confirmed_versions || [])
     },
     lineFileLabel(file) {
-      return ({ design_drawing: '设计图纸', customer_drawing: '客户图纸', technical_agreement: '技术协议', configuration_note: '配置说明', other: '其他技术附件' })[file.file_type] || file.file_type || '图纸'
+      return lineAttachmentRules.find(rule => rule.type === file.file_type)?.label || file.file_type || '图纸'
     },
     setConfirmedDrawings(line, versions) {
-      this.$set(line, 'confirmed_drawing_revision_ids', versions.map(version => Number(version.request_revision_id)))
+      Object.assign(line, drawingSelections(versions))
       this.$set(line, 'drawing_snapshot', { ...(line.drawing_snapshot || {}), confirmed_versions: versions })
     },
     mapAttachment(item) {
@@ -1964,7 +2066,7 @@ export default {
       return result
     },
     focusRequestedField() {
-      if (!this.isPageRouteActive) return
+      if (!this.isPageRouteActive || Object.keys(this.fieldErrors).length) return
       const field = String(this.pageRoute.query.focus || '')
       if (!field) return
       let selector = '.order-basic-card'
@@ -2066,7 +2168,12 @@ export default {
     async addLineFileForRow(file, row) {
       if (!this.canUploadAttachment || !this.form.lines.includes(row)) return false
       // 文件选择和上传期间可以切换当前行，附件归属始终取触发上传的行。
-      const fileCategory = this.fileCategory || '设计图纸'
+      const rule = this.lineAttachmentRule
+      const error = attachmentError(file.raw, rule)
+      if (error) {
+        this.$message.error({ message: error, customClass: 'sales-order-error' })
+        return false
+      }
       if (!this.form.draft_token && !(this.isEdit && this.form.id)) {
         this.$message.warning('请先保存销售订单草稿，再上传订单行附件')
         return false
@@ -2075,7 +2182,7 @@ export default {
       const form = new FormData()
       form.append('file', file.raw)
       form.append('attachment_scope', 'line')
-      form.append('attachment_type', this.attachmentTypeValue(fileCategory))
+      form.append('attachment_type', rule.type)
       if (this.isEdit && row.id) {
         form.append('sales_order_id', this.form.id)
         form.append('sales_order_line_id', row.id)
@@ -2097,7 +2204,7 @@ export default {
         attachment_id: uploaded.id,
         uid: uploaded.id,
         file_name: uploaded.original_name,
-        file_type: fileCategory,
+        file_type: rule.label,
         file_hash: uploaded.file_hash,
         uploaded_at: uploaded.uploaded_at,
         file_size: uploaded.file_size,
@@ -2116,8 +2223,13 @@ export default {
       this.syncLineFiles(row, files)
       return false
     },
-    async addContractFile(file, category) {
+    async addContractFile(file, rule) {
       if (!this.canUploadAttachment) return false
+      const error = attachmentError(file.raw, rule)
+      if (error) {
+        this.$message.error({ message: error, customClass: 'sales-order-error' })
+        return false
+      }
       if (!this.form.draft_token && !(this.isEdit && this.form.id)) {
         this.$message.warning('请先保存销售订单草稿，再上传合同附件')
         return false
@@ -2125,7 +2237,7 @@ export default {
       const form = new FormData()
       form.append('file', file.raw)
       form.append('attachment_scope', 'order')
-      form.append('attachment_type', this.contractTypeValue(category))
+      form.append('attachment_type', rule.type)
       if (this.isEdit && this.form.id) form.append('sales_order_id', this.form.id)
       else form.append('draft_token', this.form.draft_token)
       let data
@@ -2147,7 +2259,7 @@ export default {
         attachment_id: uploaded.id,
         uid: uploaded.id,
         file_name: uploaded.original_name,
-        file_type: category,
+        file_type: rule.label,
         remark: '',
         file_hash: uploaded.file_hash,
         uploaded_at: uploaded.uploaded_at,
@@ -2162,14 +2274,8 @@ export default {
         can_delete: uploaded.can_delete === true
       })
       this.form.contract_attachment_snapshot = { files }
-      this.$message.success(`${category} 已加入附件清单`)
+      this.$message.success(`${rule.label} 已加入附件清单`)
       return false
-    },
-    attachmentTypeValue(label) {
-      return ({ 设计图纸: 'design_drawing', 客户图纸: 'customer_drawing', 技术协议: 'technical_agreement', 配置说明: 'configuration_note' })[label] || 'other'
-    },
-    contractTypeValue(label) {
-      return ({ '合同图片 / PDF': 'contract', 客户技术协议: 'customer_agreement', 订单附件: 'public_attachment' })[label] || 'other'
     },
     canDeleteAttachment(file) {
       return this.canEditOrder && this.$can('sales_order.delete_attachment') && file?.can_delete === true &&
@@ -2285,21 +2391,23 @@ export default {
     lineNeedPumpRequired(line) {
       return line.product_need_pump_mode === 'required'
     },
-    lineAttributeMessage(line, requireComplete = true) {
+    lineAttributeErrors(line, requireComplete = true) {
+      const errors = {}
       if (line.bom_option_definitions_preview.length) {
         for (const option of line.bom_option_definitions_preview) {
           const value = bomOptionValue(line, option)
-          if (requireComplete && !value && option.is_required && !option.default_value) return `请选择${option.option_name}`
-          if (value && !option.option_values.includes(value)) return `${option.option_name}的选值已失效，请重新选择`
+          const field = 'bom:' + option.option_code
+          if (requireComplete && !value && option.is_required && !option.default_value) errors[field] = `请选择${option.option_name}`
+          if (value && !option.option_values.includes(value)) errors[field] = `${option.option_name}已失效，请重新选择`
         }
-        return ''
+      } else if (requireComplete) {
+        if (this.lineElectricRequired(line) && !String(line.electric || '').trim()) errors.electric = '请选择工作电压'
+        if (this.lineNeedPumpRequired(line) && (line.need_pump == null || line.need_pump === '')) errors.need_pump = '请选择原水泵控制'
       }
-      if (!requireComplete) return ''
-      if (this.lineElectricRequired(line) && !String(line.electric || '').trim()) return '请填写电压'
-      if (this.lineNeedPumpRequired(line) && (line.need_pump === null || line.need_pump === undefined || line.need_pump === '')) return '请选择原水泵控制'
-      return ''
+      return errors
     },
     changeCustomization(line) {
+      this.$delete(this.fieldErrors, this.lineField(line, 'customization_description'))
       if (!line.is_customized) this.setCustomizationDescription(line, '')
       this.syncHeaderFlags()
     },
@@ -2393,7 +2501,10 @@ export default {
         this.impactDialogVisible = false
         this.$router.push(`/sales/orders/${this.pageRoute.params.id}/detail`)
       } catch (error) {
-        if (this.handleCustomerIdentityConflict(error)) this.impactDialogVisible = false
+        if (this.handleCustomerIdentityConflict(error) || this.showServerErrors(this.validationIssues(error))) {
+          this.impactDialogVisible = false
+          return
+        }
         this.impactSubmitError = error.userMessage || '订单修改提交失败，请检查后重试'
       } finally { this.saving = this.impactSubmitting = false }
     },
@@ -2432,41 +2543,172 @@ export default {
     async save(andConfirm) {
       if (!this.canEditOrder || this.saveBusy || this.impactDialogVisible) return
       this.saving = true
+      const form = this.form
       try {
         await this.persistOrder(andConfirm)
+      } catch (error) {
+        if (this._isDestroyed || this.form !== form) return
+        if (!this.showServerErrors(this.validationIssues(error))) this.$message.error(error.userMessage || '订单保存失败，请稍后重试')
       } finally {
         this.saving = false
       }
     },
+    lineField(row, field) {
+      return `line:${this.lineKey(row)}:${field}`
+    },
+    errorField(field, row) {
+      const name = row ? this.lineField(row, field) : field
+      return { name, message: this.fieldErrors[name] }
+    },
+    keepLegacyOriginalOrderNo() {
+      const saved = this.editOrderMeta
+      const number = this.form.origin_order_no.trim()
+      // 历史外部单号允许原样保留，新增或改动的单号仍限 120 字。
+      return [...number].length > 120 && this.isEdit && saved && !this.platformPairChanged &&
+        !String(saved.origin_order_no ?? '').trim() && number === salesOrderOriginalNo(saved)
+    },
+    confirmationContactErrors() {
+      const form = this.form
+      const errors = {}
+      if (!form.customer_id || !String(form.customer_name || '').trim()) errors.customer_id = '请选择客户'
+      if (!String(form.customer_phone || '').trim()) errors.customer_phone = '请填写联系电话'
+      const delivery = form.lines.some(row => row.sku_id && this.lineNeedsItem(row) && Number(row.order_qty) > Number(row.cancelled_qty || 0))
+      const address = form.full_address || form.shipping_address_snapshot?.full_address || form.shipping_address_snapshot?.address
+      if (delivery && !String(address || '').trim()) errors.full_address = '请填写收货详细地址'
+      return errors
+    },
+    collectValidationErrors(andConfirm) {
+      const form = this.form
+      const errors = andConfirm ? this.confirmationContactErrors() : {}
+      if (!form.customer_id) errors.customer_id = this.canQueryCustomers ? '请选择客户' : '缺少客户查看权限，请联系管理员'
+      if (!form.sales_user_legacy_id) errors.sales_user_legacy_id = '请选择销售人员'
+      if (!form.order_time) errors.order_time = '请选择下单时间'
+      if (!form.platform) errors.platform = '请选择成交平台'
+      if (this.platformChildrenOptions.length && !form.platform2) errors.platform2 = '请选择子渠道'
+      const number = form.origin_order_no.trim()
+      if (this.isOnlinePlatform && !number) errors.origin_order_no = '线上成交请填写原始单号'
+      if (andConfirm && !this.isConfirmedEdit && this.isOnlinePlatform && this.canRecordPlatformPayment && !this.platformPaymentChecked) {
+        errors.platform_payment_confirmed = this.platformPaymentError
+      }
+      if ([...number].length > 120 && !this.keepLegacyOriginalOrderNo()) errors.origin_order_no = '原始单号最多 120 个字符'
+      if (!form.payment_method_id) errors.payment_method_id = '请选择付款方式'
+      if (!form.lines.length) errors.lines = '请添加订单行'
+      if (andConfirm && this.totalAmount + Number(form.freight_amount || 0) < 0) errors.lines = '扣减项合计不能超过商品金额和运费之和'
+      const originalLines = new Map((this.editOrderMeta?.lines || []).map(line => [line.id, line]))
+      for (const line of form.lines) {
+        const add = (field, message) => { errors[this.lineField(line, field)] = message }
+        if (!line.sku_id) add('sku_id', line.product_id ? '请选择商品规格' : '请选择商品和规格')
+        else if (!line.product_id) add('sku_id', '所选规格缺少所属商品，请重新选择')
+        const protectedQty = Number(line.edit_protected_qty || 0)
+        if (!validNumber(line.order_qty) || Number(line.order_qty) <= 0) add('order_qty', '数量需大于0')
+        else if (Number(line.order_qty) < 0.0001) add('order_qty', '最少 0.0001')
+        else if (Number(line.order_qty) < protectedQty) add('order_qty', `数量至少 ${protectedQty}`)
+        const price = this.linePriceMessage(line)
+        if (price) add('unit_price', price)
+        if ((andConfirm || this.isConfirmedEdit) && line.is_special_customized && !customizationDescription(line)) {
+          add('customization_description', '请填写特殊定制说明')
+        }
+        // 草稿可暂缺选配。正式改单换规格或重选配置要重新核对，但不能用新 BOM 阻止旧单改价。
+        const original = originalLines.get(line.id)
+        if (this.isConfirmedEdit && original && original.sku_id === line.sku_id &&
+          (original.electric || '') === (line.electric || '') && original.need_pump === line.need_pump &&
+          line.bom_option_definitions_preview.every(option => bomOptionValue(original, option) === bomOptionValue(line, option))) continue
+        const options = this.lineAttributeErrors(line, andConfirm || this.isConfirmedEdit)
+        for (const [field, message] of Object.entries(options)) add(field, message)
+      }
+      return errors
+    },
+    showValidationErrors(errors) {
+      this.fieldErrors = errors
+      const count = Object.keys(errors).length
+      if (!count) return false
+      for (const row of this.form.lines) {
+        if (this.invalidLineKeys.has(this.lineKey(row))) this.openLineDetail(row, true)
+      }
+      if (!this.isPageRouteActive) return true
+      this.$message.error({ message: `有 ${count} 项信息需要补充或修正，已标红提示`, customClass: 'sales-order-error' })
+      this.$nextTick(() => {
+        if (this._isDestroyed || !this.isPageRouteActive) return
+        const first = this.$el.querySelector('[data-error-field]')
+        if (!first) return
+        // 日期、筛选框与销售人员在 focus 时弹出浮层。先聚焦字段容器，避免遮住其他提示。
+        const opensPicker = first.querySelector('.el-date-editor, .el-select') || first.dataset.errorField === 'sales_user_legacy_id'
+        const target = opensPicker ? first : first.querySelector('input:not(:disabled), textarea:not(:disabled), button:not(:disabled)') || first
+        if (target === first) first.tabIndex = -1
+        target.focus({ preventScroll: true })
+        first.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      })
+      return true
+    },
+    validationIssues(error) {
+      if (error.response?.status !== 422) return []
+      const body = error.response.data || {}
+      const issues = Object.entries(body.errors || {}).map(([field, messages]) => ({
+        field, message: (Array.isArray(messages) ? messages[0] : messages) || body.message
+      }))
+      const checks = body.data?.checks || body.precheck?.checks || body.checks || []
+      return issues.concat(checks.filter(item => item.status === 'blocked'))
+    },
+    showServerErrors(issues) {
+      if (!issues.length) return false
+      const errors = {}
+      for (const { field, message, status } of issues) {
+        if (!field || !message) continue
+        if (field === 'customer') {
+          const missing = this.confirmationContactErrors()
+          if (Object.keys(missing).length) Object.assign(errors, missing)
+          else errors.customer_id = message
+          continue
+        }
+        const match = field.match(/^lines\.(\d+)\.(.+)$/)
+        if (match) {
+          // Laravel errors 是提交数组的零基下标，确认预检的 checks 使用业务行号。
+          const index = Number(match[1])
+          const row = status === 'blocked'
+            ? this.form.lines.find(line => Number(line.line_no) === index) || this.form.lines[index - 1]
+            : this.form.lines[index]
+          if (!row) { errors.lines = message; continue }
+          let key = match[2].replace(/^configuration_snapshot\./, '').replace(/^bom_options\./, 'bom:')
+          if (key === 'product_id') key = 'sku_id'
+          if (key === 'special_custom_description') key = 'customization_description'
+          if (/^(confirmed_drawing_|drawing_snapshot|technical_attachment_snapshot)/.test(key)) key = 'drawings'
+          const options = row.bom_option_definitions_preview
+          if (['electric', 'need_pump'].includes(key) && options.length) key = 'bom:' + key
+          if (key.startsWith('bom:') && !options.some(option => option.option_code === key.slice(4))) {
+            key = !options.length && ['bom:electric', 'bom:need_pump'].includes(key) ? key.slice(4) : 'sku_id'
+          }
+          if (key === 'customization_description' && !row.is_customized && !row.is_special_customized) key = 'sku_id'
+          if (!key.startsWith('bom:') && !['sku_id', 'unit_price', 'order_qty', 'electric', 'need_pump', 'valid_days', 'customization_description', 'drawings', 'remark'].includes(key)) key = 'sku_id'
+          errors[this.lineField(row, key)] = message
+          continue
+        }
+        let key = ({ customer_name: 'customer_id', contact_phone: 'customer_phone', salesperson_id: 'sales_user_legacy_id', carrier_id: 'default_carrier_id' })[field] || field
+        if (key === 'platform' && this.platformChildrenOptions.length && /子平台|子渠道/.test(message)) key = 'platform2'
+        if (key === 'platform2' && !this.platformChildrenOptions.length) key = 'platform'
+        if (['customer_id', 'customer_phone', 'full_address', 'contact_name', 'sales_user_legacy_id', 'order_time', 'platform', 'platform2',
+          'platform_buyer_id', 'origin_order_no', 'platform_payment_confirmed', 'payment_method_id', 'funding_policy_id', 'agreed_deposit_amount', 'required_delivery_date',
+          'delay_date', 'default_carrier_id', 'lines'].includes(key)) errors[key] = message
+      }
+      return Object.keys(errors).length > 0 && this.showValidationErrors(errors)
+    },
+    async handleConfirmationFailure(id, issues, message) {
+      if (this.pageRoute.path === `/sales/orders/${id}/edit`) {
+        if (await this.load() && !this.showServerErrors(issues)) this.$message.error(message)
+        return
+      }
+      // 新单已保存，即使确认失败也必须进入已保存的单据，避免重复创建。
+      const destination = this.draftDestination(id)
+      if (typeof destination === 'object' && issues.length) pendingDraftValidation = { id, issues, message }
+      else this.$message.error(message)
+      await this.$router.replace(destination)
+    },
     async persistOrder(andConfirm) {
       if (this.opportunityContextLoading) return this.$message.warning('商机来源正在加载')
       if (this.opportunityContextError) return this.$message.error(this.opportunityContextError)
-      if (!this.form.customer_id) return this.$message.error(this.canQueryCustomers ? '请通过客户选择框选择客户' : '缺少客户查询权限，请联系管理员开通客户查看权限')
-      if (!this.form.sales_user_legacy_id) return this.$message.error('请选择销售人员')
-      if (!this.form.platform) return this.$message.error('请选择成交平台')
-      if (this.platformChildrenOptions.length && !this.form.platform2) return this.$message.error('该成交平台下有子平台，请选择子平台')
-      const originalOrderNo = this.form.origin_order_no.trim()
-      if (this.isOnlinePlatform && !originalOrderNo) return this.$message.error('线上成交平台必须填写原始单号')
-      const originalOrderNoTooLong = [...originalOrderNo].length > 120
+      if (this.showValidationErrors(this.collectValidationErrors(andConfirm))) return
       const savedOrder = this.editOrderMeta
-      // 旧平台单号可能超过原始单号的长度限制，原样保留时继续读取历史值。
-      const keepLegacyOriginalOrderNo = originalOrderNoTooLong && this.isEdit && savedOrder && !this.platformPairChanged &&
-        !String(savedOrder.origin_order_no ?? '').trim() && originalOrderNo === salesOrderOriginalNo(savedOrder)
-      if (originalOrderNoTooLong && !keepLegacyOriginalOrderNo) return this.$message.error('原始单号最多 120 个字符')
-      if (!this.form.payment_method_id) return this.$message.error('请选择付款方式')
-      const missingSku = this.form.lines.find(line => !line.sku_id)
-      if (missingSku) return this.showLineError(missingSku, '订单行必须通过全局搜索选择SKU')
-      const missingProduct = this.form.lines.find(line => !line.product_id)
-      if (missingProduct) return this.showLineError(missingProduct, '所选SKU缺少所属Product，请维护SKU主数据后重试')
-      const badPrice = this.form.lines.find(line => this.linePriceMessage(line))
-      if (badPrice) return this.showLineError(badPrice, this.linePriceMessage(badPrice))
-      if (andConfirm && this.totalAmount + Number(this.form.freight_amount || 0) < 0) return this.$message.error('扣减项（红包、优惠）合计不能超过商品金额，订单金额不能小于 0')
-      for (const line of this.form.lines) {
-        // 已确认行仅改价时保留原选配，由变更预览区分是否需要按现行 BOM 复核。
-        if (this.isConfirmedEdit && line.id) continue
-        const problem = this.lineAttributeMessage(line, Boolean(andConfirm))
-        if (problem) return this.showLineError(line, problem)
-      }
+      const originalOrderNo = this.form.origin_order_no.trim()
+      const keepLegacyOriginalOrderNo = this.keepLegacyOriginalOrderNo()
       this.syncHeaderFlags()
       const carrier = this.selectedCarrier
       const payload = {
@@ -2557,6 +2799,12 @@ export default {
       }
       const form = this.form
       const reservation = this.numberReservation
+      let draftMessage = '订单草稿已保存'
+      if (this.canRecordPlatformPayment && this.platformPaymentAutoReset) {
+        draftMessage += this.isOnlinePlatform
+          ? '，金额或平台信息已变更，平台款项核对已重置，确认前请重新核对'
+          : '，成交平台已变更，原平台款项核对已重置'
+      }
       let response
       try { response = await saveSalesOrder(payload) } catch (error) {
         const fields = error.response?.data?.errors
@@ -2586,31 +2834,20 @@ export default {
         try {
           response = await confirmSalesOrder(id)
         } catch (error) {
-          if (!this._isDestroyed && this.form === form && !this.isEdit) await this.$router.replace(this.draftDestination(id))
-          throw error
+          if (this._isDestroyed || this.form !== form) return
+          return this.handleConfirmationFailure(id, this.validationIssues(error), error.userMessage || '草稿已保存，请核对确认结果')
         }
         if (this._isDestroyed || form !== this.form) return
         const result = response.data.data || response.data
-        const blocked = (result.checks || []).find(item => item.status === 'blocked')
-        if (!result.passed || blocked) {
-          this.$message.warning((blocked && blocked.message) || result.message || '确认前检查未通过，请补齐资料后重试')
-          const editPath = `/sales/orders/${id}/edit`
-          // 草稿已保存；进入同一单据继续补齐，不能留在新增页再次创建。
-          if (this.pageRoute.path !== editPath) this.$router.push(this.draftDestination(id, blocked?.field))
-          else if (await this.load()) {
-            const lineMatch = blocked?.field?.match(/^lines\.(\d+)\./)
-            if (lineMatch) {
-              const line = this.form.lines[Number(lineMatch[1]) - 1]
-              if (line) this.openLineDetail(line)
-            }
-          }
-          return
+        const blocked = (result.checks || []).filter(item => item.status === 'blocked')
+        if (!result.passed || blocked.length) {
+          return this.handleConfirmationFailure(id, blocked, blocked[0]?.message || result.message || '确认前检查未通过，请补齐资料后重试')
         }
         this.$message.success('订单已确认')
         if (!this.$can('sales_order.view')) return this.$router.push('/console')
         this.$router.push({ path: `/sales/orders/${id}/detail`, query: result.order?.allowed_actions?.confirm_production ? { confirm_production: '1' } : {} })
       } else {
-        this.$message.success('订单草稿已保存')
+        this.$message.success({ message: draftMessage, customClass: 'sales-order-saved' })
         const editPath = `/sales/orders/${id}/edit`
         if (this.pageRoute.path !== editPath) this.$router.push(this.draftDestination(id))
         else await this.load()
@@ -2638,11 +2875,11 @@ export default {
       return `${amount < 0 ? '-' : ''}¥${this.money(Math.abs(amount))}`
     },
     linePriceMessage(line) {
-      if (line.unit_price === null || line.unit_price === undefined || String(line.unit_price).trim() === '') return `${line.sku_name || '订单行'}：请填写单价，赠送请填 0`
+      if (this.linePriceEmpty(line)) return line.line_type === 'deduction' ? '请填写扣减金额' : '请填写单价，赠送填 0'
+      if (!validNumber(line.unit_price)) return '请填写有效单价'
       const price = Number(line.unit_price)
-      if (!Number.isFinite(price)) return `${line.sku_name || '订单行'}：请填写有效单价`
-      if (line.line_type === 'deduction') return price > 0 ? '' : `${line.sku_name || '扣减项'}：请填写扣减金额`
-      return price >= 0 ? '' : `${line.sku_name || '订单行'}：单价不能小于 0，要减钱请用扣减项（如红包、优惠）`
+      if (line.line_type === 'deduction') return price > 0 ? '' : '扣减金额须大于 0'
+      return price >= 0 ? '' : '单价不能小于 0'
     },
     money(value) {
       return displayMoney(value || 0)
@@ -3297,8 +3534,12 @@ export default {
   flex: 1 1 128px;
   min-width: 0;
 }
+.platform-payment-field {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
 .platform-payment-inline {
-  display: inline-flex;
+  display: flex;
   box-sizing: border-box;
   min-width: 0;
   flex-wrap: wrap;
@@ -3309,8 +3550,6 @@ export default {
   border-radius: 6px;
   background: #ecfdf5;
   border: 1px solid #bbf7d0;
-  flex: 0 1 auto;
-  max-width: 100%;
   white-space: normal;
 }
 .platform-payment-inline .el-checkbox {
@@ -3330,6 +3569,16 @@ export default {
 .platform-payment-inline ::v-deep .el-checkbox__input.is-checked .el-checkbox__inner {
   background-color: #008b4b;
   border-color: #008b4b;
+}
+.platform-payment-inline ::v-deep .el-checkbox__input.is-focus .el-checkbox__inner,
+.platform-payment-inline ::v-deep .el-checkbox__input:not(.is-disabled) .el-checkbox__inner:hover {
+  border-color: #008b4b;
+}
+.platform-payment-inline ::v-deep .el-checkbox__input.is-focus .el-checkbox__inner {
+  box-shadow: 0 0 0 3px rgba(0, 139, 75, 0.15);
+}
+.platform-payment-field.is-invalid ::v-deep .el-checkbox__label {
+  color: #dc2626;
 }
 .platform-inline-meta {
   font-size: 12px;
@@ -3614,8 +3863,10 @@ export default {
   outline: 2px solid #008b4b;
   outline-offset: 2px;
 }
-.strip-product {
+.strip-choice {
   flex: 1;
+}
+.strip-product {
   gap: 10px;
 }
 .strip-index {
@@ -4063,6 +4314,12 @@ export default {
   height: 30px;
   padding: 0 10px;
 }
+.strip-upload-hint {
+  color: #64748b;
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
 .strip-category {
   width: 104px;
 }
@@ -4215,6 +4472,7 @@ export default {
   height: 100%;
 }
 .upload-tile {
+  min-width: 0;
   width: 100%;
   height: 100%;
   padding: 12px 8px;
@@ -4247,9 +4505,12 @@ export default {
   transition: all 0.15s ease;
 }
 .upload-tile small {
-  color: #94a3b8;
+  color: #64748b;
   font-size: 11px;
   font-weight: 400;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 .upload-tile:hover {
   border-color: #008b4b;
@@ -4286,6 +4547,51 @@ export default {
 .contract-inline-name i {
   color: #008b4b;
   margin-right: 4px;
+}
+
+/* 控件和行卡片分别提示，不能让行卡片的错误样式污染同一行的其他输入框。 */
+.order-field.is-invalid > label,
+.field.invalid-channel > label {
+  color: #dc2626;
+}
+.order-field.is-invalid ::v-deep .el-input__inner,
+.order-field.is-invalid ::v-deep .el-textarea__inner,
+.platform-payment-field.is-invalid .platform-payment-inline,
+.strip-choice.is-invalid .strip-product,
+.strip-math .is-invalid .strip-input {
+  box-sizing: border-box;
+  border: 1.5px solid #ef4444 !important;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.14) !important;
+  background: #fef2f2 !important;
+}
+.strip-choice.is-invalid .strip-product {
+  padding: 4px;
+  border-radius: 7px;
+}
+.strip-math .is-invalid ::v-deep .el-input__inner {
+  border: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+.strip-math:has(.is-invalid),
+.platform-inline-row:has(.is-invalid) {
+  align-items: start;
+}
+.strip-math:has(.is-invalid) > :is(.strip-symbol, .strip-subtotal) {
+  line-height: 32px;
+}
+.order-line-strip.is-invalid {
+  border-color: #fca5a5;
+  box-shadow: inset 3px 0 #ef4444;
+}
+.order-line-strip.is-invalid::before {
+  background: #ef4444;
+}
+.lines-error {
+  padding: 0 16px;
+}
+.order-field.is-invalid:focus {
+  outline: none;
 }
 
 /* 预检焦点高亮 */
@@ -4553,6 +4859,30 @@ export default {
   }
 }
 
+@container (max-width: 420px) {
+  /* 窄屏给数量和单价各留一列，合计换到下一行，右侧保留图纸入口。 */
+  .strip-math {
+    grid-area: 3 / 1 / 5 / -1;
+    grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1.35fr);
+    gap: 5px;
+  }
+  .strip-math .strip-symbol:last-of-type {
+    justify-self: end;
+  }
+  .strip-math .strip-subtotal {
+    grid-column: 2 / -1;
+    padding-right: 64px;
+    text-align: left;
+    min-height: 28px;
+    line-height: 28px;
+  }
+  .strip-ops .strip-drawing-count {
+    grid-area: 4 / 2 / 5 / 4;
+    align-self: end;
+    z-index: 1;
+  }
+}
+
 @media (max-width: 1440px) {
   .toolbar-kpi-capsule {
     order: 3;
@@ -4560,7 +4890,7 @@ export default {
     margin-left: 0;
     justify-content: space-between;
   }
-  .platform-payment-inline {
+  .platform-payment-field {
     flex-basis: 100%;
   }
   .order-basic-card .field-grid.grid-cols-4 {
@@ -4623,6 +4953,17 @@ export default {
 </style>
 
 <style>
+.sales-order-error.el-message,
+.sales-order-saved.el-message {
+  min-width: 0;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  overflow-wrap: anywhere;
+}
+.sales-order-error .el-message__content,
+.sales-order-saved .el-message__content {
+  line-height: 1.5;
+}
 /* 下拉面板挂在 body，长选值换行展示。 */
 .sales-bom-options.el-select-dropdown {
   max-width: calc(100vw - 32px);

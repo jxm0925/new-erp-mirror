@@ -11,6 +11,17 @@ use Illuminate\Support\Str;
 
 final class AiToolAudit
 {
+    public function roleBindings(object $role, object $actor, array $added, array $removed, array $switches): void
+    {
+        DB::table('erp_operation_logs')->insert([
+            'module' => 'ai', 'action' => 'role_tool_bindings', 'target_type' => 'erp_rbac_roles', 'target_id' => $role->id,
+            'new_snapshot' => json_encode(['role_code' => $role->code, 'added' => $added, 'removed' => $removed,
+                'external_mcp' => (object) $switches], JSON_THROW_ON_ERROR),
+            'operator_id' => $actor->legacy_id,
+            'operator_name' => mb_substr(($actor->nickname ?? '') ?: ($actor->username ?? ''), 0, 100),
+        ]);
+    }
+
     /** 与配置变更同事务；只取状态与范围标识，不快照密文、哈希、模板或联调结果。 */
     public function change(string $action, Model $model, object $actor): void
     {

@@ -446,6 +446,14 @@ page {
   white-space: nowrap;
 }
 
+.recent-config {
+  min-width: 0;
+  font-size: 22rpx;
+  color: #4767aa;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .recent-btn {
   padding: 10rpx 22rpx;
   border-radius: 999rpx;

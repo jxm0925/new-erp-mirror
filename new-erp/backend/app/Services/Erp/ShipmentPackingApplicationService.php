@@ -13,6 +13,7 @@ use App\Models\Erp\ShipmentPackingMaterial;
 use App\Models\Erp\ShipmentPackingOperation;
 use App\Models\Erp\ShipmentPackingParticipant;
 use App\Models\Erp\ShipmentSerialResult;
+use App\Services\Erp\Manufacturing\BomOptionDisplay;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -517,6 +518,8 @@ class ShipmentPackingApplicationService
                 'shared' => false, 'sessions' => $sessions->toArray()],
             'contents' => $contents->map(fn ($row) => [
                 'id' => $row->id, 'product_name' => $row->shipmentLine?->orderLine?->product_name,
+                'sales_order_line_id' => (int) $row->sales_order_line_id,
+                ...BomOptionDisplay::forLine($row->shipmentLine?->orderLine),
                 'item_name' => $row->shipmentLine?->orderLine?->item_name, 'base_qty' => $row->base_qty,
                 'packaging_scheme_name' => $row->packaging_scheme_name_snapshot,
                 'inventory_serial_ids' => $row->serial_snapshot['inventory_serial_ids'] ?? [],
@@ -722,11 +725,15 @@ class ShipmentPackingApplicationService
         $woId = $serialIds ? $facts->units->whereIn('inventory_serial_id', $serialIds)->first()?->work_order_id : null;
         $wo = $woId ? $facts->workOrders->get($woId) : null;
         $brief = app(\App\Services\Erp\Manufacturing\OrderBrief::class);
-        // 以发货单的订单为准；设备的工单就是给这张订单做的，才用工单的快照比「销售已修改」。备货工单做的设备直接按发货单的订单取。
-        $info = $wo ? $brief->forWorkOrder($wo) : null;
-        if ($shipment->sales_order_id && (! $info || (int) $info['sales_order_id'] !== (int) $shipment->sales_order_id)) {
-            $lineId = $contents->pluck('sales_order_line_id')->filter()->first();
-            $info = $brief->forSalesOrder((int) $shipment->sales_order_id, $lineId ? (int) $lineId : null);
+        // 合包不能沿用第一台设备的选配。仅当工单和包裹指向同一销售行时，才使用该设备的变更基准。
+        $lineIds = $contents->pluck('sales_order_line_id')->filter()->map('intval')->unique()->values()->all();
+        $lineId = count($lineIds) === 1 ? $lineIds[0] : null;
+        $info = null;
+        if ($wo && (! $shipment->sales_order_id || ($lineId && $brief->resolve($wo) === [(int) $shipment->sales_order_id, $lineId]))) {
+            $info = $brief->forWorkOrder($wo);
+        }
+        if (! $info && $shipment->sales_order_id) {
+            $info = $brief->forSalesOrder((int) $shipment->sales_order_id, $lineId, $lineIds);
         }
         if (! $info) return null;
         // 发货单收货快照用 receiver_name / receiver_phone（取自订单收货地址快照）

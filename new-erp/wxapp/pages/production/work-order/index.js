@@ -1,5 +1,6 @@
 const production = require('../../../services/production');
 const view = require('../../../utils/warehouse-page');
+const display = require('../../../utils/production-display');
 
 const UNIT_TAG = { waiting: 'gray', in_progress: 'amber', rework: 'red', completed: 'blue', pending_receipt: 'amber', stored: 'green', scrapped: 'gray', cancelled: 'gray' };
 
@@ -146,6 +147,7 @@ Page({
           dueText: String(wo.required_date || wo.planned_finish_date || '').slice(5, 10),
           productText: wo.product_name || wo.item_name,
           specText: buildSpecText(wo),
+          configTags: display.configTags(oi, wo),
           parent_work_order: parentWo,
           child_work_orders: childWos,
           childSummaryNames,
