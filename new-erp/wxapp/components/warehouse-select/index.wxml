@@ -5,7 +5,7 @@
       <view class="warehouse-note">请对照实物选择，确认后仍按当前单据校验。</view>
       <view class="warehouse-search"><van-icon name="search" /><input value="{{keyword}}" placeholder="名称 / 编码 / 规格 / 批次 / 编号" bindinput="input" bindconfirm="search" disabled="{{locked || loading}}" /><button bindtap="search" disabled="{{locked || loading}}">搜索</button></view>
       <picker wx:if="{{categories.length > 1}}" range="{{categories}}" range-key="name" value="{{categoryIndex}}" bindchange="category" disabled="{{locked || loading}}"><view class="selection-category">分类：{{categories[categoryIndex].name}} ▾</view></picker>
-      <view wx:if="{{loading}}" class="warehouse-empty"><van-loading color="#008b4b" /></view>
+      <view wx:if="{{loading}}" class="warehouse-empty"><van-loading color="#d81e06" /></view>
       <view wx:elif="{{!visibleRows.length}}" class="warehouse-empty">没有符合条件的可选明细</view>
       <view wx:for="{{visibleRows}}" wx:key="id" class="selection-row {{item.chosen ? 'selection-chosen' : ''}}" data-id="{{item.id}}" bindtap="choose">
         <view class="phase-line-title"><text>{{item.title}}</text><text>{{item.chosen ? '✓ 已选' : (item.selectable === false ? '当前不可选' : '选择')}}</text></view>

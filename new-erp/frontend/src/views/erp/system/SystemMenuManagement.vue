@@ -551,6 +551,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { listPermissions, savePermission } from '@/api/erp/rbac'
 import { SECTION_GROUPS, UNGROUPED_MENU_MARKER, defaultGroupNameForMenu, defaultGroupsForSection } from '@/utils/menuNav'
 import '@/styles/system-management.css'
@@ -559,6 +560,9 @@ let groupCardUid = 0
 const nextGroupUid = () => `grp-${++groupCardUid}`
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading && !this.saving && !this.groupSaving && !this.groupDialogVisible) this.load()
+  })],
   name: 'SystemMenuManagement',
   data: () => ({
     loading: false,

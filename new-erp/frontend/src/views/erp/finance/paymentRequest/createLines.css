@@ -1,0 +1,41 @@
+.create-lines {
+  width: 100%;
+  font-size: 12.5px;
+  min-width: 0;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.create-lines th {
+  background: #f8fafc;
+  color: #475569;
+  font-weight: 600;
+  padding: 7px 10px;
+  text-align: left;
+  border-bottom: 1px solid #e2e8f0;
+}
+.create-lines td {
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid #f1f5f9;
+}
+@media (max-width: 780px) {
+  .create-lines, .create-lines tbody { display: block; }
+  .create-lines thead { display: none; }
+  .create-lines tr {
+    display: block;
+    padding: 8px 0;
+    border-bottom: 1px solid #e2e8f0;
+  }
+  .create-lines td {
+    display: grid;
+    grid-template-columns: 36% minmax(0, 1fr);
+    gap: 4px;
+    align-items: center;
+    padding: 4px 0;
+    border: 0;
+  }
+  .create-lines td::before {
+    content: attr(data-label);
+    color: #64748b;
+  }
+}

@@ -7,6 +7,7 @@ use App\Models\Erp\InventoryBalance;
 use App\Models\Erp\Item;
 use App\Models\Erp\PurchaseLog;
 use App\Models\Erp\PurchaseReceiptItem;
+use App\Services\Erp\Inventory\ProductionInventoryPosting;
 use App\Services\Erp\Inventory\StocktakeFreezeGuard;
 use App\Services\Erp\Manufacturing\PurchaseCostManufacturingRecalculator;
 use Illuminate\Support\Facades\DB;
@@ -249,7 +250,9 @@ class PurchaseCostInventoryRecalculator
     {
         $unknown = array_diff(array_keys($costs), array_keys($this->rows));
         if ($unknown === []) return;
-        $rows = DB::table('erp_inventory_transaction_items')->whereIntegerInRaw('id', $unknown)->get(['id', 'item_id', 'cost_amount']);
+        // 自由开料可能在本次核定等锁期间刚完成入库。沿派生流水当前读，继续重放该物料的领用和结存。
+        $rows = DB::table('erp_inventory_transaction_items')->whereIntegerInRaw('id', $unknown)
+            ->orderBy('id')->lockForUpdate()->get(['id', 'item_id', 'cost_amount']);
         if ($rows->count() !== count($unknown)) $this->fail('派生成本引用的原库存流水不存在，不能推测来源。');
         $ids = [];
         foreach ($rows as $row) if (bccomp((string) $row->cost_amount, (string) $costs[$row->id], 4) !== 0) $ids[] = (int) $row->item_id;
@@ -416,7 +419,7 @@ class PurchaseCostInventoryRecalculator
 
     private function inventoryUpdates(array $costs): array
     {
-        $updates = []; $totals = []; $affected = [];
+        $updates = []; $totals = []; $affected = []; $cuttingReceipts = [];
         foreach ($this->rows as $id => $row) {
             if ($row->posting_status !== 'posted') continue;
             $key = $this->locator($row);
@@ -427,6 +430,11 @@ class PurchaseCostInventoryRecalculator
             $affected[$key] = true;
             $quantity = bccomp((string) $row->change_qty, '0', 8) < 0 ? bcsub('0', (string) $row->change_qty, 8) : (string) $row->change_qty;
             $unit = bccomp($quantity, '0', 8) > 0 ? bcdiv(ltrim($costs[$id], '-'), $quantity, 8) : '0.00000000';
+            if ($row->source_type === 'mfg_cutting_run' && $row->transaction_type === ProductionInventoryPosting::CUTTING_RUN_RECEIPT) {
+                // 普通数量库存沿入库内核的八位单价舍入，价值始终直接取有效实耗总额，整批保留尾差。
+                $cuttingReceipts[$key] = true;
+                $unit = Money::normalize(bcdiv($costs[$id], $quantity, 9), 8);
+            }
             $updates[] = $this->update('erp_inventory_transaction_items', $row, ['cost_amount' => $costs[$id], 'unit_cost' => $unit]);
         }
         foreach (InventoryBalance::query()->whereIntegerInRaw('item_id', array_keys($this->items))->orderBy('id')->lockForUpdate()->get() as $balance) {
@@ -452,6 +460,8 @@ class PurchaseCostInventoryRecalculator
             if (bccomp($total['new'], '0', 4) < 0 || (bccomp($total['qty'], '0', 8) === 0 && bccomp($total['new'], '0', 4) !== 0))
                 $this->fail('库存余额 #'.$balance->id.' 重估后金额与剩余数量不守恒。');
             $average = bccomp($total['qty'], '0', 8) > 0 ? bcdiv($total['new'], $total['qty'], 8) : '0.00000000';
+            if (isset($cuttingReceipts[$this->locator($balance)]) && bccomp($total['qty'], '0', 8) > 0)
+                $average = Money::normalize(bcdiv($total['new'], $total['qty'], 9), 8);
             $updates[] = $this->update('erp_inventory_balances', $balance, ['inventory_value' => $total['new'], 'average_unit_cost' => $average]);
         }
         foreach ($this->physicalCosts as $id => $cost) if (bccomp($cost, (string) $this->physicals[$id]->total_cost, 4) !== 0) {
@@ -519,6 +529,7 @@ class PurchaseCostInventoryRecalculator
     private function summary(array $changes): array
     {
         $tables = ['inventory_balance_count' => 'erp_inventory_balances', 'work_order_count' => 'erp_mfg_work_orders',
+            'cutting_run_count' => 'erp_mfg_cutting_runs', 'cutting_run_input_count' => 'erp_mfg_cutting_run_inputs',
             'finished_receipt_count' => 'erp_mfg_receipts', 'sales_shipment_count' => 'erp_sales_shipments',
             'sales_return_count' => 'erp_sales_returns', 'packing_material_count' => 'erp_shipment_packing_materials',
             'aftersales_reship_count' => 'erp_aftersales_reship_orders'];

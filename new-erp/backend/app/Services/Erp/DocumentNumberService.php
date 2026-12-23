@@ -218,7 +218,7 @@ class DocumentNumberService
                     'document_type' => $documentType,
                     'prefix' => $fallbackPrefix,
                     'date_format' => 'Ymd',
-                    'sequence_length' => 5,
+                    'sequence_length' => $documentType === 'payment_request' ? 4 : 5,
                     'reset_cycle' => 'daily',
                     'enabled' => true,
                 ]);

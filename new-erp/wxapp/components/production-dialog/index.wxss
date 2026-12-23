@@ -30,7 +30,7 @@
 
 .pd-top-bar {
   height: 10rpx;
-  background: linear-gradient(90deg, #d81e06 0%, #ff4d3a 100%);
+  background: linear-gradient(90deg, #d81e06 0%, #ef1008 100%);
 }
 .pd-top-bar.warn {
   background: linear-gradient(90deg, #d97706 0%, #f59e0b 100%);
@@ -73,7 +73,7 @@
   font-weight: 800;
   padding: 4rpx 14rpx;
   border-radius: 999rpx;
-  background: #fff1f0;
+  background: #fff1f2;
   color: #d81e06;
   border: 1rpx solid #fecaca;
 }
@@ -208,9 +208,9 @@
   border: 1rpx solid #e2e8f0;
 }
 .pd-filter-pill.active {
-  background: #fff1f0;
+  background: #fff1f2;
   color: #d81e06;
-  border-color: #fca5a5;
+  border-color: #fecaca;
 }
 
 /* Material Table inside Modal */
@@ -312,7 +312,7 @@
   display: inline-block;
   padding: 4rpx 12rpx;
   border-radius: 10rpx;
-  background: #fff1f0;
+  background: #fff1f2;
   color: #d81e06;
   border: 1rpx solid #fecaca;
   font-size: 21rpx;
@@ -566,7 +566,7 @@
 .pd-q-tag.active {
   background: #fff0ed;
   color: #d81e06;
-  border-color: #fca5a5;
+  border-color: #fecaca;
 }
 
 .pd-textarea {
@@ -609,7 +609,7 @@
   flex: 1.35;
   height: 84rpx;
   border-radius: 999rpx;
-  background: linear-gradient(135deg, #ef1008 0%, #d81e06 100%);
+  background: linear-gradient(135deg, #d81e06 0%, #ef1008 100%);
   color: #ffffff;
   font-size: 28rpx;
   font-weight: 700;

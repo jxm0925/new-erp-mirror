@@ -18,7 +18,7 @@ final class DispositionMaterialService
             ->where(fn ($q) => $q->where('status', '!=', 'cancelled')->orWhereNotNull('started_at'))->orderBy('id')->pluck('id')->map(fn ($id) => (int) $id)->all();
         $unitId = (int) $d->work_order_unit_id;
         $sources = [];
-        foreach (MfgMaterialIssue::where('work_order_id', $wo->id)->lockForUpdate()->get() as $issue) {
+        foreach (MfgMaterialIssue::query()->effective()->where('work_order_id', $wo->id)->lockForUpdate()->get() as $issue) {
             $lines = collect($issue->issue_lines)->keyBy('material_id');
             $issued = DB::table('erp_inventory_transaction_items')->where('source_type', 'mfg_material_issue')->where('source_id', $issue->id)
                 ->where('change_qty', '<', 0)->orderBy('id')->lockForUpdate()->get();
@@ -258,7 +258,7 @@ final class DispositionMaterialService
             $this->refresh($d);
         }
         // 早批入库已经形成正式成本；实物来源重定后有差额必须走正式核对，不能倒挤已入库设备。
-        $actual = (string) MfgMaterialIssue::where('work_order_id', $wo->id)->sum('cost_amount');
+        $actual = (string) MfgMaterialIssue::query()->effective()->where('work_order_id', $wo->id)->sum('cost_amount');
         $actual = bcsub($actual, (string) MfgMaterialReturn::where('work_order_id', $wo->id)->where('status', 'approved')->sum('cost_amount'), 4);
         foreach (DB::table('erp_mfg_cutting_batches')->where('work_order_id', $wo->id)->where('status', '!=', 'cancelled')->get() as $batch)
             $actual = bcadd($actual, (string) ($batch->status === 'settled' ? $batch->net_cost_amount : $batch->input_cost_amount), 4);

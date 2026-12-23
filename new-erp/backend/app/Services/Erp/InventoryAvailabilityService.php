@@ -11,6 +11,8 @@ use Illuminate\Validation\ValidationException;
 
 class InventoryAvailabilityService
 {
+    private const CUSTOM_SUGGESTION = '定制商品不自动占用公共库存，须按单定制采购或生产（如确有本单专用现货可手工调整并写明原因）';
+
     /**
      * Paged pickers need a compact, read-only availability projection for a
      * small set of Item ids. It intentionally uses the same warehouse,
@@ -125,6 +127,9 @@ class InventoryAvailabilityService
     /** 本次到货不足一个销售单位时，只用无归属余量或旧库存补足这一余数，不借入受保护份额。 */
     public function purchaseReceiptQuantityLimits(SalesOrderLine $line, float $salesQty, array $arrivalLimits, array $protectedArrivalLimits): array
     {
+        // 定制只能用本单显式到货。即使同一库存余额中已有旧货，也不能借来凑一个销售单位。
+        if ($line->isCustomized()) return $arrivalLimits;
+
         $analysis = $this->analyzeSalesOrderLine($line, $salesQty, true, [], $arrivalLimits);
         $arrivalQty = (float) $analysis['available_base_qty'];
         if ($arrivalQty <= 0.00000001) return [];
@@ -151,8 +156,9 @@ class InventoryAvailabilityService
 
     public function analyzeSalesOrderLine(SalesOrderLine $line, float $salesQty, bool $lock = false, array $plannedByBalance = [], ?array $baseQuantityLimits = null): array
     {
+        $manualStockOnly = $baseQuantityLimits === null && $line->isCustomized();
         if (!$line->item_id) {
-            return $this->emptyAnalysis($line, $salesQty, '当前订单行没有默认库存物料');
+            return $this->emptyAnalysis($line, $salesQty, $manualStockOnly ? self::CUSTOM_SUGGESTION : '当前订单行没有默认库存物料');
         }
 
         $factor = (float) ($line->fulfillment_factor_snapshot ?: 0);
@@ -168,11 +174,14 @@ class InventoryAvailabilityService
             min($this->safeAvailable($balance), (float) ($baseQuantityLimits[$balance->id] ?? INF)) - (float) ($plannedByBalance[$balance->id] ?? 0))), 8);
         $precision = (int) (Unit::find($line->unit_id)?->decimal_places ?? 0);
         $availableSalesQty = $this->floorToPrecision($availableBaseQty / $factor, $precision);
-        $split = SalesOrderFulfillmentPolicy::split($salesQty, $availableSalesQty, SalesOrderFulfillmentPolicy::isPurchaseLine($line));
+        // 只限制自动建议，保留真实可用量和库位，供生产确认时核实专用现货、填写调整原因。
+        $split = SalesOrderFulfillmentPolicy::split($salesQty, $manualStockOnly ? 0.0 : $availableSalesQty, SalesOrderFulfillmentPolicy::isPurchaseLine($line));
         $shortage = $split['suggested_production_qty'] + $split['suggested_purchase_qty'];
 
-        if ($availableBaseQty <= 0.00000001) {
-            $reason = '当前无可用成品库存';
+        if ($manualStockOnly) {
+            $reason = self::CUSTOM_SUGGESTION;
+        } elseif ($availableBaseQty <= 0.00000001) {
+            $reason = $split['suggested_purchase_qty'] > 0 ? '当前无可用库存，外购物料等待采购到货' : '当前无可用成品库存';
         } elseif ($shortage <= 0.00000001) {
             $reason = '当前可用成品库存能够满足本次确认数量';
         } else {
@@ -180,7 +189,6 @@ class InventoryAvailabilityService
                 ? '当前可用库存仅能部分满足，剩余数量等待外购到货'
                 : '当前可用成品库存仅能部分满足，剩余数量进入生产';
         }
-        if ($availableBaseQty <= 0.00000001 && $split['suggested_purchase_qty'] > 0) $reason = '当前无可用库存，外购物料等待采购到货';
 
         return [
             'calculated_at' => now()->toDateTimeString(),

@@ -91,10 +91,27 @@
   </div>
 </template>
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { erpDateTime } from '../../../utils/dateTime'
 import { copyApprovalFlow, getApprovalFlow, getApprovalFlowSummary, listApprovalFlows, toggleApprovalFlow, validateApprovalFlows } from '@/api/erp/approval'
 const blank=()=>({business_module:'',business_type:'',status:'',keyword:''})
-export default{name:'ApprovalFlowList',inject:['currentMenuTitle'],data:()=>({loading:false,validating:false,rows:[],summary:{},filters:blank(),page:1,perPage:10,total:0}),created(){this.loadAll()},methods:{async loadAll(){this.loading=true;try{await Promise.all([this.load(),this.loadSummary()])}finally{this.loading=false}},async load(){const{data}=await listApprovalFlows({...this.filters,page:this.page,per_page:this.perPage});this.rows=data.data||[];this.total=Number(data.total||0)},async loadSummary(){const{data}=await getApprovalFlowSummary();this.summary=data.data||{}},search(){this.page=1;this.load()},reset(){this.filters=blank();this.search()},sizeChange(v){this.perPage=v;this.page=1;this.load()},open(row,mode){this.$router.push({path:`/approvals/flows/${row.id}/edit`,query:{mode}})},async copy(row){await this.$confirm(`复制流程“${row.flow_name}”为新草稿？`,'复制流程');await copyApprovalFlow(row.id);this.$message.success('已复制为新草稿');this.loadAll()},async toggle(row){const enabled=row.status!=='enabled';await this.$confirm(`确认${enabled?'启用':'停用'}流程“${row.flow_name}”？`,'状态确认',{type:'warning'});await toggleApprovalFlow(row.id,enabled);this.$message.success(enabled?'流程已启用':'流程已停用');this.loadAll()},async versions(row){const{data}=await getApprovalFlow(row.id);const versions=(data.data&&data.data.versions)||[];this.$alert(versions.map(v=>`v${v.version_no} · ${v.version_status==='published'?'已发布':'草稿'} · ${this.time(v.published_at||v.updated_at)} · ${v.published_by||v.updated_by||'-'}`).join('\n')||'暂无版本','版本记录',{customClass:'approval-version-dialog',confirmButtonText:'关闭'})},async validateAll() {
+export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading && !this._rowsRequest) this.loadAll().catch(error => this.$message.error(error.userMessage || '流程列表加载失败'))
+  })],
+  name:'ApprovalFlowList',inject:['currentMenuTitle'],data:()=>({loading:false,validating:false,rows:[],summary:{},filters:blank(),page:1,perPage:10,total:0}),created(){this.loadAll()},methods:{async loadAll(){this.loading=true;try{await Promise.all([this.load(),this.loadSummary()])}finally{this.loading=false}},
+    async load() {
+      const request = this._rowsRequest = {}
+      try {
+        const { data } = await listApprovalFlows({ ...this.filters, page: this.page, per_page: this.perPage })
+        if (this._rowsRequest !== request) return
+        this.rows = data.data || []
+        this.total = Number(data.total || 0)
+      } finally {
+        if (this._rowsRequest === request) this._rowsRequest = null
+      }
+    },
+    async loadSummary(){const{data}=await getApprovalFlowSummary();this.summary=data.data||{}},search(){this.page=1;this.load()},reset(){this.filters=blank();this.search()},sizeChange(v){this.perPage=v;this.page=1;this.load()},open(row,mode){this.$router.push({path:`/approvals/flows/${row.id}/edit`,query:{mode}})},async copy(row){await this.$confirm(`复制流程“${row.flow_name}”为新草稿？`,'复制流程');await copyApprovalFlow(row.id);this.$message.success('已复制为新草稿');this.loadAll()},async toggle(row){const enabled=row.status!=='enabled';await this.$confirm(`确认${enabled?'启用':'停用'}流程“${row.flow_name}”？`,'状态确认',{type:'warning'});await toggleApprovalFlow(row.id,enabled);this.$message.success(enabled?'流程已启用':'流程已停用');this.loadAll()},async versions(row){const{data}=await getApprovalFlow(row.id);const versions=(data.data&&data.data.versions)||[];this.$alert(versions.map(v=>`v${v.version_no} · ${v.version_status==='published'?'已发布':'草稿'} · ${this.time(v.published_at||v.updated_at)} · ${v.published_by||v.updated_by||'-'}`).join('\n')||'暂无版本','版本记录',{customClass:'approval-version-dialog',confirmButtonText:'关闭'})},async validateAll() {
   if (this.validating) return
   this.validating = true
   try {

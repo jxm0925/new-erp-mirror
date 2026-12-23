@@ -141,12 +141,16 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listItemCategories } from '@/api/erp/master'
 import ProductionProcessCatalogPanel from './ProductionProcessCatalogPanel.vue'
 import { listProductionRoutings, activateProductionRouting, setDefaultProductionRouting, copyProductionRouting, retireProductionRouting, deleteProductionRouting } from '../../../api/erp/production'
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load()
+  })],
   name: 'ProductionRoutingList',
   components: { ProductionProcessCatalogPanel, PagedRecordSelect },
   data: () => ({

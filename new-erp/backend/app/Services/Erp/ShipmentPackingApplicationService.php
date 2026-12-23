@@ -14,6 +14,9 @@ use App\Models\Erp\ShipmentPackingOperation;
 use App\Models\Erp\ShipmentPackingParticipant;
 use App\Models\Erp\ShipmentSerialResult;
 use App\Services\Erp\Manufacturing\BomOptionDisplay;
+use App\Services\Erp\Manufacturing\WorkshopReferenceService;
+use Illuminate\Database\Eloquent\Collection as ModelCollection;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -199,7 +202,10 @@ class ShipmentPackingApplicationService
             if ($nodes->contains(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') !== 'loading')) continue;
             foreach ($nodes as $index => $node) {
                 if ($shipment->packingOperations()->where('package_id', $content->package_id)->where('status', '!=', 'CANCELLED')
-                    ->where('shipment_operation_type_snapshot', 'loading')->where('routing_operation_id', $node['routing_operation_id'] ?? null)
+                    ->where('shipment_operation_type_snapshot', 'loading')
+                    // 旧免打包兜底件合箱后已由主件装车，不能因主件节点有 ID 再补一条装车作业。
+                    ->when(empty($route['direct_accessory']) || empty($route['mixed_accessory']) || ! empty($node['routing_operation_id']),
+                        fn ($q) => $q->where('routing_operation_id', $node['routing_operation_id'] ?? null))
                     ->whereJsonContains('packing_content_ids', (int) $content->id)->exists()) continue;
                 ShipmentPackingOperation::create(['shipment_id' => $shipment->id, 'package_id' => $content->package_id,
                     'routing_id' => $route['routing_id'] ?? null, 'routing_version_snapshot' => $route['version'] ?? null,
@@ -450,6 +456,20 @@ class ShipmentPackingApplicationService
         return $this->operationProjection($op, $actorId, $facts, [], true);
     }
 
+    private function contentImages(Collection $contents, ShipmentPackingReadContext $facts, WorkshopReferenceService $references): array
+    {
+        // 同页作业共用读取上下文。遇到缺图快照时批量补查主档，只输出本作业可见的包裹内容。
+        $needsMaster = fn ($line) => $line && ! $line->relationLoaded('product') && ! $references->productImageFromSnapshot($line);
+        if ($contents->pluck('shipmentLine.orderLine')->contains($needsMaster)) {
+            $lines = $facts->contents->pluck('shipmentLine.orderLine')->filter($needsMaster)->unique('id');
+            (new ModelCollection($lines))->loadMissing(['product:id,image', 'sku:id,image']);
+        }
+
+        return $contents->mapWithKeys(fn ($row) => [
+            $row->id => $references->productImageForOrderLine($row->shipmentLine?->orderLine, (int) $row->item_id, $row->shipmentLine?->item),
+        ])->all();
+    }
+
     private function operationProjection(ShipmentPackingOperation $op, int $actorId, ShipmentPackingReadContext $facts, array $filters = [], bool $list = false): array
     {
         $labor = $op->laborSessions();
@@ -481,6 +501,9 @@ class ShipmentPackingApplicationService
         $contents = $facts->operationContents($op, $op->status !== 'CANCELLED');
         $historical = $op->status === 'CANCELLED' || ($op->status === 'COMPLETED' && $contents->isEmpty());
         if ($historical && $contents->isEmpty()) $contents = $facts->operationContents($op, false);
+        $references = app(WorkshopReferenceService::class);
+        $images = $this->contentImages($contents, $facts, $references);
+        $singleProduct = $contents->unique(fn ($row) => $row->sales_order_line_id.':'.$row->item_id)->count() === 1;
         $currentQuantity = $contents->reduce(fn ($quantity, $content) => bcadd($quantity, (string) $content->base_qty, 8), '0');
         $materialQuantity = $kittingService->materialReferenceQuantity($contents);
         $serialResults = $historical ? [] : $this->operationSerialResults($op, $actorId, $facts);
@@ -507,7 +530,9 @@ class ShipmentPackingApplicationService
                 $contents->pluck('sales_order_line_id')->filter()->map('intval')->unique()->values()->all(),
                 $op
             ) : ['sales_note' => null, 'supervisor_note' => null],
-            'workshop_reference' => app(\App\Services\Erp\Manufacturing\WorkshopReferenceService::class)->forShipmentOperation($op, $facts),
+            'workshop_reference' => $references->forShipmentOperation($op, $facts),
+            // 多行合包时每行各用自己的产品图，不用其中一行代替整包。
+            'product_image' => $singleProduct ? $images[$contents->first()->id] : null,
             // 和生产任务页一样：我这道累计用了多久、是否在计时（开始时间给小程序走秒）
             'my' => ['is_participant' => (bool) $me, 'role' => $me['role'] ?? null, 'timing' => (bool) $myOpen,
                 'started_at' => $myOpen?->started_at?->toIso8601String(),
@@ -518,6 +543,7 @@ class ShipmentPackingApplicationService
                 'shared' => false, 'sessions' => $sessions->toArray()],
             'contents' => $contents->map(fn ($row) => [
                 'id' => $row->id, 'product_name' => $row->shipmentLine?->orderLine?->product_name,
+                'product_image' => $images[$row->id],
                 'sales_order_line_id' => (int) $row->sales_order_line_id,
                 ...BomOptionDisplay::forLine($row->shipmentLine?->orderLine),
                 'item_name' => $row->shipmentLine?->orderLine?->item_name, 'base_qty' => $row->base_qty,
@@ -814,6 +840,11 @@ class ShipmentPackingApplicationService
     public function directLoadingNode(): array
     {
         return app(ShipmentPackagePreparationService::class)->directLoadingNode();
+    }
+
+    public function directAccessoryNodes(): array
+    {
+        return app(ShipmentPackagePreparationService::class)->directAccessoryNodes();
     }
 
     /** 提取发货段中位于首个打包节点之前的前置工序（如试水）；用于多包装方案交接时延迟打包作业生成。 */

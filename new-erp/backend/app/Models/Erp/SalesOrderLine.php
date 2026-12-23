@@ -27,6 +27,11 @@ class SalesOrderLine extends MasterModel
         'production_replenished_qty' => 'decimal:8',
     ];
 
+    public function isCustomized(): bool
+    {
+        return (bool) ($this->is_customized || $this->is_special_customized);
+    }
+
     /** 老订单的电气值可能只在行字段中。保留快照中的明确选择（含不控制水泵），只补缺项。 */
     public function bomConfiguration(): array
     {

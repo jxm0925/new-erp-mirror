@@ -144,24 +144,24 @@ final class MaterialIssueService
         return;
     }
 
-    public function assertReceivedForStart(MfgWorkOrder $wo, MfgWorkOrderOperation $op, Collection $units): void
+    public function assertReceivedForStart(MfgWorkOrder $wo, MfgWorkOrderOperation $op, Collection $units, bool $actual = false): void
     {
-        $this->assertReceived($wo, $op, $units, forStart: true);
+        $this->assertReceived($wo, $op, $units, true, $actual);
     }
 
-    public function assertReceivedForCompletion(MfgWorkOrder $wo, MfgWorkOrderOperation $op, Collection $units): void
+    public function assertReceivedForCompletion(MfgWorkOrder $wo, MfgWorkOrderOperation $op, Collection $units, bool $actual = false): void
     {
-        $this->assertReceived($wo, $op, $units, forStart: false);
+        $this->assertReceived($wo, $op, $units, false, $actual);
     }
 
     /** 板材／管材不强制开料或配送，但仓库已发出的料仍需车间实际签收。 */
-    private function assertReceived(MfgWorkOrder $wo, MfgWorkOrderOperation $op, Collection $units, bool $forStart): void
+    private function assertReceived(MfgWorkOrder $wo, MfgWorkOrderOperation $op, Collection $units, bool $forStart, bool $actual): void
     {
         $materials = MfgWorkOrderMaterial::query()->where('work_order_operation_id', $op->id)->where('participates_in_kitting', true)
             ->where(fn ($q) => $q->whereNull('supply_mode')->orWhereNotIn('supply_mode', MaterialDeliveryService::NOT_DELIVERED))
             ->where('required_qty', '>', 0)->orderBy('id')->lockForUpdate()->get();
         if ($materials->isEmpty()) return;
-        if ($forStart) {
+        if ($forStart && !$actual) {
             // 只在计时时允许等自制件，与是否已经开了子工单无关。
             $childItems = Item::query()->whereIn('id', $materials->pluck('component_item_id')->unique())->where('status', 'enabled')->get()
                 ->filter(fn (Item $item) => WorkOrderService::isChildOrderItem($item))->keyBy('id');
@@ -174,7 +174,8 @@ final class MaterialIssueService
         $missing = [];
         $waiting = [];
         foreach ($materials as $m) {
-            if (self::isCutting($m)) {
+            // 现场申报的工序不再校验 BOM 定额或几何产出。已发出的实物仍须先签收。
+            if ($actual || self::isCutting($m)) {
                 if (($unsigned[$m->id] ?? 0) > self::EPS) $waiting[] = $m->component_item_name;
                 continue;
             }
@@ -204,7 +205,7 @@ final class MaterialIssueService
             if (! in_array($wo->status, ['released', 'in_progress', 'paused'], true)) $this->fail('status_invalid', '工单不在生产中，不能收料。');
             if ($op->status === 'done') $this->fail('operation_done', '这道工序已经完成，不能继续自领料。');
             app(MfgTaskStateService::class)->claimForMaterial($wo, $op, $actor);
-            $materials = $this->receivable($op, true);
+            $materials = $this->selfServiceMaterials($wo, $op, true);
             if ($fromCuttingRun) $materials = $materials->reject(self::isCutting(...));
             if ($materials->isEmpty()) $this->fail('no_material', $op->operation_name.'没有需要收的料。');
             // 在本道之前就报废的设备不会再到本道，不再为它们收料。
@@ -371,7 +372,7 @@ final class MaterialIssueService
         if (! $op || $op->execution_context !== 'production') $this->fail('operation_invalid', '这道不是本工单的车间工序。');
         $planned = (float) $wo->planned_qty;
         $rows = [];
-        foreach ($this->receivable($op) as $m) {
+        foreach ($this->selfServiceMaterials($wo, $op) as $m) {
             $item = Item::query()->find($m->component_item_id);
             $remaining = round((float) $m->required_qty - (float) $m->issued_qty, 4);
             if (! $item || $item->serialTrackingMode() === 'none' || $remaining <= self::EPS) continue;
@@ -556,11 +557,19 @@ final class MaterialIssueService
         return floor($have / ((float) $m->required_qty / $planned) + self::EPS);
     }
 
+    private function selfServiceMaterials(MfgWorkOrder $wo, MfgWorkOrderOperation $op, bool $lock = false): Collection
+    {
+        $rows = $this->receivable($op, $lock);
+        $reports = app(ActualMaterialReportService::class);
+        $references = $reports->referenceIds($reports->configForOperation($wo, $op), $rows);
+        return $rows->whereNotIn('id', $references)->values();
+    }
+
     public function receivableUnits(int $workOrderId, int $operationId, array $filters = []): array
     {
         $wo = MfgWorkOrder::findOrFail($workOrderId);
         $op = MfgWorkOrderOperation::where('work_order_id', $workOrderId)->where('execution_context', 'production')->findOrFail($operationId);
-        $materials = $this->receivable($op);
+        $materials = $this->selfServiceMaterials($wo, $op);
         $keyword = trim((string) ($filters['keyword'] ?? ''));
         $page = MfgWorkOrderUnit::where('work_order_id', $workOrderId)->whereIn('id', CancellationProductionService::productionUnitIds($workOrderId))
             ->whereNotIn('status', ['stored', 'pending_receipt', 'completed'])
@@ -616,21 +625,46 @@ final class MaterialIssueService
         return [$picks, max(0, $left)];
     }
 
-    /**
-     * 不属于工单的扣料（集中开料切完结束）：从工厂可出库库存行按先后挑，扣掉配料单占用；只用于按数量管理、不追溯编号的料。
-     * 返回 [挑中的库存行, 还差多少]。调用方须先 lockItems()。
-     */
+    /** 无 BOM 行的纯数量领用。候选排序和实际 FIFO 使用相同的批次、冻结及配料占用边界。 */
+    private function freeStockRows(?int $itemId = null)
+    {
+        $available = $this->availableExpression(MaterialDeliveryService::holds());
+        return $this->availability->outboundBalanceQuery($itemId ? [$itemId] : null)
+            ->join('erp_items as stock_item', 'stock_item.id', '=', 'erp_inventory_balances.item_id')
+            ->whereColumn('erp_inventory_balances.unit_id', 'stock_item.unit_id')
+            ->where(fn ($q) => $q->whereNull('erp_warehouses.management_scope')->orWhere('erp_warehouses.management_scope', '!=', 'office'))
+            ->whereRaw("COALESCE(stock_item.material_management_mode, 'quantity') = 'quantity'")
+            ->whereRaw("COALESCE(stock_item.serial_tracking_mode, IF(stock_item.is_serial_managed, 'required', 'none')) = 'none'")
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('erp_inventory_stocktakes as st')
+                ->where('st.stocktake_status', 'counting')->whereColumn('st.warehouse_id', 'erp_inventory_balances.warehouse_id')
+                ->where(fn ($loc) => $loc->whereNull('st.location_id')->orWhereColumn('st.location_id', 'erp_inventory_balances.location_id')))
+            ->where(fn ($q) => $q->whereNull('erp_inventory_balances.material_lot_id')->orWhereExists(fn ($lot) => $lot
+                ->selectRaw('1')->from('erp_material_lots as dl')->whereColumn('dl.id', 'erp_inventory_balances.material_lot_id')
+                ->whereColumn('dl.item_id', 'erp_inventory_balances.item_id')->whereNull('dl.configuration_id')->whereNull('dl.stage_id')
+                ->where(fn ($form) => $form->whereIn('dl.material_form', ['FULL_STOCK', 'STANDARD_LENGTH'])
+                    ->orWhere(fn ($p) => $p->where('dl.material_form', 'PRODUCT')->where('stock_item.item_type', 'finished_product')))))
+            ->select('erp_inventory_balances.id', 'erp_inventory_balances.item_id')
+            ->selectRaw($available.' AS free_qty')->whereRaw($available.' > 0');
+    }
+
+    public function freeStockTotals(array $categoryIds)
+    {
+        $rows = $this->freeStockRows()->whereIn('stock_item.category_id', $categoryIds);
+        return DB::query()->fromSub($rows, 'free_stock')->groupBy('item_id')
+            ->selectRaw('item_id, SUM(free_qty) AS available_qty');
+    }
+
+    /** 返回 [挑中的库存行, 还差多少]。写入前调用方须先锁物料，等锁后用当前读重算余额。 */
     public function freeStockPicks(Item $item, float $qty): array
     {
-        $holds = MaterialDeliveryService::holds();
         $left = $qty;
         $picks = [];
-        $balances = $this->availability->outboundBalanceQuery([(int) $item->id])
-            ->where(fn ($q) => $q->whereNull('erp_warehouses.management_scope')->orWhere('erp_warehouses.management_scope', '!=', 'office'))
-            ->orderByRaw(self::FIFO_BALANCE)->orderBy('erp_inventory_balances.id')->get();
+        $balances = $this->freeStockRows((int) $item->id)
+            ->orderByRaw(self::FIFO_BALANCE)->orderBy('erp_inventory_balances.id')
+            ->when(DB::transactionLevel() > 0, fn ($q) => $q->lockForUpdate())->get();
         foreach ($balances as $balance) {
             if ($left <= self::EPS) break;
-            $available = round($this->availability->availableForOutbound($balance) - (float) ($holds['balances'][(int) $balance->id] ?? 0), 4);
+            $available = (float) $balance->free_qty;
             if ($available <= self::EPS) continue;
             $take = round(min($available, $left), 4);
             $picks[] = ['balance_id' => (int) $balance->id, 'qty' => $take];
@@ -783,8 +817,8 @@ final class MaterialIssueService
         return $this->projectAvailability($this->balanceQuery($item, $wo), $item, $holds);
     }
 
-    /** 只按相同追溯方式和商品批次资格分组，序列号始终按库存行自己的物料匹配。保存时再持锁核验。 */
-    private function projectAvailability($query, Item $item, array $holds)
+    /** 每批向下截到四位，不能四舍五入后挤占预留或冻结数量。 */
+    private function availableExpression(array $holds): string
     {
         $held = '0';
         if ($holds['balances']) {
@@ -792,7 +826,13 @@ final class MaterialIssueService
             foreach ($holds['balances'] as $id => $qty) $held .= ' WHEN '.(int) $id.' THEN '.number_format((float) $qty, 4, '.', '');
             $held .= ' ELSE 0 END';
         }
-        $available = 'TRUNCATE(GREATEST(0, LEAST(erp_inventory_balances.quantity_available, erp_inventory_balances.quantity_on_hand - erp_inventory_balances.quantity_locked - erp_inventory_balances.quantity_defective - erp_inventory_balances.quantity_pending) - '.$held.'), 4)';
+        return 'TRUNCATE(GREATEST(0, LEAST(erp_inventory_balances.quantity_available, erp_inventory_balances.quantity_on_hand - erp_inventory_balances.quantity_locked - erp_inventory_balances.quantity_defective - erp_inventory_balances.quantity_pending) - '.$held.'), 4)';
+    }
+
+    /** 只按相同追溯方式和商品批次资格分组，序列号始终按库存行自己的物料匹配。保存时再持锁核验。 */
+    private function projectAvailability($query, Item $item, array $holds)
+    {
+        $available = $this->availableExpression($holds);
         if ($item->serialTrackingMode() !== 'none') {
             $heldSerials = implode(',', array_map('intval', array_keys($holds['serials']))) ?: '0';
             $count = "(SELECT COUNT(*) FROM erp_inventory_serials AS ds WHERE ds.inventory_balance_id = erp_inventory_balances.id AND ds.item_id = erp_inventory_balances.item_id AND ds.serial_status = 'available' AND ds.id NOT IN (".$heldSerials.'))';

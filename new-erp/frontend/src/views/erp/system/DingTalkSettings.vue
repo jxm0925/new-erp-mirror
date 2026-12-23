@@ -285,6 +285,7 @@ export default {
       for (const { key } of this.seasons) {
         this.config[key] = { ...config[key], lunch_hours: hours(config[key].lunch_hours) }
       }
+      this._savedConfig = JSON.stringify(this.config)
       this.initial = emptySecret()
       this.hideSecrets()
     },
@@ -305,15 +306,24 @@ export default {
         this.busy = ''
       }
     },
-    async refreshSummary() {
+    async refreshSummary({ fromTab = false } = {}) {
+      if (fromTab && this._summaryLoading) return
       // 绑定回执不含全局统计。只更新人数，不能用新版本号替换尚未提交的作息草稿所依据的版本。
       const request = ++this.summaryRequest
+      this._summaryLoading = request
       try {
         const { data } = await getDingTalkConfig()
         if (request !== this.summaryRequest) return
+        // 正常 load 会卸载绑定弹窗。切回时仅在无草稿且没有操作进行时更新整份配置。
+        if (fromTab && !this.busy && !this.rotateVisible && !this.decryptVisible && !this.$refs.bindings?.visible &&
+          !Object.values(this.initial).some(Boolean) && this.enabled === this.saved.enabled && JSON.stringify(this.config) === this._savedConfig) {
+          return this.applyConfig(data.data)
+        }
         this.publish({ ...this.saved, binding_summary: data.data.binding_summary })
       } catch (err) {
-        if (request === this.summaryRequest) this.$message.warning('映射已更新，人数刷新失败，请刷新配置')
+        if (request === this.summaryRequest) this.$message.warning(fromTab ? '钉钉配置刷新失败' : '映射已更新，人数刷新失败，请刷新配置')
+      } finally {
+        if (request === this._summaryLoading) this._summaryLoading = null
       }
     },
     fail(message) {

@@ -105,6 +105,7 @@ final class StorageFileCatalog
                     'cash_document' => ['erp_finance_cash_documents', 'document_no'],
                     'account_transfer' => ['erp_finance_account_transfers', 'transfer_no'],
                     'finance_invoice' => ['erp_finance_invoices', 'document_no'],
+                    'payment_request' => ['erp_payment_requests', 'request_no'],
                 ];
                 $numbers = [];
                 foreach ($types as $type => [$parent, $number]) {
@@ -137,6 +138,7 @@ final class StorageFileCatalog
         }
 
         foreach ($query->cursor() as $a) {
+            $payment = $module === 'finance_attachment' && in_array($a->document_type, ['payment_request', 'payment_user_payee'], true);
             $status = match ($module) {
                 'work_order_drawing' => in_array($a->status, ['replaced', 'deleted'], true) ? 'historical' : 'in_use',
                 'approval_attachment' => $a->task_id !== null ? 'in_use' : 'historical',
@@ -150,7 +152,13 @@ final class StorageFileCatalog
                 'purchase_attachment' => $a->status !== 'active' ? 'historical' : ($a->document_id === null ? 'unused' : 'in_use'),
                 'aftersales_attachment' => $a->status !== 'active' ? 'historical'
                     : ($a->case_id === null && $a->claim_id === null ? 'unused' : 'in_use'),
-                'finance_attachment' => $a->status === 'active' ? 'in_use' : 'historical',
+                'finance_attachment' => match (true) {
+                    // 退回换码仍需保留原付款记录。仅未绑定的草稿按既有保护期进入清理候选。
+                    $a->document_type === 'payment_request' && $a->status === 'replaced' => 'in_use',
+                    $a->status !== 'active' => 'historical',
+                    $payment && $a->document_id === null => 'unused',
+                    default => 'in_use',
+                },
             };
             $refs = array_values($requests[$a->id] ?? []);
             $route = match ($module) {
@@ -162,6 +170,7 @@ final class StorageFileCatalog
                 ?? $a->claim_id ?? $a->approval_task_id ?? $a->subject_id ?? null;
             yield [
                 'module' => $module, 'id' => $a->id, 'table' => $table, 'disk' => $a->storage_disk,
+                'payment_attachment_id' => $payment ? $a->id : null,
                 'storage_path' => $a->storage_path, 'file_name' => $a->original_name ?? $a->name,
                 'file_size' => $a->file_size ?? $a->size, 'usage_status' => $status,
                 'usage_detail' => match ($status) {

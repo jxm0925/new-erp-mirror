@@ -287,6 +287,9 @@ class PurchaseWorkflowApplicationService
             }
 
             if ($action === 'confirm') {
+                if (empty($request->required_date)) {
+                    throw ValidationException::withMessages(['required_date' => '请先填写采购交期后再确认需求。']);
+                }
                 app(PurchaseManagementScopeService::class)->assertDocumentScope($request);
                 app(PurchaseRequestSalesAllocationService::class)->assertCanAdvance($request, $actor);
                 app(PurchaseRequestProductionSourceService::class)->assertCanAdvance($request, $actor);

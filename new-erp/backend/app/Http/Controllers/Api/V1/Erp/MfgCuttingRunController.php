@@ -5,16 +5,38 @@ namespace App\Http\Controllers\Api\V1\Erp;
 use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
+use App\Services\Erp\Manufacturing\CuttingRunItems;
 use App\Services\Erp\Manufacturing\CuttingRunService;
 use Illuminate\Http\Request;
 
-/** 集中开料记录：选 BOM 开一批、按实际计时、切完登记件数；工单下料「已备料」按件数领走工时。 */
+/** 集中开料：自由开料入正式库存，旧 BOM 批次继续按件分配。 */
 class MfgCuttingRunController extends Controller
 {
-    public function boms(Request $request, CuttingRunService $runs)
+    private function filters(Request $request): array
     {
         $this->user($request, false);
-        return response()->json(['data' => $runs->boms($request->validate(['keyword' => 'nullable|string|max:120']))]);
+        return $request->validate(['keyword' => 'nullable|string|max:120', 'category_id' => 'nullable|integer|min:1',
+            'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:50']);
+    }
+
+    public function outputItems(Request $request, CuttingRunItems $items)
+    {
+        return response()->json(['data' => $items->outputItems($this->filters($request))]);
+    }
+
+    public function materialCategories(Request $request, CuttingRunItems $items)
+    {
+        return response()->json(['data' => $items->materialCategories($this->filters($request))]);
+    }
+
+    public function materialCandidates(Request $request, CuttingRunItems $items)
+    {
+        return response()->json(['data' => $items->materialCandidates($this->filters($request))]);
+    }
+
+    public function boms(Request $request, CuttingRunService $runs)
+    {
+        return response()->json(['data' => $runs->boms($this->filters($request))]);
     }
 
     public function index(Request $request, CuttingRunService $runs)
@@ -34,8 +56,24 @@ class MfgCuttingRunController extends Controller
     public function store(Request $request, CuttingRunService $runs)
     {
         $user = $this->user($request, true);
-        $data = $request->validate(['bom_id' => 'required|integer|min:1', 'set_qty' => 'required|integer|min:1|max:10000', 'remark' => 'nullable|string|max:500']);
-        return response()->json(['message' => '已开始开料并计时，切完点「切完结束」登记件数。', 'data' => $runs->start($data, $user)]);
+        $data = $request->validate(['mode' => 'sometimes|in:bom,free_stock', 'remark' => 'nullable|string|max:500'] +
+            ($request->input('mode') === 'free_stock'
+                ? ['output_item_id' => 'required|integer|min:1']
+                : ['bom_id' => 'required|integer|min:1', 'set_qty' => 'required|integer|min:1|max:10000']));
+        return response()->json(['message' => '已开始开料并计时。', 'data' => $runs->start($data, $user)]);
+    }
+
+    public function registerInput(Request $request, int $id, CuttingRunService $runs)
+    {
+        $user = $this->user($request, true);
+        $run = $runs->registerInput($id, $request->only(['item_id', 'qty', 'client_command_id', 'remark']), $user);
+        return response()->json(['message' => '原料实耗已登记。', 'data' => $run]);
+    }
+
+    public function revokeInput(Request $request, int $id, int $inputId, CuttingRunService $runs)
+    {
+        $run = $runs->revokeInput($id, $inputId, $this->user($request, true));
+        return response()->json(['message' => '已撤销，原料已退回原库位。', 'data' => $run]);
     }
 
     public function action(Request $request, int $id, CuttingRunService $runs)
@@ -43,12 +81,14 @@ class MfgCuttingRunController extends Controller
         $user = $this->user($request, true);
         $action = $request->validate(['action' => 'required|in:start,pause,finish,cancel'])['action'];
         if ($action === 'finish') {
-            $data = $request->validate(['client_command_id' => 'required|string|max:120', 'expected_version' => 'required|integer|min:1', 'remark' => 'nullable|string|max:500',
-                'lines' => 'required|array|min:1|max:200', 'lines.*.line_key' => 'required|string|max:160|distinct', 'lines.*.actual_pieces' => 'required|integer|min:0|max:100000']);
-            $commandId = $data['client_command_id']; unset($data['client_command_id']);
+            $commandId = $request->validate(['client_command_id' => 'required|string|max:120'])['client_command_id'];
+            $data = $request->only(['expected_version', 'remark', 'lines', 'output_qty', 'warehouse_id', 'location_id']);
             $auth = app(AuthContextService::class);
             $result = app(\App\Services\Erp\WarehouseCommandService::class)->run('cutting_run.finish', $id, $commandId, $data,
                 $user, $auth->permissionCodes($user), $auth->isSuperAdmin($user))['result'];
+            if (($result['mode'] ?? null) === 'free_stock') {
+                return response()->json(['message' => $result['inventory_receipt_transaction_id'] ? '已结束，产出已记入正式库存。' : '已按零产出结束。', 'data' => $result]);
+            }
             return response()->json(['message' => $result['status'] === 'awaiting_confirm' ? '实际件数已记录并停止计时，请下料人补齐各来源实际余料登记。'
                 : '已结束，切好的件和实际工时可以按工单领用。', 'data' => $result]);
         }

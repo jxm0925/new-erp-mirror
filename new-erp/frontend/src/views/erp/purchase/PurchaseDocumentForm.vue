@@ -101,14 +101,14 @@
             </template>
             <paged-record-select v-model="defaultWarehouseId" clearable placeholder="选填，用于新增行默认仓库" entity="warehouses" :params="{ management_scope: form.management_scope, statuses: ['enabled', 'active'] }" :selected-rows.sync="warehouses" title="选择默认目标仓库" @change="onHeaderDefaultWarehouseChange" />
           </el-form-item>
-          <el-form-item>
+          <el-form-item prop="required_date">
             <template slot="label">
               <span class="label-action-row">
-                <span>默认期望交期</span>
-                <button v-if="defaultExpectedDate && form.items.length" type="button" class="field-sync-link" @click="syncDefaultDateToLines">同步到明细</button>
+                <span>采购交期</span>
+                <button v-if="form.required_date && form.items.length" type="button" class="field-sync-link" @click="syncDefaultDateToLines">同步到明细</button>
               </span>
             </template>
-            <el-date-picker v-model="defaultExpectedDate" value-format="yyyy-MM-dd" placeholder="选填，用于新增行默认交期" @change="onHeaderDefaultDateChange" />
+            <el-date-picker v-model="form.required_date" value-format="yyyy-MM-dd" placeholder="请选择采购交期" @change="onHeaderDefaultDateChange" />
           </el-form-item>
           <el-form-item label="单据状态">
             <div class="readonly-status-box">
@@ -191,6 +191,7 @@
     </section>
 
     <section class="detail-workspace">
+      <purchase-sales-custom-context :rows="salesCustomContext" />
       <section v-if="type==='request'" class="form-card items-card">
         <div class="section-title">
           <div class="title-with-bar">
@@ -733,6 +734,7 @@ import { listPurchaseSalesDemands, listPurchaseSalesCandidates, listPurchaseWork
 import { reserveForCreatePage, clearCreatePageReservation } from '@/utils/documentNumberReservation'
 import PurchaseItemPicker from '@/components/purchase/PurchaseItemPicker.vue'
 import PurchaseAttachmentPanel from '@/components/purchase/PurchaseAttachmentPanel.vue'
+import PurchaseSalesCustomContext from '@/components/purchase/PurchaseSalesCustomContext.vue'
 import { purchaseScopes, purchaseScopeLabel, purchaseScopeIssue, purchaseSourceLocked, purchaseScopeMatches, validPurchaseScope } from '@/utils/purchaseManagementScope.mjs'
 import { planAllocation } from '@/utils/purchasePlanAllocation'
 import PurchaseDocumentLines from '@/components/purchase/PurchaseDocumentLines.vue'
@@ -741,11 +743,15 @@ import purchaseDocumentLineMethods from '@/components/purchase/purchaseDocumentL
 
 export default {
   mixins: [cachedPageRoute],
-  components: { PagedRecordSelect, PurchaseItemPicker, PurchaseAttachmentPanel, PurchaseDocumentLines, PurchaseSupplierOverrideDialog },
+  components: { PagedRecordSelect, PurchaseItemPicker, PurchaseAttachmentPanel, PurchaseSalesCustomContext, PurchaseDocumentLines, PurchaseSupplierOverrideDialog },
   props: { type: { type: String, required: true } },
   data: () => ({
     form: { management_scope: 'factory', items: [] },
     documentRevision: 0,
+    savedSalesOrderId: null,
+    salesPreviewRows: null,
+    salesPreviewRevision: 0,
+    salesDemandOrigin: null,
     warehouseRevision: 0,
     scopeChanging: false,
     saving: false,
@@ -778,6 +784,34 @@ export default {
     showOrderRecommend: true
   }),
   computed: {
+    salesDemandChanged() {
+      const source = this.salesDemandOrigin
+      return !!source && (this.form.source_type !== 'sales' || Number(this.form.source_id) !== source.orderId
+        || !this.form.items.includes(source.line) || Number(source.line.item_id) !== source.itemId)
+    },
+    salesPreviewOrderId() {
+      if (this.type !== 'request' || this.form.source_type !== 'sales' || !this.form.source_id) return null
+      const id = Number(this.form.source_id)
+      // 保存过的单据自带本单资料。新增、换单或补入新物料时才按来源订单读取，避免受待采列表分页影响。
+      return id !== this.savedSalesOrderId || this.form.items.some(line => line.item_id && !line.id) ? id : null
+    },
+    salesCustomContext() {
+      const savedRows = this.form.sales_custom_context || []
+      const materialIds = new Set(this.form.items.map(line => Number(line.item_id)).filter(Boolean))
+      if (this.salesPreviewOrderId) {
+        // 待采入口已有当前行的资料，整单查询返回前可直接查看。换单或换料后不再沿用。
+        const source = this.salesDemandOrigin
+        const fallback = source && !this.salesDemandChanged ? [source.demand] : savedRows
+        return (this.salesPreviewRows || fallback).filter(row => Number(row.sales_order_id) === this.salesPreviewOrderId
+          && (!materialIds.size || materialIds.has(Number(row.item_id))))
+      }
+      if (this.savedSalesOrderId && !this.form.source_id) return []
+      const lineIds = new Set(this.form.items.map(line => Number(line.id)).filter(Boolean))
+      return savedRows.filter(row => {
+        const sources = row[`${this.type}_item_ids`]
+        return materialIds.has(Number(row.item_id)) && (!sources?.length || sources.some(id => lineIds.has(Number(id))))
+      })
+    },
     accessIssue() {
       if (!this.pageRoute.params.id) return this.$can(`purchase.${this.type}.create`) ? '' : '没有该采购单据的创建权限'
       return this.canEditDocument() ? '' : '编辑该采购单据需要同时具备查看和编辑权限'
@@ -863,7 +897,11 @@ export default {
     headerRules() {
       const required = message => [{ required: true, message, trigger: ['change', 'blur'] }]
       if (this.type === 'order') return { supplier_id: required('请选择供应商'), order_date: required('请选择订单日期'), expected_arrival_date: required('提交订单前请填写预计到货日期') }
-      if (this.type === 'request' && this.form.source_type === 'sales' && !this.legacySalesSource) return { source_id: required('请选择需求所属的销售订单') }
+      if (this.type === 'request') {
+        const rules = { required_date: required('请选择采购交期') }
+        if (this.form.source_type === 'sales' && !this.legacySalesSource) rules.source_id = required('请选择需求所属的销售订单')
+        return rules
+      }
       return {}
     },
     planSourceText() {
@@ -950,6 +988,26 @@ export default {
     expectedOrderCount() { return new Set(this.form.items.flatMap(i => (i.splits || []).map(s => s.supplier_id).filter(Boolean))).size }
   },
   watch: {
+    salesDemandChanged(changed) {
+      if (!changed) return
+      // 换客户或换料时不能把原销售行的定制说明写入新单，只清理本次带入且未人工修改的备注。
+      const { line, remark } = this.salesDemandOrigin
+      if (this.form.remark === remark) this.form.remark = ''
+      if (line.remark === remark) line.remark = ''
+      this.salesDemandOrigin = null
+    },
+    async salesPreviewOrderId(id) {
+      const revision = ++this.salesPreviewRevision
+      this.salesPreviewRows = null
+      if (!id) return
+      const current = () => !this._isDestroyed && revision === this.salesPreviewRevision && id === this.salesPreviewOrderId
+      try {
+        const { data } = await listPurchaseSalesDemands({ sales_order_id: id })
+        if (current()) this.salesPreviewRows = data.sales_custom_context || []
+      } catch (error) {
+        if (current()) this.$message.error(error.userMessage || '关联销售图纸与定制要求加载失败，请清空后重新选择销售订单')
+      }
+    },
     type(newType, oldType) {
       if (newType !== oldType) this.initializeDocument()
     },
@@ -1024,8 +1082,10 @@ export default {
         this.recommendLoading = false
         this.$set(document, 'management_scope', scope)
         this.$set(document, 'items', [])
-        if (this.type === 'request') this.addRequestLine()
-        else if (this.type === 'plan') this.addPlanItem()
+        if (this.type === 'request') {
+          this.$set(document, 'required_date', '')
+          this.addRequestLine()
+        } else if (this.type === 'plan') this.addPlanItem()
         else this.addLine()
         this.activeIndex = 0
         await this.loadScopedWarehouses()
@@ -1122,19 +1182,22 @@ export default {
           filled++
         }
       })
-      if (filled > 0) this.$message.success(`已为 ${filled} 行空白交期明细填入默认期望交期：${value}`)
+      const label = this.type === 'request' ? '采购交期' : '默认期望交期'
+      if (filled > 0) this.$message.success(`已为 ${filled} 行空白交期明细填入${label}：${value}`)
     },
     syncDefaultDateToLines() {
-      if (!this.defaultExpectedDate) return this.$message.warning('请先在基础信息中选择默认期望交期')
+      const isRequest = this.type === 'request'
+      const date = isRequest ? this.form.required_date : this.defaultExpectedDate
+      if (!date) return this.$message.warning(isRequest ? '请先在基础信息中选择采购交期' : '请先在基础信息中选择默认期望交期')
       this.form.items.forEach(row => {
-        this.$set(row, 'expected_date', this.defaultExpectedDate)
+        this.$set(row, 'expected_date', date)
         if (this.type === 'plan') {
           ;(row.splits || []).forEach(split => {
-            if (!split.expected_date) this.$set(split, 'expected_date', this.defaultExpectedDate)
+            if (!split.expected_date) this.$set(split, 'expected_date', date)
           })
         }
       })
-      this.$message.success(`已同步期望交期（${this.defaultExpectedDate}）到全部 ${this.form.items.length} 行明细`)
+      this.$message.success(`已同步${isRequest ? '采购交期' : '期望交期'}（${date}）到全部 ${this.form.items.length} 行明细`)
     },
     syncOrderArrivalDateToLines() {
       if (!this.form.expected_arrival_date) return this.$message.warning('请先在基础信息中填写预计到货日期')
@@ -1176,7 +1239,7 @@ export default {
     async batchSetDeliveryDate() {
       if (!this.selectedRequestRows.length) return this.$message.warning('请先勾选需要设置交期的物料行')
       try {
-        const { value } = await this.$prompt('请输入统一期望交期 (YYYY-MM-DD)', '批量设置期望交期', {
+        const { value } = await this.$prompt('请输入统一采购交期 (YYYY-MM-DD)', '批量设置采购交期', {
           inputType: 'date',
           inputValue: new Date().toISOString().slice(0, 10),
           confirmButtonText: '应用到所选行'
@@ -1185,7 +1248,7 @@ export default {
           this.selectedRequestRows.forEach(row => {
             this.$set(row, 'expected_date', value)
           })
-          this.$message.success(`已为 ${this.selectedRequestRows.length} 行设置期望交期：${value}`)
+          this.$message.success(`已为 ${this.selectedRequestRows.length} 行设置采购交期：${value}`)
         }
       } catch (e) {
         // cancel
@@ -1201,6 +1264,10 @@ export default {
     },
     async initializeDocument() {
       const revision = ++this.documentRevision
+      this.salesPreviewRevision++
+      this.salesPreviewRows = null
+      this.savedSalesOrderId = null
+      this.salesDemandOrigin = null
       this.documentIssue = ''
       this.attachmentDraftToken = ''
       this.attachmentUploading = false
@@ -1248,24 +1315,31 @@ export default {
             return
           } finally { if (revision === this.documentRevision) this.loadingExisting = false }
         }
+        if (revision === this.documentRevision && this.type === 'request') {
+          // 初始化替换表单会触发 Element 自动校验，首次展示只标必填。
+          this.$nextTick(() => this.$refs.headerForm?.clearValidate('required_date'))
+        }
         if (revision === this.documentRevision) await this.reserveNumber()
       }
       if (revision === this.documentRevision && !this.documentIssue) await this.loadScopedWarehouses()
     },
     async applySalesDemand(revision) {
-      const { data } = await listPurchaseSalesDemands({ fulfillment_id: this.pageRoute.query.sales_demand_id, per_page: 10 })
+      const fulfillmentId = this.pageRoute.query.sales_demand_id
+      const { data } = await listPurchaseSalesDemands({ fulfillment_id: fulfillmentId, per_page: 10 })
       if (revision !== this.documentRevision) return
-      const demand = (data.data || [])[0]
-      if (!demand || !demand.item || Number(demand.pending_base_qty) <= 0) throw new Error('该销售需求已变化或已不在待采范围，请返回列表刷新')
+      const demand = (data.data || []).find(row => Number(row.fulfillment_id) === Number(fulfillmentId))
+      const pendingQty = Number(demand?.pending_base_qty)
+      if (!demand?.item || !Number.isFinite(pendingQty) || pendingQty <= 0) throw new Error('该销售需求已变化或已不在待采范围，请返回列表刷新')
       const remark = `${demand.sales_order_no} 第 ${demand.line_no} 行${demand.is_special_customized ? ' · 特殊定制：' + (demand.customization_description || '') : ''}`
       const line = {
         item_id: demand.item_id, item: demand.item, spec_model: demand.spec || '',
-        purchase_unit_id: demand.base_unit_id, purchase_quantity: Number(demand.pending_base_qty),
+        purchase_unit_id: demand.base_unit_id, purchase_quantity: pendingQty,
         expected_date: String(demand.required_delivery_date || '').slice(0, 10),
         warehouse_id: null, priority: 'normal', remark, _conversionOptions: []
       }
-      this.form = { ...this.form, management_scope: 'factory', source_type: 'sales',
+      this.form = { ...this.form, management_scope: 'factory', source_type: 'sales', required_date: line.expected_date,
         source_id: demand.sales_order_id, source_no: demand.sales_order_no, remark, items: [line] }
+      this.salesDemandOrigin = { orderId: Number(demand.sales_order_id), itemId: Number(demand.item_id), line, remark, demand }
       this.rememberItem(demand.item)
       // 待采量按销售冻结的基本单位带入，不能把销售单位数量误当采购单位数量。
       await this.loadLineConversions(line, false)
@@ -1275,7 +1349,7 @@ export default {
       this.attachmentDraftToken = this.newDraftToken()
       const scope = this.pageRoute.query.management_scope
       const managementScope = validPurchaseScope(scope) ? scope : 'factory'
-      if (this.type === 'request') this.form = { management_scope: managementScope, request_no: '', request_date: today, source_type: 'manual', items: [{ item_id: null, spec_model: '', purchase_quantity: 1, expected_date: this.defaultExpectedDate || '', warehouse_id: this.defaultWarehouseId || null, priority: 'normal' }] }
+      if (this.type === 'request') this.form = { management_scope: managementScope, request_no: '', request_date: today, required_date: '', source_type: 'manual', items: [{ item_id: null, spec_model: '', purchase_quantity: 1, expected_date: '', warehouse_id: this.defaultWarehouseId || null, priority: 'normal' }] }
       if (this.type === 'plan') this.form = { management_scope: managementScope, plan_no: '', plan_date: today, items: [{ _rowKey: Date.now(), item_id: null, spec_model: '', unit_id: null, purchase_quantity: 1, expected_date: this.defaultExpectedDate || '', splits: [] }] }
       if (this.type === 'order') this.form = { management_scope: managementScope, purchase_order_no: '', supplier_id: null, order_date: today, expected_arrival_date: '', currency: 'CNY', tax_mode: 'tax_included', freight_amount: 0, discount_amount: 0, items: [{ item_id: null, spec_model: '', qty: 1, unit_price: 0, amount: 0, tax_rate: 13, expected_arrival_date: '' }] }
     },
@@ -1300,6 +1374,7 @@ export default {
       const res = await getPurchase(map[this.type], this.pageRoute.params.id)
       if (revision !== this.documentRevision) return
       const data = res.data
+      if (this.type === 'request' && data.source_type === 'sales') this.savedSalesOrderId = Number(data.source_id)
       if (!this.editableState(data)) {
         this.documentIssue = this.type === 'request' ? '当前采购需求已不可编辑' : '只有草稿状态的采购计划或订单可以编辑'
         return
@@ -1308,7 +1383,11 @@ export default {
       this.attachmentDraftToken = ''
       ;(data.items || []).forEach(line => this.rememberItem(line.item))
       let document
-      if (this.type === 'request') document = { ...data, items: (data.items || []).map(i => ({ ...i, spec_model: i.spec_model || i.item?.spec_model || i.item?.spec || i.item?.model || '', purchase_quantity: Number(i.purchase_conversion_snapshot?.purchase_qty ?? i.request_qty), purchase_unit_id: i.purchase_conversion_snapshot?.purchase_unit_id || i.unit_id })) }
+      if (this.type === 'request') document = {
+        ...data,
+        required_date: String(data.required_date || data.items?.find(i => i.expected_date)?.expected_date || '').slice(0, 10),
+        items: (data.items || []).map(i => ({ ...i, spec_model: i.spec_model || i.item?.spec_model || i.item?.spec || i.item?.model || '', purchase_quantity: Number(i.purchase_conversion_snapshot?.purchase_qty ?? i.request_qty), purchase_unit_id: i.purchase_conversion_snapshot?.purchase_unit_id || i.unit_id }))
+      }
       if (this.type === 'plan') document = { ...data, items: (data.items || []).map(i => ({ _rowKey: i.id || (Date.now() + Math.random()), ...i, spec_model: i.spec_model || i.item?.spec_model || i.item?.spec || i.item?.model || '', purchase_quantity: Number(i.purchase_conversion_snapshot?.purchase_qty ?? i.required_qty ?? i.plan_qty), purchase_unit_id: i.purchase_conversion_snapshot?.purchase_unit_id || i.unit_id, splits: (i.splits || []).map(s => ({ ...s, purchase_quantity: Number(s.purchase_conversion_snapshot?.purchase_qty ?? s.purchase_qty), purchase_unit_id: s.purchase_conversion_snapshot?.purchase_unit_id || i.unit_id, purchase_unit_price: purchasePriceText(s.purchase_conversion_snapshot?.purchase_unit_price ?? s.unit_price), unit_price: purchasePriceText(s.unit_price), tax_rate: Number(s.tax_rate) })) })) }
       if (this.type === 'order') document = { ...data, discount_amount: Number(data.discount_amount || 0), freight_amount: Number(data.freight_amount || 0), items: (data.items || []).map(i => ({ ...i, spec_model: i.spec_model || i.item?.spec_model || i.item?.spec || i.item?.model || '', qty: Number(i.purchase_qty || i.order_qty), unit_price: purchasePriceText(i.purchase_unit_price ?? i.unit_price), amount: roundInvoiceAmount(i.amount ?? purchaseLineAmount(i.purchase_qty || i.order_qty, i.purchase_unit_price ?? i.unit_price)), tax_rate: Number(i.tax_rate), _conversionOptions: [] })) }
       const lines = document.items
@@ -1375,7 +1454,7 @@ export default {
       if (this.activeIndex >= this.form.items.length) this.activeIndex = Math.max(0, this.form.items.length - 1)
     },
     addRequestLine() {
-      const defaultDate = this.defaultExpectedDate || this.form.items.find(r => r.expected_date)?.expected_date || ''
+      const defaultDate = this.form.required_date || this.form.items.find(r => r.expected_date)?.expected_date || ''
       const defaultWarehouse = this.defaultWarehouseId || this.form.items.find(r => r.warehouse_id)?.warehouse_id || null
       this.form.items.push({ item_id: null, spec_model: '', purchase_quantity: 1, expected_date: defaultDate, warehouse_id: defaultWarehouse, priority: 'normal' })
     },
@@ -1497,7 +1576,7 @@ export default {
         return this.$message.info('所选物料均已在当前明细中，未添加重复行')
       }
 
-      const defaultDate = this.defaultExpectedDate || this.form.items.find(r => r.expected_date)?.expected_date || ''
+      const defaultDate = (this.type === 'request' ? this.form.required_date : this.defaultExpectedDate) || this.form.items.find(r => r.expected_date)?.expected_date || ''
       const defaultWarehouse = this.defaultWarehouseId || this.form.items.find(r => r.warehouse_id)?.warehouse_id || null
       const defaultOrderArrivalDate = this.form.expected_arrival_date || ''
       const addedOrderLines = []
@@ -1885,13 +1964,14 @@ export default {
     },
     payload() {
       let payload
-      if (this.type === 'request') payload = { ...this.form, items: this.form.items.map(i => {
-        const line = { ...i, purchase_quantity: purchaseDecimal(i.purchase_quantity), expected_conversion_fingerprint: i._planningPreview?.conversion_fingerprint }
+      if (this.type === 'request') payload = { ...this.form, required_date: this.form.required_date, items: this.form.items.map(i => {
+        const line = { ...i, expected_date: i.expected_date || this.form.required_date, purchase_quantity: purchaseDecimal(i.purchase_quantity), expected_conversion_fingerprint: i._planningPreview?.conversion_fingerprint }
         delete line.sales_allocations
         return line
       }) }
       else if (this.type === 'plan') payload = { ...this.form, items: this.form.items.map(i => ({ ...i, purchase_quantity: purchaseDecimal(i.purchase_quantity), expected_conversion_fingerprint: i._planningPreview?.conversion_fingerprint, splits: (i.splits || []).map(split => ({ ...split, purchase_quantity: purchaseDecimal(split.purchase_quantity), purchase_unit_price: purchaseDecimal(split.purchase_unit_price), expected_conversion_fingerprint: split._planningPreview?.conversion_fingerprint })) })) }
       else if (this.type === 'order') payload = { ...this.form, items: this.form.items.map(i => ({ ...i, order_qty: purchaseDecimal(i.qty), unit_price: purchaseDecimal(i.unit_price), expected_conversion_factor: this.effectiveConversionFactor(i) })) }
+      delete payload.sales_custom_context
       if (!this.pageRoute.params.id && this.reservation) {
         payload.reservation_token = this.reservation.reservation_token
         payload.creation_session_id = this.reservation.creation_session_id
@@ -1913,6 +1993,10 @@ export default {
     async save(submit) {
       if (this.scopeChanging || this.saving || this.loadingExisting) return
       if (!this.canSaveDraft || (submit && !this.canSubmitDocument)) return
+      if (this.type === 'request' && !this.form.required_date) {
+        this.$refs.headerForm && this.$refs.headerForm.validateField('required_date')
+        return this.$message.error('请选择采购交期')
+      }
       if (this.attachmentUploading) return this.$message.warning('附件正在上传，请稍后保存')
       const revision = this.documentRevision
       const document = this.form
@@ -1970,6 +2054,11 @@ export default {
         const writable = document.id ? this.canEditDocument() : this.$can(`purchase.${this.type}.create`)
         if (!writable || (submit && !this.hasSubmitPermission())) return this.$message.warning('当前操作权限已变化，请刷新页面')
         const api = this.type === 'request' ? savePurchaseRequest : this.type === 'plan' ? savePurchasePlan : savePurchaseOrder
+        // 若用户先切回列表再收到保存响应，列表已激活，不会再触发 activated。
+        // 只通知当前可见的看板重新查询，表单仍在前台时沿用原来的路由返回刷新。
+        const notifyBoard = () => {
+          if (this.$route.path !== this.pageRoute.path) window.dispatchEvent(new CustomEvent('erp:purchase-saved', { detail: this.type }))
+        }
         const orderLines = this.type === 'order' ? document.items.slice() : []
         let res
         try {
@@ -1978,7 +2067,7 @@ export default {
           if (revision === this.documentRevision && !this.showOrderConflict(e)) this.$message.error(e.userMessage || '保存失败')
           return
         }
-        if (revision !== this.documentRevision || document !== this.form) return
+        if (revision !== this.documentRevision || document !== this.form) return notifyBoard()
         const saved = res.data.data
         const savedId = saved.id
         const numberField = { request: 'request_no', plan: 'plan_no', order: 'purchase_order_no' }[this.type]
@@ -2030,6 +2119,9 @@ export default {
           this.$message.error(message)
           if (created) await this.openSavedDocument(savedId, 'edit')
           return
+        } finally {
+          // 即使确认失败，草稿也已保存，仍然影响待采量。
+          notifyBoard()
         }
         if (revision !== this.documentRevision) return
         this.$message.success(submit && this.type === 'request' ? '需求已确认，已锁定需求，可转采购计划' : submit && ['plan', 'order'].includes(this.type) ? res.data.message || '单据已提交' : '保存成功')
@@ -2049,6 +2141,42 @@ export default {
 <style scoped src="./purchase-form-shared.css"></style>
 <style scoped src="@/components/purchase/purchase-document-detail.css"></style>
 <style scoped>
+.detail-workspace > .purchase-sales-context {
+  margin-top: 0;
+}
+.purchase-form-page ::v-deep .el-loading-spinner .path,
+.purchase-item-picker ::v-deep .el-loading-spinner .path {
+  stroke: #008b4b;
+}
+.form-layout,
+.summary-metrics,
+.metric-item,
+.line-actions {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.compact-header-form .remark-span-4 {
+  grid-column: 1 / -1;
+}
+.purchase-form-page ::v-deep .plan-items-table td:last-child .cell {
+  display: flex;
+  justify-content: center;
+  padding: 0 2px;
+  gap: 12px;
+}
+.purchase-form-page ::v-deep .plan-items-table td:last-child .el-button {
+  margin-left: 0;
+  border: 0;
+  font-size: 12px;
+}
+.purchase-form-page ::v-deep .el-input-number:hover .el-input__inner:not([disabled]),
+::v-deep .supplier-split-dialog .el-input-number:hover .el-input__inner:not([disabled]) {
+  border-color: #008b4b !important;
+}
+::v-deep .supplier-split-dialog .el-input-number__increase:hover:not(.is-disabled),
+::v-deep .supplier-split-dialog .el-input-number__decrease:hover:not(.is-disabled) {
+  color: #008b4b;
+}
 .doc-no-pill,
 .bottom-actions-right,
 ::v-deep .supplier-split-dialog .mat-title-area {

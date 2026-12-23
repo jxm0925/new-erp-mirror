@@ -34,12 +34,8 @@ final class ShipmentPackageReadinessChecker
                 ->where('shipment_operation_type_snapshot', '!=', 'loading')
                 ->whereJsonContains('packing_content_ids', (int) $content->id)->get();
             if ($operations->isEmpty()) $this->fail('包裹缺少对应产品的前置发货作业（试水/打包）。');
-            foreach ($preDispatchNodes as $node) {
-                if (($node['shipment_operation_type'] ?? 'packing') === 'packing' && $content->packaging_scheme_id
-                    && (int) ($node['packaging_scheme_id'] ?? 0) !== (int) $content->packaging_scheme_id) continue;
-                if (! $operations->contains('routing_operation_id', $node['routing_operation_id'] ?? null))
-                    $this->fail('包裹尚未生成完整的前置发货作业，请先完成现场打包。');
-            }
+            if (! $this->coversPreDispatchNodes($preDispatchNodes, $operations, $route, $content->packaging_scheme_id))
+                $this->fail('包裹尚未生成完整的前置发货作业，请先完成现场打包。');
             foreach ($operations as $operation) {
                 $serialIds = $line->serial_snapshot['inventory_serial_ids'] ?? [];
                 if (count($serialIds) === 1 && ShipmentSerialResult::query()->where('operation_id', $operation->id)->where('shipment_line_id', $line->id)->exists()) {
@@ -50,6 +46,20 @@ final class ShipmentPackageReadinessChecker
             }
         }
         if ($contents->isEmpty()) $this->fail('请先配置真实包裹及产品明细。');
+    }
+
+    private function coversPreDispatchNodes(iterable $nodes, \Illuminate\Support\Collection $operations, array $route, ?int $schemeId): bool
+    {
+        foreach ($nodes as $node) {
+            $type = $node['shipment_operation_type'] ?? 'packing';
+            if ($type === 'packing' && ! empty($node['packaging_scheme_id']) && $schemeId
+                && (int) $node['packaging_scheme_id'] !== $schemeId) continue;
+            // 合箱的兜底件共用主件的打包作业，仍须检查该作业确实覆盖当前明细。
+            if (! empty($route['direct_accessory']) && empty($node['routing_operation_id'])) {
+                if (! $operations->contains(fn ($op) => $op->shipment_operation_type_snapshot === $type)) return false;
+            } elseif (! $operations->contains('routing_operation_id', $node['routing_operation_id'] ?? null)) return false;
+        }
+        return true;
     }
 
     public function packageReadiness(\Illuminate\Support\Collection $shipments, ?array $sourceContexts = null): array
@@ -90,14 +100,9 @@ final class ShipmentPackageReadinessChecker
                         && $op->shipment_operation_type_snapshot !== null && $op->shipment_operation_type_snapshot !== 'loading'
                         && in_array((int) $content->id, $op->packing_content_ids ?? [], true));
                     if ($ops->isEmpty()) { $blockers = ['包裹缺少对应产品的前置发货作业（试水/打包）。']; break; }
-                    foreach ($nodes as $node) {
-                        if (($node['shipment_operation_type'] ?? 'packing') === 'packing' && $content->packaging_scheme_id
-                            && (int) ($node['packaging_scheme_id'] ?? 0) !== (int) $content->packaging_scheme_id) continue;
-                        if (! $ops->contains('routing_operation_id', $node['routing_operation_id'] ?? null)) {
-                            $blockers = ['包裹尚未生成完整的前置发货作业，请先完成现场打包。']; break;
-                        }
+                    if (! $this->coversPreDispatchNodes($nodes, $ops, $route, $content->packaging_scheme_id)) {
+                        $blockers = ['包裹尚未生成完整的前置发货作业，请先完成现场打包。']; break;
                     }
-                    if ($blockers !== []) break;
                     foreach ($ops as $op) {
                         $rows = $results->get($op->id.':'.$line->id, collect());
                         if (count($line->serial_snapshot['inventory_serial_ids'] ?? []) === 1 && $rows->isNotEmpty()

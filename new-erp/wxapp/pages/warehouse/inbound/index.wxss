@@ -40,7 +40,8 @@
 
 .inbound-unit-tag.checked {
   color: #059669;
-  background: #d1fae5;
+  background: #ecfdf5;
+  border: 1rpx solid #a7f3d0;
 }
 
 .inbound-transfer-line {

@@ -40,17 +40,23 @@ final class SystemStorageFileController extends Controller
 
     public function detail(Request $request)
     {
-        return response()->json(['data' => $this->files->detail($this->authorizedKey($request))]);
+        $this->authorizeActor($request);
+
+        return response()->json(['data' => $this->files->detail($this->fileKey($request))]);
     }
 
     public function preview(Request $request)
     {
-        return $this->files->stream($this->authorizedKey($request), true);
+        [$actor] = $this->authorizeActor($request);
+
+        return $this->files->stream($this->fileKey($request), true, $actor);
     }
 
     public function download(Request $request)
     {
-        return $this->files->stream($this->authorizedKey($request), false);
+        [$actor] = $this->authorizeActor($request);
+
+        return $this->files->stream($this->fileKey($request), false, $actor);
     }
 
     public function scanOrphans(Request $request)
@@ -72,10 +78,8 @@ final class SystemStorageFileController extends Controller
         return response()->json($cleanup->cleanup($payload['items'], $user));
     }
 
-    private function authorizedKey(Request $request): string
+    private function fileKey(Request $request): string
     {
-        $this->authorizeActor($request);
-
         return $request->validate(['file_key' => 'required|string|max:2048'])['file_key'];
     }
 

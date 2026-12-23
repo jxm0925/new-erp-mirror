@@ -354,6 +354,7 @@ export default {
           this.adjustmentQuery.no = String(query.adjustment_no)
           this.adjustmentPagination.page = 1
         }
+        this.adjustmentLoading = true
         await this.loadAdjustmentReasons()
         if (!this._isDestroyed) this.loadAdjustments()
       }

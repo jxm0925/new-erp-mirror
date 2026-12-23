@@ -1,188 +1,317 @@
+<import src="../order-info.wxml" />
 <import src="../final-info.wxml" />
-<template name="delivery-line">
-  <view class="station-unit-main">
-    <view class="f-bold">{{row.item_name || row.item_code}} × {{row.qtyText}}{{row.unit_name}}</view>
-    <view wx:if="{{row.config_summary}}" class="f-muted">{{row.config_summary}}</view>
-    <view class="f-muted">明细 {{row.shipment_line_id}}{{row.item_code ? ' · ' + row.item_code : ''}}{{row.batch_no ? ' · 批次 ' + row.batch_no : ''}}</view>
-    <view wx:if="{{row.serialText}}" class="mono f-muted">SN {{row.serialText}}</view>
+
+<template name="station-photo">
+  <view wx:if="{{url && !failedImages[url]}}" class="wo-mc-photo {{small ? 'station-thumb' : ''}}" data-url="{{url}}" catchtap="previewProduct" aria-role="button" aria-label="放大产品图">
+    <image class="wo-mc-image" mode="aspectFit" src="{{url}}" data-url="{{url}}" binderror="hideProductImage" />
+    <text class="wo-mc-zoom">+</text>
   </view>
 </template>
-<template name="station-timer">
-  <view class="f-card">
-    <view class="f-heading"><text>{{stationName}}工时</text><text wx:if="{{detail.canPeople}}" class="f-link" bindtap="openPeople">协同人员 ›</text></view>
-    <view class="station-clock {{detail.my.timing ? 'running' : ''}}">
-      <view><view class="f-muted">本人本次计时</view><view class="station-clock-value mono">{{clockText}}</view></view>
-      <button wx:if="{{detail.canPause}}" class="mt-btn ghost mt-btn-mini" disabled="{{busy || pending}}" bindtap="pauseStation">暂停</button>
-      <text wx:elif="{{detail.canStart && detail.my.is_participant}}" class="f-link" bindtap="startStation">继续计时 ›</text>
-      <text wx:elif="{{!detail.my.is_participant}}" class="f-muted">{{detail.canStart ? '点底部开始' : detail.completed ? '作业已结束' : '未计时'}}</text>
+<template name="station-spec">
+  <view wx:if="{{row.specText}}" class="wo-mc-spec">{{row.specText}}</view>
+  <view wx:if="{{row.configTags.length}}" class="wo-config-tags">
+    <text wx:for="{{row.configTags}}" wx:key="text" class="mt-tag red">{{item.text}}</text>
+  </view>
+</template>
+<template name="station-line">
+  <view class="station-line">
+    <template is="station-photo" data="{{url: row.imageUrl, small: true, failedImages}}" />
+    <view class="station-unit-main">
+      <view class="wo-mc-title-row">
+        <text class="f-bold">{{row.productText}}</text>
+        <text class="f-red f-bold">× {{row.qtyText}} {{row.unitText}}</text>
+        <text wx:if="{{row.water_test_passed}}" class="mt-tag green">试水合格</text>
+      </view>
+      <template is="station-spec" data="{{row}}" />
+      <view wx:if="{{delivery}}" class="f-muted">明细 {{row.shipment_line_id}}{{row.item_code ? ' · ' + row.item_code : ''}}{{row.batch_no ? ' · 批次 ' + row.batch_no : ''}}</view>
+      <view wx:if="{{row.serialText}}" class="mono f-muted">SN {{row.serialText}}</view>
+      <view wx:if="{{row.packaging_scheme_name}}" class="f-muted">方案 {{row.packaging_scheme_name}}</view>
     </view>
-    <view wx:for="{{laborPeople}}" wx:key="employee_legacy_id" class="f-row"><text class="f-key">{{item.role === 'OWNER' ? '负责人' : '协同'}}</text><view class="f-value">{{item.name}} · {{item.timeText}} <text wx:if="{{item.is_timing}}" class="f-tag red">计时中</text></view></view>
-    <view wx:if="{{!laborPeople.length && companions.length}}" class="f-row"><text class="f-key">协同</text><view class="f-value"><text wx:for="{{companions}}" wx:key="legacy_id">{{index ? '、' : ''}}{{item.nickname || item.username}}</text></view></view>
   </view>
 </template>
-<template name="station-order">
-  <view wx:if="{{station === 'dispatch' && detail.order_info}}" class="f-card">
-    <view class="f-heading"><text>收货信息</text><text wx:if="{{detail.order_info.contact_phone}}" class="f-link" data-phone="{{detail.order_info.contact_phone}}" bindtap="callPhone">拨打 ›</text></view>
-    <view class="station-contact">{{detail.order_info.contact_name}} {{detail.order_info.contact_phone}}</view>
-    <view class="station-address">{{detail.order_info.address}} <text wx:if="{{detail.order_info.addressChanged}}" class="f-tag soft-red">销售已改</text></view>
-    <template is="final-order-notes" data="{{info: detail.order_info, customerRemark: true}}" />
-    <view class="f-muted station-order-meta">{{detail.order_info.customer_name}} · {{detail.order_info.sales_order_no}} · 销售 {{detail.order_info.salesperson_name}}</view>
-  </view>
-  <template wx:else is="final-order-card" data="{{info: detail.order_info}}" />
-</template>
-<view class="f-page has-footer station-detail">
+
+<view class="mt-page f-page has-footer production-detail station-detail">
   <view wx:if="{{error}}" class="mt-error" bindtap="load">{{error}}（点此重试）</view>
   <view wx:if="{{loading && !detail}}" class="mt-empty">正在读取作业…</view>
   <block wx:if="{{detail}}">
-    <view class="f-hero"><template is="final-flags" data="{{flags: detail.flags}}" /><view class="f-title">{{detail.title}}</view><view class="f-subtitle">{{detail.shipment_no}} · {{station === 'pick' ? '拣配 → 待发区' : station === 'water_test' ? '试水 → 打包' : station === 'pack' ? '打包 → 发货' : '确认后正式出库'}}</view></view>
-    <template wx:if="{{detail.my.timing}}" is="station-timer" data="{{detail, stationName, clockText, laborPeople, companions, busy, pending}}" />
+    <view class="wo-top-bg"></view>
+    <view class="wo-main-card">
+      <view class="wo-mc-head">
+        <view class="wo-mc-head-left">
+          <text class="mono wo-mc-wo-no">{{detail.shipment_no}}{{station === 'pack' && operation.package_no ? ' · ' + operation.package_no : ''}}</text>
+          <text wx:if="{{detail.order_info.is_urgent}}" class="mt-tag red">加急</text>
+          <text wx:if="{{detail.order_info.is_delay}}" class="mt-tag amber">延期</text>
+          <text wx:if="{{detail.order_info.is_customized || detail.order_info.is_special_customized}}" class="mt-tag amber">定制</text>
+          <text wx:if="{{station === 'dispatch'}}" class="mt-tag {{detail.order_info.funding_ready ? 'green' : 'amber'}}">{{detail.order_info.funding_ready ? detail.order_info.funding_label || '款已收齐' : '待放行'}}</text>
+          <text wx:if="{{detail.waterPassed}}" class="mt-tag green">试水合格</text>
+        </view>
+        <text class="mt-tag wo-mc-status-pill {{detail.statusTone}}">{{detail.statusText}}</text>
+      </view>
+      <view class="wo-mc-product">
+        <template is="station-photo" data="{{url: detail.product.imageUrl, failedImages}}" />
+        <view class="wo-mc-product-info">
+          <view class="wo-mc-title-row">
+            <text class="wo-mc-title">{{detail.product.title}}</text>
+            <text wx:if="{{detail.product.quantity}}" class="wo-mc-qty">{{detail.product.single ? '× ' : '共 '}}{{detail.product.quantity}}</text>
+          </view>
+          <template is="station-spec" data="{{row: detail.product}}" />
+        </view>
+      </view>
+      <view class="tk-flow-row">
+        <view class="f-bold">当前工位：<text class="f-red">{{stationName}}</text><text wx:if="{{detail.flowNext}}"> → {{detail.flowNext}}</text></view>
+        <view class="tk-flow-links">
+          <view class="tk-due">交期 <text class="f-red f-bold">{{detail.dueText || '-'}}</text></view>
+          <view wx:if="{{detail.sales_order_id}}" class="tk-order-progress" bindtap="openOrderProgress" aria-role="link">整单进度 ›</view>
+        </view>
+      </view>
+    </view>
+
+    <view wx:if="{{detail.completed && !pending}}" class="station-completed">
+      <van-icon name="checked" size="32rpx" />
+      <text>本步已完成{{nextStep && nextStep.station !== station ? '，已流转至「' + nextStep.label + '」工位' : ''}}</text>
+    </view>
+    <view class="station-tab-anchor"></view>
+    <view class="wo-seg-tabs {{station === 'pack' ? '' : 'two'}}">
+      <view class="wo-seg-item {{detailTab === 'work' ? 'active' : ''}}" data-tab="work" bindtap="switchDetailTab">
+        <text>{{station === 'dispatch' ? '发运' : stationName}}作业</text><view class="wo-seg-badge">{{detail.workCount}}</view>
+      </view>
+      <view wx:if="{{station === 'pack'}}" class="wo-seg-item {{detailTab === 'materials' ? 'active' : ''}}" data-tab="materials" bindtap="switchDetailTab">
+        <text>包装材料</text><view class="wo-seg-badge {{detail.needsCheck ? 'warn' : ''}}">{{detail.materialBadge}}</view>
+      </view>
+      <view class="wo-seg-item {{detailTab === 'docs' ? 'active' : ''}}" data-tab="docs" bindtap="switchDetailTab">
+        <text>图纸与订单</text><view class="wo-seg-badge">{{detail.docsCount}}</view>
+      </view>
+    </view>
+
+    <template is="pending-order-change" data="{{pendingChange: detail.pendingChange}}" />
     <template is="final-changes" data="{{changes: detail.changes}}" />
-    <template is="final-must-know" data="{{notice: detail.notice}}" />
-    <template wx:if="{{!detail.my.timing || station === 'dispatch'}}" is="station-order" data="{{detail, station}}" />
     <view wx:if="{{operationError}}" class="mt-error">{{operationError}}</view>
     <view wx:if="{{detail.routeBlockers.length && (station === 'pack' || station === 'dispatch')}}" class="f-card">
       <view class="f-heading f-red">发货工艺待配置</view>
       <view wx:for="{{detail.routeBlockers}}" wx:key="shipment_line_id" class="f-red">商品 {{item.item_name}}：{{item.message}}</view>
       <view wx:if="{{detail.routeBlockedOnly}}" class="f-muted station-section">本单暂无可打包明细或可发运物品，请先配置工艺路线后再安排{{station === 'pack' ? '打包' : '发运'}}。</view>
     </view>
-    <view wx:if="{{pending}}" class="f-card"><text>上次操作结果待确认</text><button class="mt-btn ghost mt-btn-mini" disabled="{{busy}}" bindtap="recover">重试原操作</button></view>
+    <view wx:if="{{pending}}" class="f-card f-between"><text>上次操作结果待确认</text><button class="mt-btn ghost mt-btn-mini" disabled="{{busy}}" bindtap="recover">重试原操作</button></view>
 
-    <view wx:if="{{station === 'pick'}}" class="f-card">
-      <view class="f-heading">待拣配</view>
-      <view class="station-unit"><view class="station-unit-main"><view class="f-bold">{{detail.item_name}}</view><view class="f-muted">{{detail.sku_name}}</view><view class="f-muted">应拣 {{detail.base_qty}} {{detail.unit_name}} · {{detail.source_location_text}}</view></view><text class="f-red">{{detail.serial_nos.length || detail.requires_serial_scan ? pickedSerials.length : pickedSerials.length + (pickCodeMatched ? pickQty * 1 : 0)}}/{{detail.base_qty}}</text></view>
-      <view wx:if="{{detail.batch_no}}" class="f-muted">批次 {{detail.batch_no}}</view>
-      <view wx:if="{{!detail.serial_nos.length && detail.requires_serial_scan}}" class="f-muted">请现场扫描本次发出的设备序列号（同型号可用现货均可扫）</view>
-      <view wx:elif="{{!detail.serial_nos.length && detail.serial_tracking_mode === 'optional'}}" class="f-muted">有序列号逐台扫码；无码货品核对批次或货品编码后填写无码数量。</view>
-      <view class="station-input-row"><input class="station-input" value="{{pickCode}}" bindinput="pickInput" bindconfirm="verifyPick" placeholder="扫描或输入货品条码 / 批次 / SN" disabled="{{busy || pending || detail.completed}}" /><button class="mt-btn ghost mt-btn-mini" bindtap="scanPick" disabled="{{busy || pending || detail.completed}}">扫码</button><button class="mt-btn ghost mt-btn-mini" bindtap="verifyPick" disabled="{{busy || pending || detail.completed}}">核对</button></view>
-      <view wx:if="{{!detail.serial_nos.length && !detail.requires_serial_scan}}" class="f-row"><text class="f-key">{{detail.serial_tracking_mode === 'optional' ? '无码数量' : '核对数量'}}</text><input class="station-input" type="digit" value="{{pickQty}}" bindinput="pickQtyInput" placeholder="填写实际数量" disabled="{{busy || pending || detail.completed}}" /><text>{{detail.unit_name}}</text></view>
-      <view wx:if="{{pickCodeMatched}}" class="f-green">已核对：{{matchedPickCode}}</view>
-      <view wx:for="{{pickedSerials}}" wx:key="*this" class="station-unit"><text class="mono">{{item}}</text><text class="f-link" data-sn="{{item}}" bindtap="removePicked">移除</text></view>
-      <view class="f-heading station-section">移到待发区</view>
-      <view class="station-input-row"><view class="station-input station-unit-main" bindtap="openStaging">{{staging.label || '选择待发区库位'}}</view><text class="f-link" bindtap="scanStaging">扫码更换</text></view>
-      <picker wx:if="{{detail.staging_locations.length}}" range="{{detail.staging_locations}}" range-key="label" bindchange="chooseStaging"><view class="f-link station-section">选择常用待发库位 ›</view></picker>
-    </view>
-
-    <block wx:if="{{station === 'pack'}}">
-      <view wx:if="{{showOperationChoices || (canExecute && operation.id && readyLines.length)}}" class="f-card">
-        <view class="f-heading">包裹作业</view>
-        <view class="station-options"><view wx:for="{{activeOperations}}" wx:key="id" class="station-option {{selectedOperationId === item.id ? 'on' : ''}}" data-id="{{item.id}}" bindtap="chooseActiveOperation">{{item.package_no}} · {{item.operation_name}}{{item.timing ? ' · 计时中' : ''}}{{item.inspect ? ' · 待质检' : ''}}</view></view>
-        <text wx:if="{{canExecute && readyLines.length && operation.id && !detail.my.timing}}" class="f-link" bindtap="newPackage">选择其他商品建包 ›</text>
+    <block wx:if="{{detailTab === 'work'}}">
+      <template is="operation-note" data="{{notice: detail.notice}}" />
+      <view wx:if="{{detail.docsCount}}" class="tk-drawing-shortcut {{detail.docsCount > 1 ? 'multiple' : ''}}" bindtap="openFirstDrawing">
+        <van-icon name="description" size="30rpx" />
+        <text class="tk-drawing-title">{{detail.docsCount}} 份图纸/资料</text>
+        <text class="mt-tag {{detail.firstFileKind === 'customer_confirmed' ? 'green' : (detail.firstFileKind === 'work_order_upload' ? 'amber' : 'gray')}}">{{detail.firstFileBadge}}</text>
+        <text class="tk-drawing-open">{{detail.firstFileCopy ? '复制链接' : (detail.docsCount > 1 ? '打开首份' : '打开图纸')}} ›</text>
+        <text wx:if="{{detail.docsCount > 1}}" class="tk-drawing-all" data-tab="docs" catchtap="switchDetailTab">查看全部 ›</text>
       </view>
-      <view wx:if="{{!operation.id && !canExecute}}" class="f-card f-muted">暂无待检验的打包作业</view>
-      <view wx:elif="{{!operation.id}}" class="f-card">
-        <view class="f-heading"><text>装进这个包裹</text><text wx:if="{{readyLines.length}}" class="f-link" bindtap="selectAllLines">{{lineIds.length === readyLines.length ? '取消全选' : '全选'}}</text></view>
-        <view wx:if="{{!readyLines.length}}" class="f-muted">暂无待合包商品</view>
-        <view wx:for="{{readyLines}}" wx:key="shipment_line_id" class="station-unit" data-id="{{item.shipment_line_id}}" bindtap="toggleLine">
-          <view class="station-check {{item.selected ? 'on' : ''}}"><van-icon wx:if="{{item.selected}}" name="success" size="22rpx" color="#fff" /></view>
-          <view class="station-unit-main">
-            <view>{{item.item_name}} × {{item.qtyText}}{{item.unit_name}}</view>
-            <view wx:if="{{item.config_summary}}" class="f-muted">{{item.config_summary}}</view>
-            <view wx:if="{{item.serialText}}" class="f-muted mono">{{item.serialText}}</view>
+      <view wx:if="{{station !== 'dispatch' || !detail.completed}}" class="tk-timer-v2 {{detail.my.timing ? 'on' : ''}}">
+        <view class="tk-tv2-main">
+          <view class="tk-tv2-left">
+            <view class="tk-tv2-head">
+              <view class="tk-pulse-dot {{detail.my.timing ? 'on' : ''}}"></view>
+              <text>主责：{{detail.ownerName}} · {{detail.my.timing ? '本人计时中' : detail.completed ? '已结束' : detail.my.is_participant ? '本人已暂停' : '本人未计时'}}</text>
+            </view>
+            <view class="tk-tv2-clock mono">{{clockText}}</view>
           </view>
-          <text class="{{item.water_test_passed ? 'f-green' : 'f-muted'}}">{{item.water_test_passed ? '试水合格' : '待发区'}}</text>
+          <view class="tk-tv2-btns">
+            <button wx:if="{{detail.canPeople}}" class="tk-timer-btn collab" disabled="{{busy || loading || pending}}" bindtap="openPeople">协同</button>
+            <button wx:if="{{detail.canPause}}" class="tk-timer-btn primary" disabled="{{busy || loading || pending}}" bindtap="pauseStation">Ⅱ 暂停</button>
+            <button wx:elif="{{detail.canStart && detail.my.is_participant}}" class="tk-timer-btn primary" disabled="{{busy || loading || pending || mediaBusy}}" bindtap="startStation">继续计时</button>
+          </view>
         </view>
-        <view class="f-heading station-section">包装方案</view>
-        <view class="station-segment"><view wx:for="{{schemes}}" wx:key="id" class="station-segment-item {{schemeId === item.id ? 'on' : ''}}" data-id="{{item.id}}" bindtap="chooseScheme">{{item.name}}</view></view>
-        <view wx:if="{{lineIds.length && !schemes.length}}" class="f-red">所选商品没有共同包装方案，请分开打包</view>
-        <view class="f-row"><text class="f-key">协同</text><view class="f-value"><text wx:for="{{companions}}" wx:key="legacy_id">{{index ? '、' : ''}}{{item.nickname || item.username}}</text></view><text wx:if="{{detail.canPeople}}" class="f-link" bindtap="openPeople">修改 ›</text></view>
       </view>
-      <view wx:else class="f-card">
-        <view class="f-heading"><text>包裹 {{operation.package_no}}</text><text class="f-tag {{operation.statusTag}}">{{operation.statusLabel}}</text></view>
-        <view wx:for="{{operation.contents}}" wx:key="id" class="f-row">
-          <text class="f-key">内容</text>
-          <view class="f-value">{{item.product_name || item.item_name}} × {{item.qtyText}}<view wx:if="{{item.config_summary}}" class="f-muted">{{item.config_summary}}</view><view wx:if="{{item.serialText}}" class="f-muted mono">{{item.serialText}}</view></view>
+
+      <block wx:if="{{station === 'pick' && !detail.completed && !detail.cancelled}}">
+        <view class="mt-card">
+          <view class="mt-card-title"><text>待拣货品</text><text class="f-red">已核对 {{pickedSerials.length + (pickCodeMatched && !detail.requires_serial_scan && !detail.serial_nos.length ? pickQty * 1 : 0)}}/{{detail.pickQtyText}}</text></view>
+          <view class="f-row"><text class="f-key">应拣</text><text class="f-value f-bold">{{detail.product.quantity}}{{detail.item_code ? ' · ' + detail.item_code : ''}}</text></view>
+          <view class="f-row"><text class="f-key">原库位</text><text class="f-value">{{detail.source_location_text}}</text></view>
+          <view wx:if="{{detail.batch_no}}" class="f-row"><text class="f-key">批次</text><text class="f-value mono">{{detail.batch_no}}</text></view>
+          <view wx:if="{{!detail.serial_nos.length && detail.requires_serial_scan}}" class="f-muted">请现场扫描本次发出的设备序列号（同型号可用现货均可扫）</view>
+          <view wx:elif="{{!detail.serial_nos.length && detail.serial_tracking_mode === 'optional'}}" class="f-muted">有序列号逐台扫码，无码货品请核对批次或货品编码后填写数量。</view>
+          <view class="station-input-row">
+            <input class="station-input" value="{{pickCode}}" bindinput="pickInput" bindconfirm="verifyPick" placeholder="条码 / 批次 / SN" disabled="{{busy || pending || detail.completed}}" />
+            <button class="mt-btn ghost mt-btn-mini" bindtap="scanPick" disabled="{{busy || pending || detail.completed}}">扫码</button>
+            <button class="mt-btn mt-btn-mini" bindtap="verifyPick" disabled="{{busy || pending || detail.completed}}">核对</button>
+          </view>
+          <view wx:if="{{!detail.serial_nos.length && !detail.requires_serial_scan}}" class="station-input-row">
+            <text>{{detail.serial_tracking_mode === 'optional' ? '无码数量' : '核对数量'}}</text>
+            <input class="station-input" type="digit" value="{{pickQty}}" bindinput="pickQtyInput" placeholder="填写实际数量" disabled="{{busy || pending || detail.completed}}" />
+            <text>{{detail.unit_name}}</text>
+          </view>
+          <view wx:if="{{pickCodeMatched}}" class="station-section"><text class="mt-tag green">已核对</text> {{matchedPickCode}}</view>
+          <view wx:for="{{pickedSerials}}" wx:key="*this" class="mt-kv"><text class="mono">{{item}}</text><text class="f-link" data-sn="{{item}}" bindtap="removePicked">移除</text></view>
         </view>
-        <view wx:for="{{operation.contents}}" wx:key="id" wx:if="{{item.packaging_scheme_name}}" class="f-row"><text class="f-key">方案</text><text class="f-value">{{item.packaging_scheme_name}}</text></view>
-        <view class="f-row"><text class="f-key">包装材料</text><view class="f-value">{{operation.outbound.materials ? operation.outbound.materials.statusLabel : (operation.materials.length ? '已领用（仓库已确认）' : '待领用')}}<text wx:if="{{operation.allowed_actions.materials}}" class="f-link" bindtap="openMaterials"> {{operation.materials.length ? '再领' : '去领料'}} ›</text></view></view>
-        <view wx:if="{{operation.outbound.materials && operation.outbound.materials.can_withdraw}}" class="f-actions"><button class="mt-btn ghost mt-btn-mini" data-kind="materials" data-action="withdraw_outbound" bindtap="changeOutbound">撤回领料申请</button></view>
-        <view wx:if="{{operation.kitting}}" class="f-row"><text class="f-key">齐套核对</text><view class="f-value"><text class="{{operation.kitting.confirmed ? 'f-green' : 'f-amber'}}">{{operation.kitting.confirmed ? '东西齐了' : '待核对'}}</text><text wx:if="{{operation.kitting.can_confirm}}" class="f-link" bindtap="confirmKitting"> 确认齐套 ›</text></view></view>
-        <view wx:if="{{operation.kitting && !operation.kitting.confirmed}}">
-          <view wx:for="{{operation.kitting.materials}}" wx:key="item_id" class="f-row"><text class="f-key">{{item.item_name}}</text><text class="f-value">已领 {{item.receivedText}} / 应领 {{item.requiredText}}<text wx:if="{{item.hasShortage}}" class="f-red"> · 差 {{item.shortageText}}</text></text></view>
-          <view wx:if="{{operation.kitting.products_pending || operation.kitting.materials_pending}}" class="f-amber">仓库正在处理领用申请</view>
-          <text wx:if="{{operation.kitting.can_request_products}}" class="f-link" bindtap="toggleKittingShortages">{{showKittingShortages ? '收起缺项' : '产品有缺项，申请补齐'}} ›</text>
-          <view wx:if="{{showKittingShortages}}" wx:for="{{operation.kitting.products}}" wx:key="content_id" class="station-input-row"><text class="station-unit-main">{{item.item_name}}（应有 {{item.requiredText}}{{item.unit_name}}）</text><input class="station-input station-qty" type="digit" data-id="{{item.content_id}}" value="{{productShortages[item.content_id]}}" bindinput="kittingQuantity" placeholder="缺少数量" /><button class="mt-btn ghost mt-btn-mini" data-id="{{item.content_id}}" bindtap="requestProduct">申请</button></view>
+        <view class="mt-card">
+          <view class="mt-card-title"><text>移至待发区</text><text class="f-link" bindtap="scanStaging">扫码更换</text></view>
+          <view class="station-input f-between" bindtap="openStaging"><text>{{staging.label || '选择待发区库位'}}</text><text class="f-link">选择 ›</text></view>
+          <picker wx:if="{{detail.staging_locations.length}}" range="{{detail.staging_locations}}" range-key="label" bindchange="chooseStaging" disabled="{{busy || pending || detail.completed}}"><view class="f-link station-section">选择常用待发库位 ›</view></picker>
         </view>
-        <button wx:if="{{operation.allowed_actions.claim && !operation.allowed_actions.start}}" class="mt-btn ghost mt-btn-mini" data-action="claim" bindtap="runAction" disabled="{{busy || pending}}">接单备料</button>
-        <view wx:if="{{operation.materials.length}}" class="station-section">
-          <text class="f-link" bindtap="toggleMaterialsSection">已领材料 {{operation.materials.length}} 项 {{showMaterials ? '收起' : '展开'}} ›</text>
-          <view wx:if="{{showMaterials}}" wx:for="{{operation.materials}}" wx:key="id" class="f-row"><text class="f-key">{{item.item_name}}</text><view class="f-value">{{item.base_qty}} {{item.usageText}}<view wx:if="{{item.usageRemark}}" class="f-muted">{{item.usageRemark}}</view></view></view>
+      </block>
+
+      <block wx:if="{{station === 'pack'}}">
+        <view wx:if="{{showOperationChoices || (canExecute && operation.id && readyLines.length && !detail.my.timing)}}" class="mt-card">
+          <view class="mt-card-title">
+            <text>包裹作业</text>
+            <text wx:if="{{canExecute && readyLines.length && operation.id && !detail.my.timing}}" class="f-link" bindtap="newPackage">选择其他商品建包 ›</text>
+          </view>
+          <view class="station-options">
+            <view wx:for="{{activeOperations}}" wx:key="id" class="station-option {{selectedOperationId === item.id ? 'on' : ''}}" data-id="{{item.id}}" bindtap="chooseActiveOperation">{{item.package_no}} · {{item.operation_name}}{{item.timing ? ' · 计时中' : ''}}{{item.inspect ? ' · 待质检' : ''}}</view>
+          </view>
+        </view>
+        <view wx:if="{{!operation.id && !detail.completed}}" class="mt-card">
+          <view class="mt-card-title">
+            <text>{{canExecute ? '装进这个包裹 · 已选 ' + lineIds.length + ' 项' : '待合包商品'}}</text>
+            <text wx:if="{{canExecute && readyLines.length}}" class="f-link" bindtap="selectAllLines">{{lineIds.length === readyLines.length ? '取消全选' : '全选'}}</text>
+          </view>
+          <view wx:if="{{!canExecute && canQuality}}" class="f-muted">暂无待检验的打包作业</view>
+          <view wx:elif="{{!readyLines.length}}" class="f-muted">暂无待合包商品</view>
+          <view wx:for="{{readyLines}}" wx:key="shipment_line_id" class="station-unit {{item.selected ? 'selected' : ''}}" data-id="{{item.shipment_line_id}}" bindtap="toggleLine">
+            <view wx:if="{{canExecute}}" class="station-check {{item.selected ? 'on' : ''}}"><van-icon wx:if="{{item.selected}}" name="success" size="22rpx" color="#fff" /></view>
+            <template is="station-line" data="{{row: item, failedImages}}" />
+          </view>
+          <block wx:if="{{canExecute && readyLines.length}}">
+            <view class="mt-card-title station-section">包装方案</view>
+            <view wx:if="{{schemes.length}}" class="station-options">
+              <view wx:for="{{schemes}}" wx:key="id" class="station-option {{schemeId === item.id ? 'on' : ''}}" data-id="{{item.id}}" bindtap="chooseScheme">{{item.name}}</view>
+            </view>
+            <view wx:elif="{{lineIds.length}}" class="f-red">所选商品没有共同包装方案，请分开打包</view>
+            <view wx:else class="f-muted">勾选商品后选择包装方案</view>
+          </block>
+        </view>
+        <block wx:elif="{{operation.id}}">
+          <view wx:if="{{detail.needsCheck || operation.allowed_actions.claim && !operation.allowed_actions.start}}" class="mt-note f-between" data-tab="materials" bindtap="switchDetailTab">
+            <text>{{operation.allowed_actions.claim ? '请先接单备料' : '包装材料与商品待齐套'}}</text>
+            <text class="f-link">去核对材料 ›</text>
+          </view>
+          <view class="mt-card">
+            <view class="mt-card-title">包裹内容 · {{operation.contents.length}} 项</view>
+            <view wx:for="{{operation.contents}}" wx:key="id" class="station-unit">
+              <template is="station-line" data="{{row: item, failedImages}}" />
+            </view>
+          </view>
+        </block>
+      </block>
+
+      <view wx:if="{{station === 'water_test' || (station === 'pack' && (operation.packInspection || operation.repairCount))}}" class="mt-card station-inspection">
+        <view class="f-heading"><text>{{station === 'pack' ? '打包质检' : '逐台试水'}}</text><view wx:if="{{operation.selectableSerialCount}}" class="station-unit-tools"><text class="f-link" bindtap="toggleAllSerials">{{operation.allSerialsSelected ? '取消全选' : '全选'}}</text><text class="f-link" bindtap="scanOperationSerial">扫码选择</text></view></view>
+        <view wx:if="{{operation.selectableSerialCount}}" class="f-muted">请选择本次待检设备，已选 {{operationSerialIds.length}} / {{operation.selectableSerialCount}} 台</view>
+        <view wx:if="{{station === 'water_test' && !detail.product.single}}" wx:for="{{operation.contents}}" wx:key="id" class="station-unit">
+          <template is="station-line" data="{{row: item, failedImages}}" />
+        </view>
+        <view wx:for="{{operation.serialResults}}" wx:key="inventory_serial_id">
+          <view class="station-unit {{item.canSelect ? (item.selected ? 'selected' : '') : 'muted'}}" data-id="{{item.inventory_serial_id}}" bindtap="toggleSerial">
+            <view class="station-check {{item.selected ? 'on' : ''}}"><van-icon wx:if="{{item.selected}}" name="success" color="#fff" size="22rpx" /></view>
+            <text class="mono station-unit-main">{{item.serial_no}}</text><text class="f-muted">{{item.statusLabel}}</text>
+          </view>
+          <view wx:if="{{item.repair}}" class="f-muted">返修：{{item.repair.label || item.repair.state}} {{item.repair.operation_name}}</view>
+          <view wx:if="{{item.can_repair_return || item.canReplace}}" class="f-actions">
+            <button wx:if="{{item.can_repair_return}}" class="mt-btn ghost mt-btn-mini" data-id="{{item.shipment_line_id}}" bindtap="openRepairReturn" disabled="{{busy || pending}}">返修合格返回{{station === 'water_test' ? '试水' : '待发区'}}</button>
+            <button wx:if="{{item.canReplace}}" class="mt-btn ghost mt-btn-mini" data-id="{{item.shipment_line_id}}" bindtap="openReplacement" disabled="{{busy || pending}}">更换设备</button>
+          </view>
+        </view>
+        <view wx:if="{{!operation.serialResults.length && !operation.contents.length}}" class="f-muted">暂无可选设备</view>
+        <production-media wx:if="{{station === 'water_test'}}" value="{{workMedia}}" label="试水照片 / 视频" readonly="{{detail.completed || (!canExecute && !canQuality) || pending || busy}}" bind:change="workMediaChanged" bind:busy="mediaBusy" bind:activity="mediaActivity" />
+        <production-media wx:if="{{operation.media.length}}" value="{{operation.media}}" label="已登记影像" readonly="{{true}}" bind:activity="mediaActivity" />
+      </view>
+
+      <block wx:if="{{station === 'dispatch'}}">
+        <view wx:if="{{detail.order_info}}" class="mt-card">
+          <view class="mt-card-title">
+            <text>收货与物流</text>
+            <text wx:if="{{detail.order_info.contact_phone}}" class="f-link" data-phone="{{detail.order_info.contact_phone}}" bindtap="callPhone">拨打电话 ›</text>
+          </view>
+          <view class="station-contact">{{detail.order_info.contact_name}} {{detail.order_info.contact_phone}}</view>
+          <view class="station-address">{{detail.order_info.address}} <text wx:if="{{detail.order_info.addressChanged}}" class="mt-tag red">销售已改</text></view>
+          <template is="final-order-notes" data="{{info: detail.order_info, customerRemark: true}}" />
+          <view class="f-muted station-order-meta">{{detail.order_info.customer_name}} · {{detail.order_info.sales_order_no}} · 销售 {{detail.order_info.salesperson_name}}</view>
+        </view>
+        <view wx:if="{{!detail.completed && detail.emptyDispatch}}" class="mt-card f-muted">本单暂无待发运物品</view>
+        <view wx:elif="{{!detail.completed}}" class="mt-card">
+          <view class="mt-card-title"><text>本次发运</text><text class="mt-tag {{detail.order_info.funding_ready ? 'green' : 'amber'}}">{{detail.order_info.funding_ready ? detail.order_info.funding_label || '款已收齐' : '待放行'}}</text></view>
+          <view class="station-input-row">
+            <input class="station-input" value="{{dispatchCode}}" bindinput="dispatchCodeInput" bindconfirm="verifyDispatch" placeholder="包裹号/SN/编码/批次" disabled="{{busy || pending || detail.completed}}" />
+            <button class="mt-btn ghost mt-btn-mini" bindtap="scanDispatch" disabled="{{busy || pending || detail.completed}}">扫码核货</button>
+            <button class="mt-btn mt-btn-mini" bindtap="verifyDispatch" disabled="{{busy || pending || detail.completed}}">核对</button>
+          </view>
+          <view wx:for="{{detail.ready_packages}}" wx:key="id" class="station-unit {{item.selected ? 'selected' : ''}}" data-id="{{item.id}}" data-kind="package" bindtap="toggleDispatchItem">
+            <view class="station-check {{item.selected ? 'on' : ''}}"><van-icon wx:if="{{item.selected}}" name="success" color="#fff" size="22rpx" /></view>
+            <view class="station-unit-main">
+              <view class="f-between"><text class="f-bold">包裹 {{item.package_no}}</text><text wx:if="{{item.verified}}" class="mt-tag green">已扫码核对</text></view>
+              <view wx:if="{{!item.delivery_lines.length}}" class="f-muted">{{item.contents_text}}</view>
+              <view wx:for="{{item.delivery_lines}}" wx:for-item="line" wx:key="content_id" class="station-section">
+                <template is="station-line" data="{{row: line, delivery: true, failedImages}}" />
+              </view>
+              <view wx:if="{{!item.ready}}" class="f-amber">开始装车时核对齐套</view>
+            </view>
+          </view>
+          <view wx:for="{{detail.direct_lines}}" wx:key="shipment_line_id" class="station-unit {{item.selected ? 'selected' : ''}}" data-id="{{item.shipment_line_id}}" data-kind="line" bindtap="toggleDispatchItem">
+            <view class="station-check {{item.selected ? 'on' : ''}}"><van-icon wx:if="{{item.selected}}" name="success" color="#fff" size="22rpx" /></view>
+            <view class="station-unit-main">
+              <view class="f-between"><text class="f-muted">免打包直发</text><text wx:if="{{item.verified}}" class="mt-tag green">已扫码核对</text></view>
+              <template is="station-line" data="{{row: item, delivery: true, failedImages}}" />
+            </view>
+          </view>
+          <view class="station-segment">
+            <view class="station-segment-item {{dispatchMode === 'dispatch' ? 'on' : ''}}" data-mode="dispatch" bindtap="chooseDispatchMode">公司发货</view>
+            <view class="station-segment-item {{dispatchMode === 'pickup' ? 'on' : ''}}" data-mode="pickup" bindtap="chooseDispatchMode">客户自提</view>
+          </view>
+          <view wx:if="{{dispatchMode === 'dispatch'}}">
+            <input class="station-input" value="{{carrierName}}" data-field="carrierName" bindinput="dispatchInput" placeholder="物流公司" maxlength="120" />
+            <view class="station-input-row">
+              <input class="station-input" value="{{trackingNo}}" data-field="trackingNo" bindinput="dispatchInput" placeholder="扫描或输入运单号" maxlength="120" />
+              <button class="mt-btn ghost mt-btn-mini" bindtap="scanTracking">扫码</button>
+            </view>
+          </view>
+          <production-media value="{{workMedia}}" label="装车照片" readonly="{{!canExecute || detail.completed || busy || pending}}" bind:change="workMediaChanged" bind:busy="mediaBusy" bind:activity="mediaActivity" />
+          <production-media wx:if="{{detail.savedMedia.length}}" value="{{detail.savedMedia}}" label="已登记装车影像" readonly="{{true}}" bind:activity="mediaActivity" />
+          <view wx:if="{{detail.order_info && !detail.order_info.funding_ready}}" class="f-amber">尾款未收齐，财务放行后可发运</view>
+        </view>
+      </block>
+
+      <view wx:if="{{station !== 'dispatch' || !detail.completed}}" class="mt-card f-labor-card">
+        <view class="mt-card-title">作业人员与工时</view>
+        <view wx:if="{{!laborPeople.length}}" class="mt-muted">暂无接单人员</view>
+        <view wx:for="{{laborPeople}}" wx:key="employee_legacy_id" class="mt-kv">
+          <text class="k">{{item.name}} <text class="mt-muted">{{item.role === 'OWNER' ? '负责人' : '协同'}}</text></text>
+          <text class="v mono">{{item.timeText}} <text wx:if="{{item.is_timing}}" class="mt-tag amber">计时中</text></text>
+        </view>
+        <view wx:if="{{!laborPeople.length && companions.length}}" class="mt-kv"><text class="k">协同</text><view class="v"><text wx:for="{{companions}}" wx:key="legacy_id">{{index ? '、' : ''}}{{item.nickname || item.username}}</text></view></view>
+        <view wx:if="{{detail.historyPeople.length}}" class="mt-card-title mt-gap">历史参与人员</view>
+        <view wx:for="{{detail.historyPeople}}" wx:key="employee_legacy_id" class="mt-kv">
+          <text class="k">{{item.name}}（{{item.role === 'OWNER' ? '原接单人' : '原协同人'}} · 已退出）</text>
+          <text class="v">{{item.minutesText}}</text>
         </view>
       </view>
     </block>
-
-    <view wx:if="{{station === 'water_test' || (station === 'pack' && (operation.packInspection || operation.repairCount))}}" class="f-card station-inspection">
-      <view class="f-heading"><text>{{station === 'pack' ? '打包质检' : '逐台试水'}}</text><view wx:if="{{operation.selectableSerialCount}}" class="station-unit-tools"><text class="f-link" bindtap="toggleAllSerials">{{operation.allSerialsSelected ? '取消全选' : '全选'}}</text><text class="f-link" bindtap="scanOperationSerial">扫码选择</text></view></view>
-      <view wx:if="{{operation.packInspection && operation.serialResults.length}}" class="f-muted">请选择本次待检设备，已选 {{operationSerialIds.length}} / {{operation.selectableSerialCount}} 台</view>
-      <view wx:for="{{operation.serialResults}}" wx:key="inventory_serial_id">
-        <view class="station-unit {{item.canSelect ? '' : 'muted'}}" data-id="{{item.inventory_serial_id}}" bindtap="toggleSerial">
-          <view class="station-check {{item.selected ? 'on' : ''}}"><van-icon wx:if="{{item.selected}}" name="success" color="#fff" size="22rpx" /></view>
-          <text class="mono station-unit-main">{{item.serial_no}}</text><text class="f-muted">{{item.statusLabel}}</text>
-        </view>
-        <view wx:if="{{item.repair}}" class="f-muted">返修：{{item.repair.label || item.repair.state}} {{item.repair.operation_name}}</view>
-        <view wx:if="{{item.can_repair_return || item.canReplace}}" class="f-actions">
-          <button wx:if="{{item.can_repair_return}}" class="mt-btn ghost mt-btn-mini" data-id="{{item.shipment_line_id}}" bindtap="openRepairReturn" disabled="{{busy || pending}}">返修合格返回{{station === 'water_test' ? '试水' : '待发区'}}</button>
-          <button wx:if="{{item.canReplace}}" class="mt-btn ghost mt-btn-mini" data-id="{{item.shipment_line_id}}" bindtap="openReplacement" disabled="{{busy || pending}}">更换设备</button>
-        </view>
-      </view>
-      <view wx:if="{{!operation.serialResults.length}}" class="f-muted">{{operation.productText}} · {{operation.qtyText}}</view>
-      <production-media wx:if="{{station === 'water_test'}}" value="{{workMedia}}" label="试水照片 / 视频" readonly="{{detail.completed || (!canExecute && !canQuality) || pending || busy}}" bind:change="workMediaChanged" bind:busy="mediaBusy" bind:activity="mediaActivity" />
-      <production-media wx:if="{{operation.media.length}}" value="{{operation.media}}" label="已登记影像" readonly="{{true}}" bind:activity="mediaActivity" />
-    </view>
-
-    <view wx:if="{{station === 'dispatch'}}" class="f-card">
-      <view class="f-heading"><text>本次发运</text><text class="f-tag {{(detail.order_info && detail.order_info.funding_ready) ? 'green' : 'amber'}}">{{(detail.order_info && detail.order_info.funding_ready) ? detail.order_info.funding_label || '款已收齐' : '待放行'}}</text></view>
-      <view class="station-input-row"><input class="station-input" value="{{dispatchCode}}" bindinput="dispatchCodeInput" bindconfirm="verifyDispatch" placeholder="包裹号 / 机器 SN / 货品编码 / 批次" disabled="{{busy || pending || detail.completed}}" /><button class="mt-btn ghost mt-btn-mini" bindtap="scanDispatch" disabled="{{busy || pending || detail.completed}}">扫码核货</button><button class="mt-btn ghost mt-btn-mini" bindtap="verifyDispatch" disabled="{{busy || pending || detail.completed}}">核对</button></view>
-      <view wx:for="{{detail.ready_packages}}" wx:key="id" class="station-unit" data-id="{{item.id}}" data-kind="package" bindtap="toggleDispatchItem">
-        <view class="station-check {{item.selected ? 'on' : ''}}"><van-icon wx:if="{{item.selected}}" name="success" color="#fff" size="22rpx" /></view>
-        <view class="station-unit-main">
-          <view>包裹 {{item.package_no}}</view>
-          <view class="f-muted">{{item.contents_text}}</view>
-          <view wx:if="{{item.lineConfigs}}" class="f-muted">{{item.lineConfigs}}</view>
-          <view wx:if="{{!item.ready}}" class="f-amber">开始装车时核对齐套</view>
-          <text wx:if="{{item.verified}}" class="f-tag green">已扫码核对</text>
-        </view>
-      </view>
-      <view wx:for="{{detail.direct_lines}}" wx:key="shipment_line_id" class="station-unit" data-id="{{item.shipment_line_id}}" data-kind="line" bindtap="toggleDispatchItem">
-        <view class="station-check {{item.selected ? 'on' : ''}}"><van-icon wx:if="{{item.selected}}" name="success" color="#fff" size="22rpx" /></view>
-        <view class="station-unit-main">
-          <view class="f-between"><text class="f-muted">免打包直发</text><text wx:if="{{item.verified}}" class="f-tag green">已扫码核对</text></view>
-          <template is="delivery-line" data="{{row: item}}" />
-        </view>
-      </view>
-      <view wx:if="{{detail.completed}}" class="f-muted">本单暂无待发运物品</view>
-      <view class="station-segment"><view class="station-segment-item {{dispatchMode === 'dispatch' ? 'on' : ''}}" data-mode="dispatch" bindtap="chooseDispatchMode">公司发货</view><view class="station-segment-item {{dispatchMode === 'pickup' ? 'on' : ''}}" data-mode="pickup" bindtap="chooseDispatchMode">客户自提</view></view>
-      <view wx:if="{{dispatchMode === 'dispatch'}}">
-        <input class="station-input" value="{{carrierName}}" data-field="carrierName" bindinput="dispatchInput" placeholder="物流公司" maxlength="120" />
-        <view class="station-input-row"><input class="station-input" value="{{trackingNo}}" data-field="trackingNo" bindinput="dispatchInput" placeholder="扫描或输入运单号" maxlength="120" /><button class="mt-btn ghost mt-btn-mini" bindtap="scanTracking">扫码</button></view>
-      </view>
-      <production-media value="{{workMedia}}" label="装车照片" readonly="{{!canExecute || detail.completed || busy || pending}}" bind:change="workMediaChanged" bind:busy="mediaBusy" bind:activity="mediaActivity" />
-      <production-media wx:if="{{detail.savedMedia.length}}" value="{{detail.savedMedia}}" label="已登记装车影像" readonly="{{true}}" bind:activity="mediaActivity" />
-      <view wx:if="{{detail.order_info && !(detail.order_info && detail.order_info.funding_ready)}}" class="f-muted">尾款未收齐，财务放行后可发运</view>
-    </view>
-
-    <template wx:if="{{detail.my.timing && station !== 'dispatch'}}" is="station-order" data="{{detail, station}}" />
-    <template wx:if="{{!detail.my.timing}}" is="station-timer" data="{{detail, stationName, clockText, laborPeople, companions, busy, pending}}" />
-    <workshop-reference wx:if="{{operation.workshop_reference}}" reference="{{operation.workshop_reference}}" bind:activity="mediaActivity" />
+    <block wx:elif="{{detailTab === 'materials' && station === 'pack'}}">
+      <include src="./materials-tab.wxml" />
+    </block>
+    <block wx:elif="{{detailTab === 'docs'}}">
+      <template is="production-docs" data="{{reference: detail.reference, hasReference: detail.hasReference, info: detail.order_info}}" />
+    </block>
   </block>
 </view>
-<view wx:if="{{detail && (detail.routeBlockedOnly || !detail.completed && (pending || detail.canStart || detail.my.timing || (station === 'dispatch' && canExecute) || (operation.allowed_actions && (operation.allowed_actions.complete || operation.allowed_actions.inspect)) || operation.waterInspection))}}" class="mt-footer">
+<view wx:if="{{(detail && detail.completed && !pending) || (!detail && error && station)}}" class="mt-footer station-footer">
+  <button class="mt-btn {{canGoNext ? 'ghost side' : ''}}" bindtap="returnToList" disabled="{{busy || mediaBusy}}">返回列表</button>
+  <button wx:if="{{canGoNext}}" class="mt-btn" bindtap="goNext" disabled="{{busy || loading || mediaBusy || error}}">{{nextStep.button_text}}</button>
+</view>
+<view wx:elif="{{detail && detailTab === 'work' && (pending || detail.routeBlockedOnly || detail.editable && (detail.canStart || detail.my.timing || (station === 'dispatch' && canExecute) || (operation.allowed_actions && (operation.allowed_actions.complete || operation.allowed_actions.inspect)) || operation.waterInspection))}}" class="mt-footer station-footer">
   <button wx:if="{{pending}}" class="mt-btn" disabled="{{busy}}" bindtap="recover">重试原操作</button>
   <button wx:elif="{{detail.routeBlockedOnly}}" class="mt-btn" disabled="{{true}}">请先配置发货工艺路线</button>
   <block wx:elif="{{station === 'water_test' && (operation.waterInspection || operation.allowed_actions.inspect)}}">
-    <button class="mt-btn ghost side" data-result="failed" bindtap="openInspection" disabled="{{busy || mediaBusy}}">登记不合格</button>
-    <button class="mt-btn" bindtap="completeStation" disabled="{{busy || mediaBusy}}">试水合格{{operationSerialIds.length ? '（' + operationSerialIds.length + ' 台）' : ''}}</button>
+    <button class="mt-btn ghost side" data-result="failed" bindtap="openInspection" disabled="{{loading || busy || mediaBusy}}">登记不合格</button>
+    <button class="mt-btn" bindtap="completeStation" disabled="{{loading || busy || mediaBusy}}">试水合格{{operationSerialIds.length ? '（' + operationSerialIds.length + ' 台）' : ''}}</button>
   </block>
   <block wx:elif="{{station === 'pack' && operation.packInspection}}">
-    <button wx:if="{{detail.canStart}}" class="mt-btn ghost side" bindtap="startStation" disabled="{{busy || mediaBusy}}">继续打包</button>
-    <button wx:elif="{{operation.allowed_actions.complete}}" class="mt-btn ghost side" bindtap="completeStation" disabled="{{busy || mediaBusy}}">完成打包</button>
+    <button wx:if="{{detail.canStart}}" class="mt-btn ghost side" bindtap="startStation" disabled="{{loading || busy || mediaBusy}}">继续打包</button>
+    <button wx:elif="{{operation.allowed_actions.complete}}" class="mt-btn ghost side" bindtap="completeStation" disabled="{{loading || busy || mediaBusy}}">完成打包</button>
     <button class="mt-btn station-primary" bindtap="openInspection" disabled="{{loading || busy || mediaBusy || (operation.serialResults.length && !operationSerialIds.length)}}">打包质检{{operationSerialIds.length ? '（' + operationSerialIds.length + ' 台）' : ''}}</button>
   </block>
-  <button wx:elif="{{detail.canStart}}" class="mt-btn" bindtap="startStation" disabled="{{busy || mediaBusy || (station === 'pack' && !operation.id && !readyLines.length)}}">{{detail.my.is_participant ? '继续计时' : station === 'water_test' ? '开始计时（加入试水）' : '开始' + stationName + '（开始计时）'}}</button>
-  <button wx:elif="{{station === 'water_test' && operation.allowed_actions.complete}}" class="mt-btn" bindtap="completeStation" disabled="{{busy || mediaBusy}}">提交试水结果（待质检）</button>
-  <button wx:elif="{{station === 'pack' && operation.allowed_actions.complete}}" class="mt-btn" bindtap="completeStation" disabled="{{busy || mediaBusy}}">完成打包（结束计时）</button>
-  <button wx:elif="{{(detail.my.timing && station === 'pick') || (station === 'dispatch' && canExecute && !detail.canStart)}}" class="mt-btn" bindtap="completeStation" disabled="{{busy || mediaBusy || (station === 'dispatch' && !(detail.order_info && detail.order_info.funding_ready))}}">{{station === 'pick' ? '拣配并移至待发区（结束计时）' : dispatchMode === 'pickup' ? '确认提货（结束计时）' : '确认发运（结束计时）'}}</button>
+  <button wx:elif="{{detail.canStart}}" class="mt-btn" bindtap="startStation" disabled="{{loading || busy || mediaBusy || (station === 'pack' && !operation.id && !readyLines.length)}}">{{detail.my.is_participant ? '继续计时' : station === 'water_test' ? '开始计时（加入试水）' : '开始' + stationName + '（开始计时）'}}</button>
+  <button wx:elif="{{station === 'water_test' && operation.allowed_actions.complete}}" class="mt-btn" bindtap="completeStation" disabled="{{loading || busy || mediaBusy}}">提交试水结果（待质检）</button>
+  <button wx:elif="{{station === 'pack' && operation.allowed_actions.complete}}" class="mt-btn" bindtap="completeStation" disabled="{{loading || busy || mediaBusy}}">完成打包（结束计时）</button>
+  <button wx:elif="{{(detail.my.timing && station === 'pick') || (station === 'dispatch' && canExecute && !detail.canStart)}}" class="mt-btn" bindtap="completeStation" disabled="{{loading || busy || mediaBusy || (station === 'dispatch' && !(detail.order_info && detail.order_info.funding_ready))}}">{{station === 'pick' ? '拣配并移至待发区（结束计时）' : dispatchMode === 'pickup' ? '确认提货（结束计时）' : '确认发运（结束计时）'}}</button>
 </view>
-<warehouse-locator open="{{stagingOpen}}" value="{{staging}}" warehouse-id="{{detail.warehouse_id}}" warehouse-name="{{detail.warehouse_name}}" location-purpose="shipping_staging" bind:confirm="stagingChosen" bind:cancel="closeStaging" />
+<warehouse-locator wx:if="{{station === 'pick' && detail}}" open="{{stagingOpen}}" value="{{staging}}" location-purpose="shipping_staging" bind:confirm="stagingChosen" bind:cancel="closeStaging" />
 <include src="./repair-return-panel.wxml" />
 <include src="./people-panel.wxml" />
 <include src="./materials-panels.wxml" />
@@ -201,18 +330,18 @@
         <view wx:for="{{dispatchReview.packages}}" wx:key="id" class="packing-check-item">
           <view class="packing-check-name">包裹 {{item.package_no}}</view>
           <view wx:for="{{item.delivery_lines}}" wx:for-item="line" wx:key="content_id" class="station-unit">
-            <template is="delivery-line" data="{{row: line}}" />
+            <template is="station-line" data="{{row: line, delivery: true, failedImages}}" />
           </view>
         </view>
         <view wx:if="{{dispatchReview.lines.length}}" class="packing-check-name">免打包直发</view>
         <view wx:for="{{dispatchReview.lines}}" wx:key="shipment_line_id" class="station-unit">
-          <template is="delivery-line" data="{{row: item}}" />
+          <template is="station-line" data="{{row: item, delivery: true, failedImages}}" />
         </view>
       </block>
       <block wx:else>
         <view wx:for="{{dispatchChoices}}" wx:key="shipment_line_id" class="station-unit {{item.checked ? 'selected' : ''}}" data-id="{{item.shipment_line_id}}" bindtap="toggleDispatchChoice">
           <view class="station-check {{item.checked ? 'on' : ''}}"><van-icon wx:if="{{item.checked}}" name="success" color="#fff" size="22rpx" /></view>
-          <template is="delivery-line" data="{{row: item}}" />
+          <template is="station-line" data="{{row: item, delivery: true, failedImages}}" />
         </view>
       </block>
     </scroll-view>

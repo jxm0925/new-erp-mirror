@@ -14,6 +14,8 @@ use Illuminate\Support\Str;
 
 class FinanceAttachmentApplicationService
 {
+    public const PAYMENT_DIRECTORY = 'erp/finance-attachment/payment-request/';
+
     public function deleteDraftAttachment(int $id, bool $invoiceOnly, \Closure $authorize): void
     {
         // 初查只用于定位父单。与确认、删除草稿统一先锁父单，再锁附件并复核归属及有效状态。
@@ -45,18 +47,22 @@ class FinanceAttachmentApplicationService
         }, 5);
     }
 
-    public function upload(UploadedFile $file, string $documentType, int $documentId, string $attachmentType, ?int $operatorId): FinanceAttachment
+    public function upload(UploadedFile $file, string $documentType, ?int $documentId, string $attachmentType, ?int $operatorId): FinanceAttachment
     {
+        // 收款码及付款凭证须按单鉴权。禁止沿用公开盘或生成直链，草稿只在业务动作事务中绑定。
+        $private = $documentType === 'payment_request';
+        abort_unless($private ? ($documentId === null && $operatorId) : $documentId !== null, 422, '财务附件归属无效。');
         $disk = app(ThirdPartyServiceConfigService::class)->resolveUploadDisk(config('erp.finance_attachment_disk', 'oss'), 'local');
-        $directory = 'erp/finance-attachment/'.date('Ymd');
+        if ($private && $disk !== 'oss') $disk = 'local';
+        $directory = ($private ? self::PAYMENT_DIRECTORY : 'erp/finance-attachment/').date('Ymd');
         $extension = strtolower($file->getClientOriginalExtension() ?: $file->extension() ?: 'bin');
-        $options = $disk === 'oss' ? ['visibility' => 'public'] : [];
+        $options = $private ? ['visibility' => 'private'] : ($disk === 'oss' ? ['visibility' => 'public'] : []);
         $path = UploadStorage::putFileAs($disk, $directory, $file, Str::uuid().'.'.$extension, $options);
         try {
             return FinanceAttachment::create([
                 'document_type' => $documentType, 'document_id' => $documentId, 'attachment_type' => $attachmentType,
                 'original_name' => $file->getClientOriginalName(), 'storage_disk' => $disk, 'storage_path' => $path,
-                'url' => $disk === 'local' ? null : Storage::disk($disk)->url($path), 'mime_type' => $file->getMimeType(),
+                'url' => $private || $disk === 'local' ? null : Storage::disk($disk)->url($path), 'mime_type' => $file->getMimeType(),
                 'file_size' => $file->getSize(), 'uploaded_by' => $operatorId, 'uploaded_at' => now(), 'status' => 'active',
             ]);
         } catch (\Throwable $error) {

@@ -112,7 +112,9 @@ final class ShipmentPackingReadContext
         $codes = $user ? $auth->permissionCodes($user) : [];
         $this->quality = $user && ($auth->isSuperAdmin($user) || in_array('sales_order.shipment.packing.quality', $codes, true));
         $this->canReturn = ShipmentPackingPolicy::canReturnAs($user);
-        app(\App\Services\Erp\Manufacturing\OrderBrief::class)->preloadWorkOrders($this->workOrders);
+        // 无关联工单的现货、外购包裹也要同批取变更，不能在组装每张卡片时逐单读。
+        $orderIds = $pageOperations->pluck('shipment.sales_order_id')->merge($shipments->pluck('sales_order_id'));
+        app(\App\Services\Erp\Manufacturing\OrderBrief::class)->preloadWorkOrders($this->workOrders, $orderIds->all());
     }
 
     public function operationContents(ShipmentPackingOperation $op, bool $current = true): Collection

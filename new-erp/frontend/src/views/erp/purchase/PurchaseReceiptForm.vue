@@ -119,6 +119,8 @@
       </div>
     </section>
 
+    <purchase-sales-custom-context :rows="salesCustomContext" />
+
     <section class="form-card items-card lines-section">
       <div class="section-heading">
         <div class="title-with-bar">
@@ -306,6 +308,7 @@ import { generateReceiptSerials, getPurchase, savePurchaseReceipt } from '@/api/
 import { reserveForCreatePage, clearCreatePageReservation } from '@/utils/documentNumberReservation'
 import PurchaseItemPicker from '@/components/purchase/PurchaseItemPicker.vue'
 import PurchaseAttachmentPanel from '@/components/purchase/PurchaseAttachmentPanel.vue'
+import PurchaseSalesCustomContext from '@/components/purchase/PurchaseSalesCustomContext.vue'
 import { purchaseScopes, purchaseScopeLabel, purchaseScopeIssue, purchaseSourceLocked, purchaseScopeMatches, validPurchaseScope } from '@/utils/purchaseManagementScope.mjs'
 import ReceiptPhysicalEntries from '@/components/purchase/ReceiptPhysicalEntries.vue'
 import { roundInvoiceAmount, sumInvoiceAmounts } from '@/utils/financeInvoiceAmount'
@@ -313,7 +316,7 @@ import { purchaseLineAmount, purchaseUnitPrice, purchaseShare, purchaseTaxParts,
 
 export default {
   mixins: [cachedPageRoute],
-  components: { PagedRecordSelect, PurchaseItemPicker, PurchaseAttachmentPanel, ReceiptPhysicalEntries },
+  components: { PagedRecordSelect, PurchaseItemPicker, PurchaseAttachmentPanel, PurchaseSalesCustomContext, ReceiptPhysicalEntries },
   data: () => ({
     form: { management_scope: 'factory', receipt_no: '', supplier_id: null, receipt_date: '', confirm_status: 'draft', stock_post_status: 'pending', remark: '', items: [] },
     items: [], suppliers: [], warehouses: [], locations: [], activeIndex: 0, reservation: null, saving: false, pickerTarget: null, attachmentDraftToken: '',
@@ -324,6 +327,14 @@ export default {
     allocationDialog: { visible: false, line: null, rows: [] }
   }),
   computed: {
+    salesCustomContext() {
+      // 一份销售图纸可对应多条分批到货行。换行、删行时只展示仍在本次到货中的来源。
+      const rows = new Map()
+      for (const line of this.form.items) {
+        for (const row of line._salesCustomContext || []) rows.set(row.sales_order_line_id, row)
+      }
+      return [...rows.values()]
+    },
     flowSteps() {
       return [
         { key: 'request', label: '采购需求' },
@@ -508,12 +519,20 @@ export default {
         if (data.supplier) this.suppliers = [data.supplier]
         this.attachmentDraftToken = ''
         ;(data.items || []).forEach(line => this.rememberItem(line.item))
-        this.form = { ...data, items: (data.items || []).map(this.normalizeLine) }
+        this.form = { ...data, items: (data.items || []).map(line => ({
+          ...this.normalizeLine(line),
+          _salesCustomContext: this.orderLineContext(data.sales_custom_context, line.item_id, line.order_item_id)
+        })) }
         // 订单行以原单换算与采购单位为准，不能被今天的换算配置覆盖。
         if (!this.fromOrder) await Promise.all(this.form.items.map(line => this.loadLineConversions(line, false)))
       } catch (error) {
         this.$message.error(error.userMessage || '到货单加载失败，请返回列表后重试')
       }
+    },
+    orderLineContext(rows, itemId, orderItemId) {
+      // 同物料可分属不同客户，采购订单行存在时不能仅按物料匹配。
+      return (rows || []).filter(row => Number(row.item_id) === Number(itemId)
+        && (!row.order_item_ids?.length || row.order_item_ids.some(id => Number(id) === Number(orderItemId))))
     },
     normalizeLine(line) {
       const entries = Array.isArray(line.serial_entries) && line.serial_entries.length ? line.serial_entries : String(line.serial_text || '').split(/\r?\n|,|，/).map(value => value.trim()).filter(Boolean).map(serial_no => ({ serial_no, source: line.serial_number_source || 'supplier' }))
@@ -579,7 +598,8 @@ export default {
         management_scope: source.item.management_scope,
         spec: [source.spec_model || source.item.spec || source.item.model, `订单行 #${source.id}`, `可填 ${this.number(this.availableOrderQty(source))}`].filter(Boolean).join(' · '),
         unit_name: source.purchase_unit_name_snapshot,
-        source
+        source,
+        salesCustomContext: this.orderLineContext(data.sales_custom_context, source.item_id, source.id)
       }))
       return { data: { ...data, data: rows } }
     },
@@ -592,12 +612,13 @@ export default {
       }
       if (target && Number(target.order_item_id) === Number(rows[0].source.id)) return
       const lines = []
-      for (const { source } of rows) {
+      for (const { source, salesCustomContext } of rows) {
         const qty = this.availableOrderQty(source)
         if (qty <= 0) continue
         this.rememberItem(source.item)
         lines.push({
           ...this.blankLine(),
+          _salesCustomContext: salesCustomContext,
           order_item_id: source.id, item_id: source.item_id,
           purchase_unit_id: source.purchase_unit_id, purchase_unit_name_snapshot: source.purchase_unit_name_snapshot,
           base_unit_id: source.base_unit_id, base_unit_name_snapshot: source.base_unit_name_snapshot,
@@ -1080,6 +1101,23 @@ export default {
   flex-wrap: wrap;
   gap: 8px;
 }
+.receipt-form-page > .purchase-sales-context {
+  margin-top: 0;
+}
+.purchase-item-picker ::v-deep .el-loading-spinner .path {
+  stroke: #008b4b;
+}
+.receipt-form-page ::v-deep .el-input-number__increase:hover:not(.is-disabled),
+.receipt-form-page ::v-deep .el-input-number__decrease:hover:not(.is-disabled) {
+  color: #008b4b;
+}
+.receipt-form-page ::v-deep .el-input-number:hover .el-input__inner:not([disabled]) {
+  border-color: #008b4b !important;
+}
+.receipt-form-page ::v-deep .physical-entries .el-input-number {
+  width: 100%;
+  min-width: 0;
+}
 
 .posting-alert {
   border-radius: 8px;
@@ -1152,6 +1190,7 @@ export default {
 .compact-field,
 .scan-label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   color: #475569;
   font-size: 12px;

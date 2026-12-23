@@ -41,20 +41,29 @@
           <el-form-item v-if="action === 'postpone'" label="下次处理日期（不得超过取消后两周）"><el-date-picker v-model="due" type="date" value-format="yyyy-MM-dd" :picker-options="dateOptions" /></el-form-item>
           <template v-if="action === 'scrap'">
             <el-form-item label="本次报废设备">{{ selected.unit_serial_no || ('第' + (selected.unit_no || selected.work_order_unit_id) + '个') }}</el-form-item>
-            <el-form-item label="现场照片（必填，最多9张）"><input type="file" accept="image/*" multiple :disabled="uploading" @change="upload" /><p v-if="uploading">正在上传…</p><div v-for="(m,i) in media" :key="m.path"><a :href="m.url" target="_blank" rel="noopener noreferrer">现场照片 {{ i+1 }}</a> <el-button type="text" size="mini" @click="media.splice(i,1)">移除</el-button></div></el-form-item>
+            <el-form-item label="现场照片（必填，最多9张）">
+              <input type="file" accept="image/*" multiple :disabled="uploading" @change="upload" />
+              <p v-if="uploading">正在上传…</p>
+              <div v-for="(m, i) in media" :key="m.path">
+                <el-button type="text" size="mini" class="photo-preview" @click="previewPhoto(m, i)">现场照片 {{ i + 1 }}</el-button>
+                <el-button type="text" size="mini" @click="media.splice(i,1)">移除</el-button>
+              </div>
+            </el-form-item>
           </template>
         </el-form>
       </template>
       <span slot="footer"><el-button @click="dialog=false">返回</el-button><el-button v-if="action !== 'labor'" type="success" :loading="saving" :disabled="uploading" @click="submit">{{ action === 'return' ? '填写退料申请' : '确认' + actionLabels[action] }}</el-button></span>
     </el-dialog>
+    <file-preview-dialog ref="filePreview" />
     <material-return-dialog v-if="selected" :visible.sync="returnVisible" :work-order-id="Number(selected.work_order_id)" :operation-id="Number(operationId)" :operation-name="operationName" :disposition-id="Number(selected.id)" default-return-type="cancellation" @done="changed" />
   </section>
 </template>
 <script>
 import api from '@/api/erp/master'
+import FilePreviewDialog from '@/components/common/FilePreviewDialog.vue'
 import MaterialReturnDialog from '@/views/erp/production/MaterialReturnDialog.vue'
 export default {
-  components: { MaterialReturnDialog },
+  components: { FilePreviewDialog, MaterialReturnDialog },
   props: { workOrderId: [String, Number], salesOrderId: [String, Number] },
   data: () => ({ rows: [], page: 1, total: 0, loading: false, revision: 0, error: '', selected: null, action: '', dialog: false, saving: false, reason: '', due: '', unitIds: [], media: [], uploading: false,
     returnVisible: false, operationId: 0, labor: {}, laborLoading: false, laborError: '', activity: 'material_return',
@@ -70,6 +79,14 @@ export default {
   created() { this.load() },
   activated() { if (!this.loading) this.load() },
   methods: {
+    previewPhoto(media, index) {
+      const extension = (media.path || '').match(/\.\w+$/)
+      this.$refs.filePreview.open({
+        title: `现场照片 ${index + 1}${extension ? extension[0] : ''}`,
+        src: media.url,
+        downloadUrl: media.url
+      })
+    },
     date(v) { return v ? new Date(v).toLocaleString('zh-CN',{hour12:false}) : '-' },
     actionsFor(row) { return (row.allowed_actions || []).filter(action => this.actionLabels[action]) },
     async loadLabor() {
@@ -104,6 +121,9 @@ export default {
 }
 </script>
 <style scoped>
+.photo-preview {
+  color: #008b4b;
+}
 .cancellation-dispositions { background:#fff; border:1px solid #e6a23c; border-radius:8px; padding:16px; margin:16px 0; }
 .panel-head { display:flex; align-items:center; gap:16px; margin-bottom:12px; }
 </style>

@@ -1255,6 +1255,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { listPerformanceOrders, getPerformanceOrder, getPerformanceBatch, getPerformanceMonth, getPerformanceProduction, listPerformanceWorkOrders, adjustOrderPerformanceShare, settleOrderPerformanceShare } from '../../../api/erp/production'
 import SalesOrderChangeLabor from '@/components/sales/SalesOrderChangeLabor.vue'
@@ -1273,6 +1274,13 @@ const TAB_LABELS = {
 }
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (this.tab === 'month' && !this.monthLoading) this.loadMonth({ preserveView: true })
+    if (this.tab === 'production' && !this.prodLoading) this.loadProduction({ preserveView: true })
+    if (this.tab === 'wos' && !this.woLoading) this.loadWos()
+    if (this.tab === 'orders' && !this.loading) this.loadOrders()
+    if (this.tab === 'batch' && !this.batchLoading && this.batchNo?.trim()) this.loadBatch()
+  })],
   name: 'ProductionPerformanceStats',
   components: { SalesOrderChangeLabor },
   data() {
@@ -1571,14 +1579,14 @@ export default {
     sourceTagType(label) {
       return label && label.includes('订单') ? 'success' : 'info'
     },
-    async loadMonth() {
+    async loadMonth(options) {
       if (!this.month) return
       this.monthLoading = true
       try {
         const r = await getPerformanceMonth({ month: this.month })
         this.monthData = r.data.data
         const employees = (this.monthData && this.monthData.employees) || []
-        this.monthExpandedKeys = employees.length <= 5 ? employees.map(e => e.employee_legacy_id) : []
+        if (!options?.preserveView) this.monthExpandedKeys = employees.length <= 5 ? employees.map(e => e.employee_legacy_id) : []
       } catch (e) {
         this.$message.error(e.userMessage || '月度结算加载失败')
       } finally {
@@ -1606,14 +1614,14 @@ export default {
         this.monthExpandedKeys = this.filteredMonthEmployees.map(e => e.employee_legacy_id)
       }
     },
-    async loadProduction() {
+    async loadProduction(options) {
       if (!this.month) return
       this.prodLoading = true
       try {
         const r = await getPerformanceProduction({ month: this.month, kind: this.prodKind || undefined })
         this.prodData = r.data.data
         const employees = (this.prodData && this.prodData.employees) || []
-        this.prodExpandedKeys = employees.length <= 5 ? employees.map(e => e.employee_legacy_id) : []
+        if (!options?.preserveView) this.prodExpandedKeys = employees.length <= 5 ? employees.map(e => e.employee_legacy_id) : []
       } catch (e) {
         this.$message.error(e.userMessage || '生产明细加载失败')
       } finally {

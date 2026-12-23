@@ -740,6 +740,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { erpDateTime } from '../../../utils/dateTime'
 import pagedScroll from '../../../directives/pagedScroll'
 import { createPageState, queryPage } from '../../../utils/pagedQuery'
@@ -749,6 +750,32 @@ import { listInventoryBalances } from '../../../api/erp/inventory'
 import WarehouseManagerPicker from '../../../components/master/WarehouseManagerPicker.vue'
 import WarehouseLabelPrintDialog from '@/components/common/WarehouseLabelPrintDialog.vue'
 import { createWarehouseLabel } from '@/utils/warehouseLabels'
+
+// 滚动分页的两列都要保留已加载范围。用临时页按接口上限合并请求，拿齐后一次替换，
+// 避免先缩到第一页导致滚动位置丢失；新的搜索或切换仓库仍可使旧请求失效。
+async function queryBoardPage (state, request, params, append, preservePages) {
+  if (!preservePages || state.page <= 1) return queryPage(state, request, params, append)
+  const sequence = ++state.sequence
+  const count = state.page * state.perPage
+  const buffer = createPageState(Math.min(count, 100))
+  state.loading = true
+  try {
+    const pageLimit = Math.ceil(count / buffer.perPage)
+    for (let page = 1; page <= pageLimit; page++) {
+      const data = await queryPage(buffer, request, params, page > 1)
+      if (!data || sequence !== state.sequence || buffer.page !== page) return null
+      if (page >= buffer.lastPage) break
+    }
+    const lastPage = Math.max(1, Math.ceil(buffer.total / state.perPage))
+    Object.assign(state, {
+      rows: buffer.rows.slice(0, count), total: buffer.total, page: Math.min(state.page, lastPage),
+      lastPage, params: buffer.params, stats: buffer.stats, warehouseStats: buffer.warehouseStats
+    })
+    return state
+  } finally {
+    if (sequence === state.sequence) state.loading = false
+  }
+}
 
 const emptyWh = () => ({
   id: null,
@@ -781,6 +808,12 @@ const emptyLoc = () => ({
 })
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (this.loading || this.saving || this.warehousePage.loading || this.locationPage.loading || this.inventoryLoading) return
+    clearTimeout(this.warehouseSearchTimer)
+    clearTimeout(this.locationSearchTimer)
+    this.fetchAll({ preservePages: true })
+  })],
   name: 'WarehouseLocationBoard',
   directives: { pagedScroll },
   components: { WarehouseManagerPicker, WarehouseLabelPrintDialog },
@@ -964,32 +997,34 @@ export default {
     clearManager () {
       this.warehouseForm.manager_user_id = null; this.warehouseForm.manager_user = null; this.warehouseForm.manager = ''
     },
-    async loadWarehouses (append = false) {
+    async loadWarehouses (append = false, preservePages = false) {
       const state = this.warehousePage
       try {
-        const data = await queryPage(state, params => listEntity('warehouses', params), {
+        const data = await queryBoardPage(state, params => listEntity('warehouses', params), {
           keyword: this.warehouseKeyword, management_scope: this.warehouseManagementScope || undefined, include_location_summary: 1
-        }, append)
+        }, append, preservePages)
         if (data && state === this.warehousePage) this.warehouses = state.rows
       } catch (e) { this.$message.error(e.userMessage || '仓库列表加载失败') }
     },
     loadMoreWarehouses () { return this.loadWarehouses(true) },
-    async loadLocations (append = false) {
+    async loadLocations (append = false, preservePages = false) {
       const warehouseId = this.selectedWarehouse.id
       if (!warehouseId) { this.locations = []; this.locationPage = createPageState(10); return }
       const state = this.locationPage
       try {
-        const data = await queryPage(state, params => listEntity('locations', params), {
+        const data = await queryBoardPage(state, params => listEntity('locations', params), {
           warehouse_id: warehouseId, ...this.filters, include_stats: 1
-        }, append)
+        }, append, preservePages)
         if (data && state === this.locationPage) this.locations = state.rows
       } catch (e) { this.$message.error(e.userMessage || '库位加载失败') }
     },
     loadMoreLocations () { return this.loadLocations(true) },
-    async fetchAll () {
+    async fetchAll ({ preservePages = false } = {}) {
       this.loading = true
+      const scope = this.warehouseScopeSequence
       try {
-        await this.loadWarehouses()
+        await this.loadWarehouses(false, preservePages)
+        if (scope !== this.warehouseScopeSequence || this._isDestroyed) return
         const selectedId = this.selectedWarehouse.id
         let selected = this.warehouses.find(row => Number(row.id) === Number(selectedId))
         // 当前仓库可能在列表后续页或搜索范围之外，刷新不能悄悄切换成第一页仓库。
@@ -997,7 +1032,9 @@ export default {
           try { selected = (await getEntity('warehouses', selectedId, { include_location_summary: 1 })).data }
           catch (e) { if (!e.response || e.response.status !== 404) throw e }
         }
-        await this.selectWarehouse(selected || this.warehouses[0] || {})
+        if (scope !== this.warehouseScopeSequence || this._isDestroyed || selectedId !== this.selectedWarehouse.id) return
+        if (!selected && this.locationDialogVisible) return
+        await this.selectWarehouse(selected || this.warehouses[0] || {}, preservePages)
       } catch (e) { this.$message.error(e.userMessage || '仓库与库位加载失败') }
       finally { this.loading = false }
     },
@@ -1029,7 +1066,7 @@ export default {
       await this.fetchAll()
       this.$message.success('主仓库全量档案与在库指标已刷新')
     },
-    async selectWarehouse (row) {
+    async selectWarehouse (row, preservePages = false) {
       const changed = Number(row.id) !== Number(this.selectedWarehouse.id)
       this.selectedWarehouse = { ...row }
       if (changed) {
@@ -1040,7 +1077,7 @@ export default {
       }
       await this.$nextTick()
       clearTimeout(this.locationSearchTimer)
-      await Promise.all([this.loadLocations(), this.fetchInventoryStats(row.id)])
+      await Promise.all([this.loadLocations(false, preservePages === true && !changed), this.fetchInventoryStats(row.id)])
     },
     selectFilterArea (area) {
       this.filters.area = area === this.filters.area ? '' : area

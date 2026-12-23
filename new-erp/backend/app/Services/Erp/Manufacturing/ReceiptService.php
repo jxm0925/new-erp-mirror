@@ -220,7 +220,7 @@ final class ReceiptService
         $qty = $units->count();
         // 做完几台设备就能入库几台；材料沿实际领用批次及当时参与编号归集。
         $actualCost = '0.0000';
-        foreach (MfgMaterialIssue::query()->where('work_order_id', $wo->id)->lockForUpdate()->get() as $issue) $actualCost = bcadd($actualCost, (string) $issue->cost_amount, 4);
+        foreach (MfgMaterialIssue::query()->effective()->where('work_order_id', $wo->id)->lockForUpdate()->get() as $issue) $actualCost = bcadd($actualCost, (string) $issue->cost_amount, 4);
         // 已审核的生产退料按原单价冲回，从实际材料成本里扣除。
         foreach (MfgMaterialReturn::query()->where('work_order_id', $wo->id)->where('status', 'approved')->lockForUpdate()->get() as $return) $actualCost = bcsub($actualCost, (string) $return->cost_amount, 4);
         // 和 unitMaterialCosts 的逐台暂估一致。未结算时只计真实领入成本，不提前扣减理论余料。

@@ -422,6 +422,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { routeSearchKeyword } from '../../../utils/routeAccess'
 import { listWorkOrders } from '../../../api/erp/production'
 import CancellationDispositions from '@/components/production/CancellationDispositions.vue'
@@ -430,6 +431,9 @@ import { STATUS_CHIP, STATUS_TABS, qty, shortDate, errorText, searchProductionUs
 const emptyFilters = () => ({ keyword: '', status: '', owner_legacy_id: '', source_type: '', stuck_only: false, flat: false })
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load()
+  })],
   name: 'WorkOrderList',
   components: { CancellationDispositions },
   data: () => ({

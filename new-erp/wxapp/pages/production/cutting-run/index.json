@@ -4,6 +4,7 @@
   "navigationBarTextStyle": "white",
   "enablePullDownRefresh": true,
   "usingComponents": {
+    "warehouse-locator": "/components/warehouse-locator/index",
     "production-dialog": "/components/production-dialog/index"
   }
 }

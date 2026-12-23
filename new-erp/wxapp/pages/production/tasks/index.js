@@ -1,7 +1,9 @@
 const production = require('../../../services/production');
 const packing = require('../../../services/packing');
 const view = require('../../../utils/warehouse-page');
+const nav = require('../../../utils/production-nav');
 const display = require('../../../utils/production-display');
+const { fileUrl } = require('../../../components/workshop-reference/files');
 
 const PACK_STATUS = { READY: '待作业', WAITING: '等待前序', IN_PROGRESS: '作业中', WAIT_QUALITY: '待质检', COMPLETED: '已完成', CANCELLED: '已取消' };
 function packMinutes(m) { const v = Number(m || 0); return v >= 60 ? `${Math.floor(v / 60)}时${Math.round(v % 60)}分` : `${Math.round(v)}分`; }
@@ -23,14 +25,15 @@ function decoratePack(row, tab, quality) {
     timing: Boolean(my.timing),
     salesOrderNo,
     configTags,
+    pendingChange: display.pendingChange(row.order_info),
+    appliedChange: display.appliedChangeLine(row.order_info),
     lineConfigs: configTags.length ? '' : display.lineConfigText(contents),
     product: contents.map(c => c.product_name || c.item_name).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join('、'),
     specText: contents.map(c => c.specification || c.item_spec || c.sku_name).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join('、'),
-    line: [row.shipment_no, row.package_no, row.order_info && row.order_info.customer_name].filter(Boolean).join(' · '),
+    line: [row.shipment_no, row.package_no && '包裹 ' + row.package_no, row.order_info?.customer_name].filter(Boolean).join(' · '),
     ownerName: owner ? owner.name : '',
     myText: packMinutes(my.closed_minutes),
     repair: (row.serial_results || []).filter(s => s.repair && s.repair.state !== 'returned').length,
-    changed: Boolean(row.order_info && row.order_info.changed && row.order_info.changed.length),
   };
 }
 
@@ -56,7 +59,7 @@ function buildSpecText(obj) {
   const parts = [obj.item_spec || obj.component_item_spec, obj.material_grade, obj.cut_spec].filter(Boolean);
   if (parts.length) return parts.join(' · ');
   if (obj.sku_name && obj.sku_name !== obj.product_name && obj.sku_name !== obj.item_name) return obj.sku_name;
-  return obj.sku_name || '';
+  return '';
 }
 
 function decorate(row, tab, canExecute) {
@@ -65,35 +68,45 @@ function decorate(row, tab, canExecute) {
   const canClaim = Boolean(canExecute && row.allowed && row.allowed.claim);
   const parent = row.parent_work_order;
   const parentOrderId = String(row.parent_work_order_id || (parent && parent.id) || '');
-  const isSub = Boolean(row.is_sub_work_order || parentOrderId || parent);
   const specText = buildSpecText(row);
+  const pendingReturn = Number(row.pending_repair_return_count) > 0;
+  const started = row.work_status === 'in_progress' || done > 0 || Number(row.my_labor_hours) > 0;
   let opStatusLabel = row.work_status_label || '';
   let opStatusTheme = 'gray';
-  if (Number(row.pending_repair_return_count || 0) > 0) {
+  if (pendingReturn) {
     opStatusLabel = '待交回发货';
     opStatusTheme = 'amber';
   } else if (row.timing) {
     opStatusLabel = '计时中';
-    opStatusTheme = 'amber';
+    opStatusTheme = 'soft-red';
   } else if (row.paused) {
     opStatusLabel = '已暂停';
-    opStatusTheme = 'gray';
+    opStatusTheme = 'amber';
   } else if (tab === 'done' || row.status === 'done') {
     opStatusLabel = '已完工';
     opStatusTheme = 'green';
   } else if (tab === 'mine' || row.owner_name) {
-    opStatusLabel = (row.work_status === 'in_progress' || done > 0) ? '作业中' : '待作业';
-    opStatusTheme = 'blue';
+    opStatusLabel = started ? '作业中' : (row.here_qty ? '待作业' : row.work_status_label);
+    opStatusTheme = 'amber';
   } else if (tab === 'available') {
     opStatusLabel = row.work_status_label || '可接';
-    opStatusTheme = canClaim ? 'red' : 'gray';
+    opStatusTheme = canClaim ? 'soft-red' : 'gray';
+  }
+  // 派工或提前认领就会有参与角色，不能据此判断已经开工。交回发货可能在末道完成之后。
+  let buttonText = '查看';
+  if (canExecute && tab !== 'done' && !row.paused) {
+    if (tab === 'available') buttonText = canClaim ? '接单开始' : '查看';
+    else if (pendingReturn || row.timing) buttonText = '继续作业';
+    else if (row.status !== 'done' && row.here_qty) {
+      if (started) buttonText = '继续作业';
+      else if (row.is_owner) buttonText = '开始作业';
+    }
   }
   return Object.assign({}, row, {
     key: row.key || `${row.id}-${row.lane || 'normal'}`,
     lane: row.lane || 'normal',
     title: row.title || row.operation_name,
-    unitShort: row.unit_short || '台',
-    isSub,
+    unitShort: row.unit_short || row.unit_name || '台',
     parentOrderId,
     parentOrderNo: row.parent_work_order_no || (parent && parent.work_order_no),
     specText,
@@ -102,17 +115,12 @@ function decorate(row, tab, canExecute) {
     plannedText: view.quantity(row.planned_qty),
     doneText: view.quantity(row.done_qty),
     percent: planned > 0 ? Math.min(100, Math.round(done / planned * 100)) : 0,
-    dueText: String(row.planned_finish_date || '').slice(5, 10),
+    dueText: display.dueShort(row.order_info) || String(row.planned_finish_date || '').slice(5, 10),
     order_info: display.orderInfo(row.order_info, row),
-    flags: display.flags(row.order_info, row),
+    flags: display.flags(row.order_info, { ...row, specText }, false),
     opNote: row.current_op_note || row.sales_note || null,
     myHours: view.quantity(row.my_labor_hours || 0),
-    canClaim,
-    buttonText: !canExecute || tab === 'done' || (tab === 'available' && !canClaim)
-      ? '查看'
-      : (tab === 'available'
-        ? '接单开始'
-        : (row.timing || row.my_role ? '继续作业' : (row.here_qty ? '开始作业' : '查看'))),
+    buttonText,
   });
 }
 
@@ -140,32 +148,22 @@ function buildGroups(rows, expandedMap) {
         id: card.work_order_id,
         work_order_no: card.work_order_no,
         product_name: card.product_name || card.item_name,
-        item_name: card.item_name,
-        item_code: card.item_code,
-        sku_name: card.sku_name,
+        imageUrl: fileUrl(card.product_image),
         specText: card.specText,
         order_info: card.order_info,
-        flags: card.flags,
+        pendingChange: display.pendingChange(card.order_info),
+        appliedChange: display.appliedChangeLine(card.order_info),
+        badges: card.flags.filter(tag => tag.tone !== 'config' && (tag.tone !== 'gray' || card.source_type === 'stock')),
+        configTags: card.flags.filter(tag => tag.tone === 'config'),
         stock_reason_text: card.stock_reason_text,
-        customer_name: card.customer_name,
-        sales_order_no: card.sales_order_no,
-        planned_qty: card.planned_qty,
+        customer_name: card.order_info?.customer_name || card.customer_name,
+        sales_order_no: card.order_info?.sales_order_no || card.sales_order_no,
         plannedText: card.plannedText,
         unit_name: card.unit_name || card.unitShort || '台',
         dueText: card.dueText,
-        status: card.work_order_status,
-        status_label: card.work_order_status_label,
-        priority: card.priority,
-        priority_label: card.priority_label,
-        is_urgent: card.is_urgent,
         paused: card.paused,
         pause_reason: card.pause_reason,
         is_rework_order: card.is_rework_order,
-        is_custom: card.is_custom,
-        has_drawing: card.has_drawing,
-        drawings_updated: card.drawings_updated,
-        source_label: card.source_label || '主工单',
-        isSub: card.isSub,
         parentOrderNo: card.parentOrderNo,
         semi_summary: [],
       };
@@ -204,6 +202,8 @@ function buildGroups(rows, expandedMap) {
           item_code: item.item_code,
           specText: item.specText,
           configText: display.configText(item.order_info, item),
+          pendingChange: display.pendingChange(item.order_info),
+          appliedChange: display.appliedChangeLine(item.order_info),
           plannedText: item.plannedText,
           storedText: view.quantity(item.stored_qty || 0),
           unit_name: item.unit_name || item.unitShort || '件',
@@ -238,6 +238,8 @@ function buildGroups(rows, expandedMap) {
           item_code: semi.item_code,
           specText: semi.specText || buildSpecText(semi),
           configText: display.configText(semi.order_info, semi),
+          pendingChange: display.pendingChange(semi.order_info),
+          appliedChange: display.appliedChangeLine(semi.order_info),
           plannedText: semi.plannedText || view.quantity(semi.planned_qty),
           storedText: semi.storedText || view.quantity(semi.stored_qty),
           unit_name: semi.unit_name || '件',
@@ -255,18 +257,12 @@ function buildGroups(rows, expandedMap) {
     // 子工单当前工序和人员：上级工序可先开工等子件，折叠时也要能看到谁在做。
     const progressById = {};
     semiList.forEach(semi => { progressById[String(semi.id)] = (semi.progress || []).join('；'); });
-    const mainConfig = group.main.flags.filter(tag => tag.tone === 'config').map(tag => tag.text).join(' · ');
+    const mainConfig = group.main.configTags.map(tag => tag.text).join(' · ');
     group.subGroups.forEach(sub => {
       sub.progressText = progressById[String(sub.id)] || '';
       if (sub.configText === mainConfig) sub.configText = '';
     });
 
-    const mainOpNames = group.mainTasks
-      .map(t => t.title)
-      .filter(Boolean)
-      .filter((v, i, a) => a.indexOf(v) === i)
-      .slice(0, 3)
-      .join('、');
     const subNames = group.subGroups
       .map(s => {
         const name = s.product_name || s.item_name || '';
@@ -279,14 +275,17 @@ function buildGroups(rows, expandedMap) {
     const subTaskCount = group.subGroups.reduce((sum, s) => sum + (s.tasks ? s.tasks.length : 0), 0);
     const hasExplicitExpand = Boolean(expandedMap && Object.prototype.hasOwnProperty.call(expandedMap, group.key));
 
-    group.mainOpNames = mainOpNames;
+    if (group.main.is_rework_order || group.mainTasks.some(task => task.lane === 'rework')) {
+      group.main.badges.push({ text: '返工', tone: 'soft-red' });
+    }
+    if (group.main.paused) group.main.badges.push({ text: '已暂停', tone: 'amber' });
     group.subCount = group.subGroups.length;
-    group.subTaskCount = subTaskCount;
     group.subSummaryNames = subNames;
     group.expanded = hasExplicitExpand ? Boolean(expandedMap[group.key]) : subTaskCount > 0;
   });
 
-  return list;
+  // 分组只在本地构建时需要索引，避免将所有子工序重复传到渲染层。
+  return list.map(({ subMap, ...group }) => group);
 }
 
 function reviewMedia(media, photos) {
@@ -296,13 +295,18 @@ function reviewMedia(media, photos) {
 }
 
 function decorateReview(row, kind) {
-  row = Object.assign({}, row, { order_info: display.orderInfo(row.order_info, row), configTags: display.configTags(row.order_info, row) });
+  row = Object.assign({}, row, {
+    order_info: display.orderInfo(row.order_info, row),
+    configTags: display.configTags(row.order_info, row),
+    pendingChange: display.pendingChange(row.order_info),
+    appliedChange: display.appliedChangeLine(row.order_info),
+    submittedText: view.dateTime(row.submitted_at).slice(5, 16),
+  });
   if (kind === 'scrap') {
     return Object.assign({}, row, {
       key: `s${row.id}`,
       kind,
-      title: `${row.operation_name || ''} · 报废申请`,
-      line: `${row.serial_no || ''} · ${row.work_order_no || ''}`,
+      line: row.serial_no && '设备 ' + row.serial_no,
       reasonText: [(row.reason_tags || []).join('、'), row.reason].filter(Boolean).join('：'),
       who: row.reporter_name,
       media: reviewMedia(row.media, row.photos),
@@ -313,9 +317,8 @@ function decorateReview(row, kind) {
   return Object.assign({}, row, {
     key: `p${row.id}`,
     kind,
-    title: `不良退回处置 · ${row.plan_label || ''}${plan.action === 'rework' && plan.start_operation_name ? '（自' + plan.start_operation_name + '工序起）' : ''}`,
-    line: `${row.return_no || ''} · ${row.work_order_no || ''} · ${row.operation_name || ''}`,
-    reasonText: `${row.summary || lines}；${row.reason || ''}`,
+    line: [row.return_no, row.plan_label, plan.action === 'rework' && plan.start_operation_name && '自' + plan.start_operation_name + '工序起'].filter(Boolean).join(' · '),
+    reasonText: [row.summary || lines, row.reason].filter(Boolean).join('；'),
     who: row.requested_by_name,
     media: reviewMedia(plan.media, plan.photos),
   });
@@ -342,23 +345,16 @@ Page({
     busy: false,
     error: '',
     keyword: '',
-    userName: '',
-    userInitial: '工',
     canExecute: false,
     progressScope: 'sales',
     progressRows: [],
   },
   onLoad(options) {
-    const user = wx.getStorageSync('erp_user') || {};
-    const userName = user.nickname || user.display_name || user.username || '';
-    const userInitial = userName ? String(userName).trim().slice(0, 1) : '工';
     const tabs = tabsFor(this.data.counts, options && options.tab);
     this.setData({
       tabs,
       tab: options && tabs.some(t => t.key === options.tab) ? options.tab : tabs[0].key,
       keyword: options && options.keyword ? decodeURIComponent(options.keyword) : '',
-      userName,
-      userInitial,
     });
   },
   onShow() { if (this.mediaReturning) { this.mediaReturning = false; return; } this.load(); },
@@ -396,6 +392,13 @@ Page({
       });
     }).catch(error => { if (sequence === this.sequence) this.setData({ error: view.errorText(error) }); });
     return Promise.all([tasks, packs]).finally(() => { if (sequence === this.sequence) this.setData({ loading: false }); });
+  },
+  hideProductImage(event) {
+    const { index, url } = event.currentTarget.dataset;
+    // 翻页、切换页签后旧图片的错误事件可能晚到，不清空同位置的新图。
+    if (this.data.groups[index]?.main.imageUrl === url) {
+      this.setData({ [`groups[${index}].main.imageUrl`]: '' });
+    }
   },
   toggleGroup(event) {
     const key = event.currentTarget.dataset.key;
@@ -535,12 +538,10 @@ Page({
   },
   open(event) {
     const { id, lane } = event.currentTarget.dataset;
-    wx.navigateTo({ url: `/pages/production/task/index?id=${Number(id)}&lane=${lane || 'normal'}` });
+    nav.openTask(id, lane || 'normal');
   },
   openWorkOrder(event) {
-    const id = Number(event.currentTarget.dataset.id || 0);
-    if (!id) return;
-    wx.navigateTo({ url: `/pages/production/work-order/index?id=${id}` });
+    nav.openWorkOrder(event.currentTarget.dataset.id);
   },
   back() { view.back(); },
 });

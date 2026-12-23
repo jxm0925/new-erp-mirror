@@ -71,6 +71,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listFinanceAccounts, listFinanceTransfers, listFinanceCurrencies } from '../../../api/erp/finance'
@@ -78,6 +79,9 @@ import { listFinanceAccounts, listFinanceTransfers, listFinanceCurrencies } from
 const blankQuery = () => ({ source_account_id: '', target_account_id: '', source_currency: '', target_currency: '', status: '', keyword: '', business_date_start: '', business_date_end: '' })
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load()
+  })],
   components: { PagedRecordSelect },
   data: () => ({ loading: false, accounts: [], rows: [], currencies: [], dateRange: [], query: blankQuery(), page: 1, perPage: 10, total: 0, summary: { all: 0, draft: 0, confirmed: 0, voided: 0 } }),
   created () { this.bootstrap() },

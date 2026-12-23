@@ -429,10 +429,13 @@
         </div>
       </div>
     </el-dialog>
+    <file-preview-dialog ref="filePreview" />
   </section>
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
+import FilePreviewDialog from '@/components/common/FilePreviewDialog.vue'
 import { formatMoney as displayMoney, settlementAmount } from '../../../utils/money.js'
 import { listEntity } from '../../../api/erp/master'
 import { reserveForCreatePage, clearCreatePageReservation } from '../../../utils/documentNumberReservation'
@@ -461,7 +464,9 @@ const empty = () => ({
 })
 
 export default {
+  mixins: [cachedPageRoute],
   name: 'FinanceInvoiceForm',
+  components: { FilePreviewDialog },
   data: () => ({
     loading: false,
     saving: false,
@@ -489,10 +494,10 @@ export default {
   }),
   computed: {
     id() {
-      return Number(this.$route.params.id || 0)
+      return Number(this.pageRoute.params.id || 0)
     },
     editable() {
-      if (this.$route.query.mode === 'view') return false
+      if (this.pageRoute.query.mode === 'view') return false
       if (!this.id) return !this.form.id && !!this.reservation && this.$can('finance.invoice.create')
       return this.form.invoice_direction === 'purchase' && this.form.status === 'draft' &&
         this.form.red_invoice_of_id == null && this.$can('finance.invoice.edit_draft')
@@ -533,7 +538,7 @@ export default {
     async init() {
       this.loading = true
       try {
-        if (this.$route.params.id != null) {
+        if (this.pageRoute.params.id != null) {
           if (!Number.isSafeInteger(this.id) || this.id <= 0) {
             this.$message.error('发票编号无效')
             return this.back()
@@ -541,6 +546,7 @@ export default {
           const r = await getFinanceInvoice(this.id)
           this.form = { ...empty(), ...r.data.data }
           if (this.form.red_invoice_of_id != null) {
+            if (!this.isPageRouteActive) return this.$emit('form-finished', this.$vnode.key)
             const resume = this.form.status === 'draft' && this.$can(['finance.invoice.create', 'finance.invoice.confirm'])
             return this.$router.replace(resume
               ? { path: `/finance/invoices/${this.form.red_invoice_of_id}/red`, query: { draft_id: this.form.id } }
@@ -699,6 +705,10 @@ export default {
             if (creating) clearCreatePageReservation(this.reservation)
             this.$message.success('草稿已保存')
             // 新建权限不包含编辑权，直接进入有权访问的目标页，避免先跳编辑再跳匹配。
+            if (!this.isPageRouteActive && (creating || enterMatch)) {
+              this.$emit('form-finished', this.$vnode.key)
+              return resolve(true)
+            }
             const detail = `/finance/invoices/${this.form.id}`
             if (enterMatch) {
               await this.$router.replace(`${detail}/match`)
@@ -738,15 +748,12 @@ export default {
         this.$message.error(e.userMessage || '附件上传失败')
       }
     },
-    async previewAttachment(item) {
-      try {
-        const r = await previewFinanceAttachment(item.id)
-        const url = URL.createObjectURL(r.data)
-        window.open(url, '_blank', 'noopener')
-        setTimeout(() => URL.revokeObjectURL(url), 60000)
-      } catch (e) {
-        this.$message.error(e.userMessage || '附件预览失败')
-      }
+    previewAttachment(item) {
+      this.$refs.filePreview.open({
+        file: item,
+        loadBlob: () => previewFinanceAttachment(item.id),
+        canDownload: () => this.$can('finance.invoice.view')
+      })
     },
     async removeAttachment(item) {
       if (!this.canManageAttachments) return

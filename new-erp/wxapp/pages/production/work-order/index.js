@@ -1,6 +1,8 @@
 const production = require('../../../services/production');
 const view = require('../../../utils/warehouse-page');
+const nav = require('../../../utils/production-nav');
 const display = require('../../../utils/production-display');
+const { fileUrl, referenceFiles, previewProductImage } = require('../../../components/workshop-reference/files');
 
 const UNIT_TAG = { waiting: 'gray', in_progress: 'amber', rework: 'red', completed: 'blue', pending_receipt: 'amber', stored: 'green', scrapped: 'gray', cancelled: 'gray' };
 
@@ -29,7 +31,19 @@ Page({
     error: '',
   },
   onLoad(options) { this.setData({ id: Number(options.id || 0) }); this.load(); },
-  onShow() { if (this.data.wo) this.load(); },
+  onShow() {
+    if (this.mediaReturning) {
+      this.mediaReturning = false;
+      return;
+    }
+    if (this.data.wo) this.load();
+  },
+  onHide() { if (this.mediaActive) this.mediaReturning = true; },
+  mediaActivity(event) { this.mediaActive = event.detail.active; },
+  hideProductImage() { this.setData({ 'wo.product_image': '' }); },
+  previewProduct() {
+    previewProductImage(this.data.wo.product_image, this);
+  },
   onPullDownRefresh() { this.load().finally(() => wx.stopPullDownRefresh()); },
   callPhone(event) { const phone = event.currentTarget.dataset.phone; if (phone) wx.makePhoneCall({ phoneNumber: String(phone) }); },
   switchWoTab(event) {
@@ -39,28 +53,32 @@ Page({
   toggleChildren() { this.setData({ showChildren: !this.data.showChildren }); },
   toggleMaterials() { this.setData({ showMaterials: !this.data.showMaterials }); },
   openTask(event) {
-    const id = Number(event.currentTarget.dataset.id || 0);
-    if (!id) return;
-    wx.navigateTo({ url: `/pages/production/task/index?id=${id}` });
+    const { id, lane } = event.currentTarget.dataset;
+    nav.openTask(id, lane);
   },
   openWorkOrder(event) {
-    const id = Number(event.currentTarget.dataset.id || 0);
-    if (!id || id === this.data.id) return;
-    wx.navigateTo({ url: `/pages/production/work-order/index?id=${id}` });
+    nav.openWorkOrder(event.currentTarget.dataset.id);
   },
   load() {
     this.setData({ loading: true, error: '' });
     return production.workOrder(this.data.id).then(response => {
       const wo = response.data || response;
       const planned = Number(wo.planned_qty || 0);
+      const runnable = ['released', 'in_progress'].includes(wo.status)
+        || (wo.status === 'completed' && (wo.shipment_repairs || []).some(r => r.state === 'repairing'));
       const ops = (wo.operations || []).filter(op => op.execution_context === 'production').map(op => {
         const here = Number(op.here_qty || 0);
         const done = Number(op.completed_qty || 0);
-        const isDone = planned > 0 && done >= planned;
-        const canAct = here > 0 && !isDone;
-        const statusTheme = isDone ? 'green' : (op.owner_name ? 'blue' : (here > 0 ? 'amber' : 'gray'));
-        const actionText = isDone ? '查看' : (op.owner_name ? '去报工' : (here > 0 ? '去接单' : '查看'));
+        const isDone = op.status === 'done' || (planned > 0 && done >= planned && !here);
+        const canAct = runnable && here > 0 && !isDone;
+        // here_qty 包含返工件。只有返工件在场时，直接进入返工线，避免显示正常线主责。
+        const lane = (here > 0 && Number(op.rework_qty) === here) || wo.rework_of_work_order_id ? 'rework' : 'normal';
+        const owner = lane === 'rework' ? op.rework_owner_name : op.owner_name;
+        const statusTheme = isDone ? 'green' : (canAct ? 'amber' : 'gray');
+        const actionText = canAct ? (owner ? '去报工' : '去接单') : '查看';
         return Object.assign({}, op, {
+          lane, owner,
+          statusText: canAct && op.work_status === 'ready' ? (owner ? '已接单' : '待接单') : op.work_status_label,
           doneText: view.quantity(done),
           percent: planned > 0 ? Math.min(100, Math.round(done / planned * 100)) : 0,
           statusTheme,
@@ -128,26 +146,21 @@ Page({
       const salesOrderNo = oi.sales_order_no || wo.sales_order_no || (parentWo && parentWo.sales_order_no) || '';
       const salespersonName = oi.salesperson_name || wo.salesperson_name || '';
       const customerName = oi.customer_name || wo.customer_name || (parentWo && parentWo.customer_name) || '';
-      const refFilesCount = ((wo.workshop_reference && wo.workshop_reference.files) || []).length;
-      const refNotesCount = ((wo.workshop_reference && wo.workshop_reference.notes) || []).length;
-      const hasReference = refFilesCount > 0 || refNotesCount > 0;
-      const docsCount = refFilesCount + refNotesCount + (wo.order_info ? 1 : 0);
+      const docsCount = referenceFiles(wo.workshop_reference).length;
+      const hasReference = docsCount > 0 || Boolean(wo.workshop_reference?.notes?.length);
 
-      wx.setNavigationBarTitle({ title: wo.work_order_no || '工单详情' });
       this.setData({
-        wo: Object.assign({}, wo, {
+        wo: Object.assign(display.orderCard(wo, wo.order_info, buildSpecText(wo)), {
           salesOrderNo,
-          salespersonName,
-          customerName,
+          actual_material_records: (wo.actual_material_records || []).map(row => Object.assign({}, row, {
+            qtyText: view.quantity(row.qty), timeText: view.dateTime(row.created_at).slice(0, 16),
+          })),
+          customerSales: [customerName, salespersonName].filter(Boolean).join(' · '),
           inProgressCount: view.quantity(inProgressCount),
           hasReference,
           docsCount,
-          plannedText: view.quantity(wo.planned_qty),
           storedText: view.quantity(wo.stored_qty),
-          dueText: String(wo.required_date || wo.planned_finish_date || '').slice(5, 10),
-          productText: wo.product_name || wo.item_name,
-          specText: buildSpecText(wo),
-          configTags: display.configTags(oi, wo),
+          product_image: fileUrl(wo.product_image),
           parent_work_order: parentWo,
           child_work_orders: childWos,
           childSummaryNames,

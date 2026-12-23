@@ -485,11 +485,15 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { listProductionShortages } from '../../../api/erp/purchase'
 import ShortagePurchaseDialog from './ShortagePurchaseDialog.vue'
 import { qty, errorText } from '../production/mfg-helpers'
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load()
+  })],
   name: 'ProductionShortageList',
   components: { ShortagePurchaseDialog },
   data: () => ({
@@ -556,7 +560,7 @@ export default {
         this.total = data.total || 0
         this.summary = data.summary || {}
         this.canConvert = !!data.can_convert
-        this.expandedIds = []
+        this.expandedIds = this.expandedIds.filter(id => this.rows.some(row => row.item_id === id))
       } catch (e) {
         this.$message.error(errorText(e, '生产缺料加载失败'))
       } finally {

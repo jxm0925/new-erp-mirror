@@ -43,14 +43,14 @@
 
   <view class="warehouse-page warehouse-workbench wb-body">
     <view wx:if="{{!authenticated && !loading}}" class="warehouse-card warehouse-empty">
-      <van-icon name="user-circle-o" size="88rpx" color="#008b4b" />
+      <van-icon name="user-circle-o" size="88rpx" color="#d81e06" />
       <view class="wb-empty-title">请先登录仓库账号</view>
       <view class="warehouse-muted">登录后可办理入库确认、生产配料、出库审核与库存盘点</view>
       <button class="warehouse-primary wb-login-btn" bindtap="openLogin">立即登录</button>
     </view>
 
     <view wx:elif="{{loading}}" class="warehouse-card warehouse-empty">
-      <van-loading color="#008b4b" size="44rpx" />
+      <van-loading color="#d81e06" size="44rpx" />
       <text class="warehouse-muted">正在加载仓库工作台...</text>
     </view>
 
@@ -143,7 +143,7 @@
         </view>
 
         <view wx:if="{{!todos.length}}" class="warehouse-empty wb-inline-empty">
-          <van-icon name="passed" size="68rpx" color="#10b981" />
+          <van-icon name="passed" size="68rpx" color="#d81e06" />
           <view class="wb-empty-title">暂无待办理单据</view>
         </view>
 
@@ -155,7 +155,7 @@
             data-key="{{item.key}}"
             bindtap="openTodo"
           >
-            <view class="workspace-icon wb-todo-icon icon-theme-{{item.kind === 'material_preparation' ? 'orange' : item.kind === 'material_return' ? 'amber' : 'green'}}">
+            <view class="workspace-icon wb-todo-icon icon-theme-{{item.kind === 'material_preparation' ? 'orange' : item.kind === 'material_return' ? 'amber' : 'brand'}}">
               <van-icon name="{{item.icon}}" size="40rpx" />
             </view>
             <view class="workspace-todo-main">

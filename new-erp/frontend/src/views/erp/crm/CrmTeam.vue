@@ -57,7 +57,7 @@
         </section>
       </section>
     </div>
-    <crm-sales-delegations v-else-if="abilities.grant" :departments="metadata.departments || []" />
+    <crm-sales-delegations v-else-if="abilities.grant" ref="delegations" :departments="metadata.departments || []" />
     <el-dialog class="crm-dialog capability-dialog" title="编辑销售能力" :visible.sync="capability.visible" width="960px" append-to-body :close-on-click-modal="false" :before-close="closeCapability">
       <div v-loading="capability.loading">
         <p class="crm-muted capability-person">{{ capability.person.name }} / {{ capability.person.department_name }}</p>
@@ -164,6 +164,7 @@
   </div>
 </template>
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { getCrmTeamMetadata, listCrmTeamStaff, getCrmTeamStaff, saveCrmStaffCapability, listCrmGrants, saveCrmGrant, listCrmTeamUsers, crmError } from '@/api/erp/crm'
 import { getCrmStaffAiSuggestions, refreshCrmStaffAiSuggestions, refreshCrmTeamAiSuggestions, dismissCrmStaffAiSuggestion } from '@/api/erp/crm'
 import { erpDateTime } from '@/utils/dateTime'
@@ -187,6 +188,12 @@ function suggestionError(error) {
 const blankQuery = (size = 10) => ({ keyword: '', accepting: null, status: '', department_id: null, page: 1, per_page: size })
 const blankGrant = () => ({ id: null, user_legacy_id: null, department_ids: [], channels: [], actions: [], assignee_mode: 'all', assignee_ids: [], effective_from: erpDateTime(new Date().toISOString(), 10), effective_to: null, status: 'active' })
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (this.tab === 'sales-delegations') {
+      const list = this.$refs.delegations
+      if (list && !list.loading) list.load()
+    } else if (!this.initialLoading && !this.loading) this.load()
+  })],
   name: 'CrmTeam',
   components: { CrmSalesDelegations },
   data: () => ({

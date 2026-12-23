@@ -151,7 +151,7 @@ class SalesOrderFulfillmentApplicationService
             } else {
                 $confirmQty = $remainingSalesQty;
                 if ($this->isPhysicalLine($line)) {
-                    $analysis = $this->confirmationInventoryAnalysis($line, $confirmQty, false, $plannedByBalance);
+                    $analysis = $this->inventoryAvailability->analyzeSalesOrderLine($line, $confirmQty, false, $plannedByBalance);
                     $quantities = [
                         'inventory_qty' => $analysis['suggested_inventory_qty'],
                         'production_qty' => $analysis['suggested_production_qty'],
@@ -178,7 +178,7 @@ class SalesOrderFulfillmentApplicationService
                         'suggested_purchase_qty' => (float) $quantities['purchase_qty'],
                         'suggestion_reason' => '历史备货方案已锁定',
                     ]
-                    : $this->confirmationInventoryAnalysis($line, $confirmQty);
+                    : $this->inventoryAvailability->analyzeSalesOrderLine($line, $confirmQty);
             }
             $productionQty = (float) $quantities['production_qty'];
             $canChooseCustomProduction = $this->canChooseCustomProduction($line);
@@ -361,7 +361,7 @@ class SalesOrderFulfillmentApplicationService
                     $currentConfirmQty = (float) $quantities['inventory_qty'] + (float) $quantities['production_qty']
                         + (float) $quantities['purchase_qty'] + (float) $quantities['service_qty'] + (float) $quantities['no_delivery_qty'];
                     $inventoryAnalysis = $this->isPhysicalLine($line)
-                        ? $this->confirmationInventoryAnalysis($line, $currentConfirmQty, true, $plannedByBalance)
+                        ? $this->inventoryAvailability->analyzeSalesOrderLine($line, $currentConfirmQty, true, $plannedByBalance)
                         : null;
                     if ($automatic && $inventoryAnalysis) {
                         // 自动确认在锁内按逐行剩余库存重算；同物料不同 SKU 不能重复借用同一批现货。
@@ -624,7 +624,7 @@ class SalesOrderFulfillmentApplicationService
         } elseif (in_array($line->line_type, ['no_delivery', 'fee', 'auxiliary', 'deduction'], true)) {
             $result['no_delivery_qty'] = $confirmQty;
         } else {
-            $analysis = $this->confirmationInventoryAnalysis($line, $confirmQty);
+            $analysis = $this->inventoryAvailability->analyzeSalesOrderLine($line, $confirmQty);
             $result['inventory_qty'] = $analysis['suggested_inventory_qty'];
             $result['production_qty'] = $analysis['suggested_production_qty'];
             $result['purchase_qty'] = $analysis['suggested_purchase_qty'];
@@ -799,20 +799,7 @@ class SalesOrderFulfillmentApplicationService
 
     private function canChooseCustomProduction(SalesOrderLine $line): bool
     {
-        return ($line->is_customized || $line->is_special_customized) && SalesOrderFulfillmentPolicy::isPurchaseLine($line);
-    }
-
-    private function confirmationInventoryAnalysis(SalesOrderLine $line, float $qty, bool $lock = false, array $plannedByBalance = []): array
-    {
-        $analysis = $this->inventoryAvailability->analyzeSalesOrderLine($line, $qty, $lock, $plannedByBalance);
-        // 标准现货不代表满足特殊定制要求；预览与锁内提交必须使用同一默认建议。
-        if ($this->canChooseCustomProduction($line)) {
-            $analysis['suggested_inventory_qty'] = 0.0;
-            $analysis['suggested_purchase_qty'] = $qty;
-            $analysis['suggested_production_qty'] = 0.0;
-            $analysis['suggestion_reason'] = '定制行不默认占用标准现货，请选择供应商定制（转采购）或本厂车间定制（转生产）';
-        }
-        return $analysis;
+        return $line->isCustomized() && SalesOrderFulfillmentPolicy::isPurchaseLine($line);
     }
 
     private function log(SalesOrder $order, string $action, ?string $before, ?string $after, string $content, string $operator): void

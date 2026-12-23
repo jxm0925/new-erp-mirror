@@ -100,6 +100,7 @@
 
       <!-- Tab 3: 开票申请内嵌视图 -->
       <finance-invoice-request-list
+        ref="requests"
         v-if="tab === 'requests'"
         embedded
         @summary="s => (pendingRequests = Number(s.pending_count || 0))"
@@ -397,6 +398,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import { formatMoney as displayMoney, settlementAmount } from '../../../utils/money.js'
 import { routeSearchKeyword } from '../../../utils/routeAccess'
@@ -405,7 +407,17 @@ import { listFinanceInvoices, listSalesInvoiceRequests } from '../../../api/erp/
 import FinanceInvoiceRequestList from './FinanceInvoiceRequestList.vue'
 
 export default {
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+    if (this.loading) return
+    if (this.searchKeyword) return this.loadSearch(this.page)
+    if (this.tab === 'requests') {
+      const requests = this.$refs.requests
+      if (this.canRequest && requests && !requests.loading && !requests.issue.saving) requests.load()
+      return
+    }
+    if (this.canInvoice) this.load()
+    this.loadPendingCount()
+  })],
   components: {
     FinanceInvoiceRequestList,
     AmountColumn: {
@@ -459,7 +471,8 @@ export default {
       return
     }
     this.applyRouteTab()
-    this.loadPendingCount()
+    // 开票申请子页会随列表返回待办数，避免重复请求同一接口。
+    if (this.tab !== 'requests') this.loadPendingCount()
   },
   methods: {
     // 通用财务查看权仅允许搜索公开摘要，不能请求带金额的发票台账、详情或开票申请统计。
@@ -533,11 +546,16 @@ export default {
       this.$router.replace({ path: '/finance/invoices', query: { tab: name } }).catch(() => {})
     },
     async loadPendingCount() {
-      if (!this.canRequest) return
+      if (!this.canRequest || this._pendingCountLoading) return
+      this._pendingCountLoading = true
       try {
         const r = await listSalesInvoiceRequests({ status: 'pending', per_page: 5 })
         this.pendingRequests = Number((r.data.summary || {}).pending_count || 0)
-      } catch (e) {}
+      } catch (e) {
+        // 待办角标不可用不影响发票台账。
+      } finally {
+        this._pendingCountLoading = false
+      }
     },
     search() {
       this.page = 1

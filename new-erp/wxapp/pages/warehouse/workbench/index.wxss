@@ -10,11 +10,11 @@
   position: relative;
   overflow: hidden;
   padding: 22rpx 28rpx 38rpx;
-  background: linear-gradient(135deg, #008b4b 0%, #059669 100%);
+  background: linear-gradient(135deg, #d81e06 0%, #ef1008 100%);
   border-bottom-left-radius: 36rpx;
   border-bottom-right-radius: 36rpx;
   color: #ffffff;
-  box-shadow: 0 12rpx 32rpx rgba(0, 139, 75, 0.22);
+  box-shadow: 0 12rpx 32rpx rgba(216, 30, 6, 0.22);
 }
 
 .wb-hero-circle {
@@ -185,7 +185,7 @@
   width: 7rpx;
   height: 24rpx;
   border-radius: 4rpx;
-  background: #008b4b;
+  background: #d81e06;
 }
 
 .wb-scan-title {
@@ -231,8 +231,8 @@
 }
 
 .workspace-freeze.overdue {
-  background: linear-gradient(135deg, #fff1f0 0%, #ffe4e6 100%);
-  border-color: #fca5a5;
+  background: linear-gradient(135deg, #fff1f2 0%, #ffe4e6 100%);
+  border-color: #fecaca;
   color: #da2815;
 }
 
@@ -294,7 +294,7 @@
   width: 8rpx;
   height: 28rpx;
   border-radius: 4rpx;
-  background: #008b4b;
+  background: #d81e06;
 }
 
 .wb-section-title {
@@ -314,14 +314,14 @@
   gap: 4rpx;
   font-size: 24rpx;
   font-weight: 700;
-  color: #008b4b;
+  color: #d81e06;
 }
 
 .wb-todo-count-badge {
   padding: 2rpx 14rpx;
   border-radius: 999rpx;
-  background: #f0fdf4;
-  color: #008b4b;
+  background: #fff1f2;
+  color: #d81e06;
   font-size: 22rpx;
   font-weight: 800;
 }
@@ -353,7 +353,7 @@
 
 .workspace-shortcut:active {
   transform: scale(0.97);
-  background: #f0fdf4;
+  background: #fff1f2;
 }
 
 .shortcut-icon-wrap {
@@ -377,9 +377,9 @@
   color: #d97706;
 }
 
-.icon-theme-green {
-  background: linear-gradient(135deg, #f0fdf4, #bbf7d0);
-  color: #008b4b;
+.icon-theme-brand {
+  background: linear-gradient(135deg, #fff1f2, #fecaca);
+  color: #d81e06;
 }
 
 .shortcut-title {
@@ -462,9 +462,9 @@
   font-weight: 700;
 }
 
-.tag-green {
-  background: #f0fdf4;
-  color: #008b4b;
+.tag-brand {
+  background: #fff1f2;
+  color: #d81e06;
 }
 
 .tag-orange {
@@ -516,7 +516,7 @@
   padding: 0 22rpx;
   margin: 0;
   border-radius: 999rpx;
-  background: linear-gradient(135deg, #008b4b 0%, #059669 100%);
+  background: linear-gradient(135deg, #d81e06 0%, #ef1008 100%);
   color: #ffffff;
   font-size: 24rpx;
   font-weight: 700;
@@ -524,7 +524,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 6rpx 14rpx rgba(0, 139, 75, 0.2);
+  box-shadow: 0 6rpx 14rpx rgba(216, 30, 6, 0.2);
   box-sizing: border-box;
 }
 

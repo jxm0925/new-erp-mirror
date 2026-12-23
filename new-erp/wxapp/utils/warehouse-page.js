@@ -60,6 +60,6 @@ function back() { if (getCurrentPages().length > 1) wx.navigateBack(); else wx.r
 function modal(page, options) {
   const dlg = page && typeof page.selectComponent === 'function' ? page.selectComponent('#prodDialog') : null;
   if (dlg && typeof dlg.show === 'function') return dlg.show(options);
-  return wx.showModal(options);
+  return wx.showModal(Object.assign({ confirmColor: '#d81e06' }, options));
 }
 module.exports = { permissions, quantity, money, moneyText, dateTime, rows, decorate, openDocument, errorText, resumingScan, back, modal };

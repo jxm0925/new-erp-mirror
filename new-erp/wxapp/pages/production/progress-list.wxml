@@ -1,0 +1,58 @@
+<import src="./final-info.wxml" />
+
+<template name="progress-scope">
+  <view class="scope-row">
+    <view class="scope-pill {{progressScope === 'sales' ? 'active' : ''}}" data-scope="sales" bindtap="pickProgressScope">销售订单</view>
+    <view class="scope-pill {{progressScope === 'stock' ? 'active' : ''}}" data-scope="stock" bindtap="pickProgressScope">备货生产</view>
+    <text wx:if="{{!loading && !error}}" class="page-summary">共 {{total}} 单 · 第 {{page}}/{{lastPage}} 页</text>
+  </view>
+</template>
+
+<template name="progress-cards">
+  <view wx:for="{{progressRows}}" wx:for-item="order" wx:key="id" class="wo-main-card progress-card" data-id="{{order.id}}" bindtap="openProgress">
+    <view class="wo-mc-head">
+      <view class="wo-mc-head-left">
+        <text class="wo-mc-wo-no mono">{{order.order_no}}</text>
+        <text wx:for="{{order.badges}}" wx:key="text" class="f-tag {{item.tone}}">{{item.text}}</text>
+        <text wx:if="{{progressScope === 'stock'}}" class="f-tag gray">备货</text>
+      </view>
+      <text wx:if="{{order.dueLabel}}" class="due-pill">{{order.dueLabel}}</text>
+      <text wx:elif="{{order.due_date}}" class="deadline">截止 {{order.due_date}}</text>
+    </view>
+    <block wx:if="{{progressScope === 'sales'}}">
+      <view class="card-title">{{order.order_info.customer_name}}</view>
+      <view wx:if="{{order.salesLine}}" class="meta">{{order.salesLine}}</view>
+      <template is="pending-order-change-line" data="{{pendingChange: order.pendingChange}}" />
+      <template is="applied-order-change-line" data="{{appliedChange: order.appliedChange}}" />
+      <template is="final-flags" data="{{flags: order.configTags}}" />
+      <view wx:if="{{order.content_items.length}}" class="product-list">
+        <view wx:for="{{order.content_items}}" wx:key="key" class="product-state">
+          <view class="task-copy">{{item.name}} × {{item.qty}}<view wx:if="{{item.configText}}" class="config-line">{{item.configText}}</view></view>
+          <text class="state-label f-{{item.tone === 'amber' ? 'red' : item.tone}}">{{item.state}}</text>
+        </view>
+        <view wx:if="{{order.current_text && !order.steps.length}}" class="meta">{{order.current_text}}</view>
+      </view>
+      <template wx:if="{{order.order_info}}" is="final-order-notes" data="{{info: order.order_info}}" />
+    </block>
+    <block wx:else>
+      <view class="meta">{{order.stock_reason}}{{order.created_by_name ? ' · 下单人 ' + order.created_by_name : ''}}</view>
+      <view class="product-list">
+        <view class="product-state"><text class="task-copy">{{order.products}} × {{order.planned_text}}</text><text class="state-label strong-red">{{order.status_label}}</text></view>
+        <template is="final-flags" data="{{flags: order.configTags}}" />
+      </view>
+    </block>
+    <view wx:if="{{order.steps.length}}" class="progress-steps">
+      <view wx:for="{{order.steps}}" wx:key="key" class="progress-step f-{{item.tone}}">
+        <view class="f-step-bar {{item.tone}}"></view>
+        <text>{{item.name}} </text><text>{{item.doneText}}/{{item.totalText}}</text>
+      </view>
+    </view>
+    <view wx:elif="{{order.unitParts.length}}" class="progress-steps">
+      <view wx:for="{{order.unitParts}}" wx:key="*this" class="progress-step {{index === 0 ? 'f-red' : 'f-gray'}}">
+        <view class="f-step-bar {{index === 0 ? 'red' : 'gray'}}"></view>
+        <text>{{item}}</text>
+      </view>
+    </view>
+    <view wx:if="{{order.unconfirmedText}}" class="unconfirmed-total strong-red">{{order.unconfirmedText}}</view>
+  </view>
+</template>

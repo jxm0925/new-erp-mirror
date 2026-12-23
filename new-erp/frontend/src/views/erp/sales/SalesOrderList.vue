@@ -189,6 +189,7 @@ Design status: 按“基础档案”页面风格重做（页头卡片 / 提示�
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { routeSearchKeyword } from '../../../utils/routeAccess'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { erpDateTime } from '@/utils/dateTime'
@@ -209,6 +210,9 @@ const TABS = [
 const emptyQuery = () => ({ keyword: '', order_status: '', fulfillment_status: '', production_confirm_status: '', stage: '', page: 1, per_page: 10 })
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load()
+  })],
   data: () => ({
     loading: false,
     rows: [],

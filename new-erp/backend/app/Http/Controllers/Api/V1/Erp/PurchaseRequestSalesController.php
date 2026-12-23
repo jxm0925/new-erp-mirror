@@ -19,13 +19,18 @@ class PurchaseRequestSalesController extends Controller
     {
         $actor = $this->erpAuthorize($request, PurchaseSalesDemandQueryService::VIEW_PERMISSIONS);
         $data = $request->validate(['keyword' => 'nullable|string|max:160', 'special_custom_only' => 'nullable|boolean',
+            'sales_order_id' => 'nullable|integer|min:1', 'include_covered' => 'nullable|boolean',
             'fulfillment_id' => 'nullable|integer|min:1', 'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100']);
-        return response()->json($service->demands($actor, $data));
+        $page = $service->demands($actor, $data);
+        if (empty($data['sales_order_id'])) return response()->json($page);
+        return response()->json($page->toArray() + [
+            'sales_custom_context' => $service->forSalesOrder((int) $data['sales_order_id'], $actor),
+        ]);
     }
 
     public function attachment(Request $request, int $lineId, int $attachmentId, string $action, PurchaseSalesDemandQueryService $service)
     {
-        $actor = $this->erpAuthorize($request, [...PurchaseSalesDemandQueryService::VIEW_PERMISSIONS, 'purchase.plan.view']);
+        $actor = $this->erpAuthorize($request, PurchaseSalesDemandQueryService::FILE_PERMISSIONS);
         $line = $service->visibleLine($lineId, $actor);
         $file = $line->attachments()->where('sales_order_id', $line->sales_order_id)->where('status', 'active')->findOrFail($attachmentId);
         return $service->fileResponse($file->only(['storage_disk', 'storage_path', 'original_name', 'mime_type']), $action === 'preview');
@@ -33,7 +38,7 @@ class PurchaseRequestSalesController extends Controller
 
     public function drawing(Request $request, int $lineId, int $requestRevisionId, string $action, PurchaseSalesDemandQueryService $service)
     {
-        $actor = $this->erpAuthorize($request, [...PurchaseSalesDemandQueryService::VIEW_PERMISSIONS, 'purchase.plan.view']);
+        $actor = $this->erpAuthorize($request, PurchaseSalesDemandQueryService::FILE_PERMISSIONS);
         $line = $service->visibleLine($lineId, $actor);
         $version = collect((array) data_get($line->drawing_snapshot, 'confirmed_versions', []))
             ->first(fn ($row) => (int) ($row['request_revision_id'] ?? 0) === $requestRevisionId

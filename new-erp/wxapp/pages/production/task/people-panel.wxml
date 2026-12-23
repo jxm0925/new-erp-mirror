@@ -27,7 +27,7 @@
           <view class="tk-collab-head">
             <view style="display:flex;align-items:center;gap:10rpx;">
               <text class="tk-collab-title">已选协同人员</text>
-              <van-tag color="#fff1f0" text-color="#d81e06" round>{{picked.length}} 人</van-tag>
+              <van-tag color="#fff1f2" text-color="#d81e06" round>{{picked.length}} 人</van-tag>
             </view>
             <text wx:if="{{picked.length}}" class="mt-muted" style="font-size:22rpx;">点击右侧可移除</text>
           </view>
@@ -71,8 +71,8 @@
             <view class="tk-person-name">{{item.name}}</view>
             <view wx:if="{{item.username || item.department_name}}" class="tk-person-sub">{{item.username ? '账号：' + item.username : ''}}{{item.department_name ? ' · ' + item.department_name : ''}}</view>
           </view>
-          <van-tag wx:if="{{panel === 'assign'}}" color="#fff1f0" text-color="#d81e06" round size="medium">点击指派 ›</van-tag>
-          <van-tag wx:elif="{{item.selected}}" color="#fff1f0" text-color="#d81e06" round size="medium">已选协同</van-tag>
+          <van-tag wx:if="{{panel === 'assign'}}" color="#fff1f2" text-color="#d81e06" round size="medium">点击指派 ›</van-tag>
+          <van-tag wx:elif="{{item.selected}}" color="#fff1f2" text-color="#d81e06" round size="medium">已选协同</van-tag>
           <van-tag wx:else plain color="#94a3b8" round size="medium">+ 添加</van-tag>
         </view>
       </view>

@@ -2,7 +2,9 @@
 
 namespace App\Services\Erp\Inventory;
 
+use App\Domain\Finance\Money;
 use App\Models\Erp\InventoryBalance;
+use App\Models\Erp\InventoryBatch;
 use App\Models\Erp\InventoryLocationBalance;
 use App\Models\Erp\InventoryPostingLog;
 use App\Models\Erp\InventorySerial;
@@ -10,6 +12,12 @@ use App\Models\Erp\InventorySerialEvent;
 use App\Models\Erp\InventoryTransaction;
 use App\Models\Erp\InventoryTransactionItem;
 use App\Models\Erp\Item;
+use App\Models\Erp\Location;
+use App\Models\Erp\MfgCuttingRun;
+use App\Models\Erp\MfgCuttingRunInput;
+use App\Models\Erp\MfgMaterialIssue;
+use App\Models\Erp\MfgWorkOrder;
+use App\Models\Erp\Warehouse;
 use App\Services\Erp\CuttingDecimal;
 use App\Services\Erp\DocumentNumberService;
 use App\Services\Erp\InventoryAvailabilityService;
@@ -20,6 +28,11 @@ use Illuminate\Validation\ValidationException;
 /** 生产库存过账：完工入库、领料、退料、不良处置、开料与余料。业务只组装过账行，数量/成本/余额一律经 InventoryPostingKernel。 */
 class ProductionInventoryPosting
 {
+    public const ACTUAL_MATERIAL_REVERSAL = 'production_actual_material_reversal_inbound';
+    public const CUTTING_RUN_ISSUE = 'mfg_cutting_run_issue_outbound';
+    public const CUTTING_RUN_INPUT_REVERSAL = 'mfg_cutting_run_issue_reversal_inbound';
+    public const CUTTING_RUN_RECEIPT = 'mfg_cutting_run_receipt_inbound';
+
     public function __construct(
         private readonly InventoryAvailabilityService $availability,
         private readonly MaterialPhysicalService $physicalMaterials,
@@ -130,10 +143,10 @@ class ProductionInventoryPosting
     }
 
     /**
-     * 工序收料：车间收到本道要用的料时才扣库存（按库存平均成本出库）。
-     * @param array<int, array{balance_id:int, item_id:int, material_id:int, qty:string, serial_ids:array<int>}> $allocations
+     * 工序收料和现场实耗共用批次成本，实耗没有 BOM 行，不能虚构 material_id。
+     * @param array<int, array{balance_id:int, item_id:int, material_id?:int|null, qty:string|float, serial_ids?:array<int>}> $allocations
      */
-    public function postProductionMaterialIssue(\App\Models\Erp\MfgMaterialIssue $issue, \App\Models\Erp\MfgWorkOrder $workOrder, array $allocations, ?int $operatorId = null): InventoryTransaction
+    public function postProductionMaterialIssue(MfgMaterialIssue $issue, MfgWorkOrder $workOrder, array $allocations, ?int $operatorId = null): InventoryTransaction
     {
         return DB::transaction(function () use ($issue, $workOrder, $allocations, $operatorId): InventoryTransaction {
             if (InventoryTransaction::query()->where('source_type', 'mfg_material_issue')->where('source_id', $issue->id)
@@ -141,18 +154,24 @@ class ProductionInventoryPosting
                 throw ValidationException::withMessages(['issue' => '这张收料单已经扣过库存，不能重复扣。']);
             }
             if (! $allocations) throw ValidationException::withMessages(['issue' => '收料单没有要扣的库存。']);
+            $actual = ($issue->issue_lines[0]['mode'] ?? null) === 'actual_report';
+            $action = $actual ? '现场实耗登记' : '工序收料';
             $transaction = $this->kernel->begin([
                 'transaction_type' => 'production_material_issue_outbound',
                 'source_type' => 'mfg_material_issue', 'source_id' => $issue->id, 'source_no' => $issue->issue_no,
                 'posting_status' => 'posted', 'transaction_date' => now()->toDateString(),
                 'posted_by' => $operatorId, 'posted_at' => now(), 'created_by' => $operatorId,
-                'remark' => '工序收料，工单 '.$workOrder->work_order_no,
+                'remark' => $action.'，工单 '.$workOrder->work_order_no,
             ]);
             $total = '0';
             foreach ($allocations as $row) {
                 $balance = InventoryBalance::query()->whereKey($row['balance_id'])->lockForUpdate()->firstOrFail();
-                $item = Item::query()->findOrFail($row['item_id']);
+                $item = Item::query()->when($actual, fn ($q) => $q->lockForUpdate())->findOrFail($row['item_id']);
                 $quantity = number_format((float) $row['qty'], 8, '.', '');
+                if ($actual && ($item->serialTrackingMode() !== 'none' || ! empty($row['serial_ids'])
+                    || (int) $balance->unit_id !== (int) $item->unit_id)) {
+                    throw ValidationException::withMessages(['stock' => '现场实耗仅支持按物料基本单位、无需序列号的库存。']);
+                }
                 if ((int) $balance->item_id !== (int) $item->id || $item->materialManagementMode() === 'physical'
                     || bccomp($quantity, '0', 8) <= 0 || $this->availability->availableForOutbound($balance) + 0.00000001 < (float) $quantity) {
                     throw ValidationException::withMessages(['stock' => $item->item_name.' 可用库存不足或不能按数量领用，请刷新后重试。']);
@@ -175,7 +194,7 @@ class ProductionInventoryPosting
                     'batch_no' => $balance->batch_no, 'unit_id' => $balance->unit_id,
                     'change_qty' => bcsub('0', $quantity, 8), 'unit_cost' => (float) $balance->average_unit_cost, 'cost_amount' => bcsub('0', $cost, 4),
                     'cost_source_type' => 'production_issue_average', 'source_type' => 'mfg_material_issue', 'source_id' => $issue->id,
-                    'source_item_id' => $row['material_id'] ?? null, 'remark' => '工单 '.$workOrder->work_order_no.' 工序收料', 'outbound_serial_ids' => $serialIds,
+                    'source_item_id' => $row['material_id'] ?? null, 'remark' => '工单 '.$workOrder->work_order_no.' '.$action, 'outbound_serial_ids' => $serialIds,
                 ], $serialCosts);
                 $total = bcadd($total, bcsub('0', (string) $fact->cost_amount, 4), 4);
                 foreach ($serials as $serial) {
@@ -191,7 +210,7 @@ class ProductionInventoryPosting
             InventoryPostingLog::create([
                 'source_type' => 'mfg_material_issue', 'source_id' => $issue->id, 'source_no' => $issue->issue_no,
                 'transaction_type' => 'production_material_issue_outbound', 'transaction_id' => $transaction->id,
-                'posting_status' => 'posted', 'message' => '工序收料出库成功', 'posted_by' => $operatorId, 'posted_at' => now(),
+                'posting_status' => 'posted', 'message' => $action.'出库成功', 'posted_by' => $operatorId, 'posted_at' => now(),
             ]);
             $issue->update(['inventory_transaction_id' => $transaction->id, 'cost_amount' => $total]);
             return $transaction;
@@ -199,20 +218,246 @@ class ProductionInventoryPosting
     }
 
     /**
+     * 调用方在同一事务锁定工单、工序和实耗单，并在冲回后将实耗单置为已撤销。
+     * 原出库与冲回都保留已过账事实，按同一来源汇总即相抵。唯一键兜底防止重复冲回。
+     */
+    public function reverseActualMaterialIssue(MfgMaterialIssue $issue, MfgWorkOrder $workOrder, int $actorId): InventoryTransaction
+    {
+        if (DB::transactionLevel() < 1) throw new \LogicException('撤销实耗必须在工单事务内执行。');
+        $line = $issue->issue_lines[0] ?? [];
+        $picks = $line['picks'] ?? [];
+        if ((int) $issue->work_order_id !== (int) $workOrder->id || count($issue->issue_lines ?? []) !== 1
+            || ($line['mode'] ?? null) !== 'actual_report' || ($line['status'] ?? null) !== 'active' || ! $picks) {
+            throw ValidationException::withMessages(['issue' => '仅能撤销本工单有效的现场实耗记录。']);
+        }
+        return $this->reverseQuantityIssue($issue, $actorId, $line['component_item_id'], $line['qty'], $picks,
+            $issue->issue_no, '撤销现场实耗，工单 '.$workOrder->work_order_no);
+    }
+
+    /** 调用方持有批次和登记行的锁，冲回后在同一事务标记撤销并重算本批净耗。 */
+    public function reverseCuttingRunInputIssue(MfgCuttingRunInput $input, MfgCuttingRun $run, int $actorId): InventoryTransaction
+    {
+        $this->assertRunningInput($input, $run);
+        return $this->reverseQuantityIssue($input, $actorId, $input->item_id, $input->qty, $input->picks,
+            $run->run_no, '撤销原料实耗，集中开料 '.$run->run_no);
+    }
+
+    /** 工序实耗与自由开料共用整笔冲回校验。始终锁取调价后的正式流水，登记快照只用于证明物料、批次和数量。 */
+    private function reverseQuantityIssue(MfgMaterialIssue|MfgCuttingRunInput $issue, int $actorId, int $itemId,
+        string $expectedQty, array $picks, string $sourceNo, string $remark): InventoryTransaction
+    {
+        $cutting = $issue instanceof MfgCuttingRunInput;
+        $sourceType = $cutting ? 'mfg_cutting_run_input' : 'mfg_material_issue';
+        $issueType = $cutting ? self::CUTTING_RUN_ISSUE : 'production_material_issue_outbound';
+        $reversalType = $cutting ? self::CUTTING_RUN_INPUT_REVERSAL : self::ACTUAL_MATERIAL_REVERSAL;
+        $original = InventoryTransaction::query()->whereKey($issue->inventory_transaction_id)
+            ->where('source_type', $sourceType)->where('source_id', $issue->id)
+            ->where('transaction_type', $issueType)->where('posting_status', 'posted')
+            ->lockForUpdate()->first();
+        if (! $original || $original->reversed_at || InventoryTransaction::query()
+            ->where('source_type', $sourceType)->where('source_id', $issue->id)
+            ->where('transaction_type', $reversalType)->lockForUpdate()->first(['id'])) {
+            throw ValidationException::withMessages(['issue' => '原实耗出库流水不存在或已经冲回，请刷新后核对。']);
+        }
+
+        $item = Item::query()->lockForUpdate()->findOrFail($itemId);
+        if ($item->materialManagementMode() === 'physical' || $item->serialTrackingMode() !== 'none') {
+            throw ValidationException::withMessages(['issue' => '该物料已按实物或序列号管理，请先联系仓库核对。']);
+        }
+        $sources = $original->items()->orderBy('id')->lockForUpdate()->get();
+        $balances = InventoryBalance::query()->where('item_id', $item->id)->whereIn('id', array_column($picks, 'balance_id'))
+            ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $mismatch = '实耗登记与原出库的库存批次、数量或成本不一致，不能冲回。';
+        if ($sources->count() !== count($picks) || $balances->count() !== count($picks)) {
+            throw ValidationException::withMessages(['issue' => $mismatch]);
+        }
+        // 同一次 FIFO 分配中，每个余额只取一次。用原库位和批次核对身份，不依赖明细插入顺序。
+        $locator = static fn ($row) => $row->warehouse_id.'|'.$row->location_id.'|'.$row->batch_no;
+        $byLocation = $sources->keyBy($locator);
+        $qty = $cost = '0';
+        foreach ($picks as $pick) {
+            $balance = $balances->get($pick['balance_id']);
+            $source = $byLocation->pull($locator($balance));
+            if (! $source || $source->source_type !== $sourceType || (int) $source->source_id !== (int) $issue->id
+                || (int) $source->item_id !== (int) $item->id || (int) $source->unit_id !== (int) $balance->unit_id
+                || (int) $source->material_lot_id !== (int) $balance->material_lot_id || ! empty($pick['serial_ids'])
+                || bccomp((string) $source->change_qty, '0', 8) >= 0 || bccomp((string) $source->cost_amount, '0', 4) > 0
+                || bccomp(bcsub('0', (string) $source->change_qty, 8), (string) $pick['qty'], 8) !== 0) {
+                throw ValidationException::withMessages(['issue' => $mismatch]);
+            }
+            $qty = bcsub($qty, (string) $source->change_qty, 8);
+            $cost = bcsub($cost, (string) $source->cost_amount, 4);
+        }
+        if (bccomp($qty, $expectedQty, 8) !== 0 || bccomp($cost, (string) $issue->cost_amount, 4) !== 0) {
+            throw ValidationException::withMessages(['issue' => $mismatch]);
+        }
+
+        $remark .= '，原出库 '.$original->transaction_no;
+        $posting = [
+            'transaction_type' => $reversalType,
+            'source_type' => $sourceType, 'source_id' => $issue->id, 'source_no' => $sourceNo,
+            'posting_status' => 'posted', 'posted_by' => $actorId, 'posted_at' => now(),
+        ];
+        $transaction = $this->kernel->begin($posting + [
+            'transaction_date' => now()->toDateString(), 'created_by' => $actorId, 'remark' => $remark,
+        ]);
+        // 原批次金额含出库时分摊尾差，不能用当前均价或四舍五入后的单价反推。
+        foreach ($sources as $source) {
+            $quantity = bcsub('0', (string) $source->change_qty, 8);
+            $this->kernel->apply($transaction, [
+                'item_id' => $source->item_id, 'warehouse_id' => $source->warehouse_id, 'location_id' => $source->location_id,
+                'batch_no' => $source->batch_no, 'unit_id' => $source->unit_id, 'material_lot_id' => $source->material_lot_id,
+                'change_qty' => $quantity, 'unit_cost' => $source->unit_cost, 'cost_amount' => bcsub('0', (string) $source->cost_amount, 4),
+                'cost_source_type' => 'production_return_original_cost', 'source_type' => $sourceType, 'source_id' => $issue->id,
+                'original_return_transaction_items' => [['id' => $source->id, 'quantity' => $quantity]], 'remark' => $remark,
+            ]);
+        }
+        $original->update(['reversed_at' => now(), 'reversed_by' => $actorId, 'reverse_reason' => '撤销现场实耗，冲回流水 '.$transaction->transaction_no]);
+        InventoryPostingLog::create($posting + ['transaction_id' => $transaction->id, 'message' => '现场实耗已按原出库批次冲回']);
+        return $transaction;
+    }
+
+    private function assertRunningInput(MfgCuttingRunInput $input, MfgCuttingRun $run): void
+    {
+        if (DB::transactionLevel() < 1) throw new \LogicException('开料实耗必须在批次事务内过账。');
+        if ($run->mode !== 'free_stock' || $run->status !== 'running' || ! $input->exists
+            || (int) $input->cutting_run_id !== (int) $run->id || $input->status !== 'active'
+            || $input->reversal_transaction_id || ! $input->picks) {
+            throw ValidationException::withMessages(['input' => '只能办理进行中开料批次的有效原料实耗。']);
+        }
+    }
+
+    /** 防止开料过程中物料被改为实物或序列号管理后，仍用原来的纯数量方式进出库。 */
+    private function cuttingQuantityItem(int $id): Item
+    {
+        $item = Item::query()->lockForUpdate()->find($id);
+        if (! $item || $item->management_scope !== 'factory' || $item->status !== 'enabled' || ! $item->is_stock_item
+            || $item->isPhantom() || in_array($item->item_type, ['office_consumable', 'service'], true)
+            || $item->materialManagementMode() !== 'quantity' || $item->serialTrackingMode() !== 'none') {
+            throw ValidationException::withMessages(['item' => '集中开料仅支持工厂启用、按数量管理且无需序列号的库存物料。']);
+        }
+        return $item;
+    }
+
+    /** 每笔登记都是独立出库来源。调用方已经锁定批次、物料并按 FIFO 扣除待发占用，过账时核对实际库存行。 */
+    public function postCuttingRunInputIssue(MfgCuttingRunInput $input, MfgCuttingRun $run, int $actorId): InventoryTransaction
+    {
+        $this->assertRunningInput($input, $run);
+        if ($input->inventory_transaction_id || count(array_unique(array_column($input->picks, 'balance_id'))) !== count($input->picks)) {
+            throw ValidationException::withMessages(['input' => '这笔实耗已扣库或库存批次重复，请刷新后核对。']);
+        }
+        $item = $this->cuttingQuantityItem($input->item_id);
+        $posting = [
+            'transaction_type' => self::CUTTING_RUN_ISSUE,
+            'source_type' => 'mfg_cutting_run_input', 'source_id' => $input->id, 'source_no' => $run->run_no,
+            'posting_status' => 'posted', 'posted_by' => $actorId, 'posted_at' => now(),
+        ];
+        $remark = '集中开料 '.$run->run_no.' 登记原料实耗';
+        $transaction = $this->kernel->begin($posting + [
+            'transaction_date' => now()->toDateString(), 'created_by' => $actorId, 'remark' => $remark,
+        ]);
+        $qty = $total = '0';
+        foreach ($input->picks as $pick) {
+            $balance = InventoryBalance::query()->lockForUpdate()->findOrFail($pick['balance_id']);
+            $take = number_format((float) $pick['qty'], 4, '.', '');
+            if ((int) $balance->item_id !== (int) $item->id || (int) $balance->unit_id !== (int) $item->unit_id
+                || ! empty($pick['serial_ids']) || bccomp($take, '0', 4) <= 0
+                || bccomp($this->availability->availableForOutboundDecimal($balance), $take, 8) < 0) {
+                throw ValidationException::withMessages(['stock' => '可用库存或计量单位有变化，请核对库存并联系仓库先办理入库后再登记。']);
+            }
+            $cost = CuttingDecimal::share((string) $balance->inventory_value, (string) $balance->quantity_on_hand, $take);
+            $fact = $this->kernel->apply($transaction, [
+                'item_id' => $item->id, 'warehouse_id' => $balance->warehouse_id, 'location_id' => $balance->location_id,
+                'batch_no' => $balance->batch_no, 'material_lot_id' => $balance->material_lot_id, 'unit_id' => $balance->unit_id,
+                'change_qty' => bcsub('0', $take, 4), 'unit_cost' => $balance->average_unit_cost, 'cost_amount' => bcsub('0', $cost, 4),
+                'cost_source_type' => 'production_issue_average', 'source_type' => 'mfg_cutting_run_input', 'source_id' => $input->id,
+                'remark' => $remark,
+            ]);
+            $qty = bcsub($qty, (string) $fact->change_qty, 4);
+            $total = bcsub($total, (string) $fact->cost_amount, 4);
+        }
+        if (bccomp($qty, (string) $input->qty, 4) !== 0) {
+            throw ValidationException::withMessages(['input' => '本笔原料实耗与实际扣库数量不一致。']);
+        }
+        if (bccomp($total, '0', 4) < 0 || bccomp($total, '99999999999999.9999', 4) > 0) {
+            throw ValidationException::withMessages(['input' => '本笔原料成本超出库存金额范围，请核对数量与库存价值。']);
+        }
+        $input->update(['inventory_transaction_id' => $transaction->id, 'cost_amount' => $total]);
+        InventoryPostingLog::create($posting + ['transaction_id' => $transaction->id, 'message' => '集中开料原料实耗出库成功']);
+        return $transaction;
+    }
+
+    /** 正产出整批一次入库。普通半成品批号独立于板材实物批次，后续工单可按普通库存领用。 */
+    public function postCuttingRunOutputReceipt(MfgCuttingRun $run, int $actorId): InventoryTransaction
+    {
+        if (DB::transactionLevel() < 1) throw new \LogicException('开料产出必须在批次事务内入库。');
+        $qty = (string) $run->output_qty;
+        $amount = (string) $run->material_cost_amount;
+        if ($run->mode !== 'free_stock' || $run->status !== 'running' || $run->inventory_receipt_transaction_id
+            || bccomp($qty, '0', 4) <= 0 || bccomp($amount, '0', 4) < 0) {
+            throw ValidationException::withMessages(['output_qty' => '仅进行中且有实际产出的自由开料批次可办理一次入库。']);
+        }
+        $item = $this->cuttingQuantityItem($run->output_item_id);
+        // 与工单半成品入库共用普通库位。锁顺序与内核一致，盘点冻结仍由内核在过账时做当前读校验。
+        $warehouse = Warehouse::query()->where('management_scope', 'factory')->whereIn('warehouse_type', ['general', 'semi_finished'])
+            ->whereIn('status', ['active', 'enabled'])->sharedLock()->find($run->output_warehouse_id);
+        if (! $warehouse) {
+            throw ValidationException::withMessages(['warehouse_id' => '请选择启用的工厂普通仓或半成品仓。']);
+        }
+        $location = Location::query()->where('warehouse_id', $warehouse->id)->where('location_purpose', 'general')
+            ->whereIn('status', ['active', 'enabled'])->lockForUpdate()->find($run->output_location_id);
+        if (! $location) {
+            throw ValidationException::withMessages(['location_id' => '请选择该仓库已启用的普通库存库位。']);
+        }
+        $batch = ['item_id' => $item->id, 'batch_no' => $run->run_no];
+        if (InventoryBatch::query()->where($batch)->lockForUpdate()->first(['id'])
+            || InventoryBalance::query()->where($batch)->lockForUpdate()->first(['id'])) {
+            throw ValidationException::withMessages(['cutting_run' => '该开料批号已存在库存记录，不能重复或混批入库。']);
+        }
+        // 单价与内核的普通库存均价保持同一精度，尾差随整笔权威金额入账，禁止用单价反乘。
+        $unitCost = Money::normalize(bcdiv($amount, $qty, 9), 8);
+        $locator = ['warehouse_id' => $warehouse->id, 'location_id' => $location->id];
+        $onHand = InventoryLocationBalance::query()->where($locator)->where('item_id', $item->id)
+            ->lockForUpdate()->value('quantity_on_hand') ?? '0';
+        if (bccomp($unitCost, '9999999999.99999999', 8) > 0 || bccomp(bcadd($qty, $onHand, 4), '9999999999.9999', 4) > 0) {
+            throw ValidationException::withMessages(['output_qty' => '数量或单位成本超出库存精度范围，请核对实际产出数量。']);
+        }
+        $posting = [
+            'transaction_type' => self::CUTTING_RUN_RECEIPT,
+            'source_type' => 'mfg_cutting_run', 'source_id' => $run->id, 'source_no' => $run->run_no,
+            'posting_status' => 'posted', 'posted_by' => $actorId, 'posted_at' => now(),
+        ];
+        $remark = '集中开料 '.$run->run_no.' 产出入库';
+        $transaction = $this->kernel->begin($posting + $locator + [
+            'transaction_date' => now()->toDateString(), 'created_by' => $actorId, 'remark' => $remark,
+        ]);
+        $this->kernel->apply($transaction, $batch + $locator + [
+            'material_lot_id' => null, 'unit_id' => $item->unit_id, 'change_qty' => $qty,
+            'unit_cost' => $unitCost, 'cost_amount' => $amount, 'cost_source_type' => 'production_actual_materials',
+            'source_type' => 'mfg_cutting_run', 'source_id' => $run->id, 'remark' => $remark,
+        ]);
+        InventoryPostingLog::create($posting + ['transaction_id' => $transaction->id, 'message' => '集中开料产出入库成功']);
+        return $transaction;
+    }
+
+    /**
      * 集中开料切完结束：按件数折算的定额用量从仓库扣（按库存平均成本），不属于任何工单；扣出的成本挂在开料记录上，工单领件时按件数带走。
      * @param array<int, array{balance_id:int, item_id:int, line_key:string, qty:float}> $allocations
      * @return array{transaction: InventoryTransaction, costs: array<string, string>}
      */
-    public function postCuttingRunMaterialIssue(\App\Models\Erp\MfgCuttingRun $run, array $allocations, ?int $operatorId = null): array
+    public function postCuttingRunMaterialIssue(MfgCuttingRun $run, array $allocations, ?int $operatorId = null): array
     {
         return DB::transaction(function () use ($run, $allocations, $operatorId): array {
+            if ($run->mode === 'free_stock') {
+                throw ValidationException::withMessages(['cutting_run' => '自由开料已按登记逐笔扣库，不可按 BOM 再次扣料。']);
+            }
             if (InventoryTransaction::query()->where('source_type', 'mfg_cutting_run')->where('source_id', $run->id)
-                ->where('transaction_type', 'mfg_cutting_run_issue_outbound')->exists()) {
+                ->where('transaction_type', self::CUTTING_RUN_ISSUE)->exists()) {
                 throw ValidationException::withMessages(['cutting_run' => '这批开料已经扣过库存，不能重复扣。']);
             }
             if (! $allocations) throw ValidationException::withMessages(['cutting_run' => '这批开料没有要扣的库存。']);
             $transaction = $this->kernel->begin([
-                'transaction_type' => 'mfg_cutting_run_issue_outbound',
+                'transaction_type' => self::CUTTING_RUN_ISSUE,
                 'source_type' => 'mfg_cutting_run', 'source_id' => $run->id, 'source_no' => $run->run_no,
                 'posting_status' => 'posted', 'transaction_date' => now()->toDateString(),
                 'posted_by' => $operatorId, 'posted_at' => now(), 'created_by' => $operatorId,
@@ -239,7 +484,7 @@ class ProductionInventoryPosting
             }
             InventoryPostingLog::create([
                 'source_type' => 'mfg_cutting_run', 'source_id' => $run->id, 'source_no' => $run->run_no,
-                'transaction_type' => 'mfg_cutting_run_issue_outbound', 'transaction_id' => $transaction->id,
+                'transaction_type' => self::CUTTING_RUN_ISSUE, 'transaction_id' => $transaction->id,
                 'posting_status' => 'posted', 'message' => '集中开料扣料出库成功', 'posted_by' => $operatorId, 'posted_at' => now(),
             ]);
             return ['transaction' => $transaction, 'costs' => $costs];

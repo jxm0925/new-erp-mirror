@@ -23,7 +23,7 @@ final class ShipmentPickSerialService
     {
         $mode = $line->item?->serialTrackingMode() ?? 'none';
         $candidates = [];
-        if ($mode !== 'none' && empty($line->serial_snapshot['inventory_serial_ids'])) {
+        if ($line->line_status === 'pending_outbound' && $mode !== 'none' && empty($line->serial_snapshot['inventory_serial_ids'])) {
             $candidates = $this->candidateQuery($line, $warehouseIds)->orderBy('id')
                 ->get(['id', 'serial_no', 'batch_no', 'warehouse_id', 'location_id'])->toArray();
         }
@@ -89,9 +89,13 @@ final class ShipmentPickSerialService
                 $this->fail('拣配任务与发货明细必须属于同一发货单和同一来源仓，请按仓分开拣配。');
             }
         }
-        $target = Location::query()->whereKey($locationId)->where('warehouse_id', $warehouseId)
-            ->where('location_purpose', 'shipping_staging')->whereIn('status', ['enabled', 'active'])->lockForUpdate()->first();
-        if (! $target) throw ValidationException::withMessages(['staging_location_id' => '请选择拣配原仓内已启用的待发区库位。']);
+        // 仅待发目的地允许跨工厂仓，后续扫码、预留和库存锁定仍使用拣配原仓。
+        $target = Location::query()->whereKey($locationId)
+            ->where('location_purpose', 'shipping_staging')->whereIn('status', ['enabled', 'active'])
+            ->whereHas('warehouse', fn ($q) => $q->whereIn('status', ['enabled', 'active'])
+                ->where(fn ($w) => $w->where('management_scope', 'factory')->orWhere('id', $warehouseId)))
+            ->lockForUpdate()->first();
+        if (! $target) throw ValidationException::withMessages(['staging_location_id' => '请选择工厂仓或原仓内已启用的待发区库位。']);
         return $warehouseId;
     }
 

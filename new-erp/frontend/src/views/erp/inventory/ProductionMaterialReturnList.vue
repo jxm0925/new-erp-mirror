@@ -234,6 +234,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { listMaterialReturns, approveMaterialReturn, rejectMaterialReturn, cancelMaterialReturn, disposeMaterialReturn } from '../../../api/erp/production'
 import SystemRecordPicker from '../../../components/system/SystemRecordPicker.vue'
 import { qty, money, errorText, isCancel } from '../production/mfg-helpers'
@@ -242,6 +243,9 @@ import { submitWarehouseCommand, pendingWarehouseCommands, getWarehouseLocators 
 const CHIP = { pending: 'c-o', approved: 'c-g', rejected: 'c-r', cancelled: 'c-n' }
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load()
+  })],
   name: 'ProductionMaterialReturnList',
   components: { SystemRecordPicker },
   data: () => ({

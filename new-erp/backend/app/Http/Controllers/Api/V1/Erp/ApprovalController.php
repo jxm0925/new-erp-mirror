@@ -145,7 +145,7 @@ class ApprovalController extends Controller
         $result = $triggers->dispatch($businessType, (int) $payload['business_id'], (string) ($payload['event_code'] ?? ''), $user, [
             'request_metadata' => (array) ($payload['metadata'] ?? []),
         ]);
-        return response()->json(['message' => $result['result'] === 'STARTED' ? '业务事件已进入审核。' : '业务事件无需审核，已按 BYPASS 放行。', 'data' => $result], $result['result'] === 'STARTED' ? 201 : 200);
+        return response()->json(['message' => $result['result'] === 'STARTED' ? '业务事件已进入审核。' : '业务事件无需审核，已直接放行。', 'data' => $result], $result['result'] === 'STARTED' ? 201 : 200);
     }
 
     public function launchOptions(Request $request, ApprovalFlowApplicationService $service)
@@ -198,7 +198,7 @@ class ApprovalController extends Controller
             (string) ($flow->event_code ?: ($definition['event_code'] ?? $definition['trigger_action'] ?? 'manual_start')),
             $user, ['launch_source' => 'approval_workbench', 'subject' => $payload['subject'] ?? $flow->flow_name], 'MANUAL_START', $flow->id);
         $task = $result['task'] ?? null;
-        if (!$task) return response()->json(['message' => '当前业务数据不满足流程启动条件，已按 BYPASS 处理。', 'data' => ['result' => 'BYPASS']]);
+        if (!$task) return response()->json(['message' => '当前业务数据不满足流程启动条件，无需进入审核。', 'data' => ['result' => 'BYPASS']]);
         return response()->json(['message' => '申请已发起并进入审核流程。', 'data' => $task], 201);
     }
 

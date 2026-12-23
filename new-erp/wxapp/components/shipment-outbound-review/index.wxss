@@ -34,7 +34,8 @@
 .review-status.approved,
 .review-status.posted {
   background: #ecfdf5;
-  color: #008b4b;
+  color: #059669;
+  border: 1rpx solid #a7f3d0;
 }
 
 .review-status.withdrawn {

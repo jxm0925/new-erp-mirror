@@ -185,6 +185,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { listBusinessStaff, getBusinessStaffOptions, saveBusinessStaff, deleteBusinessStaff } from '@/api/erp/rbac'
 import '@/styles/system-management.css'
 
@@ -192,6 +193,9 @@ const emptyFilters = () => ({ keyword: '', staff_type: '', department_id: '', st
 const emptyForm = () => ({ id: null, user_legacy_id: null, staff_type: 'sales', department_legacy_id: null, status: 'enabled', effective_from: null, effective_to: null, remark: '', expected_version: null })
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading && !this.saving) this.load().catch(error => this.$message.error(error.userMessage || '业务员档案加载失败'))
+  })],
   name: 'SystemBusinessStaff',
   data: () => ({
     loading: false,

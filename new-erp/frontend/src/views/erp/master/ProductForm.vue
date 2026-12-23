@@ -349,6 +349,7 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { ossImageThumbUrl } from '@/utils/legacyMedia'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { getEntity, saveEntity, uploadProductImage } from '../../../api/erp/master'
@@ -372,6 +373,7 @@ const empty = () => ({
 })
 
 export default {
+  mixins: [cachedPageRoute],
   components: { PagedRecordSelect },
   name: 'ProductForm',
   data() {
@@ -399,7 +401,7 @@ export default {
   },
   computed: {
     isEdit() {
-      return !!this.$route.params.id
+      return !!this.pageRoute.params.id
     },
     currentUnitName() {
       const unit = this.units.find(item => Number(item.id) === Number(this.form.unit_id))
@@ -450,12 +452,12 @@ export default {
     async loadProduct() {
       this.loading = true
       try {
-        const { data } = await getEntity('products', this.$route.params.id)
+        const { data } = await getEntity('products', this.pageRoute.params.id)
         this.units = data.unit ? [data.unit] : []
         this.form = { ...empty(), ...data }
       } catch (e) {
         this.$message.error(e.userMessage || '商品不存在')
-        this.back()
+        if (this.isPageRouteActive) this.back()
       } finally {
         this.loading = false
       }
@@ -509,7 +511,8 @@ export default {
           if (!this.isEdit) clearCreatePageReservation(this.reservation)
           if (matrix.length) this.$message.success(`商品已保存，并单事务生成 ${matrix.length} 款规格 SKU`)
           else this.$message.success('商品档案保存成功')
-          this.$router.push('/master/products')
+          if (this.isPageRouteActive) this.back()
+          else this.$emit('form-finished', this.$vnode.key)
         } catch (e) {
           this.$message.error(e.userMessage || '商品保存失败')
         } finally {

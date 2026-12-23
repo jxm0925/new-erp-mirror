@@ -1,5 +1,6 @@
 const util = require('../../../utils/util.js');
 const view = require('../../../utils/warehouse-page.js');
+const nav = require('../../../utils/production-nav');
 const production = require('../../../services/production.js');
 const warehouse = require('../../../services/warehouse.js');
 const packing = require('../../../services/packing.js');
@@ -506,9 +507,7 @@ Page({
     if (!item || !this.ensureAccess(item.type === 'task' ? 'workOrder' : item.type)) return;
 
     if (item.type === 'task' && item.targetId) {
-      wx.navigateTo({
-        url: `/pages/production/task/index?id=${item.targetId}&lane=${item.lane || 'normal'}`
-      });
+      nav.openTask(item.targetId, item.lane || 'normal');
       return;
     }
     if (item.type === 'warehouse') {
@@ -601,11 +600,7 @@ Page({
     if (!this.ensureAccess('scan') || !this.ensureAccess('workOrder')) return;
     const id = e.currentTarget.dataset.id;
     this.setData({ serialScanResult: null });
-    if (id) {
-      wx.navigateTo({
-        url: `/pages/production/task/index?id=${id}`
-      });
-    }
+    nav.openTask(id);
   },
 
   noop() {}

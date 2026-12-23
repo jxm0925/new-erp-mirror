@@ -206,6 +206,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { listPendingDeliveries, listMaterialDeliveries, previewMaterialDelivery, createMaterialDelivery, materialDeliveryAction, getOperationSerialOptions } from '../../../api/erp/production'
 import { qty, errorText } from '../production/mfg-helpers'
 import StocktakeFreezeAlert from '@/components/common/StocktakeFreezeAlert.vue'
@@ -216,6 +217,9 @@ import { pendingWarehouseCommands, submitWarehouseCommand, getWarehouseLocators 
 const CHIP = { prepared: 'c-o', dispatched: 'c-n', signed: 'c-g', rejected: 'c-r', recalled: 'c-n', cancelled: 'c-n' }
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load()
+  })],
   name: 'ProductionMaterialDeliveryList',
   components: { StocktakeFreezeAlert, SystemRecordPicker, OrderMaterialDeliveryDialog },
   data: () => ({

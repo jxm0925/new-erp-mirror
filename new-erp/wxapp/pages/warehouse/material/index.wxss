@@ -38,8 +38,8 @@
   margin: 0;
   padding: 0 18rpx;
   border-radius: 999rpx;
-  color: #008b4b;
-  background: #f0fdf4;
+  color: #d81e06;
+  background: #fff1f2;
   font-size: 25rpx;
   line-height: 1.2;
 }
@@ -88,9 +88,9 @@
 
 .material-shortage-box {
   padding: 18rpx 20rpx;
-  border: 1rpx solid #ffccc7;
+  border: 1rpx solid #fecaca;
   border-radius: 16rpx;
-  background: #fff1f0;
+  background: #fff1f2;
   color: #dc2626;
   font-size: 24rpx;
   line-height: 1.6;
@@ -116,8 +116,8 @@
   gap: 12rpx;
   padding: 18rpx 20rpx;
   border-radius: 16rpx;
-  background: #f0fdf4;
-  border: 1rpx solid #bbf7d0;
+  background: #fff1f2;
+  border: 1rpx solid #fecaca;
   font-weight: 700;
   color: #1e293b;
 }
@@ -145,10 +145,10 @@
 }
 
 .material-choice > .chosen {
-  border-color: #008b4b;
-  color: #008b4b;
+  border-color: #d81e06;
+  color: #d81e06;
   font-weight: 800;
-  background: #f0fdf4;
+  background: #fff1f2;
 }
 
 .material-scan {

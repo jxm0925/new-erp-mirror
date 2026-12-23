@@ -841,7 +841,7 @@ export default {
       }
       return (resp && resp.message) || error.userMessage || fallback
     },
-    applySettings(payload, preferCode = '') {
+    applySettings(payload, preferCode = '', preserveDraft = false) {
       const data = payload || {}
       this.overviewState = data
       if (Array.isArray(data.provider_presets) && data.provider_presets.length > 0) {
@@ -851,6 +851,8 @@ export default {
       this.ready = true
       this.$emit('state', data)
 
+      // 切回只更新厂商列表与概览，不能用新版本覆盖编辑中的密钥、模型或当前厂商。
+      if (preserveDraft && (this.isNew || this.selectedCode)) return
       const targetCode = preferCode || data.saved_service_code || this.selectedCode || data.active_service_code
       const matched = this.providers.find(p => p.service_code === targetCode) ||
         this.providers.find(p => p.is_default) ||
@@ -1103,10 +1105,10 @@ export default {
         if (flagName) this[flagName] = false
       }
     },
-    load() {
+    load({ preserveDraft = false } = {}) {
       return this.run(async () => {
         const { data } = await getCrmAiConfig()
-        this.applySettings(data.data, this.selectedCode)
+        this.applySettings(data.data, this.selectedCode, preserveDraft)
       })
     },
     save() {

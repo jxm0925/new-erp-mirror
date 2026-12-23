@@ -22,7 +22,7 @@
   width: 6rpx;
   height: 24rpx;
   border-radius: 4rpx;
-  background: #008b4b;
+  background: #d81e06;
 }
 
 .document-small-button {
@@ -38,8 +38,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: 16rpx;
-  background: #f0fdf4;
-  border: 1rpx solid #bbf7d0;
+  background: #fff1f2;
+  border: 1rpx solid #fecaca;
   border-radius: 18rpx;
   padding: 18rpx 20rpx;
   margin-top: 16rpx;
@@ -107,12 +107,12 @@
 }
 
 .document-success {
-  color: #059669;
+  color: #d81e06;
 }
 
 .document-timeline {
   padding-left: 24rpx;
-  border-left: 4rpx solid #008b4b;
+  border-left: 4rpx solid #d81e06;
   margin: 18rpx 8rpx;
   line-height: 1.6;
   position: relative;
@@ -126,7 +126,7 @@
   width: 16rpx;
   height: 16rpx;
   border-radius: 50%;
-  background: #008b4b;
+  background: #d81e06;
 }
 
 .doc-timeline-title {
@@ -148,6 +148,6 @@
 
 .document-result {
   margin-bottom: 22rpx;
-  border-color: #a7f3d0;
-  background: linear-gradient(180deg, #ecfdf5 0%, #ffffff 45%);
+  border-color: #fecaca;
+  background: linear-gradient(180deg, #fff5f5 0%, #ffffff 45%);
 }

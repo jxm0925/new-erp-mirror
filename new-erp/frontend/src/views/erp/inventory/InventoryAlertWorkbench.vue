@@ -468,6 +468,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { erpDateTime } from '../../../utils/dateTime'
 import { listInventoryAlerts, getInventoryAlert, markInventoryAlertRead, createPurchaseRequestFromInventoryAlert, getInventoryAlertPolicy, saveInventoryAlertPolicyBatch } from '@/api/erp/inventory'
 import { policyForm, readPolicyEditor, validPolicyForm, policyBatchPayload } from './inventoryAlertPolicyForm'
@@ -476,6 +477,9 @@ import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listItemCategories } from '@/api/erp/master'
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading && !this.creating && !this.configSaving) this.load()
+  })],
   name: 'InventoryAlertWorkbench',
   components: { PagedRecordSelect },
   data: () => ({

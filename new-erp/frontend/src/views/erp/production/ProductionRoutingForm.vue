@@ -25,6 +25,9 @@
           返回列表
         </el-button>
         <el-button v-else size="small" class="btn-back" :disabled="loading" @click="$emit('cancel')">{{ viewOnly ? '关闭' : '取消' }}</el-button>
+        <el-button v-if="canConfigureReports" type="success" size="small" class="btn-theme-create" icon="el-icon-setting" @click="openReportSettings">
+          配置现场实耗
+        </el-button>
         <el-button v-if="!id && reservationError && !pendingSave" size="small" :disabled="loading" icon="el-icon-refresh" @click="reserve">重新获取编号</el-button>
         <el-button v-if="pendingSave" size="small" :disabled="loading" icon="el-icon-refresh" @click="recoverSave">恢复上次保存</el-button>
         <el-button v-if="!viewOnly" size="small" type="success" plain class="btn-theme-plain" icon="el-icon-document" @click="save(false)">
@@ -80,7 +83,7 @@
       </section>
 
       <!-- 路线工序卡片 -->
-      <section class="form-card operation-card">
+      <section ref="operationCard" class="form-card operation-card">
         <div class="card-head sub-heading">
           <div class="card-title">
             路线工序清单
@@ -258,11 +261,17 @@
                     <el-table-column v-if="!viewOnly" label="操作" width="56"><template slot-scope="r"><el-button type="text" style="color: #ef4444" @click="removeMaterial(r.row)">删除</el-button></template></el-table-column>
                   </el-table>
                 </section>
+
+                <production-routing-actual-materials
+                  v-if="s.row.execution_context === 'production'" v-model="s.row.actualReport"
+                  :view-only="viewOnly" :groups="reportCategoryGroups" :labels="categoryLabels"
+                  :load-error="categoryLoadError" @retry="loadCategories"
+                />
               </div>
             </template>
           </el-table-column>
 
-          <el-table-column label="顺序" width="80" align="center">
+          <el-table-column label="顺序" :width="compactRows ? 60 : 80" align="center">
             <template slot-scope="s">
               <span class="seq-num-badge">{{ s.row.sequence }}</span>
             </template>
@@ -272,24 +281,26 @@
               <div class="operation-select-field">
                 <el-input :value="operationName(s.row)" :disabled="viewOnly" readonly suffix-icon="el-icon-search" placeholder="点击选择工序" size="small" @click.native="openOperationPicker(s.row)" @keydown.enter.native.prevent="openOperationPicker(s.row)" />
                 <el-tag v-if="operationIsPublic(s.row)" size="mini" type="success" class="selected-operation-tag">公共工序</el-tag>
+                <span v-if="compactRows" class="setting-note">{{ catalogName('stages',s.row.production_stage_id) || '未设置阶段' }} · {{ group.context === 'shipment' ? '发货作业' : '生产工序' }}</span>
                 <div v-if="operationIssue(s.row)" class="operation-issue"><i class="el-icon-warning-outline" /> {{ operationIssue(s.row) }}</div>
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="阶段 / 场景" min-width="125">
+          <el-table-column v-if="!compactRows" key="stage" label="阶段 / 场景" min-width="125">
             <template slot-scope="s">
               {{ catalogName('stages',s.row.production_stage_id) || '未设置阶段' }}
               <div class="setting-note">{{ s.row.execution_context==='shipment'?'发货作业':'生产工序' }}</div>
             </template>
           </el-table-column>
-          <el-table-column label="工序用料" min-width="85">
+          <el-table-column v-if="!compactRows" key="materials" label="工序用料" min-width="85">
             <template slot-scope="s">
               {{ s.row.execution_context==='shipment'?s.row.packaging_materials.length:incomingRules(s.row).length }} 种物料
             </template>
           </el-table-column>
-          <el-table-column label="完成去向" min-width="110">
+          <el-table-column key="output" :label="compactRows ? '去向 / 用料' : '完成去向'" min-width="110">
             <template slot-scope="s">
               {{ s.row.execution_context==='shipment'?shipmentTypeText(s.row.shipment_operation_type):outputModes[s.row.output_mode] }}
+              <div v-if="compactRows" class="setting-note">{{ operationMaterialCount(s.row) }} 种物料</div>
             </template>
           </el-table-column>
           <el-table-column label="操作" :width="viewOnly ? 115 : 280" align="center">
@@ -314,6 +325,23 @@
         </section>
       </section>
     </el-form>
+    <el-dialog v-if="canConfigureReports" :visible.sync="reportDialog" :title="'配置现场实耗 · ' + form.routing_no + ' V' + form.version" width="780px" append-to-body
+      :close-on-click-modal="false" :close-on-press-escape="!savingReports" :show-close="!savingReports">
+      <div v-loading="savingReports">
+        <p class="report-impact">保存后，新工单和此前未保存实耗设置的旧工单按本版路线执行。已保存实耗设置的工单保持原设置。</p>
+        <el-alert v-if="recoveringReports" title="上次保存结果待确认，请恢复上次提交。" type="warning" :closable="false" />
+        <production-routing-actual-materials v-for="row in reportDrafts" :key="row.id"
+          v-model="row.config" :title="row.title" :view-only="recoveringReports"
+          :groups="reportCategoryGroups" :labels="categoryLabels" :load-error="categoryLoadError" @retry="loadCategories"
+        />
+      </div>
+      <div slot="footer">
+        <el-button size="small" :disabled="savingReports" @click="reportDialog=false">取消</el-button>
+        <el-button type="success" size="small" class="btn-theme-create" :loading="savingReports" @click="saveReportSettings">
+          {{ recoveringReports ? '恢复上次提交' : '保存并生效' }}
+        </el-button>
+      </div>
+    </el-dialog>
     <purchase-item-picker ref="itemPicker" @select="selectItem" @select-multiple="selectMaterials" />
     <product-sku-picker ref="productPicker" @select="selectProduct" />
     <production-process-catalog-panel ref="processCatalog" :launchers="false" @select="selectCatalog" @updated="rememberCatalog" />
@@ -330,17 +358,26 @@ import { createIdempotentCommand } from '../../../utils/idempotentCommand'
 import PurchaseItemPicker from '@/components/purchase/PurchaseItemPicker.vue'
 import ProductSkuPicker from '@/components/sales/ProductSkuPicker.vue'
 import ProductionProcessCatalogPanel from './ProductionProcessCatalogPanel.vue'
+import ProductionRoutingActualMaterials from './ProductionRoutingActualMaterials.vue'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import { executeProductionDecision, pendingProductionDecision } from '../../../api/erp/production-decisions'
 const emptyPercent = value => value === '' || value === null || value === undefined
 const percentFromRate = value => emptyPercent(value) ? '' : String(Number((Number(value) * 100).toFixed(4)))
 const validPercent = value => emptyPercent(value) || (/^\d{1,3}(?:\.\d{1,4})?$/.test(String(value)) && Number(value) <= 100)
 const asBoolean = value => value === true || value === 1 || value === '1'
+const actualReport = config => {
+  const enabled = asBoolean(config?.enabled)
+  return {
+    enabled,
+    category_ids: enabled ? (config.category_ids || []).map(Number) : [],
+    required_before_complete: enabled && asBoolean(config.required_before_complete)
+  }
+}
 const routingCommandStorage = createIdempotentCommand('erp_pending_production')
 
 export default {
   mixins: [cachedPageRoute],
-  name:'ProductionRoutingForm', components:{PurchaseItemPicker,ProductSkuPicker,ProductionProcessCatalogPanel,SystemRecordPicker},
+  name:'ProductionRoutingForm', components:{PurchaseItemPicker,ProductSkuPicker,ProductionProcessCatalogPanel,ProductionRoutingActualMaterials,SystemRecordPicker},
   props: {
     embedded: { type: Boolean, default: false },
     routingId: { type: [Number, String], default: null },
@@ -348,6 +385,8 @@ export default {
     initialApplicableItems: { type: Array, default: () => [] }
   },
   data:()=>({loading:false,sessionId:'',reservationToken:'',reservation:null,savedId:null,operations:[],operationPickerOpen:false,operationPickerTarget:null,operationPickerValue:[],items:{},catalogs:{stages:{},'packaging-schemes':{}},expanded:[],pickerTarget:null,catalogTarget:null,
+    compactRows:false,categoryLoadError:false,
+    reportDialog:false,reportDrafts:[],savingReports:false,recoveringReports:false,
     materialKeywordByOp:{},materialTallByOp:{},applicabilityMode:'general',initialItemsApplied:false,initialItemsInitialized:false,reservationError:'',pendingSave:false,
     outputModes:{flow_only:'直接交接',warehouse_optional:'可选入库',warehouse_required:'合格后入库'},
     supplyModes:{dedicated_delivery:'专单配送',workstation_stock:'工位库存',no_per_order_delivery:'无需逐单配送'},
@@ -356,8 +395,23 @@ export default {
   computed: {
     id() { return this.savedId || (this.embedded ? this.routingId : this.pageRoute.params.id) },
     viewOnly() { return (this.embedded ? Boolean(this.readonly) : (Boolean(this.pageRoute.params.id) && !this.pageRoute.path.endsWith('/edit'))) || this.form.status !== 'draft' },
+    canConfigureReports() {
+      return !this.embedded && this.form.status === 'active' && this.operationGroups[0].rows.length > 0 &&
+        this.$can('production.routing.edit') && this.$can('production.routing.activate')
+    },
     title() { return this.id ? (this.viewOnly ? '查看工艺路线' : '编辑工艺路线') : '新增工艺路线' },
     allOperationsExpanded() { return this.form.operations.length > 0 && this.form.operations.every(row => this.expanded.includes(row.key)) },
+    reportCategoryGroups() {
+      const flatten = node => [node, ...(node.children || []).flatMap(flatten)]
+      return this.categoryTree.map(root => ({ id: root.id, category_name: root.category_name, options: flatten(root) }))
+    },
+    categoryLabels() {
+      const labels = {}
+      this.reportCategoryGroups.forEach(group => group.options.forEach(node => {
+        labels[node.id] = (node.full_path || node.category_name) + (node.status === 'enabled' ? '' : '（已停用）')
+      }))
+      return labels
+    },
     operationGroups() {
       return [
         { context: 'production', title: '① 生产制造工序', rows: this.form.operations.filter(row => row.execution_context === 'production') },
@@ -389,6 +443,29 @@ export default {
     }
   },
   async created(){this.loadCategories();if(this.id)await this.load();else await this.reserve()},
+  mounted(){
+    // 页面和嵌入弹窗的可用宽度不同。窄表合并展示次要字段，给操作按钮和展开面板留足空间。
+    const initialWidth = this.$refs.operationCard?.clientWidth
+    if (initialWidth && initialWidth < 860) this.compactRows = true
+    this._cardFrame = null
+    this._cardObserver = new ResizeObserver(([entry]) => {
+      const { width } = entry.contentRect
+      if (this._cardFrame !== null) cancelAnimationFrame(this._cardFrame)
+      // 下一帧再增删表格列，避免同帧触发尺寸回调。分开切换阈值，防止临界宽度下反复切列。
+      this._cardFrame = requestAnimationFrame(() => {
+        this._cardFrame = null
+        if (!width) return
+        const next = this.compactRows ? width <= 880 : width < 840
+        if (next !== this.compactRows) this.compactRows = next
+      })
+    })
+    this._cardObserver.observe(this.$refs.operationCard)
+  },
+  beforeDestroy(){
+    this._cardObserver?.disconnect()
+    if (this._cardFrame !== null) cancelAnimationFrame(this._cardFrame)
+    this._cardFrame = null
+  },
   methods:{
     statusText(v){return({draft:'草稿',active:'已生效',retired:'已退役',disabled:'已退役'})[v]||v},
     shipmentTypeText(v){return({water_test:'试水',packing:'发货打包',loading:'装车 / 提货'})[v]||'发货作业'},
@@ -472,7 +549,67 @@ export default {
       }finally{this.loading=false}
     },
     async load(){this.loading=true;try{const r=await getProductionRouting(this.id);this.applyData(r.data.data);this.pendingSave=Boolean(pendingProductionDecision('routing_save_'+this.id))}catch(e){this.$message.error(e.userMessage||'路线加载失败')}finally{this.loading=false}},
-    async loadCategories(){try{const r=await getItemCategoryTree({management_scope:'factory'});this.categoryTree=r.data.data||[]}catch(e){this.categoryTree=[]}},
+    async loadCategories(){
+      try {
+        const r = await getItemCategoryTree({ management_scope: 'factory' })
+        this.categoryTree = r.data.data || []
+        this.categoryLoadError = false
+      } catch (e) {
+        this.categoryLoadError = true
+      }
+    },
+    openReportSettings() {
+      if (!this.canConfigureReports || this.loading) return
+      const pending = pendingProductionDecision('routing_actual_' + this.id)
+      this.recoveringReports = Boolean(pending)
+      this.reportDrafts = this.operationGroups[0].rows.map((row, index) => {
+        const previous = pending?.actual_material_reports.find(line => line.routing_operation_id === row.id)
+        return { id: row.id, title: '第 ' + (index + 1) + ' 道 · ' + this.operationName(row), original: row.actualReport, config: actualReport(previous || row.actualReport) }
+      })
+      this.reportDialog = true
+    },
+    async saveReportSettings() {
+      if (!this.canConfigureReports || this.savingReports) return
+      const invalid = this.reportDrafts.find(row => row.config.enabled && !row.config.category_ids.length)
+      if (invalid && !this.recoveringReports) return this.$message.warning(invalid.title + ' 请至少选择 1 个允许申报的物料分类')
+      const id = this.id
+      const key = 'routing_actual_' + id
+      const changes = this.reportDrafts.filter(row => JSON.stringify(actualReport(row.config)) !== JSON.stringify(row.original))
+      if (!this.recoveringReports && !changes.length) return this.$message.info('现场实耗配置没有变化')
+      const pending = pendingProductionDecision(key)
+      if (this.recoveringReports !== Boolean(pending)) {
+        this.reportDialog = false
+        this.$message.warning('上次提交状态已变化，请重新打开配置')
+        return this.load()
+      }
+      const data = {
+        expected_version: this.form.business_version,
+        actual_material_reports: changes.map(row => ({ routing_operation_id: row.id, ...actualReport(row.config) }))
+      }
+      this.savingReports = true
+      try {
+        // 断网后沿用原命令号和原配置，避免在另一个版本上重复发起保存。
+        await executeProductionDecision(key, data, payload => updateProductionRouting(id, payload))
+        this.reportDialog = false
+        this.$message.success('现场实耗配置已生效')
+        await this.load()
+      } catch (e) {
+        // 同一命令若已成功会直接回放。恢复时收到确定的业务拒绝才清理原命令，允许修正后重试。
+        if (pending && e.response?.status === 422 && !e.response.data?.errors?.client_command_id &&
+          pendingProductionDecision(key)?.client_command_id === pending.client_command_id) {
+          localStorage.removeItem(routingCommandStorage.key(key))
+          e.pendingCommand = false
+        }
+        this.recoveringReports = Boolean(e.pendingCommand)
+        this.showSaveError(e)
+        if (e.response?.data?.errors?.expected_version) {
+          this.reportDialog = false
+          await this.load()
+        }
+      } finally {
+        this.savingReports = false
+      }
+    },
     applyData(data){
       const scopes=data.applicabilities||[]
       data.applicable_items=scopes.filter(x=>x.scope_type==='item'&&x.item).map(x=>x.item)
@@ -484,7 +621,7 @@ export default {
         if(x.operation){const index=this.operations.findIndex(o=>Number(o.id)===Number(x.operation.id));const operation={...x.operation,is_public:asBoolean(x.is_public??x.operation.is_public)};if(index<0)this.operations.push(operation);else this.$set(this.operations,index,{...this.operations[index],...operation})}
         this.rememberCatalog({type:'stages',row:x.stage||{id:x.production_stage_id,name:x.stage_name,code:x.stage_code}})
         this.rememberCatalog({type:'packaging-schemes',row:x.packaging_scheme||{id:x.packaging_scheme_id,name:x.packaging_scheme_name,code:x.packaging_scheme_code}})
-        const ordinary={...x}
+        const ordinary={...x,actualReport:actualReport(x.parameters?.actual_material_report)}
         return {...ordinary,key:byId.get(Number(x.id)),production_stage_id:x.production_stage_id||null,execution_context:x.execution_context||'production',shipment_operation_type:x.shipment_operation_type||'packing',packaging_scheme_id:x.packaging_scheme_id||null,packaging_materials:(x.packaging_materials||[]).map(material=>{this.rememberItem(material.component_item);return {...material}}),parameters_text:x.parameters&&x.parameters.text||'',material_supply_rules:(x.material_supply_rules||[]).map(rule=>{this.rememberItem(rule.component_item);return {...rule,target_key:byId.get(Number(rule.target_routing_operation_id)),percent:Number(percentFromRate(rule.required_qty_ratio))}})}
       })
       this.form={...this.form,...data,operations:rows};this.expanded=rows.length?[rows[0].key]:[]
@@ -556,6 +693,7 @@ export default {
       const defaultShipmentType=!usedShipmentTypes.includes('water_test')?'water_test':(!usedShipmentTypes.includes('packing')?'packing':'loading');
       const nextSeq=(this.form.operations.length+1)*10;
       const row={id:null,key:uuid(),operation_id:null,production_stage_id:null,execution_context:defaultContext,shipment_operation_type:defaultShipmentType,packaging_scheme_id:null,packaging_materials:[],sequence:nextSeq,is_key_operation:false,parameters:null,parameters_text:'',remark:'',output_mode:'flow_only',quality_mode:'none',work_mode:'manual',allow_continue_without_warehouse:true,material_supply_rules:[]};
+      row.actualReport = actualReport()
       this.form.operations.push(row);
       this.orderContexts();
       this.expanded=[row.key];
@@ -635,6 +773,7 @@ export default {
     },
     operationIssue(row){
       if(!row.operation_id)return '请选择工序名称'
+      if(row.execution_context==='production' && row.actualReport.enabled && !row.actualReport.category_ids.length)return '请至少选择 1 个允许申报的物料分类'
       if(row.execution_context!=='shipment'&&row.output_mode!=='flow_only'&&!this.isLastProduction(row))return '入库只能设在最后一道生产工序'
       if(row.execution_context==='shipment'){
         if(row.shipment_operation_type==='packing'&&!row.packaging_scheme_id)return '打包工序须选择包装方案'
@@ -663,10 +802,12 @@ export default {
           // 已有节点原地更新，保留 BOM 工时与提成；新行不传 ID。
           if(Number(row.id)>0)operation.id=Number(row.id)
           if(row.execution_context==='shipment'){
+            delete operation.parameters.actual_material_report
             operation.shipment_operation_type=row.shipment_operation_type
             operation.packaging_scheme_id=row.packaging_scheme_id
             operation.packaging_materials=row.packaging_materials.map(material=>({component_item_id:material.component_item_id,base_qty_per_output_unit:String(material.base_qty_per_output_unit)}))
           }else{
+            operation.parameters.actual_material_report = actualReport(row.actualReport)
             operation.material_supply_rules=row.material_supply_rules.map(rule=>({component_item_id:rule.component_item_id,target_sequence:(this.form.operations.find(target=>target.key===rule.target_key)||{}).sequence,required_qty_ratio:Number(rule.percent)/100,
               supply_mode:rule.supply_mode,requires_delivery:rule.supply_mode==='dedicated_delivery',participates_in_kitting:!this.exemptFromKitting(rule)&&rule.participates_in_kitting,allow_partial_delivery:rule.allow_partial_delivery,delivery_location_type:rule.delivery_location_type}))
           }
@@ -776,6 +917,12 @@ export default {
   color: #00763f;
   font-size: 12px;
   line-height: 1.5;
+}
+.report-impact {
+  margin: 0 0 12px;
+  color: #475569;
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 /* 顶部页面标头 (.page-head) */
@@ -1242,7 +1389,7 @@ export default {
   min-width: 0;
   align-self: stretch;
 }
-.settings-group:last-child {
+.settings-group.material-group {
   border: 0;
 }
 .settings-group h3 {

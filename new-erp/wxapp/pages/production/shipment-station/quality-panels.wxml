@@ -17,7 +17,7 @@
       </block>
       <radio-group bindchange="inspectionChange" class="packing-radio-group">
         <label class="packing-radio-card {{inspectionResult === 'passed' ? 'active-pass' : ''}}">
-          <radio value="passed" checked="{{inspectionResult === 'passed'}}" color="#008b4b"/>
+          <radio value="passed" checked="{{inspectionResult === 'passed'}}" color="#d81e06"/>
           <view class="packing-radio-info">
             <text class="packing-radio-title">检验合格</text>
             <text class="packing-radio-desc">{{station === 'pack' ? '登记包装合格，按发货路线继续流转' : '设备流转至下一道发货工序'}}</text>
@@ -106,7 +106,7 @@
       <view class="station-input-row"><input class="station-input" value="{{replacementKeyword}}" data-field="replacementKeyword" bindinput="replacementInput" bindconfirm="searchReplacements" placeholder="搜索替换设备 SN" /><button class="mt-btn ghost mt-btn-mini" bindtap="scanReplacement">扫码</button><button class="mt-btn ghost mt-btn-mini" bindtap="searchReplacements">查询</button></view>
       <view wx:for="{{replacementRows}}" wx:key="id" class="station-unit" data-id="{{item.id}}" bindtap="chooseReplacement"><view class="station-check {{replacementSerial && replacementSerial.id === item.id ? 'on' : ''}}"></view><view class="station-unit-main"><view class="mono">{{item.serial_no}}</view><view class="f-muted">{{item.warehouse_name}} · {{item.location_name}} · {{item.batch_no}}</view></view></view>
       <view class="mt-pager"><button class="mt-btn ghost mt-btn-mini" data-delta="-1" bindtap="turnReplacements" disabled="{{replacementPage <= 1}}">上一页</button><text>{{replacementPage}} / {{replacementLast}}</text><button class="mt-btn ghost mt-btn-mini" data-delta="1" bindtap="turnReplacements" disabled="{{replacementPage >= replacementLast}}">下一页</button></view>
-      <view wx:if="{{replacementSerial}}" class="f-green">已选 {{replacementSerial.serial_no}}</view>
+      <view wx:if="{{replacementSerial}}" class="f-red">已选 {{replacementSerial.serial_no}}</view>
       <textarea class="packing-textarea" value="{{replacementReason}}" data-field="replacementReason" bindinput="replacementInput" placeholder="填写换机原因" maxlength="500" />
       <view wx:if="{{replacementError}}" class="packing-error">{{replacementError}}</view>
     </scroll-view>

@@ -485,8 +485,8 @@
       </div>
     </el-dialog>
 
-    <el-dialog v-if="workbench.can_self_delegate" class="crm-dialog" title="我的销售代班" :visible.sync="salesDelegationsVisible" width="1180px" top="5vh" append-to-body :close-on-click-modal="false">
-      <crm-sales-delegations v-if="salesDelegationsVisible" self-service :current-user="actor" :departments="workbench.delegation_departments || []" />
+    <el-dialog v-if="workbench.can_self_delegate" class="crm-dialog" title="我的销售代班" :visible="salesDelegationsVisible && $route.path === '/sales/workbench'" @update:visible="salesDelegationsVisible = $event" width="1180px" top="5vh" append-to-body :close-on-click-modal="false">
+      <crm-sales-delegations v-if="salesDelegationsVisible" ref="delegations" self-service :current-user="actor" :departments="workbench.delegation_departments || []" />
     </el-dialog>
     <crm-lead-form-dialog ref="form" @saved="refresh" />
     <entity-detail-dialog-host entity="lead" ref="lead" @changed="refresh" />
@@ -500,6 +500,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { getCrmWorkbench, listCrmWorkbenchTasks, listCrmWorkbenchPriorities, getCrmWorkbenchResults, listCrmWorkbenchBusiness, getCrmLeadMetadata, getCrmLead, crmDate, crmError } from '@/api/erp/crm'
@@ -540,6 +541,14 @@ const ACTION_LABELS = {
 }
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    const list = this.$refs.delegations
+    if (list && !list.loading) list.load()
+    if (!this.loading && !this.salesDelegationsVisible) this.loadSummary()
+    if (!this.tasks.loading) this.loadTasks()
+    if (!this.priorities.loading) this.loadPriorities()
+    if (!this.results.loading && !this.business.loading) this.loadResultsAndBusiness()
+  })],
   name: 'CrmWorkbench',
   components: { EntityDetailDialogHost, CrmDailyReports, CrmLeadFormDialog, CrmLeadActionDialog, CrmFollowupDialog, CrmIdentityReviewDialog, CrmOpportunityFormDialog, CrmSalesDelegations, CustomerOrderDelivery },
   data: () => ({
@@ -643,9 +652,6 @@ export default {
   },
   created() {
     this.refresh()
-  },
-  watch: {
-    '$route.path'(path) { if (path !== '/sales/workbench') this.salesDelegationsVisible = false }
   },
   beforeDestroy() {
     this.sequence += 1

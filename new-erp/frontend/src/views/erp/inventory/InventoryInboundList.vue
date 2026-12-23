@@ -59,12 +59,16 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { listWarehouseQueue, getWarehouseDocument, getWarehouseLocators, resolveWarehouseScan, submitWarehouseCommand, pendingWarehouseCommand } from '@/api/erp/warehouse'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import { qty, money, errorText, isCancel } from '../production/mfg-helpers'
 import { erpDateTime } from '@/utils/dateTime'
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load()
+  })],
   name: 'InventoryInboundConfirmationList',
   components: { SystemRecordPicker },
   data: () => ({ loading: false, rows: [], total: 0, page: 1, filters: { keyword: '', kind: 'mfg_receipt', status: 'pending' },

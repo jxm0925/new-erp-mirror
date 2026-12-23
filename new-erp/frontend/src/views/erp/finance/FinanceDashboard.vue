@@ -275,11 +275,15 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { getFinanceDashboard, listFinanceCurrencies } from '@/api/erp/finance'
 import FinanceChart from '@/components/finance/FinanceChart.vue'
 import { money, dateRangeFor, businessDateTime, hasAmounts, cashTrendOption, compositionOption, balanceOption } from '@/utils/financeDashboard'
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load(false, { preserveView: true })
+  })],
   name: 'FinanceDashboard',
   components: { FinanceChart },
   data() {
@@ -297,6 +301,7 @@ export default {
       currencySequence: 0,
       compositionDirection: 'payment',
       detailVisible: false,
+      detailType: '',
       detailPage: 1,
       detail: { title: '', period: '', columns: [], rows: [] }
     }
@@ -416,16 +421,18 @@ export default {
     onCurrencyOpen(open) {
       if (open && !this.currencies.length) this.searchCurrencies('')
     },
-    async load(isInitial = false) {
+    async load(isInitial = false, { preserveView = false } = {}) {
       if (!isInitial && this.filters.start && this.filters.end && this.filters.start > this.filters.end) {
-        this.$message.warning('请选择正确的起止日期')
+        if (!preserveView) this.$message.warning('请选择正确的起止日期')
         return
       }
       const seq = ++this.requestSequence
       this.loading = true
       this.error = ''
-      this.dashboard = null
-      this.detailVisible = false
+      if (!preserveView) {
+        this.dashboard = null
+        this.detailVisible = false
+      }
       try {
         const params = {}
         if (this.filters.currency) params.currency = this.filters.currency
@@ -442,6 +449,7 @@ export default {
           this.filters.start = result.period.start
           this.filters.end = result.period.end
         }
+        if (preserveView && this.detailVisible && this.detailType) this.showDetails(this.detailType, true)
         if (!this.filters.currency && result?.currency) {
           this.filters.currency = result.currency
         }
@@ -496,9 +504,10 @@ export default {
       }
       return map[key] || ''
     },
-    showDetails(type) {
+    showDetails(type, preservePage = false) {
       if (!this.dashboard) return
-      this.detailPage = 1
+      this.detailType = type
+      if (!preservePage) this.detailPage = 1
       if (type === 'trend') {
         this.detail = {
           title: '期间每日收付款趋势明细',
@@ -565,6 +574,7 @@ export default {
           ]
         }
       }
+      if (preservePage) this.detailPage = Math.min(this.detailPage, Math.max(1, Math.ceil(this.detail.rows.length / 10)))
       this.detailVisible = true
     }
   }

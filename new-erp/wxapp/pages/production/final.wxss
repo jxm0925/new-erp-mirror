@@ -84,6 +84,9 @@
   background: #d81e06;
   color: #ffffff;
 }
+.f-step-bar.green {
+  background: #10b981;
+}
 .f-tag.soft-red {
   background: #fff1f2;
   color: #d81e06;
@@ -100,12 +103,14 @@
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
-  background: #eff6ff;
-  color: #4767aa;
+  background: #fff1f2;
+  color: #d81e06;
+  border: 1rpx solid #fecaca;
 }
 .f-tag.green {
-  background: #f0fdf4;
-  color: #15803d;
+  background: #ecfdf5;
+  color: #059669;
+  border: 1rpx solid #a7f3d0;
 }
 .f-order-notes {
   margin-top: 14rpx;
@@ -119,6 +124,55 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.pending-change-card,
+.pending-change-card view,
+.pending-change-card text {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.pending-change-card {
+  margin-bottom: 18rpx;
+  padding: 16rpx 20rpx;
+  border: 1rpx solid #fde68a;
+  border-left: 6rpx solid #f59e0b;
+  border-radius: 18rpx;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 24rpx;
+  line-height: 1.55;
+}
+.pending-change-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8rpx 12rpx;
+  margin-bottom: 8rpx;
+}
+.pending-change-title {
+  font-size: 26rpx;
+  font-weight: 700;
+}
+.pending-change-pill,
+.pending-change-submission {
+  font-size: 22rpx;
+  font-variant-numeric: tabular-nums;
+}
+.pending-change-pill {
+  padding: 2rpx 14rpx;
+  border: 1rpx solid #fde68a;
+  border-radius: 999rpx;
+  background: #fef3c7;
+  font-weight: 600;
+}
+.pending-change-line {
+  margin: 10rpx 0;
+  padding: 8rpx 14rpx;
+  border-radius: 12rpx;
+  font-size: 23rpx;
+}
 .f-op-note, .f-changes {
   padding: 14rpx 18rpx;
   margin: 12rpx 0;
@@ -130,6 +184,17 @@
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.f-changes.applied-change-line {
+  white-space: normal;
+}
+.f-change-time {
+  display: inline-block;
+  margin-left: 12rpx;
+  color: #9f5555;
+  font-size: 21rpx;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .f-must-know {
   border: 2rpx solid #fecaca;
@@ -148,7 +213,7 @@
   color: #b45309;
 }
 .f-green {
-  color: #15803d;
+  color: #059669;
 }
 .f-gray, .f-muted {
   color: #94a3b8;
@@ -172,13 +237,10 @@
   border-radius: 5rpx;
   background: #e5e7eb;
 }
-.f-step-bar.green {
-  background: #22c55e;
-}
 .f-hero {
   margin: -20rpx -20rpx 20rpx;
   padding: 24rpx;
-  background: linear-gradient(135deg, #d81e06, #ff4d3a);
+  background: linear-gradient(135deg, #d81e06, #ef1008);
   color: #ffffff;
   overflow-wrap: anywhere;
 }

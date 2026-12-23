@@ -10,12 +10,17 @@ use Illuminate\Support\Facades\{Cache, Crypt, Http};
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Throwable;
 
-/** 仅开放企业应用令牌、通讯录与考勤读取。调用者不能指定主机或路径。 */
+/** 仅开放企业应用令牌、通讯录、考勤与 OA 审批读取。调用者不能指定主机或路径。 */
 final class DingTalkClient
 {
     public const TIMEZONE = 'Asia/Shanghai';
 
     private const TOKEN_URL = 'https://api.dingtalk.com/v1.0/oauth2/accessToken';
+    private const WORKFLOW = [
+        'instance_ids' => 'https://api.dingtalk.com/v1.0/workflow/processInstances/idsQuery',
+        'instance_ids_sdk' => 'https://api.dingtalk.com/v1.0/workflow/processes/instanceIds/query',
+        'instance' => 'https://api.dingtalk.com/v1.0/workflow/processInstances',
+    ];
     private const OAPI = 'https://oapi.dingtalk.com';
     private const PATHS = [
         'departments' => '/topapi/v2/department/listsub',
@@ -43,7 +48,7 @@ final class DingTalkClient
 
             return ['ok' => true, 'message' => '钉钉企业应用凭据验证成功。', 'expire_in' => $expires];
         } catch (HttpExceptionInterface $e) {
-            // post() 已拦截所有外部异常，至此只会收到本类定义的中文提示。
+            // request() 已拦截所有外部异常，至此只会收到本类定义的中文提示。
             return ['ok' => false, 'message' => $e->getMessage(), 'expire_in' => 0];
         } catch (Throwable) {
             return ['ok' => false, 'message' => '无法验证钉钉企业应用凭据，请稍后重试。', 'expire_in' => 0];
@@ -129,6 +134,39 @@ final class DingTalkClient
         }
 
         return $names;
+    }
+
+    /** @return list<string> */
+    public function listProcessInstanceIds(string $processCode, int $startTime, int $endTime): array
+    {
+        $credentials = $this->credentials();
+        $ids = $seen = [];
+        $cursor = 0;
+        do {
+            $seen[$cursor] = true;
+            $response = $this->read($credentials, 'instance_ids', [
+                'processCode' => $processCode, 'startTime' => $startTime, 'endTime' => $endTime,
+                'statuses' => ['COMPLETED'], 'nextToken' => $cursor, 'maxResults' => 20,
+            ]);
+            $result = $response['result'];
+            $list = $result['list'] ?? null;
+            abort_unless(is_array($list) && array_is_list($list), 502, '钉钉审批实例列表格式异常。');
+            foreach ($list as $id) {
+                abort_unless(is_string($id) && trim($id) !== '' && mb_strlen($id) <= 128, 502, '钉钉审批实例 ID 无效。');
+                $ids[$id] = $id;
+            }
+            $next = $result['nextToken'] ?? null;
+            if ($next === null || $next === '' || $next === '-1' || $next === -1) break;
+            $cursor = filter_var($next, FILTER_VALIDATE_INT);
+            abort_if(!$list || $cursor === false || $cursor < 0 || isset($seen[$cursor]), 502, '钉钉审批分页游标无效。');
+        } while (true);
+
+        return array_values($ids);
+    }
+
+    public function getProcessInstance(string $instanceId): array
+    {
+        return $this->read($this->credentials(), 'instance', ['processInstanceId' => $instanceId])['result'];
     }
 
     public function listAttendanceResults(array $dingUserIds, string $fromDate, string $toDate): array
@@ -347,7 +385,7 @@ final class DingTalkClient
     private function exchangeToken(string $id, #[\SensitiveParameter] string $secret, int $timeout): array
     {
         abort_if(trim($id) === '' || trim($secret) === '', 422, '请填写钉钉企业应用的 Client ID 和 Client Secret。');
-        [$status, $data] = $this->post('token', ['appKey' => $id, 'appSecret' => $secret], $timeout);
+        [$status, $data] = $this->request('token', ['appKey' => $id, 'appSecret' => $secret], $timeout);
         abort_if($status === 429, 502, '钉钉接口请求过于频繁，请稍后重试。');
         abort_if($status >= 500, 502, '钉钉认证服务暂时不可用，请稍后重试。');
         $token = $data['accessToken'] ?? null;
@@ -371,10 +409,22 @@ final class DingTalkClient
                 [$token, $expires] = $this->exchangeToken($id, $credentials['client_secret'], $timeout);
                 Cache::put($key, Crypt::encryptString($token), max(60, $expires - 300));
             }
-            [$status, $data] = $this->post($operation, $params, $timeout, $token);
+            [$status, $data] = $this->request($operation, $params, $timeout, $token);
+            // 部分网关只开放钉钉 SDK 的 ListProcessInstanceIds 路径。仅路由缺失时切换固定同域路径，
+            // 权限、认证和限流错误仍走统一处理。统一开放 idsQuery 后可撤掉此兼容分支。
+            if ($operation === 'instance_ids' && (in_array($status, [404, 405], true)
+                || in_array($data['code'] ?? null, ['InvalidApi.NotFound', 'InvalidApi.NotExist'], true))) {
+                [$status, $data] = $this->request('instance_ids_sdk', $params, $timeout, $token);
+            }
             $code = (string) ($data['errcode'] ?? $data['code'] ?? '');
             $message = (string) ($data['errmsg'] ?? $data['message'] ?? '');
-            if ($status === 200 && $code === '0' && ($data['success'] ?? true) !== false) return $data;
+            // workflow 的成功响应没有 errcode，详情接口还可能将 success 序列化为字符串。
+            if (isset(self::WORKFLOW[$operation])) {
+                if ($status === 200 && in_array($code, ['', '0'], true) && is_array($data['result'] ?? null)
+                    && filter_var($data['success'] ?? false, FILTER_VALIDATE_BOOLEAN)) return $data;
+            } elseif ($status === 200 && $code === '0' && ($data['success'] ?? true) !== false) {
+                return $data;
+            }
             $subCode = (string) ($data['sub_code'] ?? $data['subCode'] ?? '');
             if ($status === 401 || in_array($code, ['40001', '40014', '41001', '42001', 'InvalidAuthentication'], true)
                 || in_array($subCode, ['40014', '42001'], true) || preg_match('/subcode=(40014|42001)\b/i', $message)) {
@@ -391,13 +441,19 @@ final class DingTalkClient
         abort(502, '钉钉访问令牌失效，请重新检测应用连接。');
     }
 
-    private function post(string $operation, #[\SensitiveParameter] array $body, int $timeout, #[\SensitiveParameter] ?string $token = null): array
+    private function request(string $operation, #[\SensitiveParameter] array $body, int $timeout, #[\SensitiveParameter] ?string $token = null): array
     {
         try {
-            $url = $operation === 'token' ? self::TOKEN_URL : self::OAPI.self::PATHS[$operation].'?access_token='.rawurlencode($token);
             $http = Http::acceptJson()->asJson()->withoutRedirecting()->withOptions(['verify' => true, 'proxy' => ''])
                 ->connectTimeout(5)->timeout(max(5, min(30, $timeout)));
-            $response = $body === [] ? $http->withBody('{}')->post($url) : $http->post($url, $body);
+            if (isset(self::WORKFLOW[$operation])) {
+                $http->withHeaders(['x-acs-dingtalk-access-token' => $token]);
+                $url = self::WORKFLOW[$operation];
+                $response = $operation === 'instance' ? $http->get($url, $body) : $http->post($url, $body);
+            } else {
+                $url = $operation === 'token' ? self::TOKEN_URL : self::OAPI.self::PATHS[$operation].'?access_token='.rawurlencode($token);
+                $response = $body === [] ? $http->withBody('{}')->post($url) : $http->post($url, $body);
+            }
             $data = $response->json(flags: JSON_BIGINT_AS_STRING);
 
             return [$response->status(), is_array($data) ? $data : []];

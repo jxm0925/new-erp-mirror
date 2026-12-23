@@ -11,6 +11,9 @@ use App\Http\Controllers\Api\V1\Erp\BusinessStaffController;
 use App\Http\Controllers\Api\V1\Erp\DepartmentController;
 use App\Http\Controllers\Api\V1\Erp\DocumentNumberController;
 use App\Http\Controllers\Api\V1\Erp\FinanceController;
+use App\Http\Controllers\Api\V1\Erp\PaymentRequestController;
+use App\Http\Controllers\Api\V1\Erp\PaymentRequestAttachmentController;
+use App\Http\Controllers\Api\V1\Erp\PaymentRequestDingTalkController;
 use App\Http\Controllers\Api\V1\Erp\GlobalSearchController;
 use App\Http\Controllers\Api\V1\Erp\InventoryAdjustmentController;
 use App\Http\Controllers\Api\V1\Erp\InventoryStocktakeController;
@@ -219,6 +222,31 @@ Route::prefix('v1/erp/document-numbers')->group(function () {
 });
 
 Route::prefix('v1/erp/finance')->group(function () {
+    Route::prefix('payment-requests')->group(function () {
+        Route::get('meta', [PaymentRequestController::class, 'meta']);
+        Route::get('/', [PaymentRequestController::class, 'index']);
+        Route::post('/', [PaymentRequestController::class, 'store']);
+        Route::post('attachments', [PaymentRequestAttachmentController::class, 'upload']);
+        Route::get('attachments/{attachmentId}/file', [PaymentRequestAttachmentController::class, 'file'])->whereNumber('attachmentId');
+        Route::get('phone-book', [PaymentRequestController::class, 'phoneBook']);
+        Route::post('phone-book', [PaymentRequestController::class, 'storePhone']);
+        Route::put('phone-book/{id}', [PaymentRequestController::class, 'updatePhone'])->whereNumber('id');
+        Route::delete('phone-book/{id}', [PaymentRequestController::class, 'deletePhone'])->whereNumber('id');
+        Route::get('my-payee', [PaymentRequestAttachmentController::class, 'myPayee']);
+        Route::put('my-payee', [PaymentRequestAttachmentController::class, 'saveMyPayee']);
+        Route::get('dingtalk/config', [PaymentRequestDingTalkController::class, 'config']);
+        Route::put('dingtalk/config', [PaymentRequestDingTalkController::class, 'updateConfig']);
+        Route::post('dingtalk/sync', [PaymentRequestDingTalkController::class, 'sync']);
+        Route::get('{id}', [PaymentRequestController::class, 'show'])->whereNumber('id');
+        Route::post('{id}/pay', [PaymentRequestController::class, 'pay'])->whereNumber('id');
+        Route::post('{id}/return-fix', [PaymentRequestController::class, 'returnFix'])->whereNumber('id');
+        Route::post('{id}/resubmit-fix', [PaymentRequestController::class, 'resubmitFix'])->whereNumber('id');
+        Route::post('{id}/reject', [PaymentRequestController::class, 'reject'])->whereNumber('id');
+        Route::post('{id}/withdraw', [PaymentRequestController::class, 'withdraw'])->whereNumber('id');
+        Route::put('{id}/invoice', [PaymentRequestController::class, 'invoice'])->whereNumber('id');
+        Route::post('{id}/refunds', [PaymentRequestController::class, 'refund'])->whereNumber('id');
+    });
+
     Route::get('payment-methods', [FinanceController::class, 'paymentMethods']);
     Route::post('payment-methods', [FinanceController::class, 'storePaymentMethod']);
     Route::put('payment-methods/{id}', [FinanceController::class, 'updatePaymentMethod'])->whereNumber('id');
@@ -745,9 +773,14 @@ Route::prefix('v1/erp/production')->group(function () {
     Route::post('cutting-sessions/{id}/settle', [MfgSharedCuttingController::class, 'settle'])->whereNumber('id');
     // 集中开料记录：一次只开一个 BOM，按实际计时，切完登记件数；工单「已备料」按件数领走工时
     Route::get('cutting-runs/boms', [MfgCuttingRunController::class, 'boms']);
+    Route::get('cutting-runs/output-items', [MfgCuttingRunController::class, 'outputItems']);
+    Route::get('cutting-runs/material-categories', [MfgCuttingRunController::class, 'materialCategories']);
+    Route::get('cutting-runs/material-candidates', [MfgCuttingRunController::class, 'materialCandidates']);
     Route::get('cutting-runs', [MfgCuttingRunController::class, 'index']);
     Route::post('cutting-runs', [MfgCuttingRunController::class, 'store']);
     Route::get('cutting-runs/{id}', [MfgCuttingRunController::class, 'show'])->whereNumber('id');
+    Route::post('cutting-runs/{id}/inputs', [MfgCuttingRunController::class, 'registerInput'])->whereNumber('id');
+    Route::delete('cutting-runs/{id}/inputs/{inputId}', [MfgCuttingRunController::class, 'revokeInput'])->whereNumber(['id', 'inputId']);
     Route::post('cutting-runs/{id}/actions', [MfgCuttingRunController::class, 'action'])->whereNumber('id');
     Route::get('serials/lookup', [MfgWorkOrderController::class, 'serial']);
     Route::get('sales-orders/{orderId}/work-orders', [MfgWorkOrderController::class, 'salesOrder'])->whereNumber('orderId');
@@ -757,6 +790,9 @@ Route::prefix('v1/erp/production')->group(function () {
     Route::post('tasks/media', [MfgTaskController::class, 'media']);
     Route::get('tasks/{id}', [MfgTaskController::class, 'show'])->whereNumber('id');
     Route::post('tasks/{id}/actions', [MfgTaskController::class, 'action'])->whereNumber('id');
+    Route::get('tasks/{id}/actual-materials/candidates', [MfgTaskController::class, 'actualMaterialCandidates'])->whereNumber('id');
+    Route::post('tasks/{id}/actual-materials', [MfgTaskController::class, 'recordActualMaterial'])->whereNumber('id');
+    Route::delete('tasks/{id}/actual-materials/{issueId}', [MfgTaskController::class, 'revokeActualMaterial'])->whereNumber(['id', 'issueId']);
     Route::get('tasks/{id}/people', [MfgTaskController::class, 'people'])->whereNumber('id');
     Route::get('board', [MfgTaskController::class, 'board']);
     Route::post('scrap-reports/{id}/review', [MfgTaskController::class, 'reviewScrap'])->whereNumber('id');
@@ -797,6 +833,8 @@ $shipmentPackingRoutes = function () {
     Route::get('shipment-packing/workstations', [ShipmentPackingController::class, 'workstations']);
     Route::get('shipment-packing/workstations/operation/{id}', [ShipmentPackingController::class, 'workstationOperationDetail'])->whereNumber('id');
     Route::get('shipment-packing/workstations/{station}/{id}', [ShipmentPackingController::class, 'workstationDetail'])->whereIn('station', ['pick', 'water_test', 'pack', 'dispatch'])->whereNumber('id');
+    Route::get('shipment-packing/lines/{lineId}/confirmed-drawings/{requestRevisionId}/download', [ShipmentPackingController::class, 'downloadConfirmedDrawing'])->whereNumber(['lineId', 'requestRevisionId']);
+    Route::get('shipment-packing/lines/{lineId}/work-order-drawings/{usageId}/download', [ShipmentPackingController::class, 'downloadWorkOrderDrawing'])->whereNumber(['lineId', 'usageId']);
     Route::get('shipment-packing/workstation-people', [ShipmentPackingController::class, 'workstationPeople']);
     Route::post('shipment-packing/pick-tasks/{id}/start', [ShipmentPackingController::class, 'startPickTask'])->whereNumber('id');
     Route::post('shipment-packing/pick-tasks/{id}/pause', [ShipmentPackingController::class, 'pausePickTask'])->whereNumber('id');

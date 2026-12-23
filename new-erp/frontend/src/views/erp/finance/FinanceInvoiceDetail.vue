@@ -302,6 +302,7 @@
       </article>
     </section>
 
+    <file-preview-dialog ref="filePreview" />
     <el-dialog title="撤销发票匹配" :visible.sync="reverseVisible" width="480px" :close-on-click-modal="false">
       <p class="dialog-tip">撤销会生成反向匹配事实并恢复来源可开票余额，原记录不会被删除。</p>
       <el-form label-width="84px">
@@ -321,12 +322,14 @@
 </template>
 
 <script>
+import FilePreviewDialog from '@/components/common/FilePreviewDialog.vue'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { sumInvoiceAmounts } from '../../../utils/financeInvoiceAmount'
 import { confirmFinanceInvoice, getFinanceInvoiceDetail, previewFinanceAttachment, reverseFinanceInvoiceMatch } from '../../../api/erp/finance'
 
 export default {
   name: 'FinanceInvoiceDetail',
+  components: { FilePreviewDialog },
   data: () => ({
     loading: false,
     confirming: false,
@@ -519,37 +522,22 @@ export default {
         this.reversing = false
       }
     },
-    async preview(file) {
+    preview(file) {
       if (!this.canPreview(file.mime_type)) return this.$message.warning('该格式不支持在线预览')
-      const popup = window.open('', '_blank')
-      if (!popup) return this.$message.warning('预览窗口被浏览器拦截，请允许弹出窗口后重试')
-      popup.opener = null
-      popup.document.title = file.original_name
-      popup.document.body.textContent = '正在加载附件…'
-      try {
-        const r = await previewFinanceAttachment(file.id)
-        if (popup.closed) return
-        if (!r.data.size || !this.canPreview(r.data.type)) {
-          popup.close()
-          return this.$message.error('附件为空或格式不支持在线预览')
+      this.$refs.filePreview.open({
+        file,
+        canDownload: () => this.$can('finance.invoice.view'),
+        loadBlob: async () => {
+          const { data } = await previewFinanceAttachment(file.id).catch(error => {
+            throw Object.assign(error, { userMessage: this.previewError(error) })
+          })
+          // 发票只接受非空的图片或 PDF，不能仅凭附件名放宽接口响应的类型限制。
+          if (!data?.size || !this.canPreview(data.type)) {
+            throw Object.assign(new Error(), { userMessage: '附件为空或格式不支持在线预览' })
+          }
+          return data
         }
-        const url = URL.createObjectURL(r.data)
-        setTimeout(() => URL.revokeObjectURL(url), 60000)
-        if (r.data.type === 'application/pdf') {
-          popup.location.replace(url)
-        } else {
-          // 图片只作为图像展示，避免把上传的 SVG 当作同源文档打开。
-          const image = popup.document.createElement('img')
-          image.alt = file.original_name
-          image.style.maxWidth = '100%'
-          image.onerror = () => { popup.document.body.textContent = '浏览器无法显示此图片，请核对文件格式' }
-          popup.document.body.replaceChildren(image)
-          image.src = url
-        }
-      } catch (e) {
-        popup.close()
-        this.$message.error(this.previewError(e))
-      }
+      })
     },
     printPage() {
       window.print()

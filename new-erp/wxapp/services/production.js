@@ -99,6 +99,9 @@ function uploadPhoto(filePath, media = false) {
 module.exports = {
   tasks: query => get('tasks', query),
   task: (id, lane) => get(`tasks/${Number(id)}`, lane ? { lane } : undefined),
+  actualMaterialCandidates: (id, query) => get(`tasks/${Number(id)}/actual-materials/candidates`, query),
+  recordActualMaterial: (id, payload) => request.write(`${base}/tasks/${Number(id)}/actual-materials`, payload, { loading: false, commandPrefix: 'actual' }),
+  revokeActualMaterial: (id, issueId) => request.request({ path: `${base}/tasks/${Number(id)}/actual-materials/${Number(issueId)}`, method: 'DELETE', loading: false }),
   orderProgress: query => get('order-progress', query),
   orderProgressDetail: (id, scope) => get(`order-progress/${Number(id)}`, scope ? { scope } : undefined),
   // 待我审核：报废申请、不良处置（工单生产负责人）
@@ -133,8 +136,13 @@ module.exports = {
   sharedCuttingSources: query => get('cutting-sessions/sources', query),
   sharedCuttingIssue: payload => request.write(`${base}/cutting-sessions`, payload, { loading: true, commandPrefix: 'cut' }),
   sharedCuttingSettle: (id, payload) => request.write(`${base}/cutting-sessions/${Number(id)}/settle`, payload, { loading: true, commandPrefix: 'cut' }),
-  // 集中开料记录：选 BOM 开一批、按实际计时、切完登记件数
+  // 自由开料走逐笔实耗、整批入库，旧 BOM 批次仍使用原有详情和动作。
   cuttingRunBoms: query => get('cutting-runs/boms', query),
+  cuttingRunOutputItems: query => get('cutting-runs/output-items', query),
+  cuttingRunMaterialCategories: query => get('cutting-runs/material-categories', query),
+  cuttingRunMaterialCandidates: query => get('cutting-runs/material-candidates', query),
+  cuttingRunInput: (id, payload) => request.write(`${base}/cutting-runs/${Number(id)}/inputs`, payload, { loading: false, commandPrefix: 'cut-input' }),
+  revokeCuttingRunInput: (id, inputId) => request.request({ path: `${base}/cutting-runs/${Number(id)}/inputs/${Number(inputId)}`, method: 'DELETE', loading: false }),
   cuttingRuns: query => get('cutting-runs', query),
   cuttingRun: id => get(`cutting-runs/${Number(id)}`),
   cuttingRunStart: payload => request.write(`${base}/cutting-runs`, payload, { loading: true, commandPrefix: 'run' }),

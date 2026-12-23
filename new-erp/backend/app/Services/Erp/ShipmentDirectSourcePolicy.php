@@ -146,14 +146,19 @@ final class ShipmentDirectSourcePolicy
             if ($contentRoute === null) return false;
             $contentNodes = array_filter($contentRoute['operations'] ?? [], fn ($node) => ($node['execution_context'] ?? 'production') === 'shipment');
             $chain = array_filter($contentNodes, fn ($node) => ($node['shipment_operation_type'] ?? 'packing') !== 'packing'
+                || (! empty($contentRoute['direct_accessory']) && empty($node['routing_operation_id']) && empty($node['packaging_scheme_id']))
                 || (int) ($node['packaging_scheme_id'] ?? 0) === (int) ($content['packaging_scheme_id'] ?? 0));
             if ($chain === []) return false;
             foreach ($chain as $node) {
-                $matches = array_filter($operations, function ($op) use ($line, $content, $node): bool {
+                // 系统节点没有路线节点 ID，合箱时还会借用主件作业，须在本包本明细内按类型唯一匹配。
+                $directNode = ! empty($contentRoute['direct_accessory']) && empty($node['routing_operation_id']);
+                $matches = array_filter($operations, function ($op) use ($line, $content, $node, $directNode): bool {
                     $ids = is_array($op['packing_content_ids'] ?? null) ? $op['packing_content_ids'] : json_decode($op['packing_content_ids'] ?? '[]', true);
                     return (int) ($op['shipment_id'] ?? 0) === (int) $line['shipment_id']
                         && (int) ($op['package_id'] ?? 0) === (int) $content['package_id']
-                        && (int) ($op['routing_operation_id'] ?? 0) === (int) $node['routing_operation_id']
+                        && ($directNode
+                            ? ($op['shipment_operation_type_snapshot'] ?? 'packing') === ($node['shipment_operation_type'] ?? 'packing')
+                            : (int) ($op['routing_operation_id'] ?? 0) === (int) $node['routing_operation_id'])
                         && is_array($ids) && in_array((int) $content['id'], array_map('intval', $ids), true);
                 });
                 if (count($matches) !== 1) return false;

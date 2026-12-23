@@ -165,6 +165,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
 import { safeUuid } from '@/utils/id'
@@ -173,6 +174,9 @@ import { actionDefectHandling, listDefectHandlings, saveDefectHandling } from '@
 import { purchaseReceiptRoute } from '@/utils/purchaseDocumentAccess'
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load()
+  })],
   components: { PagedRecordSelect },
   name: 'PurchaseDefectList',
   data() {

@@ -52,7 +52,9 @@ class ApprovalTriggerEngine
             }
             // 仅认可表单服务生成的幂等键，普通业务事件及请求附带的 metadata 不参与任务键生成。
             $formCommandKey = $customForm ? ($metadata['form_command_key'] ?? null) : null;
-            unset($metadata['form_command_key']);
+            // 仅采用服务端业务集成提供的部门，不从请求的 request_metadata 或手动发起参数中取值。
+            $fallbackDepartmentId = $mode === 'EVENT_TRIGGER' ? ($metadata['fallback_department_id'] ?? null) : null;
+            unset($metadata['form_command_key'], $metadata['fallback_department_id']);
             if ($mode === 'MANUAL_START') {
                 $this->access->assertCanAccessRecord($object, $businessId, $initiator,
                     $this->auth->permissionCodes($initiator), $this->auth->isSuperAdmin($initiator));
@@ -79,6 +81,7 @@ class ApprovalTriggerEngine
                 $task = $this->tasks->createForBusinessFlow($objectCode, [
                     'flow_template_id' => $flow->id, 'business_id' => $businessId, 'event_code' => $eventCode,
                     'idempotency_key' => $formCommandKey,
+                    'fallback_department_id' => $fallbackDepartmentId,
                     'subject' => isset($metadata['subject']) ? trim((string) $metadata['subject']) : null,
                     'business_no' => $metadata['business_no'] ?? null,
                     'source_route' => $metadata['source_route'] ?? null,

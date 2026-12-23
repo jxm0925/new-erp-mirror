@@ -363,7 +363,7 @@ module.exports = {
       }
       this.setData({ 'semiForm.files': files });
     } catch (error) {
-      if (!/cancel/i.test(error.errMsg || '')) wx.showModal({ title: '选择图纸失败', content: error.message || '请检查权限或重新选择文件。', showCancel: false, confirmColor: '#008b4b' });
+      if (!/cancel/i.test(error.errMsg || '')) wx.showModal({ title: '选择图纸失败', content: error.message || '请检查权限或重新选择文件。', showCancel: false, confirmColor: '#d81e06' });
     } finally {
       this.mediaActive = false;
       this.setData({ uploading: false });
@@ -397,7 +397,7 @@ module.exports = {
         this.setData({ panel: '', semiForm: null });
         this.load(true);
       }
-      wx.showModal({ title: error.uncertain ? '请核对开单结果' : '开单失败', showCancel: false, confirmColor: '#008b4b',
+      wx.showModal({ title: error.uncertain ? '请核对开单结果' : '开单失败', showCancel: false, confirmColor: '#d81e06',
         content: view.errorText(error) + (error.uncertain ? ' 请先核对关联半成品工单及图纸，避免重复开单。' : '') });
       return;
     } finally {
@@ -411,7 +411,7 @@ module.exports = {
     wx.showModal({
       title: pending ? '已开单，部分图纸待核对' : '半成品子工单已开',
       content: pending ? `${message}\n${view.errorText(result.uploadError)}\n请到 PC 工单详情核对并补传以下图纸，请勿重复开单。\n${pending.join('、')}` : message,
-      showCancel: false, confirmColor: '#008b4b',
+      showCancel: false, confirmColor: '#d81e06',
     });
   },
   openSharedCutting() { if (!this.data.task.allowed.shared_cutting) return; wx.navigateTo({ url: '/pages/production/cutting-run/index' }); },

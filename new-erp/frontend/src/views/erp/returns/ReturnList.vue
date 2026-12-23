@@ -278,6 +278,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
 import { purchaseScopes, purchaseScopeLabel, purchaseScopeIssue } from '@/utils/purchaseManagementScope.mjs'
@@ -288,6 +289,9 @@ import { listUsers } from '@/api/erp/rbac'
 const baseQuery = () => ({ management_scope: '', keyword: '', return_no: '', receipt_no: '', purchase_keyword: '', supplier_id: '', customer_id: '', sales_user_legacy_id: '', return_scope: '', return_status: '', page: 1, per_page: 10 })
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load().catch(error => this.$message.error(error.userMessage || '退货单加载失败'))
+  })],
   components: { PagedRecordSelect },
   props: { kind: { type: String, required: true } },
   data: () => ({ listRevision: 0, loading: false, rows: [], total: 0, dateRange: [], suppliers: [], customers: [], salesUsers: [], query: baseQuery() }),

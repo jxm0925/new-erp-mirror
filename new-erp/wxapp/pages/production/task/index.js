@@ -1,6 +1,8 @@
 const production = require('../../../services/production');
 const view = require('../../../utils/warehouse-page');
+const nav = require('../../../utils/production-nav');
 const display = require('../../../utils/production-display');
+const { fileUrl, prepareFiles, openReferenceFile, previewProductImage } = require('../../../components/workshop-reference/files');
 
 const pad = n => (n < 10 ? '0' : '') + n;
 function clock(seconds) {
@@ -22,15 +24,16 @@ function scrapWarning(units, selected) {
 }
 
 const materialActions = require('./materials');
+const { actualActions, buildActualReport } = require('./actual-materials');
 const reportActions = require('./reporting');
 const peopleActions = require('./people');
 
-Page(Object.assign({}, materialActions, reportActions, peopleActions, {
+Page(Object.assign({}, materialActions, actualActions, reportActions, peopleActions, {
   openReceiptRequests() { wx.navigateTo({ url: '/pages/warehouse/list/index?direction=inbound&kind=mfg_receipt&keyword=' + encodeURIComponent(this.data.task.work_order.work_order_no) }); },
   data: {
     id: 0, lane: '', task: null, loading: true, busy: false, error: '', selected: {}, selectedCount: 0, selectedCompletionCount: 0, clockText: '00:00:00',
     workTab: 'report',
-    panel: '', semiForm: null, rejectCurrent: false, runPick: 0, selectedHasStock: false, scrapWarning: '',
+    panel: '', semiForm: null, actualForm: null, actualExpanded: false, rejectCurrent: false, runPick: 0, selectedHasStock: false, scrapWarning: '',
     reject: { mode: 'return', returnId: 0, tags: {}, reason: '', media: [] }, uploading: false,
     peopleKeyword: '', peopleRows: [], peoplePage: 1, peopleLast: 1, picked: [], showMaterials: false, showSemiMaterials: false,
     completionLocatorOpen: false,
@@ -60,14 +63,27 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
     const tab = event && event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.tab;
     if (tab && tab !== this.data.workTab) this.setData({ workTab: tab });
   },
-  viewTaskDrawings(event) {
-    const first = this.data.task.workshop_reference.files[0];
-    const preview = event.currentTarget.dataset.first;
-    this.setData({ workTab: 'docs' }, () => {
-      wx.pageScrollTo({ selector: '.tk-seg-tabs', duration: 160 });
-      const reference = this.selectComponent('#taskReference');
-      if (reference && first && preview) reference.openFile(first.id || 'file-0');
-    });
+  hideProductImage() { this.setData({ 'task.work_order.product_image': '' }); },
+  previewProduct() {
+    previewProductImage(this.data.task.work_order.product_image, this);
+  },
+  async openFirstDrawing() {
+    if (this.openingDrawing || this.mediaActive) return;
+    const task = this.data.task;
+    const files = prepareFiles(task.workshop_reference);
+    this.openingDrawing = true;
+    try {
+      await openReferenceFile(files[0], {
+        files,
+        current: () => !this.unloaded && !this.hidden && this.data.task === task && this.data.workTab === 'report',
+        activity: active => { this.mediaActive = active; },
+      });
+    } finally {
+      this.openingDrawing = false;
+    }
+  },
+  viewTaskDrawings() {
+    this.setData({ workTab: 'docs' }, () => wx.pageScrollTo({ selector: '.tk-seg-tabs', duration: 160 }));
   },
   load(keepSelection) {
     const sequence = this.sequence = (this.sequence || 0) + 1;
@@ -78,7 +94,12 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
     }).catch(error => { if (sequence === this.sequence) this.setData({ loading: false, error: view.errorText(error) }); });
   },
   apply(task, keepSelection) {
-    const wo = task.work_order || {};
+    const actualReport = buildActualReport(task.actual_material_report);
+    // 配置实耗的工序直接按台报工，不能再按旧开料产出套数限制报工按钮。
+    const cutting = actualReport.enabled ? null : task.cutting;
+    const prep = !actualReport.enabled && task.prep;
+    const rawOrder = task.work_order || {};
+    const wo = display.orderCard(rawOrder, task.order_info, buildSpecText(rawOrder));
     const blockedIds = new Set(task.blocked_unit_ids || wo.blocked_unit_ids || []);
     const productionIds = task.production_unit_ids || wo.production_unit_ids;
     const units = (task.units || []).map(unit => {
@@ -94,32 +115,14 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
     const ownerName = owner ? owner.employee_name : '';
     const canReceiveMaterials = Boolean(task.allowed && task.allowed.receive_materials);
     const shareText = '';
-    wx.setNavigationBarTitle({ title: task.title || task.operation_name || '工序作业' });
+    wx.setNavigationBarTitle({ title: (task.title || task.operation_name || '工序') + '报工' });
     const unitShort = task.unit_short || '台';
     const noun = task.unit_word === '台设备' || !task.unit_word ? '设备' : (task.work_order.item_name || '件');
-    const orderInfo = display.orderInfo(task.order_info, task);
-    const oi = orderInfo || {};
-    const optionsChanged = (oi.changed || []).some(change => change.field === 'bom_options_text');
-    // 开单要求里可能含有当时的选配。销售清空选项后，不能再拿它补回当前配置。
-    const config = display.configText(oi, wo) || task.must_know?.config_summary || task.config_summary
-      || wo.config_summary || oi.config_summary || (optionsChanged ? '' : wo.special_requirement || wo.custom_description || buildSpecText(wo));
-    const notes = display.notices(oi, task.must_know || task, task.operation_name, config);
-    const salesOrderNo = oi.sales_order_no || wo.sales_order_no || '';
-    const salespersonName = oi.salesperson_name || wo.salesperson_name || '';
-    const customerName = oi.customer_name || wo.customer_name || '';
-    const parentWo = wo.parent_work_order ? Object.assign({}, wo.parent_work_order, {
-      specText: buildSpecText(wo.parent_work_order),
-      plannedText: view.quantity(wo.parent_work_order.planned_qty),
-    }) : null;
-    const childWos = (wo.child_work_orders || []).map(c => Object.assign({}, c, {
-      specText: buildSpecText(c),
-      plannedText: view.quantity(c.planned_qty),
-      storedText: view.quantity(c.stored_qty),
-    }));
+    const notes = display.notices(wo.order_info, task.must_know || task, task.operation_name, '');
     const materials = (task.materials || []).map((m, idx) => {
       const req = Number(m.required_qty || 0);
       const iss = Number(m.issued_qty || 0);
-      const isShort = iss + 0.00001 < req;
+      const isShort = !m.actual_reference && iss + 0.00001 < req;
       return Object.assign({}, m, {
         rowKey: m.id || `${m.component_item_code || 'm'}-${idx}`,
         specText: buildSpecText(m),
@@ -130,8 +133,10 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
         shortText: view.quantity(Math.max(0, req - iss)),
       });
     });
-    const matReady = materials.filter(m => !m.isShort).length;
-    const materialSummary = { total: materials.length, ready: matReady, short: materials.length - matReady };
+    // 现场登记独立于 BOM 已领数，参考行保留原定额和领料事实，不计缺料或齐套。
+    const required = materials.filter(m => !m.actual_reference);
+    const matReady = required.filter(m => !m.isShort).length;
+    const materialSummary = { total: materials.length, required: required.length, ready: matReady, short: required.length - matReady };
 
     const semiRows = (task.semi_components || []).map(r => Object.assign({}, r, {
       positionText: ['用料行 ' + r.material_id, r.position_path ? '位置 ' + r.position_path : (r.bom_item_id ? 'BOM 行 ' + r.bom_item_id : ''),
@@ -147,7 +152,7 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
     const materialIds = new Set(materials.map(m => m.id));
     const extraSemiRows = semiRows.filter(r => !materialIds.has(r.material_id));
     const extraSemiShort = extraSemiRows.filter(r => Number(r.gap_qty || 0) > 0.00001).length;
-    const totalMaterialItems = materials.length + extraSemiRows.length;
+    const totalMaterialItems = required.length + extraSemiRows.length;
     const totalShortCount = materialSummary.short + extraSemiShort;
     const totalReadyCount = Math.max(0, totalMaterialItems - totalShortCount);
 
@@ -171,26 +176,28 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
     });
     const unsignedDeliveryCount = deliveries.filter(d => d.status === 'dispatched').length;
 
-    const refFilesCount = ((task.workshop_reference && task.workshop_reference.files) || []).length;
-    const refNotesCount = ((task.workshop_reference && task.workshop_reference.notes) || []).length;
-    const hasReference = refFilesCount > 0 || refNotesCount > 0;
-    const docsCount = refFilesCount + refNotesCount;
+    const files = prepareFiles(task.workshop_reference);
+    const docsCount = files.length;
+    const hasReference = docsCount > 0 || Boolean(task.workshop_reference?.notes?.length);
+    // 未到工序、暂停和只读账号也可能没有操作按钮，完成态以整道工序的状态为准。
+    const completed = task.status === 'done' && !task.allowed.start && !task.allowed.prepare && !task.allowed.report;
+    const canGoNext = completed && task.progress.can_open_next === true
+      && Number(task.progress.next_operation_id) > 0 && Boolean(task.progress.next_operation_name);
 
     this.setData({
       lane: task.lane || 'normal',
       task: Object.assign({}, task, {
         units,
-        order_info: orderInfo,
-        hasBomOptions: Boolean(oi.bom_option_items?.length || wo.bom_option_items?.length || optionsChanged),
-        flags: display.flags(oi, wo), changes: notes.changes, notice: notes.mustKnow,
-        all_operation_notes: (task.all_operation_notes || []).filter(note => note.content),
+        completed, canGoNext,
+        actual_material_report: actualReport,
+        actualCutting: Boolean(actualReport.enabled && task.cutting),
+        cutting, prep,
+        order_info: wo.order_info,
+        pendingChange: wo.pendingChange,
+        changes: notes.changes,
+        notice: notes.mustKnow,
         unitShort, noun, isRework: task.lane === 'rework',
-        salesOrderNo, salespersonName, customerName,
-        work_order: Object.assign({}, wo, {
-          specText: buildSpecText(wo),
-          parent_work_order: parentWo,
-          child_work_orders: childWos,
-        }),
+        work_order: Object.assign(wo, { product_image: fileUrl(wo.product_image) }),
         materials,
         materialSummary,
         deliveries,
@@ -204,18 +211,21 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
         totalShortCount,
         totalReadyCount,
         hasReference,
-        refFilesCount,
         docsCount,
+        firstFileCopy: docsCount > 0 && !files[0].isImage && !files[0].canOpen,
+        firstFileBadge: files[0]?.source_badge || '',
+        firstFileKind: files[0]?.source_kind || '',
         participants: (task.participants || []).map(p => Object.assign({}, p, { is_me: Number(p.employee_legacy_id) === me })),
         plannedText: view.quantity(task.progress.planned), doneText: view.quantity(task.progress.done),
         ownerName, canReceiveMaterials, collaboratorNames: others.map(p => p.employee_name).join('、'),
-        dueText: String(task.work_order.planned_finish_date || '').slice(5, 10),
         selectableCount: units.filter(u => u.selectable).length,
         myUnitText: ((task.my && task.my.unit_ids) || []).map(id => { const unit = units.find(u => u.id === id); return unit ? (unit.serial_no || `第${unit.unit_no}个`) : `编号${id}`; }).join('、'),
+        showTimer: Boolean(task.my.is_participant || task.allowed.start && (!task.allowed.claim || task.my.closed_minutes > 0)),
         // 前几台随单计时不妨碍剩余编号领取集中成品；正在计时仍先暂停再切换。
-        prepMode: Boolean(task.prep && task.allowed && task.allowed.prepare && !task.my.timing),
-        needsCuttingStart: Boolean(task.cutting && task.cutting.reportable_units > 0 && !task.my.timing && !(Number(task.my.closed_minutes || 0) > 0)),
+        prepMode: Boolean(prep && task.allowed && task.allowed.prepare && !task.my.timing),
+        needsCuttingStart: Boolean(cutting && cutting.reportable_units > 0 && !task.my.timing && !(Number(task.my.closed_minutes || 0) > 0)),
       }),
+      ...(this.data.panel === 'actual' && !actualReport.can_record ? { panel: '', actualForm: null } : {}),
       selected, selectedCount: Object.keys(selected).length,
       scrapWarning: scrapWarning(units, selected),
       selectedCompletionCount: units.filter(u => selected[u.id] && u.needs_completion).length,
@@ -347,11 +357,6 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
     this.load();
   },
   callPhone(event) { const phone = event.currentTarget.dataset.phone; if (phone) wx.makePhoneCall({ phoneNumber: String(phone) }); },
-  scrollOrder() {
-    this.setData({ workTab: 'report' }, () => {
-      wx.pageScrollTo({ selector: '.oi-anchor', duration: 200 });
-    });
-  },
   start() { const ids = this.selectedIds(); if (!ids.length) return wx.showToast({ title: '请先勾选本次加工的编号', icon: 'none' }); this.run({ action: 'start', unit_ids: ids }, '开始计时'); },
   pause() { this.run({ action: 'pause' }, '已暂停'); },
 
@@ -360,11 +365,20 @@ Page(Object.assign({}, materialActions, reportActions, peopleActions, {
   closePanel() { if (!this.data.busy && !this.data.uploading) this.setData({ panel: '', semiForm: null }); },
   stop() {},
 
-  openWorkOrder(event) {
-    const targetId = event && event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.id
-      ? Number(event.currentTarget.dataset.id)
-      : Number(this.data.task && this.data.task.work_order && this.data.task.work_order.id);
-    if (!targetId) return;
-    wx.navigateTo({ url: `/pages/production/work-order/index?id=${targetId}` });
+  openWorkOrder() {
+    nav.openWorkOrder(this.data.task?.work_order?.id);
+  },
+  goNext() {
+    const { task, busy, loading, error } = this.data;
+    if (busy || loading || error || !task?.canGoNext) return;
+    nav.openTask(task.progress.next_operation_id, task.progress.next_operation_lane, { replace: true });
+  },
+  returnToList() {
+    if (this.data.busy) return;
+    const route = 'pages/production/tasks/index';
+    const pages = getCurrentPages();
+    const index = pages.map(page => page.route).lastIndexOf(route);
+    if (index >= 0) wx.navigateBack({ delta: pages.length - 1 - index });
+    else wx.redirectTo({ url: '/' + route });
   },
 }));

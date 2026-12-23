@@ -45,8 +45,7 @@ class ApprovalTaskApplicationService
                 return $existing->load('nodes.decisions');
             }
 
-            $department = DB::table('erp_department_users as du')->leftJoin('erp_departments as d', 'd.legacy_id', '=', 'du.department_legacy_id')
-                ->where('du.user_legacy_id', $user->legacy_id)->select('d.legacy_id', 'd.name')->first();
+            $department = $this->resolveTaskDepartment((int) $user->legacy_id, (int) ($payload['fallback_department_id'] ?? 0));
             $flowQuery = ApprovalFlowTemplate::query()->where('status', 'enabled')
                 ->where(function ($query) use ($businessType) {
                     $query->where('business_object_code', $businessType)->orWhere('business_type', $businessType);
@@ -175,6 +174,13 @@ class ApprovalTaskApplicationService
             $this->advanceAutomaticNodes($task, $context);
             return $task->fresh(['nodes.decisions', 'nodes.assignees', 'flowTemplate', 'flowVersion']);
         });
+    }
+
+    private function resolveTaskDepartment(int $initiatorId, int $fallbackDepartmentId): ?object
+    {
+        // 流程范围和节点负责人共用同一部门。仅发起人没有有效部门时，才核实并采用业务归属部门。
+        return $this->assignees->firstActiveDepartmentForUser($initiatorId)
+            ?? $this->assignees->activeDepartment($fallbackDepartmentId);
     }
 
     public function createForLinkedObject(string $objectCode, int $businessId, array $payload, object $user): ?ApprovalTask
@@ -463,7 +469,16 @@ class ApprovalTaskApplicationService
             }
 
             $rejectStrategy = (string) ($nodeDefinition['reject_strategy'] ?? 'TERMINATE');
-            $returnPrevious = $decision === 'reject' && $rejectStrategy === 'RETURN_PREVIOUS';
+            // 进入条件可能跳过全部前序人工节点。先按本单实际执行记录找退回目标，
+            // 找不到时必须走正常驳回回调，否则业务候选和审批任务会一直待审。
+            $requestedReturn = $decision === 'reject' && $rejectStrategy === 'RETURN_PREVIOUS';
+            $previous = $requestedReturn
+                ? $nodes->last(fn ($item) => $item->node_order < $node->node_order
+                    && $item->node_type === 'APPROVAL' && $item->node_status === 'APPROVED'
+                    && $item->assignees()->where('status', '!=', 'TRANSFERRED')->exists())
+                : null;
+            $returnPrevious = $previous !== null;
+            $fallback = $requestedReturn && !$returnPrevious;
             $businessResult = $returnPrevious ? ['candidate_status' => 'PENDING', 'reject_strategy' => 'RETURN_PREVIOUS']
                 : $this->adapters->decide($task, $node, $decision, $operator, $comment);
             $before = $node->node_status;
@@ -471,15 +486,21 @@ class ApprovalTaskApplicationService
                 'node_status' => $returnPrevious ? 'WAITING' : ($decision === 'approve' ? 'APPROVED' : 'REJECTED'), 'decision' => $returnPrevious ? 'RETURN_PREVIOUS' : strtoupper($decision),
                 'decision_comment' => $comment, 'decided_by' => $user->legacy_id, 'decided_by_name' => $operator, 'decided_at' => now(),
             ]);
+            $message = match (true) {
+                $decision === 'approve' => '已通过。',
+                $returnPrevious => '已退回上一审批节点。',
+                $fallback => '无可退回的上一人工审批节点，已直接驳回，流程结束。',
+                default => '已驳回，流程结束。',
+            };
+            $logPayload = [...$commandData, 'business_result' => $businessResult];
+            if ($fallback) {
+                $logPayload['fallback_from_return_previous'] = true;
+                $logPayload['reject_strategy'] = 'TERMINATE';
+            }
             $this->log($task, $node, $decision === 'approve' ? 'node_approved' : 'node_rejected', $before, $node->node_status, $user->legacy_id, $operator,
-                $node->node_name.($decision === 'approve' ? '已通过。' : ($returnPrevious ? '已退回上一审批节点。' : '已驳回，流程结束。')),
-                [...$commandData, 'business_result' => $businessResult]);
+                $node->node_name.$message, $logPayload);
 
             if ($returnPrevious) {
-                $previous = $nodes->last(fn ($item) => $item->node_order < $node->node_order
-                    && $item->node_type === 'APPROVAL' && $item->node_status === 'APPROVED'
-                    && $item->assignees()->where('status', '!=', 'TRANSFERRED')->exists());
-                if (!$previous) throw ValidationException::withMessages(['reject_strategy' => '当前节点没有可退回的上一人工审批节点。']);
                 if ($task->business_object_code === 'SALES_ORDER_CHANGE') {
                     app(SalesOrderEditImpactService::class)->reopenApproval((int) $task->business_id, (string) $previous->approval_type, $operator);
                 }

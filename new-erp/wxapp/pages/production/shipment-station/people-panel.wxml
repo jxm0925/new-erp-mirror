@@ -53,7 +53,7 @@
             <view class="collab-person-top">
               <text class="collab-person-name">{{person.nickname || person.username}}</text>
               <van-tag wx:if="{{person.legacy_id === operation.owner_legacy_id}}" color="#fff7ed" text-color="#d97706" round>主责接单人</van-tag>
-              <van-tag wx:elif="{{person.selected}}" color="#fff1f0" text-color="#d81e06" round>已选协同</van-tag>
+              <van-tag wx:elif="{{person.selected}}" color="#fff1f2" text-color="#d81e06" round>已选协同</van-tag>
             </view>
             <view class="collab-person-meta">账号：{{person.username}}<text wx:if="{{person.department_name}}"> · {{person.department_name}}</text></view>
           </view>
@@ -78,7 +78,7 @@
         <view class="collab-card-head">
           <view class="collab-card-title-wrap">
             <text class="collab-card-title">已选协同人员</text>
-            <van-tag color="#fff1f0" text-color="#d81e06" round>{{selectedPeople.length}} 人</van-tag>
+            <van-tag color="#fff1f2" text-color="#d81e06" round>{{selectedPeople.length}} 人</van-tag>
           </view>
           <text wx:if="{{selectedPeople.length}}" class="collab-card-hint">点击标签可移除</text>
         </view>

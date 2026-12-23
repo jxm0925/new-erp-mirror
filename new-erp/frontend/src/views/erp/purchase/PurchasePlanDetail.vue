@@ -618,6 +618,7 @@ export default {
 .plan-detail-page {
   box-sizing: border-box;
   min-width: 0;
+  overflow-wrap: anywhere;
   min-height: calc(100vh - 54px);
   background: #f8fafc;
   padding: 16px 20px;
@@ -685,6 +686,9 @@ export default {
   align-items: center;
   gap: 8px;
 }
+.head-actions .el-button + .el-button {
+  margin-left: 0;
+}
 
 /* KPI 卡片 */
 .kpi-stat-grid {
@@ -738,9 +742,7 @@ export default {
   font-size: 18px;
   font-weight: 700;
   color: #0f172a;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .kpi-value small {
@@ -915,6 +917,12 @@ export default {
   margin-bottom: 10px;
 }
 
+.split-info-left,
+.split-info-balance {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
 .split-info-left {
   display: flex;
   align-items: center;
@@ -950,6 +958,9 @@ export default {
 }
 
 .order-link-btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   color: #008b4b !important;
   font-weight: 600;
 }

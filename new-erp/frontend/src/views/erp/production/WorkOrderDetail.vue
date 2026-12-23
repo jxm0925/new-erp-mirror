@@ -2,6 +2,20 @@
   <div class="work-order-detail-page" v-loading="loading">
     <template v-if="wo">
       <cancellation-dispositions v-if="$can('production.work_order.view') || $can('production.work_order.edit')" :work-order-id="wo.id" @changed="load" />
+      <section v-if="pendingChange" class="pending-change" role="status">
+        <i class="el-icon-warning" aria-hidden="true" />
+        <div class="pending-change-body">
+          <div class="pending-change-row">
+            <strong>{{ pendingChange.headline }}</strong>
+            <span class="pending-change-pill pending-change-no">{{ pendingChange.candidate_no }}</span>
+            <span v-if="pendingChangeSubmission" class="pending-change-submission">{{ pendingChangeSubmission }} 提交</span>
+          </div>
+          <div class="pending-change-row">
+            <span v-for="label in pendingChange.summary_items" :key="label" class="pending-change-pill">{{ label }}</span>
+          </div>
+          <p>{{ pendingChange.tip }}</p>
+        </div>
+      </section>
       <!-- 页面全局头部卡片 -->
       <header class="page-head">
         <div class="head-left">
@@ -253,9 +267,12 @@
               <template v-if="wo.order_info">
                 <div v-if="wo.order_info.changed && wo.order_info.changed.length" class="spec-kv-row">
                   <span class="kv-label text-danger">销售已修改</span>
-                  <span class="kv-val text-danger">
-                    <div v-for="c in wo.order_info.changed" :key="c.field">{{ c.label }}：{{ c.before }} → <b>{{ c.after }}</b></div>
-                  </span>
+                  <div class="kv-val text-danger">
+                    <div v-for="(c, idx) in wo.order_info.changed" :key="c.key || `${c.field}-${idx}`">
+                      {{ c.label }}：{{ c.before }} → <b>{{ c.after }}</b>
+                      <small v-if="c.applied_at" class="change-time">{{ c.applied_at.slice(5, 16).replace('T', ' ') }}</small>
+                    </div>
+                  </div>
                 </div>
                 <div v-if="!wo.sales_order" class="spec-kv-row">
                   <span class="kv-label">所属订单</span>
@@ -326,15 +343,14 @@
             <div v-if="!orderDrawings.length" class="drawing-empty">暂无工单图纸</div>
             <div v-for="drawing in orderDrawings" :key="drawing.id" class="order-drawing">
               <div class="drawing-info">
-                <a
+                <button
+                  type="button"
                   class="action-link-theme"
-                  :href="drawing.url"
-                  target="_blank" rel="noopener"
                   @click="openDrawing($event, drawing)"
                 >
                   <i class="el-icon-document" />
                   {{ drawing.drawing_name || drawing.original_name }} V{{ drawing.version_no }}
-                </a>
+                </button>
                 <span v-if="drawing.technical_drawing" class="drawing-meta">
                   技术图 {{ drawing.technical_drawing.drawing_no }} V{{ drawing.technical_drawing.version_no }}
                 </span>
@@ -379,17 +395,15 @@
               <div v-if="additionalTechDrawings.length" class="spec-kv-row">
                 <span class="kv-label">设计图纸附件</span>
                 <span class="kv-val">
-                  <a
+                  <button
                     v-for="g in additionalTechDrawings"
                     :key="g.id"
+                    type="button"
                     class="table-link drawing-link code-mono"
-                    :href="g.url"
-                    target="_blank"
-                    rel="noopener"
-                    @click="openDrawing($event,g)"
+                    @click="openDrawing($event, g)"
                   >
                     <i class="el-icon-document" /> {{ g.technical_drawing ? g.technical_drawing.drawing_no + ' · ' : '' }}{{ g.drawing_name }} V{{ g.technical_drawing ? g.technical_drawing.version_no : g.version_no }}
-                  </a>
+                  </button>
                 </span>
               </div>
               <div v-if="$can(['production.tech', 'production.tech.manage'])" class="spec-kv-row">
@@ -1185,11 +1199,14 @@
     />
     <semi-work-order-dialog v-if="wo" :key="wo.id" ref="semiDialog" :wo="wo" @created="applyWorkOrder" />
     <entity-detail-dialog-host entity="drawing-files" ref="drawingFile" />
+    <file-preview-dialog ref="filePreview" />
   </div>
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
+import FilePreviewDialog from '@/components/common/FilePreviewDialog.vue'
 import { getWorkOrder, getWorkOrderOptions, updateWorkOrder, releaseWorkOrder, pauseWorkOrder, resumeWorkOrder, cancelWorkOrder, uploadWorkOrderDrawings, deleteWorkOrderDrawing, receiveOperationMaterials, getOperationSerialOptions, swapUnitComponents, assignUnitComponent, settleWorkOrderScrap, cancelMaterialReturn, materialDeliveryAction, taskAction, listTaskPeople, updateWorkOrderOperationSupervisorNote } from '../../../api/erp/production'
 import { HERO_PILL, qty, money, shortDate, bomLabel, errorText, isCancel, searchProductionUsers } from './mfg-helpers'
 import WorkOrderCuttingPanel from './WorkOrderCuttingPanel.vue'
@@ -1214,8 +1231,10 @@ const STEPS = [
 
 export default {
   name: 'WorkOrderDetail',
-  components: { EntityDetailDialogHost, CancellationDispositions, SystemRecordPicker, WorkOrderCuttingPanel, MaterialReturnDialog, ShortagePurchaseDialog, TechnicalDrawingSourcePanel, WorkOrderDrawingFiles, SemiWorkOrderDialog },
-  mixins: [unitOptionsMixin, cachedPageRoute],
+  components: { EntityDetailDialogHost, FilePreviewDialog, CancellationDispositions, SystemRecordPicker, WorkOrderCuttingPanel, MaterialReturnDialog, ShortagePurchaseDialog, TechnicalDrawingSourcePanel, WorkOrderDrawingFiles, SemiWorkOrderDialog },
+  mixins: [unitOptionsMixin, cachedPageRoute, createTabRefreshMixin(function () {
+    if (!this.loading && !this.workOrderEditing) this.load({ preserveView: true })
+  })],
   data: () => ({
     loading: false,
     saving: false,
@@ -1249,6 +1268,15 @@ export default {
     }
   }),
   computed: {
+    workOrderEditing() {
+      return this.adjust.visible || this.saving || this.drawingBusy || this.supervisorNote.saving
+    },
+    pendingChange() { return this.wo?.order_info?.pending_change },
+    pendingChangeSubmission() {
+      const { submitted_by: by, submitted_at: at } = this.pendingChange || {}
+      const name = by && by === this.wo?.order_info?.salesperson_name ? `销售 ${by}` : by
+      return [name, at].filter(Boolean).join(' · ')
+    },
     orderDrawings() { return this.wo?.work_order_drawings || [] },
     additionalTechDrawings() {
       const directIds = new Set(this.orderDrawings.map(drawing => drawing.id))
@@ -1402,7 +1430,16 @@ export default {
         if (!this._isDestroyed && this.isPageRouteActive && Number(form.workOrderId) === Number(this.pageRoute.params.id)) this.$message.error(errorText(error, '主管备注保存失败'))
       } finally { form.saving = false }
     },
-    openDrawing(event, drawing) { if (drawing.technical_drawing) { event.preventDefault(); this.$refs.drawingFile.open(drawing) } },
+    openDrawing(event, drawing) {
+      event.preventDefault()
+      if (drawing.technical_drawing) return this.$refs.drawingFile.open(drawing)
+      this.$refs.filePreview.open({
+        file: drawing,
+        title: drawing.original_name || drawing.drawing_name,
+        src: drawing.url,
+        downloadUrl: drawing.url
+      })
+    },
     async uploadDrawings(files, replaceId) {
       if (this.saving || !this.isPageRouteActive || !this.canManageDrawings || !files.length || Number(this.wo.id) !== Number(this.pageRoute.params.id)) return
       const form = new FormData()
@@ -1480,12 +1517,14 @@ export default {
       // 工单 ID 属于标签路径。切走后仍可回填本单，但不能拿当前激活页的 ID 判断归属。
       if (!this._isDestroyed && Number(result.data?.id) === Number(this.pageRoute.params.id)) this.wo = result.data
     },
-    async load() {
+    async load(options) {
       if (this._isDestroyed) return
       this.loading = true
       const id = this.pageRoute.params.id
       try {
         const { data } = await getWorkOrder(id)
+        // 调整弹窗按原工单版本计算差异，回切请求不能在填表期间替换它的比较基准。
+        if (options?.preserveView && this.workOrderEditing) return
         this.applyWorkOrder(data)
       } catch (e) {
         if (!this._isDestroyed && this.isPageRouteActive) this.$message.error(errorText(e, '工单详情加载失败'))
@@ -1876,6 +1915,70 @@ export default {
   min-height: calc(100vh - 90px);
   box-sizing: border-box;
   overflow-x: clip;
+}
+
+.pending-change,
+.pending-change * {
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.pending-change {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 12px 16px;
+  border-left: 4px solid #f59e0b;
+  border-radius: 8px;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.pending-change > i {
+  font-size: 18px;
+  line-height: 24px;
+}
+
+.pending-change-body {
+  display: grid;
+  gap: 6px;
+}
+
+.pending-change-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.pending-change-row strong {
+  font-size: 15px;
+}
+
+.pending-change-pill {
+  padding: 1px 10px;
+  border-radius: 999px;
+  background: #fef3c7;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pending-change-no {
+  border: 1px solid #fcd34d;
+  font-variant-numeric: tabular-nums;
+}
+
+.pending-change-submission {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pending-change p {
+  margin: 0;
 }
 
 /* 顶部标头卡片 */
@@ -3107,6 +3210,13 @@ export default {
   border-bottom: none;
 }
 
+.change-time {
+  display: inline-block;
+  margin-left: 4px;
+  color: #64748b;
+  white-space: nowrap;
+}
+
 .kv-label {
   color: #64748b;
   width: 96px;
@@ -3147,6 +3257,17 @@ export default {
   gap: 6px;
   margin: 6px 0;
   line-height: 1.5;
+}
+
+.drawing-info button,
+.drawing-link {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .drawing-link {

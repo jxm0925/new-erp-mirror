@@ -64,6 +64,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import DashboardMetrics from '@/components/crm/dashboard/DashboardMetrics.vue'
 import DashboardChart from '@/components/crm/dashboard/DashboardChart.vue'
@@ -95,6 +96,11 @@ const today = () => erpDateTime(new Date().toISOString(),10)
 const defaultDraft = () => ({range:[today().slice(0,7) + '-01',today()],department_legacy_id:null,sales_user_legacy_id:null,sales_user_unassigned:false,business_line:'',currency:'CNY'})
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.metadataReady || this.viewLoading || !this.scope.date_from) return
+    this.loadOverview()
+    this.loadTab()
+  })],
   name: 'CrmDashboard',
   components: { CrmDailyReports, PagedRecordSelect, DashboardMetrics, DashboardChart, DashboardRecords, DashboardSalesTable, DashboardPersonalDialog, DashboardActions, DashboardWidget, DashboardConfigurationDialog, DashboardConfigurationPreview },
   data: () => ({ viewCatalog:[], viewComponents:[], currentView:null, viewLoading:false, viewError:'', viewWarnings:[], viewSequence:0, tabs, dimensionOptions:dimensions, sourceOptions, riskTabs, taskTabs, tab:'overview', metadata:{}, metadataReady:false, metadataError:'', draft:defaultDraft(), scope:{}, selectedSales:[], salesColumns:[{prop:'name',label:'姓名'}], session:0, overview:pageState(), sales:pageState(), dimensions:pageState(), industry:pageState(), purchase:pageState(), cross:pageState(), pipeline:pageState(), followups:pageState(), sources:pageState(), income:pageState(), orders:pageState(), risk:pageState(), tasks:pageState(), drillState:pageState(), drill:{visible:false,title:'',params:{},baseParams:{},baseTitle:'',session:0}, conversionBucket:'', conversionOptions:[{value:'total',label:'累计成交'},{value:'within_30',label:'30天内成交'},{value:'over_30',label:'超过30天成交'},{value:'new',label:'新咨询成交'},{value:'old',label:'老咨询成交'},{value:'source_unknown',label:'咨询分类未填写'}], dimension:'industry', source:'first_source', crossDimensionPage:1, stageMode:'count', riskKind:'pipeline_overdue_followup', taskKind:'contact_overdue', stalledDays:30, cohort:{range:[today().slice(0,7) + '-01',today()],observed_on:today()}, orderSalesId:null, orderUnassigned:false, orderSelectedSales:[], outstandingStatus:'', lostVisible:false, salesChartSeries:[{key:'deal',label:'成交金额（万）'},{key:'expected',label:'待成交金额（万）'}], followupSeries:[{key:'due_count',label:'应跟进'},{key:'completed_count',label:'已完成'}], incomeSeries:[{key:'deal',label:'成交金额（万）'},{key:'received',label:'已收金额（万）'},{key:'outstanding',label:'尾款金额（万）'}] }),
@@ -246,10 +252,22 @@ export default {
     resetFilters() { this.draft = defaultDraft(); if ((this.metadata.defaults || {}).date_from) this.draft.range = [this.metadata.defaults.date_from,this.metadata.defaults.date_to]; if (!(this.metadata.currencies || []).includes(this.draft.currency)) this.draft.currency = (this.metadata.currencies || [])[0] || ''; this.selectedSales = []; this.applyFilters() },
     resetStates() { ['overview','sales','dimensions','industry','purchase','cross','pipeline','followups','sources','income','orders','risk','tasks'].forEach(key => { this[key].sequence += 1; this[key] = pageState() }); this.crossDimensionPage = 1; this.orderSalesId = null; this.orderUnassigned = false; this.orderSelectedSales = [] },
     async fetch(key,request,extra = {}) {
-      const state = this[key]; const session = this.session; const sequence = ++state.sequence
-      state.loading = true; state.error = ''; state.data = null
-      try { const {data} = await request({...this.scope,page:state.page,per_page:state.per_page,...extra}); if (session === this.session && sequence === state.sequence) state.data = data }
-      catch (error) { if (session === this.session && sequence === state.sequence) state.error = crmError(error,'经营看板数据加载失败') }
+      const state = this[key]
+      const params = { ...this.scope, page: state.page, per_page: state.per_page, ...extra }
+      // 相同条件回切时保持图表和表格高度，避免滚动位置被空数据截断。
+      const requestKey = JSON.stringify(params)
+      if (state.loading && state.requestKey === requestKey) return
+      if (state.requestKey !== requestKey) state.data = null
+      state.requestKey = requestKey
+      const session = this.session; const sequence = ++state.sequence
+      state.loading = true; state.error = ''
+      try { const {data} = await request(params); if (session === this.session && sequence === state.sequence) state.data = data }
+      catch (error) {
+        if (session === this.session && sequence === state.sequence) {
+          state.data = null
+          state.error = crmError(error,'经营看板数据加载失败')
+        }
+      }
       finally { if (session === this.session && sequence === state.sequence) state.loading = false }
     },
     loadOverview() { return this.fetch('overview',getDashboardOverview) },

@@ -1,79 +1,90 @@
+<import src="../order-info.wxml" />
 <import src="../final-info.wxml" />
-<view class="mt-page f-page has-footer tk-v2-page">
+<import src="./actual-materials.wxml" />
+<view class="mt-page f-page has-footer production-detail tk-v2-page">
   <view wx:if="{{error}}" class="mt-error">{{error}}</view>
   <view wx:if="{{loading && !task}}" class="mt-empty">正在读取工序任务…</view>
 
   <block wx:if="{{task}}">
-    <view class="f-hero">
-      <template is="final-flags" data="{{flags: task.flags}}" />
-      <view class="f-between"><text class="f-title">{{task.work_order.product_name}} × {{task.plannedText}} {{task.unitShort}}</text><text class="wo-hero-link" data-id="{{task.work_order.id}}" bindtap="openWorkOrder">工单详情 ›</text></view>
-      <view class="f-subtitle">{{task.work_order.specText}} · {{task.operation_name}}{{task.progress.next_operation_name ? ' → ' + task.progress.next_operation_name : ''}} · {{task.work_order.work_order_no}}</view>
-    </view>
-    <view wx:if="{{task.refFilesCount}}" class="tk-drawing-shortcut" bindtap="viewTaskDrawings" data-first="{{true}}">
-      <van-icon name="description" size="36rpx" />
-      <text class="tk-drawing-title">图纸与附件 {{task.refFilesCount}} 份</text>
-      <text>打开{{task.refFilesCount > 1 ? '首份' : '图纸'}} ›</text>
-      <text wx:if="{{task.refFilesCount > 1}}" class="tk-drawing-all" catchtap="viewTaskDrawings">查看全部 ›</text>
-    </view>
-    <template is="final-changes" data="{{changes: task.changes}}" />
-    <template is="final-must-know" data="{{notice: task.notice, title: '生产须知'}}" />
-    <view class="oi-anchor"><template is="final-order-card" data="{{info: task.order_info}}" /></view>
-    <!-- 3. 工作区三栏分段 Tab 切换器（角标使用单行 view 避免换行撑高） -->
-    <view wx:if="{{workTab !== 'report'}}" class="tk-seg-tabs">
-      <view class="tk-seg-item {{workTab === 'report' ? 'active' : ''}}" data-tab="report" bindtap="switchWorkTab">
-        <text>报工与单件</text>
-        <view class="tk-seg-badge">{{task.cutting ? task.cutting.planned_units : task.units.length}}</view>
-      </view>
-      <view class="tk-seg-item {{workTab === 'materials' ? 'active' : ''}}" data-tab="materials" bindtap="switchWorkTab">
-        <text>本道用料</text>
-        <view class="tk-seg-badge {{task.totalShortCount > 0 || task.unsignedDeliveryCount > 0 ? 'warn' : ''}}">{{task.totalShortCount > 0 ? '缺' + task.totalShortCount : (task.unsignedDeliveryCount > 0 ? '待签收' : (task.totalMaterialItems > 0 ? '齐套' : '0'))}}</view>
-      </view>
-      <view class="tk-seg-item {{workTab === 'docs' ? 'active' : ''}}" data-tab="docs" bindtap="switchWorkTab">
-        <text>图纸与要求</text>
-        <view class="tk-seg-badge">{{task.docsCount}}</view>
+    <view class="wo-top-bg"></view>
+    <view class="wo-main-card">
+      <template is="production-product" data="{{wo: task.work_order, report: true, rework: task.isRework}}" />
+      <view class="tk-flow-row">
+        <view class="f-bold">当前工序：<text class="f-red">{{task.operation_name}}</text>{{task.progress.next_operation_name ? ' → ' + task.progress.next_operation_name : ''}}</view>
+        <view class="tk-due">交期 <text class="f-red f-bold">{{task.work_order.dueText || '-'}}</text></view>
       </view>
     </view>
 
-    <!-- ==================== TAB 1: 报工与单件 ==================== -->
+    <view class="wo-seg-tabs tk-seg-tabs">
+      <view class="wo-seg-item {{workTab === 'report' ? 'active' : ''}}" data-tab="report" bindtap="switchWorkTab">
+        <text>报工作业</text>
+        <view class="wo-seg-badge">{{task.cutting ? task.cutting.planned_units : task.units.length}}</view>
+      </view>
+      <view class="wo-seg-item {{workTab === 'materials' ? 'active' : ''}}" data-tab="materials" bindtap="switchWorkTab">
+        <text>本道用料</text>
+        <view class="wo-seg-badge {{task.totalShortCount > 0 || task.unsignedDeliveryCount > 0 ? 'warn' : ''}}">{{task.totalShortCount > 0 ? '缺' + task.totalShortCount : (task.unsignedDeliveryCount > 0 ? '待签收' : (task.totalMaterialItems > 0 ? '齐套' : task.actual_material_report.records.length))}}</view>
+      </view>
+      <view class="wo-seg-item {{workTab === 'docs' ? 'active' : ''}}" data-tab="docs" bindtap="switchWorkTab">
+        <text>图纸与订单</text>
+        <view class="wo-seg-badge">{{task.docsCount}}</view>
+      </view>
+    </view>
+
+    <template is="pending-order-change" data="{{pendingChange: task.pendingChange}}" />
+    <template is="final-changes" data="{{changes: task.changes}}" />
+    <view wx:if="{{task.shipment_repair}}" class="mt-error">发货质检不合格返修：{{task.shipment_repair.serial_no}} · {{task.shipment_repair.reason}}（{{task.shipment_repair.shipment_no}}）。完成末道返修后，接单人可在本页确认返回待发区。</view>
+    <view wx:if="{{task.work_order.status === 'paused'}}" class="mt-error">工单已暂停{{task.work_order.pause_reason ? '：' + task.work_order.pause_reason : ''}}，暂停期间不可执行报工。</view>
+    <view wx:if="{{task.drawings_updated_at}}" class="mt-error" data-tab="docs" bindtap="switchWorkTab">工艺图纸已更新（{{task.drawings_updated_at}}），点击核对最新图纸后作业 ›</view>
+
     <block wx:if="{{workTab === 'report'}}">
+      <view wx:if="{{task.other_lane && task.other_lane.count}}" class="mt-note" bindtap="switchLane">本工序另有「{{task.other_lane.title}}」{{task.other_lane.count}} {{task.unitShort}}，点击切换 ›</view>
+      <view wx:if="{{task.isRework}}" class="mt-note">返工任务独立计时统计，不计入计件提成。<text wx:if="{{task.rework_note}}">{{task.rework_note}}</text></view>
+      <view wx:for="{{task.pending_repair_returns}}" wx:key="id" class="mt-card mt-gap">
+        <view class="mt-title">返修已合格 · 待交回发货</view>
+        <view class="mt-muted mt-gap">{{item.serial_no}} · {{item.shipment_no}}</view>
+        <button class="mt-btn mt-gap" data-id="{{item.id}}" disabled="{{busy}}" bindtap="openRepairReturn">返修合格，返回待发区</button>
+      </view>
+      <template is="operation-note" data="{{notice: task.notice}}" />
+      <view wx:if="{{task.work_order.customText}}" class="mt-note"><text class="f-bold">定制要求：</text>{{task.work_order.customText}}</view>
+      <view wx:if="{{task.docsCount}}" class="tk-drawing-shortcut {{task.docsCount > 1 ? 'multiple' : ''}}" bindtap="openFirstDrawing">
+        <van-icon name="description" size="30rpx" />
+        <text class="tk-drawing-title">{{task.docsCount}} 份图纸/资料</text>
+        <text class="mt-tag {{task.firstFileKind === 'customer_confirmed' ? 'green' : (task.firstFileKind === 'work_order_upload' ? 'amber' : 'gray')}}">{{task.firstFileBadge}}</text>
+        <text class="tk-drawing-open">{{task.firstFileCopy ? '复制链接' : (task.docsCount > 1 ? '打开首份' : '打开图纸')}} ›</text>
+        <text wx:if="{{task.docsCount > 1}}" class="tk-drawing-all" catchtap="viewTaskDrawings">查看全部 ›</text>
+      </view>
+
       <view wx:if="{{task.allowed && task.allowed.claim}}" class="tk-claim-bar">
         <text>{{task.unsignedDeliveryCount ? '仓库已配送，接单后请到「本道用料」核对签收' : '接下' + (task.isRework ? '返工' : '本道工序') + '，开工时再开始计时'}}</text>
         <button class="tk-timer-btn tk-claim-btn" disabled="{{busy || loading}}" bindtap="claim">接单</button>
       </view>
-      <!-- 下料工序：一体化开料与下料进度卡（合并原「本次下料完工套数」与「开料作业」两张重复卡片） -->
-      <view wx:if="{{task.cutting}}" class="mt-card tk-cutting-card">
-        <view class="mt-card-title">
-          <text>开料与下料作业</text>
-          <text class="tk-cutting-pill">已登记 {{task.cutting.cut_units}} / {{task.cutting.planned_units}} 套</text>
+      <view wx:if="{{task.showTimer}}" class="tk-timer-v2 {{task.my.timing ? 'on' : ''}}">
+        <view class="tk-tv2-main">
+          <view class="tk-tv2-left">
+            <view class="tk-tv2-head">
+              <view class="tk-pulse-dot {{task.my.timing ? 'on' : ''}}"></view>
+              <text>主责：{{task.ownerName || '待接单'}} · {{task.my.timing_elsewhere ? '其他工序计时中' : '本人计时'}}</text>
+            </view>
+            <view class="tk-tv2-clock mono">{{clockText}}</view>
+          </view>
+          <view class="tk-tv2-btns">
+            <button wx:if="{{task.allowed.collaborators}}" class="tk-timer-btn collab" bindtap="openPeople">协同</button>
+            <button wx:if="{{task.allowed.pause}}" class="tk-timer-btn primary" disabled="{{busy || loading}}" bindtap="pause">Ⅱ 暂停</button>
+            <button wx:elif="{{task.allowed.start && task.prepMode && task.cutting.reportable_units && !task.needsCuttingStart && !runPick}}" class="tk-timer-btn primary" disabled="{{busy || !selectedCount}}" bindtap="start">继续计时</button>
+          </view>
         </view>
-        <view wx:if="{{task.cutting.reportable_units > 0}}" class="tk-cutting-status ok">本次已选 {{selectedCount}} 套（可报工 {{task.cutting.reportable_units}} 套）</view>
-        <view wx:elif="{{task.prepMode && task.selectableCount > 0}}" class="tk-cutting-status ok">本次已选 {{selectedCount}} 套（可备料 {{task.selectableCount}} 套）</view>
-        <view wx:else class="tk-cutting-desc">{{task.cutting.completed_units >= task.cutting.planned_units ? '本工序下料已全部完成' : '请先进入开料作业领用原材并登记实际切出件数与余料'}}<text wx:if="{{task.cutting.pending_batches}}">（另有 {{task.cutting.pending_batches}} 批待登记产出与余料）</text></view>
-        <view wx:if="{{task.prepMode && task.selectableCount > 0}}" class="tk-cutting-desc mt-gap">集中开料已切好时，可选择批次和本次编号点击「已备料」；随单产出请先开始计时再报下料完工。<text wx:for="{{task.cutting.pool}}" wx:key="item_id">{{item.item_name}} 本产品已切未备料 {{item.left_measure}} m²；</text></view>
-
-        <view class="tk-cutting-actions">
-          <view wx:if="{{task.allowed.cutting}}" class="tk-cut-btn primary" bindtap="openCutting">随单开料 ›</view>
-          <view wx:if="{{task.allowed.shared_cutting}}" class="tk-cut-btn ghost" bindtap="openSharedCutting">集中开料 ›</view>
-        </view>
-        <view wx:if="{{!task.allowed.cutting}}" class="mt-muted mt-gap">接单后可执行随单开料</view>
-      </view>
-
-      <!-- 集中开料批次选择 -->
-      <view wx:if="{{task.prepMode && task.cutting_runs && (task.cutting_runs.runs.length || task.cutting_runs.running)}}" class="mt-card">
-        <view class="mt-card-title"><text>集中开料批次关联</text><text wx:if="{{task.allowed.shared_cutting}}" class="tk-link red" bindtap="openSharedCutting">前往集中开料 ›</text></view>
-        <view class="mt-muted">提交「已备料」时从所选集中开料批次领用已切件并分摊开料工时；未指定时按先进先出匹配。</view>
-        <view wx:if="{{task.cutting_runs.running}}" class="mt-muted mt-gap" style="color:#b7791f">当前有 {{task.cutting_runs.running}} 批正在集中开料，请待其「切完结束」登记件数后再执行备料。</view>
-        <view wx:for="{{task.cutting_runs.runs}}" wx:key="id" class="tk-unit" data-id="{{item.id}}" bindtap="pickRun">
-          <view class="tk-check {{runPick === item.id ? 'on' : ''}}">{{runPick === item.id ? '✓' : ''}}</view>
-          <text class="mono tk-sn">{{item.run_no}}</text>
-          <text class="mt-muted">剩余 {{item.left_sets}} 套（{{item.left_pieces}} 件）<text wx:if="{{item.minutes_per_set !== null}}"> · 约 {{item.minutes_per_set}} 分钟/套</text></text>
+        <view wx:if="{{task.my.timing && task.myUnitText}}" class="tk-tv2-unit-bar">
+          <text class="tk-tv2-unit-lbl">当前计时编号</text>
+          <text class="mono tk-tv2-unit-val">{{task.myUnitText}}</text>
         </view>
       </view>
+
+      <template is="actual-card" data="{{report: task.actual_material_report, compact: true, expanded: actualExpanded, busy, loading}}" />
 
       <!-- 本次加工与报工始终按具体编号选择，避免数量相同时默认取前几台。 -->
       <view class="mt-card">
         <view class="mt-card-title">
-          <text>本次加工的{{task.noun}}</text>
+          <text>选择本次作业{{task.noun}}（{{task.units.length}} {{task.unitShort}}）</text>
           <view class="tk-unit-tools">
             <text wx:if="{{task.selectableCount > 1}}" class="tk-tool-pill" bindtap="selectAll">{{selectedCount === task.selectableCount ? '取消全选' : '全选'}}</text>
             <text class="tk-tool-pill scan" bindtap="scan">扫码选择</text>
@@ -84,15 +95,30 @@
           <view class="tk-check {{selected[item.id] ? 'on' : ''}}">{{selected[item.id] ? '✓' : ''}}</view>
           <view class="tk-unit-main">
             <text class="mono tk-sn">{{item.serial_no || '第 ' + item.unit_no + ' ' + task.unitShort}}</text>
-            <text class="tk-unit-sub">第 {{item.unit_no || (index + 1)}} {{task.unitShort}} · {{task.work_order.product_name}}</text>
+            <text class="tk-unit-sub">第 {{item.unit_no || (index + 1)}} {{task.unitShort}} · {{item.status_label === '正在做' ? task.operation_name + '中' : item.status_label}}{{selected[item.id] ? '（已选）' : ''}}</text>
             <text wx:if="{{item.production_destination === 'stock'}}" class="tk-unit-sub">继续备货 · 完工后入库</text>
             <text wx:if="{{item.status === 'rework' && item.fail_reason}}" class="tk-unit-sub">返工原因：{{item.fail_reason}}</text>
-            <text wx:if="{{item.selectable && item.can_scrap === false && !task.cutting}}" class="tk-unit-sub tk-restricted">{{item.scrap_block_reason}}</text>
+            <text wx:if="{{item.selectable && item.can_scrap === false && !task.cutting && !task.actualCutting}}" class="tk-unit-sub tk-restricted">{{item.scrap_block_reason}}</text>
           </view>
           <text wx:if="{{item.status === 'rework'}}" class="mt-tag red">返工</text>
-          <text wx:else class="mt-tag {{item.selectable ? 'blue' : 'gray'}}">{{item.status_label}}</text>
+          <text wx:elif="{{item.selectable && task.allowed.report && !task.allowed.start && (!task.cutting || task.cutting.reportable_units)}}" class="mt-tag green">可报工</text>
+          <text wx:elif="{{item.selectable && (task.allowed.start || task.allowed.prepare)}}" class="mt-tag green">可作业</text>
         </view>
-        <view wx:if="{{task.prep && task.allowed.prepare}}" class="mt-muted mt-gap">随单现切：点击上方「开始计时」作业，完成后报合格；集中开料已切好：勾选{{task.noun}}后点击底部「已备料」直接交接下道工序。</view>
+        <block wx:if="{{task.cutting}}">
+          <view wx:if="{{task.allowed.cutting || task.allowed.shared_cutting}}" class="tk-cutting-actions">
+            <view wx:if="{{task.allowed.cutting}}" class="tk-cut-btn primary" bindtap="openCutting">随单开料 ›</view>
+            <view wx:if="{{task.allowed.shared_cutting}}" class="tk-cut-btn ghost" bindtap="openSharedCutting">集中开料 ›</view>
+          </view>
+          <view class="tk-cutting-summary">
+            <text>已登记 {{task.cutting.cut_units}} / {{task.cutting.planned_units}} 套</text>
+            <text wx:if="{{task.cutting.reportable_units > 0}}"> · 已选 {{selectedCount}} 套，可报工 {{task.cutting.reportable_units}} 套</text>
+            <text wx:elif="{{task.prepMode && task.selectableCount > 0}}"> · 已选 {{selectedCount}} 套，可备料 {{task.selectableCount}} 套</text>
+          </view>
+          <view wx:if="{{!task.cutting.reportable_units && !(task.prepMode && task.selectableCount > 0)}}" class="tk-cutting-desc">{{task.cutting.completed_units >= task.cutting.planned_units ? '本工序下料已全部完成' : '请先进入开料作业领用原材并登记实际切出件数与余料'}}<text wx:if="{{task.cutting.pending_batches}}">（另有 {{task.cutting.pending_batches}} 批待登记产出与余料）</text></view>
+          <view wx:if="{{task.prepMode && task.selectableCount > 0}}" class="tk-cutting-desc mt-gap">集中开料已切好时，可选择批次和本次编号点击「已备料」；随单产出请先开始计时再报下料完工。<text wx:for="{{task.cutting.pool}}" wx:key="item_id">{{item.item_name}} 本产品已切未备料 {{item.left_measure}} m²；</text></view>
+          <view wx:if="{{task.allowed.claim}}" class="mt-muted mt-gap">接单后可执行随单开料</view>
+        </block>
+        <view wx:if="{{!task.cutting && task.prep && task.allowed.prepare}}" class="mt-muted mt-gap">随单现切：点击底部「开始计时」作业，完成后报合格；集中开料已切好：勾选{{task.noun}}后点击底部「已备料」直接交接下道工序。</view>
 
         <!-- 完工流转去向统一展示在单件卡底栏 -->
         <view class="tk-card-foot-bar">
@@ -100,74 +126,35 @@
             <text>本道待做 <text class="tk-num-bold">{{task.progress.here || 0}}</text> {{task.unitShort}}<text wx:if="{{task.progress.upstream}}"> · 前道在制 {{task.progress.upstream}} {{task.unitShort}}</text> · 已完成 {{task.doneText}} / {{task.plannedText}}</text>
           </view>
           <view class="tk-cfb-row">
-            <text>完工去向：<text class="tk-flow-highlight">{{task.completion ? ('入库' + (task.completion.next_operation_name ? '，或交接给' + task.completion.next_operation_name + '（' + task.completion.target_work_order_no + '）' : '')) : (task.progress.next_operation_name ? '合格交接至' + task.progress.next_operation_name : '完工待入库')}}</text></text>
+            <text>完工去向：<text class="tk-flow-highlight">{{task.completion ? ('入库' + (task.completion.next_operation_name ? '，或交接给' + task.completion.next_operation_name + '（' + task.completion.target_work_order_no + '）' : '')) : (task.progress.next_operation_name ? '交接至' + task.progress.next_operation_name : '完工待入库')}}</text></text>
             <text wx:if="{{task.completion && task.completion.blocked_reason}}" class="tk-cfb-warn">（{{task.completion.blocked_reason}}）</text>
           </view>
         </view>
       </view>
 
-      <!-- 仅在存在缺料或待签收配送单时展示精简提醒条 -->
-      <view wx:if="{{task.totalShortCount > 0 || task.unsignedDeliveryCount > 0}}" class="tk-mat-inline-bar">
-        <view class="tk-mq-stats">
-          <text>本道用料需 <text class="tk-num-bold">{{task.totalMaterialItems}}</text> 项</text>
-          <text wx:if="{{task.totalShortCount > 0}}"> · <text class="tk-num-red">缺 {{task.totalShortCount}} 项</text></text>
-          <text wx:if="{{task.unsignedDeliveryCount > 0}}"> · <text class="tk-num-red">{{task.unsignedDeliveryCount}} 单待签收</text></text>
+      <!-- 集中开料批次选择 -->
+      <view wx:if="{{task.prepMode && task.cutting_runs && (task.cutting_runs.runs.length || task.cutting_runs.running)}}" class="mt-card">
+        <view class="mt-card-title"><text>集中开料批次关联</text><text wx:if="{{task.allowed.shared_cutting && !task.cutting}}" class="tk-link red" bindtap="openSharedCutting">前往集中开料 ›</text></view>
+        <view class="mt-muted">提交「已备料」时从所选集中开料批次领用已切件并分摊开料工时；未指定时按先进先出匹配。</view>
+        <view wx:if="{{task.cutting_runs.running}}" class="mt-muted mt-gap" style="color:#b7791f">当前有 {{task.cutting_runs.running}} 批正在集中开料，请待其「切完结束」登记件数后再执行备料。</view>
+        <view wx:for="{{task.cutting_runs.runs}}" wx:key="id" class="tk-unit" data-id="{{item.id}}" bindtap="pickRun">
+          <view class="tk-check {{runPick === item.id ? 'on' : ''}}">{{runPick === item.id ? '✓' : ''}}</view>
+          <text class="mono tk-sn">{{item.run_no}}</text>
+          <text class="mt-muted">剩余 {{item.left_sets}} 套（{{item.left_pieces}} 件）<text wx:if="{{item.minutes_per_set !== null}}"> · 约 {{item.minutes_per_set}} 分钟/套</text></text>
         </view>
-        <view wx:if="{{task.unsignedDeliveryCount > 0}}" class="tk-mq-btn" data-tab="materials" bindtap="switchWorkTab">去签收 ›</view>
-        <view wx:elif="{{task.totalShortCount > 0}}" class="tk-mq-btn" bindtap="openShortagePreview">缺料明细 ›</view>
       </view>
 
-      <view wx:if="{{task.all_operation_notes.length}}" class="f-card">
-        <view class="f-heading"><text>全部工序备注</text><text class="f-muted f-note-author">销售 {{task.salespersonName}}</text></view>
-        <view wx:for="{{task.all_operation_notes}}" wx:key="id" class="f-row"><text class="f-key {{item.operation_name === task.operation_name ? 'f-red f-bold' : ''}}">{{item.operation_name}}</text><text class="f-value">{{item.content}}</text></view>
-      </view>
-      <view class="f-card">
-        <view class="f-heading"><text>图纸与生产要求</text><text class="f-link" data-tab="docs" bindtap="switchWorkTab">查看 {{task.docsCount}} 项 ›</text></view>
-        <view wx:if="{{task.work_order.special_requirement || task.work_order.custom_description}}" class="f-value"><text wx:if="{{task.hasBomOptions && task.work_order.special_requirement}}" class="f-muted">开单要求：</text>{{task.work_order.special_requirement || task.work_order.custom_description}}</view>
-        <view class="f-row"><text class="f-key">本道用料</text><text class="f-value">{{task.totalMaterialItems}} 项{{task.totalShortCount ? ' · 缺 ' + task.totalShortCount + ' 项' : ''}}{{task.unsignedDeliveryCount ? ' · ' + task.unsignedDeliveryCount + ' 单待签收' : ''}}</text><text class="f-link" data-tab="materials" bindtap="switchWorkTab">查看与签收 ›</text></view>
-      </view>
+      <view wx:if="{{task.unsignedDeliveryCount > 0}}" class="mt-note">仓库已配送 {{task.unsignedDeliveryCount}} 单，请到「本道用料」核对签收。</view>
+
       <!-- 作业人员与工时明细 -->
       <view class="mt-card f-labor-card">
         <view class="mt-card-title">
           <text>作业人员与工时</text>
           <view class="mt-tags">
-            <text wx:if="{{task.allowed.collaborators}}" class="tk-link red" bindtap="openPeople">配置协同人员</text>
+            <text wx:if="{{task.allowed.collaborators && !task.showTimer}}" class="tk-link red" bindtap="openPeople">配置协同人员</text>
             <text wx:if="{{task.allowed.assign}}" class="tk-link" bindtap="openAssign">主管派工</text>
           </view>
         </view>
-    <!-- 2. 作业工时与协同人员控制台（内聚计时编号，不再外挂黄条） -->
-    <view wx:if="{{task.my.is_participant || task.allowed.start}}" class="tk-timer-v2 {{task.my.timing ? 'on' : ''}}">
-      <view class="tk-tv2-main">
-        <view class="tk-tv2-left">
-          <view class="tk-tv2-head">
-            <view class="tk-pulse-dot {{task.my.timing ? 'on' : 'off'}}"></view>
-            <text class="tk-tv2-label">本人本次计时</text>
-            <text wx:if="{{task.my.timing}}" class="mt-tag red">计时中</text>
-            <text wx:elif="{{task.my.timing_elsewhere}}" class="mt-tag gray">其他工序计时中</text>
-          </view>
-          <view class="tk-tv2-clock mono">{{clockText}}</view>
-        </view>
-        <view class="tk-tv2-btns">
-          <button wx:if="{{task.allowed.pause}}" class="tk-timer-btn ghost" bindtap="pause">⏸ 暂停</button>
-          <button wx:if="{{task.allowed.start}}" class="tk-timer-btn primary" bindtap="start">▶ {{task.my.closed_minutes > 0 ? '继续计时' : '开始计时'}}</button>
-          <button wx:if="{{task.allowed.collaborators}}" class="tk-timer-btn collab" bindtap="openPeople">协同人员</button>
-        </view>
-      </view>
-      <view wx:if="{{task.my.timing && task.myUnitText}}" class="tk-tv2-unit-bar">
-        <text class="tk-tv2-unit-lbl">当前计时编号</text>
-        <text class="mono tk-tv2-unit-val">{{task.myUnitText}}</text>
-      </view>
-      <view class="tk-tv2-foot">
-        <view class="tk-tv2-foot-left">
-          <text>主责：<text class="tk-tv2-owner">{{task.ownerName || '待接单'}}</text></text>
-        </view>
-        <view class="tk-tv2-foot-right">
-          <text wx:if="{{task.allowed.collaborators}}" class="tk-link red" style="font-size: 22rpx;" bindtap="openPeople">协同人员 ›</text>
-          <text wx:if="{{task.allowed.assign}}" class="tk-link red" style="font-size: 22rpx;" bindtap="openAssign">主管派工 ›</text>
-        </view>
-      </view>
-    </view>
-
         <view wx:if="{{!task.participants.length}}" class="mt-muted">暂无接单人员</view>
         <view wx:for="{{task.participants}}" wx:key="employee_legacy_id" class="mt-kv">
           <text class="k">{{item.employee_name}} <text class="mt-muted">{{item.role_label}}</text></text>
@@ -180,24 +167,12 @@
         </view>
       </view>
 
-    <production-dispositions id="dispositions" work-order-id="{{task.work_order.id}}" operation-id="{{task.id}}" bind:materialreturn="openCancellationReturn" bind:changed="load" bind:activity="mediaActivity" />
-
-    <!-- 异常与重要业务横幅提醒 -->
-    <view wx:if="{{task.other_lane && task.other_lane.count}}" class="mt-note" bindtap="switchLane">本工序另有「{{task.other_lane.title}}」{{task.other_lane.count}} {{task.unitShort}}，点击切换 ›</view>
-    <view wx:if="{{task.isRework}}" class="mt-note">返工任务独立计时统计，不计入计件提成。<text wx:if="{{task.rework_note}}">{{task.rework_note}}</text></view>
-    <view wx:if="{{task.shipment_repair}}" class="mt-error">发货质检不合格返修：{{task.shipment_repair.serial_no}} · {{task.shipment_repair.reason}}（{{task.shipment_repair.shipment_no}}）。完成末道返修后，接单人可在本页确认返回待发区。</view>
-    <view wx:for="{{task.pending_repair_returns}}" wx:key="id" class="mt-card mt-gap">
-      <view class="mt-title">返修已合格 · 待交回发货</view>
-      <view class="mt-muted mt-gap">{{item.serial_no}} · {{item.shipment_no}}</view>
-      <button class="mt-btn mt-gap" data-id="{{item.id}}" disabled="{{busy}}" bindtap="openRepairReturn">返修合格，返回待发区</button>
-    </view>
-    <view wx:if="{{task.work_order.status === 'paused'}}" class="mt-error">工单已暂停{{task.work_order.pause_reason ? '：' + task.work_order.pause_reason : ''}}，暂停期间不可执行报工。</view>
-    <view wx:if="{{task.drawings_updated_at}}" class="mt-error" data-tab="docs" bindtap="switchWorkTab">工艺图纸已更新（{{task.drawings_updated_at}}），点击核对最新图纸后作业 ›</view>
-
+      <production-dispositions id="dispositions" work-order-id="{{task.work_order.id}}" operation-id="{{task.id}}" bind:materialreturn="openCancellationReturn" bind:changed="load" bind:activity="mediaActivity" />
     </block>
 
     <!-- ==================== TAB 2: 本道用料 ==================== -->
     <block wx:if="{{workTab === 'materials'}}">
+      <template is="actual-card" data="{{report: task.actual_material_report, compact: false, busy, loading}}" />
       <!-- 车间物料配送签收 -->
       <view wx:if="{{task.deliveries && task.deliveries.length}}" class="mt-card">
         <view class="mt-card-title"><text>车间物料配送签收 ({{task.deliveries.length}})</text></view>
@@ -221,7 +196,7 @@
           <view wx:else class="mt-muted">{{item.summary}}</view>
           <view wx:if="{{item.status === 'rejected' && item.reject_reason}}" class="mt-muted mt-gap">拒收原因：{{item.reject_reason}}</view>
           <view wx:if="{{task.allowed.delivery_sign && item.status === 'dispatched'}}" class="tk-dlv-ops">
-            <text class="tk-link green" data-id="{{item.id}}" bindtap="signDelivery">核对无误，确认签收</text>
+            <text class="tk-link red" data-id="{{item.id}}" bindtap="signDelivery">核对无误，确认签收</text>
             <text class="tk-link red" data-id="{{item.id}}" bindtap="rejectDelivery">拒收退回</text>
           </view>
           <view wx:elif="{{item.status === 'dispatched' && task.allowed.claim}}" class="tk-claim-bar">
@@ -282,9 +257,9 @@
         </view>
         <view wx:if="{{!task.materials.length}}" class="mt-muted">当前工序无 BOM 领料项</view>
         <block wx:else>
-          <view class="tk-mat-summary-bar" style="margin-bottom: 14rpx;">
+          <view wx:if="{{task.materialSummary.required}}" class="tk-mat-summary-bar" style="margin-bottom: 14rpx;">
             <view class="tk-mat-summary-text">
-              <text>需用 <text class="tk-num-bold">{{task.materialSummary.total}}</text> 项</text>
+              <text>需用 <text class="tk-num-bold">{{task.materialSummary.required}}</text> 项</text>
               <text> · 已齐 <text class="tk-num-green">{{task.materialSummary.ready}}</text> 项</text>
               <text> · 缺 <text class="{{task.materialSummary.short > 0 ? 'tk-num-red' : 'tk-num-bold'}}">{{task.materialSummary.short}}</text> 项</text>
             </view>
@@ -302,7 +277,7 @@
               <view class="tk-mt-td col-name">
                 <view class="tk-mt-name-row">
                   <text class="tk-mt-name">{{item.component_item_name}}</text>
-                  <text wx:if="{{item.cutting}}" class="tk-mini-tag blue">开料</text>
+                  <text wx:if="{{item.cutting && !item.actual_reference}}" class="tk-mini-tag blue">开料</text>
                 </view>
                 <text wx:if="{{item.component_item_code}}" class="tk-mt-code mono">{{item.component_item_code}}</text>
                 <text wx:if="{{item.remark}}" class="tk-mt-remark">注：{{item.remark}}</text>
@@ -310,7 +285,8 @@
               <view class="tk-mt-td col-spec">{{item.specText || '标准规格'}}</view>
               <view class="tk-mt-td col-req mono">{{item.requiredText}}/{{item.issuedText}}<text wx:if="{{item.unit_name}}" class="tk-mt-unit">{{item.unit_name}}</text></view>
               <view class="tk-mt-td col-state">
-                <text wx:if="{{item.isShort}}" class="tk-state-pill short">差 {{item.shortText}}</text>
+                <text wx:if="{{item.actual_reference}}" class="tk-state-pill reference">参考</text>
+                <text wx:elif="{{item.isShort}}" class="tk-state-pill short">差 {{item.shortText}}</text>
                 <text wx:else class="tk-state-pill ok">已齐</text>
               </view>
             </view>
@@ -321,47 +297,45 @@
 
     <!-- ==================== TAB 3: 图纸与订单 ==================== -->
     <block wx:if="{{workTab === 'docs'}}">
-      <workshop-reference id="taskReference" reference="{{task.workshop_reference}}" bind:activity="mediaActivity" />
-
-      <view wx:if="{{!task.hasReference}}" class="mt-card">
-        <view class="mt-card-title"><text>生产要求与图纸</text></view>
-        <view class="mt-muted">当前工序暂无附加生产要求或技术图纸</view>
-      </view>
-
-
-      <view class="mt-foot" data-id="{{task.work_order.id}}" bindtap="openWorkOrder">查看完整工单详情 ›</view>
+      <template is="production-docs" data="{{reference: task.workshop_reference, hasReference: task.hasReference, info: task.order_info}}" />
     </block>
   </block>
 </view>
 
-<view wx:if="{{task && task.allowed.start && (!task.prepMode || (task.needsCuttingStart && !runPick))}}" class="mt-footer"><button class="mt-btn" disabled="{{busy || !selectedCount}}" bindtap="start">开始计时（{{selectedCount}} {{task.unitShort}}）</button></view>
+<view wx:if="{{task && task.allowed.start && (!task.prepMode || (task.needsCuttingStart && !runPick))}}" class="mt-footer tk-footer"><button class="mt-btn" disabled="{{busy || !selectedCount}}" bindtap="start">开始计时（{{selectedCount}} {{task.unitShort}}）</button></view>
 <block wx:if="{{task && (!task.allowed.start || (task.prepMode && (!task.needsCuttingStart || runPick)))}}">
 <!-- 底部固定操作栏（完整保留 4 种作业模式） -->
-<view wx:if="{{task && task.allowed.prepare && task.cutting && task.prepMode && (!task.cutting.reportable_units || runPick)}}" class="mt-footer">
+<view wx:if="{{task && task.allowed.prepare && task.cutting && task.prepMode && (!task.cutting.reportable_units || runPick)}}" class="mt-footer tk-footer">
   <button wx:if="{{task.allowed.start}}" class="mt-btn ghost side" disabled="{{busy || !selectedCount}}" bindtap="start">开始计时</button>
   <button class="mt-btn" disabled="{{busy || !selectedCount}}" bindtap="prepareCut">{{selectedCount ? selectedCount + ' 套已备料，' + (task.completion ? (task.completion.next_operation_name ? '选择去向' : '完工入库') : (task.progress.next_operation_name ? '交接至' + task.progress.next_operation_name : '确认完工')) : '请先选择本次备料编号'}}</button>
 </view>
-<view wx:elif="{{task && task.allowed.report && task.cutting}}" class="mt-footer">
+<view wx:elif="{{task && task.allowed.report && task.cutting}}" class="mt-footer tk-footer">
   <button class="mt-btn" disabled="{{busy || !task.cutting.reportable_units || !selectedCount}}" bindtap="passCut">{{task.cutting.reportable_units ? (selectedCount ? '下料完工 ' + selectedCount + ' 套' + (task.completion ? (task.completion.next_operation_name ? '，选择去向' : '，完工入库') : (task.progress.next_operation_name ? '，交接至' + task.progress.next_operation_name : '')) : '请先选择本次完工编号') : '请先登记开料产出'}}</button>
 </view>
-<view wx:if="{{task && task.allowed.prepare && !task.cutting && task.prepMode}}" class="mt-footer">
+<view wx:if="{{task && task.allowed.prepare && !task.cutting && task.prepMode}}" class="mt-footer tk-footer">
   <button wx:if="{{task.allowed.report}}" class="mt-btn danger-ghost side" disabled="{{busy || !selectedCount}}" bindtap="openReject">登记不合格</button>
   <button wx:if="{{task.allowed.start}}" class="mt-btn ghost side" disabled="{{busy || !selectedCount}}" bindtap="start">开始计时</button>
   <button class="mt-btn" disabled="{{busy || !selectedCount}}" bindtap="prepare">{{selectedCount ? selectedCount + ' ' + task.unitShort + '已备料，' + (task.completion && selectedCompletionCount ? (task.completion.next_operation_name ? '选择去向' : '完工入库') : (task.progress.next_operation_name ? '交接至' + task.progress.next_operation_name : '确认完工')) : '请先选择' + task.noun}}</button>
 </view>
-<view wx:if="{{task && task.allowed.report && !task.cutting && !task.prepMode}}" class="mt-footer">
-  <button class="mt-btn danger-ghost side" disabled="{{busy || !selectedCount}}" bindtap="openReject">登记不合格</button>
+<view wx:if="{{task && task.allowed.report && !task.cutting && !task.prepMode}}" class="mt-footer tk-footer">
+  <button wx:if="{{!task.actualCutting}}" class="mt-btn danger-ghost side" disabled="{{busy || !selectedCount}}" bindtap="openReject">登记不合格</button>
   <button class="mt-btn" disabled="{{busy || !selectedCount}}" bindtap="pass">{{selectedCount ? (selectedHasStock && task.completion && selectedCompletionCount ? '确认合格并申请入库 (' : '确认合格并交接 (') + selectedCount + task.unitShort + ')' : '请先选择' + task.noun}}</button>
 </view>
 
 </block>
 
-<warehouse-locator open="{{completionLocatorOpen}}" location-purpose="{{task.completion.location_purpose}}" bind:confirm="completionLocationChosen" bind:cancel="closeCompletionLocator" />
+<view wx:if="{{task && task.completed}}" class="mt-footer tk-footer tk-completed">
+  <button class="mt-btn {{task.canGoNext ? 'ghost side' : ''}}" disabled="{{busy}}" bindtap="returnToList">返回列表</button>
+  <button wx:if="{{task.canGoNext}}" class="mt-btn" disabled="{{busy || loading || error}}" bindtap="goNext">下一步：去{{task.progress.next_operation_name}}</button>
+</view>
+
+<warehouse-locator open="{{completionLocatorOpen}}" location-purpose="{{task.completion.location_purpose || ''}}" bind:confirm="completionLocationChosen" bind:cancel="closeCompletionLocator" />
 <warehouse-locator open="{{repairLocatorOpen}}" location-purpose="finished" bind:confirm="repairLocationChosen" bind:cancel="closeRepairLocator" />
 
 <include src="./reporting-panels.wxml" />
 <include src="./people-panel.wxml" />
 <include src="./return-panel.wxml" />
+<template wx:if="{{panel === 'actual'}}" is="actual-sheet" data="{{form: actualForm, categories: task.actual_material_report.categories, busy, loading}}" />
 <view wx:if="{{panel === 'semi'}}" class="tk-mask tk-semi-mask" catchtouchmove="stop">
   <view class="tk-sheet tk-semi-sheet">
     <view class="tk-sheet-head tk-sheet-title">下达半成品子工单</view>

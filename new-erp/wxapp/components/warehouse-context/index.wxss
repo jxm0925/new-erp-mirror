@@ -2,7 +2,7 @@
   box-sizing: border-box;
   position: relative;
   overflow: hidden;
-  background: linear-gradient(135deg, #d81e06 0%, #ef1008 60%, #ff4d3a 100%);
+  background: linear-gradient(135deg, #d81e06 0%, #ef1008 100%);
   color: #ffffff;
   display: flex;
   justify-content: space-between;

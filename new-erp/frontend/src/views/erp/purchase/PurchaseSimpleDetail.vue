@@ -61,8 +61,9 @@
           <el-tag size="mini" :type="tagType(doc.audit_status)">{{ auditStatusText(doc.audit_status) }}</el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="业务日期">
-          {{ doc.request_date || doc.required_date || doc.order_date || doc.receipt_date || '-' }}
+          {{ type === 'requests' ? (doc.request_date || '-') : (doc.request_date || doc.required_date || doc.order_date || doc.receipt_date || '-') }}
         </el-descriptions-item>
+        <el-descriptions-item v-if="type === 'requests'" label="采购交期">{{ doc.required_date || '-' }}</el-descriptions-item>
         <el-descriptions-item label="申请人 / 经办人">
           {{ doc.requester || doc.creator?.name || doc.created_by_name || '-' }}
         </el-descriptions-item>
@@ -184,7 +185,7 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="期望交期" width="110" align="center">
+          <el-table-column label="采购交期" width="110" align="center">
             <template slot-scope="{row}">
               <span>{{ row.expected_date || '-' }}</span>
             </template>
@@ -573,6 +574,9 @@ export default {
   flex-direction: column;
   gap: 16px;
 }
+.simple-detail > .purchase-sales-context {
+  margin: 0;
+}
 
 /* 顶部卡片 */
 .page-head {
@@ -624,6 +628,9 @@ export default {
   min-width: 0;
   flex-wrap: wrap;
 }
+.head-actions .el-button + .el-button {
+  margin-left: 0;
+}
 
 /* 主题按钮 */
 .el-button--success {
@@ -639,6 +646,7 @@ export default {
 
 /* 卡片样式 */
 .detail-card {
+  min-width: 0;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -774,6 +782,7 @@ export default {
 }
 .trace-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   font-size: 13px;

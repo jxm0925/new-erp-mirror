@@ -74,7 +74,7 @@ Component({
     submit() {
       const d = this.data;
       if (d.busy || d.uploading || !d.action) return;
-      if (!d.reason.trim()) return wx.showModal({ title: '请填写原因', content: d.selected.can_proxy_decide ? '生产主管代接单人办理处置必须填写原因说明。' : '请填写处理原因。', showCancel: false });
+      if (!d.reason.trim()) return wx.showModal({ title: '请填写原因', content: d.selected.can_proxy_decide ? '生产主管代接单人办理处置必须填写原因说明。' : '请填写处理原因。', confirmColor: '#d81e06', showCancel: false });
       if (d.action === 'postpone' && !d.due) return wx.showToast({ title: '请选择处理日期', icon: 'none' });
       if (d.action === 'scrap' && (!d.unitIds.length || !d.media.some(item => item.type === 'image'))) return wx.showToast({ title: '请选择设备并上传现场照片', icon: 'none' });
       const payload = { action: d.action, reason: d.reason.trim(), expected_version: d.selected.business_version };
@@ -84,7 +84,7 @@ Component({
       production.decideDisposition(d.selected.id, payload).then(() => {
         this.setData({ selected: null }); this.load(); this.triggerEvent('changed');
         wx.showToast({ title: '处置已记录', icon: 'success' });
-      }).catch(error => wx.showModal({ title: '处置未完成', content: view.errorText(error), showCancel: false })).finally(() => this.setData({ busy: false }));
+      }).catch(error => wx.showModal({ title: '处置未完成', content: view.errorText(error), confirmColor: '#d81e06', showCancel: false })).finally(() => this.setData({ busy: false }));
     },
   },
 });

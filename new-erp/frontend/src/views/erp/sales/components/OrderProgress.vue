@@ -918,19 +918,22 @@ export default {
       this.showWorkOrders = !this.showWorkOrders
       if (this.showWorkOrders) this.$emit('show-work-orders')
     },
-    async loadTree() {
+    async loadTree({ preserveView = false } = {}) {
       if (!this.orderId) return
+      if (preserveView && (this.treeLoading || this.detailLoading || this.unitsLoading)) return
       const sequence = ++this.treeSequence
       this.detailSequence++
       this.unitsSequence++
-      this.nodes = []
-      this.selectedNode = null
-      this.detail = null
-      this.detailLoading = false
-      this.unitsLoading = false
-      this.showWorkOrders = false
-      this.videoVisible = false
-      this.videoMedia = null
+      if (!preserveView) {
+        this.nodes = []
+        this.selectedNode = null
+        this.detail = null
+        this.detailLoading = false
+        this.unitsLoading = false
+        this.showWorkOrders = false
+        this.videoVisible = false
+        this.videoMedia = null
+      }
       this.treeLoading = true
       this.treeError = ''
       this.detailError = ''
@@ -939,7 +942,14 @@ export default {
         if (sequence !== this.treeSequence) return
         this.nodes = data.data || []
         this.permissions = (data.meta && data.meta.permissions) || {}
-        if (this.nodes[0]) this.selectNode(this.nodes[0])
+        // 子工单也在扁平树里。节点仍在就更新当前设备和进度，移除后才回退到首行。
+        const current = this.flatNodes.find(({ node }) => node.key === this.selectedNode?.key)
+        if (current) this.selectNode(current.node, true)
+        else if (this.nodes[0]) this.selectNode(this.nodes[0])
+        else {
+          this.selectedNode = null
+          this.detail = null
+        }
       } catch (error) {
         if (sequence === this.treeSequence)
           this.treeError = error.userMessage || '订单产品读取失败'
@@ -947,17 +957,19 @@ export default {
         if (sequence === this.treeSequence) this.treeLoading = false
       }
     },
-    async selectNode(node) {
+    async selectNode(node, preserveView = false) {
       if (!node) return
       this.selectedNode = node
-      this.detail = null
       this.detailError = ''
-      this.selectedUnitKey = ''
-      this.timelineFilter = 'all'
-      this.expandedGroups = {}
-      this.unitRows = []
-      this.unitsKeyword = ''
-      this.unitsPage = { total: 0, current_page: 1, last_page: 1 }
+      if (!preserveView) {
+        this.detail = null
+        this.selectedUnitKey = ''
+        this.timelineFilter = 'all'
+        this.expandedGroups = {}
+        this.unitRows = []
+        this.unitsKeyword = ''
+        this.unitsPage = { total: 0, current_page: 1, last_page: 1 }
+      }
       this.detailSequence++
       this.unitsSequence++
       if (node.type === 'material') {
@@ -965,12 +977,12 @@ export default {
         return
       }
       if (node.type === 'work_order') {
-        await this.loadDetail('')
+        await this.loadDetail(this.selectedUnitKey, preserveView)
         return
       }
       const selectedKey = node.key
       this.detailLoading = true
-      const units = await this.loadUnits(1)
+      const units = await this.loadUnits(this.unitsPage.current_page)
       if (!this.selectedNode || selectedKey !== this.selectedNode.key) return
       if (units === null) {
         this.detailLoading = false
@@ -980,8 +992,13 @@ export default {
         units.find(
           (unit) => !['cancelled', 'scrapped'].includes(unit.status)
         ) || units[0]
-      this.selectedUnitKey = first ? first.key : 'quantity'
-      await this.loadDetail(this.selectedUnitKey)
+      // 数量模式的订单在另一个标签投产后可能已生成设备，不能继续请求 quantity。
+      const allUnitsVisible = !this.unitsKeyword && this.unitsPage.last_page === 1
+      if (!this.selectedUnitKey || this.selectedUnitKey === 'quantity' ||
+          (allUnitsVisible && !units.some(unit => unit.key === this.selectedUnitKey))) {
+        this.selectedUnitKey = first ? first.key : 'quantity'
+      }
+      await this.loadDetail(this.selectedUnitKey, preserveView)
     },
     async loadUnits(page = 1) {
       const sequence = ++this.unitsSequence
@@ -1011,6 +1028,7 @@ export default {
           ...data.meta
         }
         this.unitsPage.last_page = Math.max(1, this.unitsPage.last_page)
+        if (page > this.unitsPage.last_page) return this.loadUnits(this.unitsPage.last_page)
         return this.unitRows
       } catch (error) {
         if (sequence === this.unitsSequence) {
@@ -1034,7 +1052,7 @@ export default {
       this.selectedUnitKey = key
       this.loadDetail(key)
     },
-    async loadDetail(key) {
+    async loadDetail(key, preserveView = false) {
       const sequence = ++this.detailSequence
       const node = this.selectedNode
       this.detailLoading = true
@@ -1074,9 +1092,9 @@ export default {
         if (
           node.type === 'work_order' &&
           this.detail.unit_total > 8 &&
-          !this.unitRows.length
+          (preserveView || !this.unitRows.length)
         )
-          this.loadUnits(1)
+          this.loadUnits(this.unitsPage.current_page)
       } catch (error) {
         if (sequence === this.detailSequence)
           this.detailError = error.userMessage || '进度记录读取失败'
@@ -1157,6 +1175,19 @@ export default {
 }
 .product-node--root:not(:first-child) {
   margin-top: 8px;
+}
+.product-node--root {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.product-node--root .node-copy {
+  flex: 1 1 120px;
+}
+.product-node--root .progress-tag {
+  margin-left: auto;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .node-image {
   width: 42px;

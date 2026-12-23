@@ -74,7 +74,7 @@
 
       <div
         class="metric-card metric-active"
-        :class="{ active: query.status === 'active' }"
+        :class="{ active: query.status === 'active' && !query.bom_type && !query.is_default }"
         title="点击筛选正常启用方案"
         @click="filterOverview('active')"
       >
@@ -87,7 +87,7 @@
 
       <div
         class="metric-card metric-temporary"
-        :class="{ active: query.bom_type === 'temporary' }"
+        :class="{ active: query.bom_type === 'temporary' && !query.status && !query.is_default }"
         title="点击筛选订单临时 BOM"
         @click="filterOverview('', 'temporary')"
       >
@@ -100,7 +100,7 @@
 
       <div
         class="metric-card metric-default"
-        :class="{ active: query.status === 'draft' }"
+        :class="{ active: query.status === 'draft' && !query.bom_type && !query.is_default }"
         title="点击筛选草稿方案"
         @click="filterOverview('draft')"
       >
@@ -898,6 +898,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { routeSearchKeyword } from '../../../utils/routeAccess'
 import BomDetail from './BomDetail.vue'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
@@ -913,6 +914,10 @@ const createBatchDialog = (visible = false) => ({
 })
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    // 批量设置直接用表格勾选项构造预览，替换列表会清空正在编辑的目标。
+    if (!this.loading && !this.batchDialog.visible) this.load()
+  })],
   components: { PagedRecordSelect, TechnicalDrawingSourcePanel, BomDetail },
   name: 'BomList',
   data: () => ({

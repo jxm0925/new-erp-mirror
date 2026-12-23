@@ -1,7 +1,18 @@
 const production = require('../../../services/production');
 const view = require('../../../utils/warehouse-page');
+const nav = require('../../../utils/production-nav');
 const display = require('../../../utils/production-display');
 
+function stateTone(cls) {
+  return ({ grn: 'green', amb: 'amber' })[cls] || cls || 'muted';
+}
+function shipmentCard(shipment) {
+  return Object.assign({}, shipment, {
+    statusTone: ['已发运', '待发运', '已在待发区'].includes(shipment.status_label) ? 'green' : (shipment.status_label === '发货返修中' ? 'red' : 'amber'),
+    steps: display.steps(shipment.steps),
+    items: (shipment.items || []).map(item => Object.assign({}, item, { stateTone: stateTone(item.state_cls) })),
+  });
+}
 function workOrders(lines) {
   const rows = [];
   const visit = list => (list || []).forEach(wo => { rows.push(wo); visit(wo.children); });
@@ -48,14 +59,21 @@ Page({
         canOpenWorkOrder: detail.can_open_work_order === true && line.can_open_work_order === true
           && !orders.some(wo => wo.id === line.work_order_id && wo.can_open_work_order !== true),
         fulfillmentParts: line.fulfillment_parts || [],
-        sourceTone: ({ '自产': 'soft-red', '现货': 'green', '外购': 'amber', '服务': 'gray', '备货': 'gray' })[line.src_label] || 'gray',
-        stateTone: ({ grn: 'green', amb: 'amber' })[line.state_cls] || line.state_cls || 'muted',
+        sourceTone: line.unconfirmed_qty > 0 ? 'amber'
+          : ({ '自产': 'soft-red', '现货': 'gray', '外购': 'amber', '服务': 'gray', '备货': 'gray' })[line.src_label] || 'gray',
+        stateTone: stateTone(line.state_cls),
         steps: this.data.scope === 'stock' ? [] : display.steps(line.steps),
         stockOperations: this.data.scope === 'stock' ? line.steps : [],
         units: (line.units || []).map(unit => unitLink(unit, orders, line.work_order_id, detail.can_open_work_order === true && line.can_open_work_order === true)),
       }));
       const info = display.orderInfo(detail.order_info, detail);
-      this.setData({ detail: Object.assign({}, detail, { order_info: info, changes: display.notices(info).changes, all_lines: lines }), loading: false }, () => {
+      this.setData({ detail: Object.assign({}, detail, {
+        order_info: info,
+        pendingChange: display.pendingChange(info),
+        changes: display.notices(info).changes,
+        all_lines: lines,
+        shipments: (detail.shipments || []).map(shipmentCard),
+      }), loading: false }, () => {
         if (this.data.scope === 'sales') wx.createSelectorQuery().in(this).select('#order-card').boundingClientRect(rect => {
           if (rect && sequence === this.sequence) this.orderCardBottom = rect.bottom + (this.scrollTop || 0);
         }).exec();
@@ -66,13 +84,13 @@ Page({
   callPhone(event) { const phone = event.currentTarget.dataset.phone; if (phone) wx.makePhoneCall({ phoneNumber: String(phone) }); },
   openUnit(event) {
     const d = event.currentTarget.dataset;
-    if (Number(d.operation)) wx.navigateTo({ url: '/pages/production/task/index?id=' + Number(d.operation) + '&lane=' + (d.lane || 'normal') });
-    else if (this.data.detail && this.data.detail.can_open_work_order === true && d.canOpenWorkOrder === true && Number(d.wo)) wx.navigateTo({ url: '/pages/production/work-order/index?id=' + Number(d.wo) });
+    if (Number(d.operation)) nav.openTask(d.operation, d.lane || 'normal');
+    else if (this.data.detail && this.data.detail.can_open_work_order === true && d.canOpenWorkOrder === true) nav.openWorkOrder(d.wo);
   },
   openWorkOrder(event) {
     const id = Number(event.currentTarget.dataset.id);
     const detail = this.data.detail;
     if (!detail || detail.can_open_work_order !== true || !(detail.all_lines || []).some(line => line.work_order_id === id && line.canOpenWorkOrder)) return;
-    if (id) wx.navigateTo({ url: '/pages/production/work-order/index?id=' + id });
+    nav.openWorkOrder(id);
   },
 });

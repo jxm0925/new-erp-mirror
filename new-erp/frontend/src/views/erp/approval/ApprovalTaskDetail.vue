@@ -84,9 +84,9 @@
               <dt>{{ field.label }}</dt>
               <dd>
                 <span v-for="(part, index) in field.parts" :key="index">
-                  <a v-if="part.href" :href="part.href" target="_blank" rel="noopener noreferrer">
+                  <button v-if="part.href" type="button" class="attachment-link" @click="previewFormAttachment(part)">
                     <i class="el-icon-paperclip" /> {{ part.text }}
-                  </a>
+                  </button>
                   <template v-else>{{ part.text }}</template>
                 </span>
               </dd>
@@ -169,10 +169,10 @@
                 >支持 pdf、jpg、png、xlsx、docx，单个文件不超过 20MB</span
               >
               <div v-if="attachments.length" class="attachment-list">
-                <span v-for="file in attachments" :key="file.id"
-                  ><a @click="preview(file)">{{ file.original_name }}</a
-                  ><i class="el-icon-close" @click="removeAttachment(file)"
-                /></span></div></el-form-item></el-form
+                <span v-for="file in attachments" :key="file.id">
+                  <button type="button" class="attachment-link" @click="preview(file)">{{ file.original_name }}</button>
+                  <i class="el-icon-close" @click="removeAttachment(file)" />
+                </span></div></el-form-item></el-form
           ><el-alert
             :title="
               task.can_reject
@@ -293,6 +293,7 @@
         </template>
       </div>
     </footer>
+    <file-preview-dialog ref="filePreview" />
     <el-dialog
       class="approval-transfer"
       title="转交审核任务"
@@ -339,6 +340,7 @@
 import { erpDateTime } from '../../../utils/dateTime'
 import { approvalDecisionCommand, deleteApprovalAttachment, decideApprovalTask, getApprovalTask, listApprovalTransferCandidates, previewApprovalAttachment, uploadApprovalAttachment, transferApprovalTask, retryApprovalTaskAction } from "@/api/erp/approval";
 import { parseSystemArray } from "@/utils/systemManagement";
+import FilePreviewDialog from "@/components/common/FilePreviewDialog.vue";
 import SystemRecordPicker from "@/components/system/SystemRecordPicker.vue";
 
 const transferForm = () => ({ visible: false, source_assignee_id: null, target: null, reason: "" });
@@ -352,12 +354,13 @@ function formPart(value, field) {
   const text = option?.label ?? (typeof value === "object" ? JSON.stringify(value) : String(value));
   if (field.type !== "attachment") return { text };
   const path = String(item.url || item.href || item.path || value).trim();
-  // 附件地址来自申请人，只将 HTTP(S) 及站内路径渲染为链接，其余原样展示。
+  // 附件地址来自申请人，只允许预览 HTTP(S) 及站内路径，其余原样展示。
   if (/^(https?:\/\/|\/(?![\/\\]))/i.test(path)) {
     try {
       const url = new URL(path, window.location.origin);
       if (["http:", "https:"].includes(url.protocol)) {
-        return { href: url.href, text: item.name || item.original_name || path };
+        const name = item.name || item.original_name || item.file_name;
+        return { href: url.href, name, text: name || path };
       }
     } catch (_) { /* 保留不完整地址供核对 */ }
   }
@@ -366,7 +369,7 @@ function formPart(value, field) {
 
 export default {
   name: "ApprovalTaskDetail",
-  components: { SystemRecordPicker },
+  components: { FilePreviewDialog, SystemRecordPicker },
   data: () => ({
     loading: false,
     submitting: false,
@@ -649,9 +652,22 @@ export default {
       this.$message.success("附件已上传");
       await this.load();
     },
-    async preview(file) {
-      const { data } = await previewApprovalAttachment(file.id);
-      window.open(URL.createObjectURL(data), "_blank");
+    previewFormAttachment(part) {
+      // 正文地址由申请人填写，不向该地址发送 ERP 令牌，PDF 需先核验文件内容。
+      this.$refs.filePreview.open({
+        title: part.name,
+        src: part.href,
+        downloadUrl: part.href,
+        verifyPdf: true,
+      });
+    },
+    preview(file) {
+      // 审核意见附件只有预览接口，下载复用已校验任务查看权限的响应。
+      this.$refs.filePreview.open({
+        file,
+        loadBlob: () => previewApprovalAttachment(file.id),
+        canDownload: () => this.$can("approval.task.view"),
+      });
     },
     async removeAttachment(file) {
       await this.$confirm(`确认删除附件“${file.original_name}”？`, "删除附件", {
@@ -933,7 +949,7 @@ export default {
 .form-fields dd span {
   display: block;
 }
-.form-fields a,
+.attachment-link,
 .side-card .el-button--text,
 .approval-transfer ::v-deep .el-input-group__append .el-button,
 .opinion-card ::v-deep .el-radio__input.is-checked + .el-radio__label {
@@ -986,6 +1002,8 @@ export default {
 }
 .attachment-list span {
   display: inline-flex;
+  max-width: calc(100% - 9px);
+  box-sizing: border-box;
   align-items: center;
   gap: 6px;
   margin: 0 9px 5px 0;
@@ -993,8 +1011,15 @@ export default {
   background: #f4f7fa;
   border-radius: 3px;
 }
-.attachment-list a {
-  color: #008b4b;
+.attachment-link {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 .attachment-list i {

@@ -81,7 +81,7 @@
 .dlv-page-indicator {
   padding: 8rpx 20rpx;
   border-radius: 999rpx;
-  background: #fff1f0;
+  background: #fff1f2;
   color: #d81e06;
   font-weight: 800;
   font-size: 24rpx;

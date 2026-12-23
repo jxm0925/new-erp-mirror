@@ -29,7 +29,7 @@
 .inventory-icon {
   width: 88rpx;
   height: 88rpx;
-  background: linear-gradient(135deg, #fff1f0, #ffccc7);
+  background: linear-gradient(135deg, #fff1f2, #fecaca);
   border-radius: 22rpx;
   display: flex;
   align-items: center;
@@ -96,8 +96,8 @@
 }
 
 .inv-filter-chip.is-selected {
-  background: #fff1f0;
-  border-color: #ffa39e;
+  background: #fff1f2;
+  border-color: #fecaca;
 }
 
 .inv-chip-main {
@@ -129,7 +129,7 @@
   font-weight: 700;
   font-size: 26rpx;
   padding: 8rpx 20rpx;
-  background: #fff1f0;
+  background: #fff1f2;
   border-radius: 999rpx;
   margin-bottom: 18rpx;
 }
@@ -141,7 +141,7 @@
   padding: 14rpx 18rpx;
   border-radius: 14rpx;
   background: #fff5f5;
-  border: 1rpx solid #ffccc7;
+  border: 1rpx solid #fecaca;
   color: #d81e06;
   font-size: 24rpx;
   font-weight: 600;
@@ -162,7 +162,7 @@
 .inv-action-pill {
   padding: 8rpx 20rpx;
   border-radius: 999rpx;
-  background: #fff1f0;
+  background: #fff1f2;
   color: #d81e06;
   font-size: 23rpx;
   font-weight: 700;
@@ -181,7 +181,7 @@
 .inv-page-indicator {
   padding: 8rpx 20rpx;
   border-radius: 999rpx;
-  background: #fff1f0;
+  background: #fff1f2;
   color: #d81e06;
   font-weight: 800;
   font-size: 24rpx;

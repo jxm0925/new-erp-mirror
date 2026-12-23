@@ -130,7 +130,11 @@ final class StorageFileCleanupService
             'aftersales_attachment', 'finance_attachment'], true)) {
             $fields['url'] = null;
         }
-        if ($draft) {
+        if ($draft && $module === 'finance_attachment') {
+            // 财务附件以 NULL 父单和上传人认领，没有其他模块的 draft_token、deleted_at 等字段。
+            $record->where('document_type', 'payment_request')->whereNull('document_id')->where('status', 'active');
+            $fields['status'] = 'deleted';
+        } elseif ($draft) {
             $fields += ['status' => 'deleted', 'draft_token' => null];
             if ($module !== 'aftersales_attachment') {
                 $fields += ['deleted_at' => now(), 'deleted_by' => mb_substr(($actor->nickname ?? null) ?: $actor->username, 0, 80)];

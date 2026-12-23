@@ -355,6 +355,7 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { createApprovalForm, getApprovalForm, publishApprovalForm, updateApprovalForm, validateApprovalForm } from "@/api/erp/approval";
 const uid = () =>
   `field_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -390,6 +391,7 @@ const makeField = (type) => ({
   ...JSON.parse(JSON.stringify(defaults[type] || defaults.text)),
 });
 export default {
+  mixins: [cachedPageRoute],
   name: "ApprovalFormEditor",
   data: () => ({
     loading: false,
@@ -455,10 +457,10 @@ export default {
   }),
   computed: {
     isNew() {
-      return !this.$route.params.id;
+      return !this.pageRoute.params.id;
     },
     readonly() {
-      return this.$route.query.mode === "view";
+      return this.pageRoute.query.mode === "view";
     },
     publishedOnce() {
       return Number(this.template.current_version || 0) > 0;
@@ -509,11 +511,11 @@ export default {
     this.load();
   },
   methods: {
-    async load() {
-      if (this.isNew) return;
+    async load(id = this.pageRoute.params.id) {
+      if (!id) return;
       this.loading = true;
       try {
-        const { data } = await getApprovalForm(this.$route.params.id);
+        const { data } = await getApprovalForm(id);
         this.template = data.data || {};
         this.editingVersion = this.template.editing_version || {};
         ["form_code", "form_name", "business_module", "description"].forEach(
@@ -635,8 +637,10 @@ export default {
       if (!silent) this.$message.success("自定义表单草稿已保存");
       if (creating) {
         this.template = saved;
-        await this.$router.replace(`/approvals/forms/${saved.id}/edit`);
-        await this.load();
+        // 新建后直接发布仍需回读已保存的版本，不能取切换后其他标签的 ID。
+        if (silent === true) await this.load(saved.id);
+        if (this.isPageRouteActive) await this.$router.replace(`/approvals/forms/${saved.id}/edit`);
+        else this.$emit("form-finished", this.$vnode.key);
         return saved;
       }
       await this.load();

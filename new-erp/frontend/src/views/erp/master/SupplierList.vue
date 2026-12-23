@@ -975,6 +975,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { routeSearchKeyword } from '../../../utils/routeAccess'
 import { formatPurchasePrice, purchaseDecimal, purchasePriceRatio } from '@/utils/purchaseLineAmount'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
@@ -1046,6 +1047,9 @@ const emptyQuote = () => ({
 })
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.fetchAll()
+  })],
   name: 'SupplierList',
   components: { PagedRecordSelect, ItemCategoryTreePicker },
   data () {

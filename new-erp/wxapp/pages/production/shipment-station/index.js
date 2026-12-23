@@ -1,24 +1,23 @@
 const packing = require('../../../services/packing');
 const view = require('../../../utils/warehouse-page');
+const { fileUrl, prepareFiles, openReferenceFile, previewProductImage } = require('../../../components/workshop-reference/files');
+const { productLine } = require('./product');
+const display = require('../../../utils/production-display');
 const { parseSerial } = require('../task/task-format');
 const shipmentLabels = require('../../../utils/warehouse-document').labels;
 const statusLabels = { READY: '待作业', WAITING: '等待前序', IN_PROGRESS: '作业中', WAIT_QUALITY: '待质检', COMPLETED: '已完成', CANCELLED: '已取消' };
-const statusTags = { READY: 'blue', WAITING: 'gray', IN_PROGRESS: 'amber', WAIT_QUALITY: 'purple', COMPLETED: 'green', CANCELLED: 'gray' };
+const statusTags = { READY: 'gray', WAITING: 'gray', IN_PROGRESS: 'red', WAIT_QUALITY: 'amber', COMPLETED: 'green', CANCELLED: 'gray' };
 const outboundLabels = { pending: '待库管审核', approved: '审核通过', rejected: '已驳回', posted: '已出库', withdrawn: '已撤回' };
 const outboundTags = { pending: 'amber', approved: 'green', rejected: 'red', posted: 'green', withdrawn: 'gray' };
 const pad = n => (n < 10 ? '0' : '') + n;
 function stagingValue(detail, row) {
-  return row ? { warehouse_id: detail.warehouse_id, warehouse_name: detail.warehouse_name,
+  return row ? { warehouse_id: row.warehouse_id || detail.warehouse_id, warehouse_name: row.warehouse_name || detail.warehouse_name,
     location_id: row.id, location_code: row.location_code, label: row.label } : {};
 }
 function pickSerialAllowed(detail, code) {
   if ((detail.serial_nos || []).length) return detail.serial_nos.includes(code);
   return (detail.candidate_serials || []).some(serial => serial.serial_no === code
     && Number(serial.warehouse_id) === Number(detail.warehouse_id));
-}
-function clock(seconds) {
-  const s = Math.max(0, Math.floor(seconds));
-  return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s % 3600 / 60))}:${pad(s % 60)}`;
 }
 function minutesText(m) {
   const v = Number(m || 0);
@@ -49,21 +48,111 @@ function describeOutbound(application) {
     packageText: (application.package_nos || []).join('、'),
   });
 }
-function deliveryLine(row) {
-  return Object.assign({}, row, { qtyText: view.quantity(row.base_qty), serialText: (row.serial_nos || []).join('、') });
-}
 function deliveryPackage(row) {
   return Object.assign({}, row, {
-    delivery_lines: (row.delivery_lines || []).map(deliveryLine),
-    lineConfigs: display.lineConfigText(row.delivery_lines),
+    delivery_lines: (row.delivery_lines || []).map(line => productLine(line)),
   });
 }
 function deliveryKey(row) {
-  // 销售选配随刷新实时展示，新增的展示字段不参与原有扫码核货比对。
-  const lines = row.delivery_lines?.map(({ sales_order_line_id, bom_option_items, bom_options_text, config_summary, ...line }) => line);
+  // 仅展示的主图、规格、选配和格式化字段可能随刷新改变，不能使已扫码的同一交付明细失效。
+  const lines = row.delivery_lines?.map(({
+    sales_order_line_id, bom_option_items, bom_options_text, config_summary,
+    product_image, product_name, product_id, sku_name, imageUrl, productText, specText, configTags, unitText, ...line
+  }) => line);
   return JSON.stringify([row.package_no, row.item_code, row.batch_no, row.base_qty, row.serial_nos, lines]);
 }
-const display = require('../../../utils/production-display');
+
+function productSummary(lines, image, summary) {
+  const first = lines[0];
+  const single = first && lines.every(line => line.product_id === first.product_id
+    && line.productText === first.productText && line.specText === first.specText && line.unitText === first.unitText
+    && JSON.stringify(line.configTags) === JSON.stringify(first.configTags));
+  const totals = new Map();
+  for (const line of lines) totals.set(line.unitText, (totals.get(line.unitText) || 0) + Number(line.base_qty));
+  const quantity = lines.length === 1 ? first.qtyText + ' ' + first.unitText
+    : Array.from(totals, ([unit, qty]) => view.quantity(qty.toFixed(8)) + ' ' + unit).join('、');
+  return {
+    single: Boolean(single), title: single ? first.productText : summary,
+    quantity, specText: single ? first.specText : '', configTags: single ? first.configTags : [],
+    imageUrl: single ? fileUrl(image) || first.imageUrl : '',
+  };
+}
+
+function stationBadges(detail, operation, lines) {
+  switch (detail.station) {
+    case 'pick':
+      detail.pickQtyText = view.quantity(detail.base_qty);
+      detail.workCount = detail.completed ? 0 : detail.pickQtyText;
+      break;
+    case 'dispatch':
+      detail.workCount = detail.ready_packages.length + detail.direct_lines.length;
+      break;
+    case 'water_test':
+      detail.workCount = detail.completed ? 0 : operation.qtyText;
+      if (operation.serialResults.length) {
+        detail.workCount = operation.serialResults.filter(row => row.line_status === 'prepared'
+          && ['ready', 'wait_quality'].includes(row.status)).length;
+      }
+      break;
+    case 'pack': {
+      const kit = operation.kitting;
+      const missing = kit?.materials.filter(row => row.hasShortage).length || 0;
+      detail.workCount = operation.id && detail.product.single ? operation.qtyText : lines.length;
+      detail.needsCheck = Boolean(operation.id && kit && !kit.confirmed);
+      detail.materialBadge = (operation.materials || []).length;
+      if (kit && (kit.materials.length || detail.materialBadge)) {
+        detail.materialBadge = missing ? '缺' + missing : kit.confirmed ? '齐套' : '待核';
+      }
+      break;
+    }
+  }
+}
+
+function stationDisplay(detail, operation, readyLines, labor) {
+  const { station, order_info: info, ready_packages: packages, direct_lines: direct } = detail;
+  const source = operation.id ? operation : detail;
+  const lines = station === 'pick' ? [productLine(detail, info)]
+    : station === 'dispatch' ? packages.flatMap(pkg => pkg.delivery_lines).concat(direct)
+    : operation.id ? operation.contents : readyLines;
+  const summary = station === 'dispatch' ? [packages.length && packages.length + ' 个包裹', direct.length && direct.length + ' 项直发'].filter(Boolean).join(' · ')
+    : lines.length ? (operation.id ? '包裹内 ' : '待合包 ') + lines.length + ' 项商品' : '';
+  detail.product = productSummary(lines, source.product_image, summary || (detail.routeBlockedOnly ? '发货工艺待配置' : '暂无待作业商品'));
+  if (station === 'dispatch' && detail.completed) {
+    detail.product.title = lines.length ? '剩余待发运 · ' + detail.product.title : '本次发运已完成';
+  }
+  // 试水工位按作业返回，订单 ID 只在订单摘要内，不能用作业或发货单 ID 代替。
+  detail.sales_order_id = Number(detail.sales_order_id || info?.sales_order_id || 0);
+  detail.dueText = String((info?.is_delay && info.delay_date) || info?.required_delivery_date || '').slice(5, 10);
+  detail.flowNext = detail.completed ? '' : { pick: '待发区', water_test: '打包', pack: '发货', dispatch: '确认出库' }[station];
+  detail.waterPassed = station === 'pack' && !operation.id && readyLines.length > 0 && readyLines.every(line => line.water_test_passed);
+  detail.ownerName = detail.participants.filter(p => p.role === 'OWNER').map(p => p.name).join('、') || '待接单';
+  const active = detail.my.timing || detail.participants.some(p => p.is_timing) || labor?.operations?.some(op => op.status === 'IN_PROGRESS');
+  const status = detail.completed ? 'COMPLETED' : labor?.status || (active ? 'IN_PROGRESS' : 'READY');
+  detail.statusText = detail.routeBlockedOnly ? '待配置' : statusLabels[status] || status;
+  detail.statusTone = detail.routeBlockedOnly ? 'amber' : statusTags[status] || 'gray';
+  detail.historyPeople = (labor?.participants || []).filter(p => p.is_active === false && p.has_labor);
+  stationBadges(detail, operation, lines);
+  detail.reference = source.workshop_reference || { files: [], notes: [] };
+  const files = prepareFiles(detail.reference);
+  detail.docsCount = files.length;
+  detail.hasReference = Boolean(files.length || detail.reference.notes?.length);
+  detail.firstFileBadge = files[0]?.source_badge || '';
+  detail.firstFileKind = files[0]?.source_kind || '';
+  detail.firstFileCopy = Boolean(files.length && !files[0].isImage && !files[0].canOpen);
+  if (info) {
+    // OrderBrief 的兼容摘要可能只有 SKU 名称，订单卡和产品盒都从去重后的真实选配生成。
+    const configs = lines.filter(line => line.configTags.length).map(line => {
+      const prefix = detail.product.single ? '' : [line.productText, line.specText].filter(Boolean).join(' · ') + '：';
+      return prefix + line.configTags.map(tag => tag.text).join(' · ');
+    });
+    info.config_summary = Array.from(new Set(configs)).join('；');
+    info.changed = detail.changes;
+    info.addressChanged = info.addressChanged || info.changed.some(change => change.field === 'customer_address_id');
+    info.shipment_no = info.shipment_no || detail.shipment_no;
+    info.carrier_name = info.carrier_name || detail.carrier_name;
+  }
+}
+
 const request = require('../../../utils/erp-request');
 const { getErpApiBaseUrl } = require('../../../config/erp');
 const { createCommandStore } = require('../../../utils/command-store');
@@ -87,7 +176,8 @@ const peopleActions = require('./people');
 
 Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
   data: {
-    station: "", stationName: "", id: 0, detail: null, canExecute: false, stationPending: false,
+    station: "", stationName: "", id: 0, detail: null, canExecute: false, stationPending: false, failedImages: {},
+    nextStep: null, canGoNext: false,
     companions: [], laborPeople: [], workMedia: [], activeOperations: [], selectedOperationId: 0, creatingPackage: false,
     lineIds: [], readyLines: [], schemes: [], schemeId: null, packageIds: [], directIds: [],
     staging: {}, stagingOpen: false, pickCode: "", pickCodeMatched: false, matchedPickCode: "", pickQty: "", pickedSerials: [],
@@ -161,8 +251,6 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
       salespersonName: (info && info.salesperson_name) || row.salesperson_name || '',
       customerName: (info && info.customer_name) || row.customer_name || '',
       dueText: info && info.required_delivery_date ? String(info.required_delivery_date).slice(5, 10) : '',
-      docsCount: ((row.workshop_reference && ((row.workshop_reference.drawings || []).length + (row.workshop_reference.notes || []).length)) || 0) + (info ? 1 : 0),
-      materialsTabCount: (row.material_requirements || []).length || (row.materials || []).length,
       serialResults: (row.serial_results || []).map(serial => Object.assign({}, serial, {
         can_repair_return: Boolean(serial.allowed_actions?.repair_return && (can('sales_order.shipment.packing.execute') || can('sales_order.shipment.packing.quality') || can('sales_order.shipment.post'))),
         allowed_actions: Object.assign({}, serial.allowed_actions, { inspect: Boolean(serial.allowed_actions?.inspect && can('sales_order.shipment.packing.quality')) }),
@@ -183,11 +271,7 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
           usageRemark: usage.remark || '',
         });
       }),
-      contents: (row.contents || []).map(content => Object.assign({}, content, {
-        specText: buildSpecText(content),
-        qtyText: view.quantity(content.base_qty),
-        serialText: (content.serial_nos || []).join('、'),
-      })) });
+      contents: contents.map(content => productLine(content, contents.length === 1 ? info : null)) });
   },
   onLoad(options = {}) {
     this.peopleSelected = {}; this.materialSelected = {}; this.identitySelected = {};
@@ -204,22 +288,52 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     if (this.data.detail) this.load();
   },
   onHide() { this.hidden = true; this.stopClock(); if (this.mediaActive || this.data.mediaBusy) this.mediaReturning = true; },
-  onUnload() { this.sequence = (this.sequence || 0) + 1; this.invalidateSelectors(); this.stopClock(); },
+  onUnload() { this.unloaded = true; this.sequence = (this.sequence || 0) + 1; this.invalidateSelectors(); this.stopClock(); },
   onPullDownRefresh() { if (this.data.busy || this.data.mediaBusy) return wx.stopPullDownRefresh(); this.load().finally(() => wx.stopPullDownRefresh()); },
   invalidateSelectors() { ['peopleSequence', 'materialSequence', 'identitySequence', 'reworkSequence', 'replacementSequence'].forEach(key => { this[key] = (this[key] || 0) + 1; }); },
   mediaActivity(event) { this.mediaActive = event.detail.active; },
+  previewProduct(event) { previewProductImage(event.currentTarget.dataset.url, this); },
+  hideProductImage(event) {
+    const url = event.currentTarget.dataset.url;
+    if (url && !this.data.failedImages[url]) this.setData({ failedImages: { ...this.data.failedImages, [url]: true } });
+  },
+  async openFirstDrawing() {
+    if (this.openingDrawing || this.mediaActive || this.data.loading) return;
+    const detail = this.data.detail;
+    const files = prepareFiles(detail.reference);
+    this.openingDrawing = true;
+    try {
+      await openReferenceFile(files[0], {
+        files,
+        current: () => !this.unloaded && !this.hidden && this.data.detail === detail && this.data.detailTab === 'work',
+        activity: active => { this.mediaActive = active; },
+      });
+    } finally {
+      this.openingDrawing = false;
+    }
+  },
   workMediaChanged(event) { this.setData({ workMedia: event.detail.value }); },
-  load() {
+  load(targetOperationId) {
     const sequence = this.sequence = (this.sequence || 0) + 1;
     this.setData({ loading: true, error: '', operationError: '' });
     const resolveOperation = !this.data.id && this.selectedOperationId;
+    const switching = this.data.station === 'pack' && Number.isInteger(targetOperationId) && targetOperationId > 0;
     if (resolveOperation ? !display.stations().length : (!display.stations().some(s => s.key === this.data.station) || !this.data.id)) {
       this.setData({ loading: false, error: '工位不存在或当前账号无查看权限' }); return Promise.resolve();
     }
     return packing.workstationDetail(resolveOperation ? 'operation' : this.data.station, resolveOperation || this.data.id,
-      { operation_id: !this.data.creatingPackage && this.selectedOperationId || undefined }).then(response => {
+      { operation_id: switching ? targetOperationId : (!this.data.creatingPackage && this.selectedOperationId || undefined),
+        dispatch_id: this.dispatchId }).then(response => {
       if (sequence !== this.sequence) return;
       const row = response.data || response;
+      if (switching) {
+        // 网络失败或目标作业已失效时，原包裹、选台、影像和下次刷新目标必须保持一致。
+        if (row.history_operation?.id !== targetOperationId && !row.active_packing_operations?.some(op => op.id === targetOperationId)) {
+          return this.setData({ loading: false, error: '包裹作业已变化，请刷新后重新选择' });
+        }
+        this.selectedOperationId = targetOperationId;
+        this.setData({ creatingPackage: false });
+      }
       if (resolveOperation) {
         const station = row.station;
         if (!display.stations().some(s => s.key === station)) return this.setData({ loading: false, error: '当前账号无该工位查看权限' });
@@ -235,6 +349,7 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     this.rawDetail = raw;
     const station = this.data.station;
     const ops = raw.active_packing_operations || [];
+    if (this.data.creatingPackage && !raw.ready_lines?.length) this.setData({ creatingPackage: false });
     const chosen = this.data.creatingPackage ? null : ops.find(op => op.id === this.selectedOperationId) || raw.history_operation
       || (!this.data.canExecute && this.data.canQuality && ops.find(op => op.allowed_actions?.inspect))
       || ops.find(op => op.my && op.my.timing) || ops.find(op => op.my && op.my.is_participant) || ops[0];
@@ -246,44 +361,47 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     detail.ready_packages = (raw.ready_packages || []).map(deliveryPackage).map(row => Object.assign(row, {
       verified: (previous.ready_packages || []).some(old => old.id === row.id && old.verified && deliveryKey(old) === deliveryKey(row)),
     }));
-    detail.direct_lines = (raw.direct_lines || []).map(deliveryLine).map(row => Object.assign(row, {
+    detail.direct_lines = (raw.direct_lines || []).map(line => productLine(line)).map(row => Object.assign(row, {
       verified: (previous.direct_lines || []).some(old => old.shipment_line_id === row.shipment_line_id && old.verified && deliveryKey(old) === deliveryKey(row)),
     }));
     // 从质检待办进入时，服务端可单独返回已授权工序。其他商品缺路线不能挡住这道已完工待检的工序。
-    if (operation.packInspection) detail.routeBlockedOnly = false;
-    // 从「我的待做」按作业 ID 进入的质检岗，操作可能只在已授权的单条投影里，其他商品缺路线不影响这次检验。
     if (operation.packInspection) detail.routeBlockedOnly = false;
     const labor = station === 'pick' ? raw.pick_task : (station === 'dispatch' ? raw.loading_labor : operation);
     detail.my = labor && labor.my || {};
     detail.participants = (labor && labor.participants || []).filter(p => p.is_active !== false);
     detail.ownerId = labor && labor.owner_legacy_id || (detail.participants.find(p => p.role === 'OWNER') || {}).employee_legacy_id || 0;
-    const notice = display.notices(detail.order_info, operation.operation_notes || raw.operation_notes || {}, detail.operationName,
-      station === 'water_test' ? detail.config_summary : '');
+    const notes = operation.id ? operation.operation_notes : raw.operation_notes;
+    const notice = display.notices(detail.order_info, notes || {}, detail.operationName, '');
     detail.changes = notice.changes; detail.notice = notice.mustKnow;
-    if (station === 'pack' && operation.id) detail.title = operation.contents.map(item => (item.product_name || item.item_name) + ' × ' + item.qtyText).join(' + ');
-    detail.completed = station === 'pick' ? ['COMPLETED', 'CANCELLED'].includes((raw.pick_task || {}).status)
-      : station === 'water_test' ? ['COMPLETED', 'CANCELLED'].includes(operation.status)
-      : station === 'pack' ? Boolean(operation.id && ['COMPLETED', 'CANCELLED'].includes(operation.status)) : !(raw.ready_packages || []).length && !(raw.direct_lines || []).length;
-    detail.canStart = this.data.canExecute && !detail.completed && !detail.my.timing
+    // 同页新建包裹时，原详情中的完成标记和下一步只属于上一个包裹。
+    detail.completed = !this.data.creatingPackage && (raw.completed ?? (labor?.status === 'COMPLETED'));
+    detail.cancelled = labor?.status === 'CANCELLED';
+    detail.emptyDispatch = station === 'dispatch' && !detail.ready_packages.length && !detail.direct_lines.length;
+    const nextStep = detail.completed ? raw.next_step || null : null;
+    const canGoNext = Boolean(nextStep && display.stations().some(s => s.key === nextStep.station));
+    if (detail.completed) detail.routeBlockedOnly = false;
+    detail.editable = !detail.completed && !detail.cancelled && !detail.emptyDispatch && !detail.routeBlockedOnly;
+    detail.canStart = this.data.canExecute && detail.editable && !detail.my.timing
       && (station === 'water_test' || station === 'pack' && operation.id ? Boolean(operation.allowed_actions && operation.allowed_actions.start) : true);
     if (station === 'dispatch' && raw.loading_labor && raw.loading_labor.can_start === false && !(raw.direct_lines || []).length) detail.canStart = false;
-    if (detail.routeBlockedOnly) detail.canStart = false;
-    detail.canPeople = this.data.canExecute && !detail.completed && (!detail.ownerId || detail.my.role === 'OWNER');
-    detail.canPause = Boolean(detail.my.timing && this.data.canExecute);
+    // 已建包和试水的协同、暂停以本作业授权为准，建包前仅编辑本次准备提交的人选。
+    detail.canPeople = this.data.canExecute && detail.editable
+      && (operation.id ? Boolean(operation.allowed_actions.collaborators) : !detail.ownerId || detail.my.role === 'OWNER');
+    detail.canPause = Boolean(detail.editable && detail.my.timing && this.data.canExecute && (!operation.id || operation.allowed_actions.pause));
     detail.savedMedia = station === 'dispatch' ? raw.loading_labor && raw.loading_labor.media || [] : operation.media || [];
     const firstLoad = !this.data.detail;
     const chosenIds = firstLoad ? [] : this.data.lineIds;
-    const readyLines = (raw.ready_lines || []).map(line => Object.assign({}, line, {
-      qtyText: view.quantity(line.base_qty), serialText: (line.serial_nos || []).join('、'), selected: chosenIds.includes(line.shipment_line_id),
+    const readyLines = (raw.ready_lines || []).map(line => ({
+      ...productLine(line), selected: chosenIds.includes(line.shipment_line_id),
     }));
+    stationDisplay(detail, operation, readyLines, labor);
     const lineIds = readyLines.filter(line => line.selected).map(line => line.shipment_line_id);
     const selectedPackages = this.selectedPackageIds || this.data.packageIds;
     const packageIds = (raw.ready_packages || []).filter(p => selectedPackages.includes(p.id)).map(p => p.id);
     this.selectedPackageIds = null;
     const directIds = (raw.direct_lines || []).filter(line => this.data.directIds.includes(line.shipment_line_id)).map(line => line.shipment_line_id);
     const defaultLocation = (raw.staging_locations || []).find(l => Number(l.id) === Number(raw.default_staging_location_id));
-    const staging = this.data.staging.location_id && Number(this.data.staging.warehouse_id) === Number(raw.warehouse_id)
-      ? this.data.staging : stagingValue(raw, defaultLocation);
+    const staging = this.data.staging.location_id ? this.data.staging : stagingValue(raw, defaultLocation);
     const canReturn = view.permissions()('sales_order.shipment.post');
     const sameOperation = operation.id && operation.id === this.data.operation.id && operation.business_version === this.data.operation.business_version;
     const operationSerialIds = sameOperation ? this.data.operationSerialIds.filter(id => operation.serialResults.some(s => s.canSelect && s.inventory_serial_id === id)) : [];
@@ -296,30 +414,39 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
       operation.allSerialsSelected = selectable.length > 0 && selectable.length === operationSerialIds.length;
     }
     const companions = detail.participants.filter(p => p.role === 'COLLABORATOR').map(p => ({ legacy_id: p.employee_legacy_id, nickname: p.name }));
-    this.setData({ detail, operation, shipmentId: raw.shipment_id, loading: false, readyLines, lineIds, packageIds, directIds, staging,
+    const changedPackage = station === 'pack' && operation.id !== this.data.operation.id;
+    const scrollToStart = !firstLoad && (changedPackage || (detail.completed && !previous.completed));
+    this.setData({ detail, operation, nextStep, canGoNext, shipmentId: raw.shipment_id, loading: false, readyLines, lineIds, packageIds, directIds, staging,
+      detailTab: changedPackage ? 'work' : this.validTab(this.data.detailTab),
+      ...(changedPackage ? { workMedia: [] } : {}),
+      ...(!sameOperation && station === 'pack' ? { productShortages: {}, showKittingShortages: false, showMaterials: false } : {}),
       dispatchReview: null, dispatchChoices: [], dispatchChoiceCount: 0,
       operationSerialIds, inspectionOpen: Boolean(sameOperation && this.data.inspectionOpen),
       showOperationChoices: ops.some(op => op.id !== operation.id),
       activeOperations: ops.map(op => ({ id: op.id, package_no: op.package_no, operation_name: op.operation_name,
         inspect: Boolean(this.data.canQuality && op.allowed_actions?.inspect), timing: Boolean(op.my && op.my.timing) })),
       selectedOperationId: operation.id || 0,
-      companions: detail.my.is_participant || firstLoad ? companions : this.data.companions,
+      companions: detail.my.is_participant || firstLoad || changedPackage ? companions : this.data.companions,
       pending: Boolean(operation.id && packing.pending(operation.id)) || Boolean(this.pendingStation()),
       stationPending: Boolean(this.pendingStation()),
       pickedSerials: (this.data.pickedSerials || []).filter(sn => pickSerialAllowed(raw, sn)),
+    }, () => {
+      if (scrollToStart && !this.hidden && !this.unloaded) wx.pageScrollTo({ scrollTop: 0, duration: 160 });
     });
     this.updateSchemes(); this.syncDispatchSelection(); this.startClock();
     if (firstLoad && station === 'dispatch') this.setData({ carrierName: raw.carrier_name || '', trackingNo: raw.tracking_no || '' });
   },
   chooseActiveOperation(event) {
-    if (this.data.busy || this.data.pending) return;
-    this.selectedOperationId = Number(event.currentTarget.dataset.id) || 0;
-    this.setData({ operationSerialIds: [], workMedia: [], operation: {}, creatingPackage: false }); this.load();
+    const id = Number(event.currentTarget.dataset.id);
+    if (this.data.busy || this.data.pending || this.data.loading || this.data.mediaBusy || !id || id === this.data.operation.id) return;
+    this.setData({ busy: true });
+    return this.load(id).finally(() => { if (!this.unloaded) this.setData({ busy: false }); });
   },
   newPackage() {
-    if (!this.data.canExecute || this.data.busy || this.data.pending || this.data.detail.my.timing) return;
+    if (this.data.busy || this.data.pending || this.data.loading || this.data.mediaBusy || this.data.detail.my.timing) return;
+    if (!this.data.canExecute && !(this.data.canGoNext && this.data.nextStep?.same_page_new_package)) return;
     this.selectedOperationId = 0;
-    this.setData({ operation: {}, selectedOperationId: 0, creatingPackage: true, workMedia: [] });
+    this.setData({ selectedOperationId: 0, creatingPackage: true, detailTab: 'work', workMedia: [], operationError: '' });
     this.applyDetail(this.rawDetail);
   },
   startClock() {
@@ -334,15 +461,20 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     if (!this.hidden && (this.data.detail.my.timing || this.data.detail.participants.some(p => p.is_timing))) this.timer = setInterval(tick, 1000);
   },
   stopClock() { if (this.timer) clearInterval(this.timer); this.timer = null; },
+  openOrderProgress() {
+    const id = Number(this.data.detail?.sales_order_id);
+    if (!Number.isSafeInteger(id) || id <= 0 || this.data.busy || this.data.mediaBusy) return;
+    wx.navigateTo({ url: '/pages/production/order-progress/index?id=' + id + '&scope=sales' });
+  },
   callPhone(event) { const phone = event.currentTarget.dataset.phone; if (phone) wx.makePhoneCall({ phoneNumber: String(phone) }); },
   storageKey() {
     return stationCommands.key(this.data.station + ':' + this.data.id);
   },
   pendingStation() { return stationCommands.read(this.data.station + ':' + this.data.id); },
-  async stationCommand(method, payload, finish = false) {
+  async stationCommand(method, payload) {
     if (this.data.busy) return false;
     const key = this.storageKey();
-    const job = this.pendingStation() || { method, payload: Object.assign({}, payload, { client_command_id: request.createClientCommandId('station') }), finish };
+    const job = this.pendingStation() || { method, payload: Object.assign({}, payload, { client_command_id: request.createClientCommandId('station') }) };
     const methods = ['startPickTask', 'pausePickTask', 'pickTaskCollaborators', 'pickAndStage', 'startWorkstationPacking', 'startWorkstationLoading', 'pauseWorkstationLoading', 'loadingCollaborators', 'dispatchWorkstation', 'replaceSerial'];
     if (!methods.includes(job.method)) { this.setData({ operationError: '原操作无法识别，请重新登录后核对' }); return false; }
     this.setData({ busy: true, operationError: '' });
@@ -361,9 +493,14 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
       const result = response.data || response;
       if (result.operation_id && this.data.station === 'pack') { this.selectedOperationId = result.operation_id; this.setData({ creatingPackage: false }); }
       if (result.selected_package_ids) this.selectedPackageIds = result.selected_package_ids;
+      if (job.method === 'dispatchWorkstation') {
+        // 只在本页保留刚确认的批次。跳转后重新按剩余物品读取，不能一直停在部分发运完成态。
+        this.dispatchId = result.dispatch_id;
+        this.selectedOperationId = 0;
+      }
       this.setData({ pending: false, stationPending: false, peopleOpen: false, replacementOpen: false, workMedia: job.method === 'dispatchWorkstation' ? [] : this.data.workMedia });
       wx.showToast({ title: response.message || '操作已完成', icon: 'none' });
-      if (job.finish) this.returnToList(); else await this.load();
+      await this.refreshAfterCommand(job.method === 'pickAndStage' || job.method === 'dispatchWorkstation');
       return true;
     } catch (error) {
       const pending = Boolean(error.pendingCommand);
@@ -371,21 +508,41 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
       return false;
     } finally { this.setData({ busy: false }); }
   },
+  async refreshAfterCommand(completed) {
+    await this.load();
+    if (!completed || this.unloaded || !this.data.error) return;
+    // 提交成功、回读失败时不能保留旧的确认出库或完工按钮，重试只刷新详情。
+    this.stopClock();
+    this.setData({ detail: null, nextStep: null, canGoNext: false, error: '本步已完成，刷新详情失败：' + this.data.error });
+  },
   returnToList() {
-    if (getCurrentPages().length > 1) wx.navigateBack();
+    if (this.data.busy || this.data.mediaBusy) return;
+    const routes = getCurrentPages().map(page => page.route);
+    const index = Math.max(routes.lastIndexOf('pages/production/shipment-packing/index'), routes.lastIndexOf('pages/production/tasks/index'));
+    if (index >= 0) wx.navigateBack({ delta: routes.length - 1 - index });
     else wx.redirectTo({ url: '/pages/production/shipment-packing/index?station=' + this.data.station });
   },
-  recover() { const job = this.pendingStation(); return job ? this.stationCommand(job.method, job.payload, job.finish) : this.execute('recover'); },
+  goNext() {
+    const { station, nextStep, canGoNext, busy, pending, loading, mediaBusy, error } = this.data;
+    if (!canGoNext || !nextStep || busy || pending || loading || mediaBusy || error) return;
+    if (!display.stations().some(s => s.key === nextStep.station)) return this.setData({ canGoNext: false });
+    if (station === 'pack' && nextStep.same_page_new_package) return this.newPackage();
+    if (station === 'pack' && nextStep.station === 'pack' && nextStep.operation_id) return this.load(nextStep.operation_id);
+    wx.redirectTo({ url: '/pages/production/shipment-station/index?station=' + nextStep.station + '&id=' + nextStep.id });
+  },
+  recover() { const job = this.pendingStation(); return job ? this.stationCommand(job.method, job.payload) : this.execute('recover'); },
   execute(action, payload) {
     if (this.data.busy || !this.data.operation.id) return Promise.resolve(false);
     const op = this.data.operation;
     const original = packing.pending(op.id);
     const effectiveAction = original && original.payload ? original.payload.action : action;
     this.setData({ busy: true, operationError: '' });
-    return packing.action(op.id, Object.assign({ action, expected_version: op.business_version }, payload || {})).then(() => {
+    return packing.action(op.id, Object.assign({ action, expected_version: op.business_version }, payload || {})).then(result => {
+      // 列表直接进入时没有 operation_id，完工后必须回读刚提交的作业，避免自动选中其他未完包裹。
+      if (this.data.station === 'pack' && ['complete', 'inspect'].includes(effectiveAction)) this.selectedOperationId = op.id;
       this.setData({ pending: false, peopleOpen: false, materialsOpen: false, identityOpen: false, inspectionOpen: false, operationSerialIds: ['complete', 'inspect'].includes(effectiveAction) ? [] : this.data.operationSerialIds, workMedia: ['complete', 'inspect'].includes(effectiveAction) ? [] : this.data.workMedia });
       wx.showToast({ title: '操作已完成', icon: 'none' });
-      return this.load().then(() => true);
+      return this.refreshAfterCommand(result.status === 'COMPLETED').then(() => true);
     }).catch(error => {
       const message = view.errorText(error);
       this.setData({ operationError: message, materialError: message, peopleError: message, inspectionError: message, pending: Boolean(error.pendingCommand) }); return false;
@@ -426,6 +583,7 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     const { station, detail, operation } = this.data;
     if (!this.data.canExecute && !(station === 'water_test' && this.data.canQuality)) return;
     if (detail.routeBlockedOnly) return this.setData({ operationError: '本单暂无可作业明细，请先配置发货工艺路线' });
+    if (!detail.editable) return;
     if (station === 'water_test') return this.passWater();
     if (station === 'pack') {
       if (!operation.allowed_actions.complete) return;
@@ -447,12 +605,11 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
       if (serialPick ? scanned !== Number(detail.base_qty) || (serials.length && serials.some(sn => !this.data.pickedSerials.includes(sn)))
         : !Number.isFinite(anonymousQty) || anonymousQty < 0 || scanned + anonymousQty !== Number(detail.base_qty))
         return this.setData({ operationError: '请先核对全部设备编号，或扫码核对批次 / 货品及完整数量' });
-      if (!this.data.staging.location_id || Number(this.data.staging.warehouse_id) !== Number(detail.warehouse_id))
-        return this.setData({ operationError: '请选择拣配原仓内的待发区库位' });
+      if (!this.data.staging.location_id) return this.setData({ operationError: '请选择待发区库位' });
       const payload = { staging_location_id: this.data.staging.location_id, shipment_id: detail.shipment_id,
         shipment_line_ids: [detail.shipment_line_id], companion_employee_ids: detail.canPeople ? this.companionIds() : [] };
       if (scanned) payload.picked_serial_nos = this.data.pickedSerials;
-      return this.stationCommand('pickAndStage', payload, true);
+      return this.stationCommand('pickAndStage', payload);
     }
     if (!this.data.canExecute) return;
     if (!detail.order_info || !detail.order_info.funding_ready) return this.setData({ operationError: '财务放行后才能确认发运' });
@@ -473,7 +630,7 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     const { busy, pending, loading, mediaBusy, canExecute, detail, dispatchReview } = this.data;
     if (!dispatchReview || busy || pending || mediaBusy || loading || !canExecute || !detail.order_info?.funding_ready) return;
     this.closeDispatchReview();
-    return this.stationCommand('dispatchWorkstation', dispatchReview.payload, true);
+    return this.stationCommand('dispatchWorkstation', dispatchReview.payload);
   },
   scanCode(callback) {
     this.scanReturning = true;
@@ -501,8 +658,6 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
   openStaging() { if (this.data.busy || this.data.pending || this.data.detail.completed) return; this.setData({ stagingOpen: true }); },
   closeStaging() { this.setData({ stagingOpen: false }); },
   stagingChosen(event) {
-    if (Number(event.detail.warehouse_id) !== Number(this.data.detail.warehouse_id))
-      return this.setData({ stagingOpen: false, operationError: '请选择拣配原仓内的待发区库位' });
     const label = event.detail.location_name ? event.detail.warehouse_name + ' · ' + event.detail.location_name : event.detail.label;
     this.setData({ staging: Object.assign({}, event.detail, { label }), stagingOpen: false, operationError: '' });
   },
@@ -513,14 +668,14 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     else { this.setData({ stagingOpen: true }); wx.showToast({ title: '请选择或在库位选择中扫码', icon: 'none' }); }
   }); },
   toggleLine(event) {
-    if (this.data.busy || this.data.pending) return;
+    if (!this.data.canExecute || this.data.busy || this.data.pending || this.data.loading) return;
     const id = Number(event.currentTarget.dataset.id);
     if (!this.data.readyLines.some(line => line.shipment_line_id === id)) return;
     const ids = this.data.lineIds.includes(id) ? this.data.lineIds.filter(x => x !== id) : this.data.lineIds.concat(id);
     this.setData({ lineIds: ids, readyLines: this.data.readyLines.map(line => Object.assign({}, line, { selected: ids.includes(line.shipment_line_id) })) }); this.updateSchemes();
   },
   selectAllLines() {
-    if (this.data.busy || this.data.pending) return;
+    if (!this.data.canExecute || this.data.busy || this.data.pending || this.data.loading) return;
     const ids = this.data.lineIds.length === this.data.readyLines.length ? [] : this.data.readyLines.map(line => line.shipment_line_id);
     this.setData({ lineIds: ids, readyLines: this.data.readyLines.map(line => Object.assign({}, line, { selected: ids.includes(line.shipment_line_id) })) }); this.updateSchemes();
   },
@@ -531,8 +686,9 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     this.setData({ schemes, schemeId });
   },
   selectedPackingLines() {
-    return this.data.readyLines.filter(line => this.data.lineIds.includes(line.shipment_line_id)
-      && !(!(line.schemes || []).length && line.can_mix_without_scheme));
+    const selected = this.data.readyLines.filter(line => this.data.lineIds.includes(line.shipment_line_id));
+    const mainLines = selected.filter(line => !line.can_mix_without_scheme);
+    return mainLines.length ? mainLines : selected.filter(line => (line.schemes || []).length > 0);
   },
   chooseScheme(event) { if (!this.data.busy && !this.data.pending) this.setData({ schemeId: Number(event.currentTarget.dataset.id) }); },
   toggleDispatchItem(event) {
@@ -607,11 +763,18 @@ Page(Object.assign({}, materialActions, qualityActions, peopleActions, {
     if (this.data.station !== 'dispatch' || !this.data.detail) return;
     const me = Number((wx.getStorageSync('erp_user') || {}).legacy_id || 0);
     const selectedOps = ((this.data.detail.loading_labor || {}).operations || []).filter(op => this.data.packageIds.includes(op.package_id));
-    const canPeople = this.data.canExecute && !this.data.detail.completed && selectedOps.every(op => !op.owner_id || op.owner_id === me);
+    const canPeople = this.data.canExecute && this.data.detail.editable && selectedOps.every(op => !op.owner_id || op.owner_id === me);
     this.setData({ 'detail.canPeople': canPeople });
     this.setData({ 'detail.ready_packages': this.data.detail.ready_packages.map(p => Object.assign({}, p, { selected: this.data.packageIds.includes(p.id) })), 'detail.direct_lines': this.data.detail.direct_lines.map(line => Object.assign({}, line, { selected: this.data.directIds.includes(line.shipment_line_id) })) });
   },
-  switchDetailTab(event) { const tab = event.currentTarget.dataset.tab; if (tab && tab !== this.data.detailTab) this.setData({ detailTab: tab }); },
+  validTab(tab) {
+    return tab === 'docs' || (tab === 'materials' && this.data.station === 'pack') ? tab : 'work';
+  },
+  switchDetailTab(event) {
+    const detailTab = this.validTab(event.currentTarget.dataset.tab);
+    if (this.data.mediaBusy || detailTab === this.data.detailTab) return;
+    this.setData({ detailTab }, () => wx.pageScrollTo({ selector: '.station-tab-anchor', duration: 160 }));
+  },
   back: view.back,
   stop() {},
 }));

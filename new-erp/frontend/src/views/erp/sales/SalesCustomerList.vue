@@ -115,6 +115,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import CrmProgressControls from '@/components/crm/CrmProgressControls.vue'
@@ -135,7 +136,9 @@ const blankQuery = (perPage = 10, tab = 'mine') => ({ tab, keyword: '', industry
 export default {
   inject: ['currentMenuTitle'],
   name: 'SalesCustomerList',
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+    if (!this.loading) this.load({ preserveView: true })
+  })],
   components: { EntityDetailDialogHost, CrmProgressControls, CustomerDrawer, CrmListViewControls, CrmCustomerListExpansion },
   data: () => ({
     columnGroups: customerColumnGroups,
@@ -241,15 +244,18 @@ export default {
     overdue(row) {
       return !!row.next_contact_at && new Date(row.next_contact_at) < new Date(new Date().toDateString())
     },
-    async load() {
+    async load(options) {
       const sequence = ++this.sequence
       this.loading = true
       this.loadFailed = false
       try {
         const { data } = await listSalesCustomers({ ...this.query, ...listViewQuery(this.viewConfiguration) })
         if (sequence !== this.sequence) return
-        this.tableRevision += 1
-        this.expandedCustomerRows = []
+        // 回切时沿用表格实例，Element UI 会按 row-key 关联仍在当前页的展开行。
+        if (!options?.preserveView) {
+          this.tableRevision += 1
+          this.expandedCustomerRows = []
+        }
         this.rows = data.data || []
         this.total = data.total || 0
         this.tabs = data.tabs || {}

@@ -22,6 +22,13 @@ final class DingTalkConfigService
         'rest_policy' => 'sunday_only',
         'summer' => ['start_mmdd' => '05-01', 'work_start' => '08:00', 'work_end' => '17:30', 'lunch_hours' => 1.5],
         'winter' => ['start_mmdd' => '10-01', 'work_start' => '08:00', 'work_end' => '17:00', 'lunch_hours' => 1.0],
+        'payment_sync' => [
+            'enabled' => false,
+            'process_codes' => [],
+            'default_pay_account_id' => null,
+            'default_payment_entity' => '山东简谈控股有限公司',
+            'default_expense_category' => '钉钉报销',
+        ],
     ];
 
     public function __construct(
@@ -131,6 +138,91 @@ final class DingTalkConfigService
         return $this->publicConfig($this->query()->first(['config_json']));
     }
 
+    /** 财务配置与考勤共用版本锁，但不向财务接口返回应用凭据或密钥掩码。 */
+    public function paymentSyncConfig(): array
+    {
+        $row = $this->query()->first(['enabled', 'business_version', 'config_json']);
+        $sync = $this->paymentOptions($row);
+        $message = match (true) {
+            empty($row->enabled) => '请先在第三方服务中配置并启用钉钉企业应用。',
+            !$sync['enabled'] => '钉钉报销同步未启用，请先配置审批模板并启用同步。',
+            !$sync['process_codes'] => '请先配置钉钉报销或付款审批模板编码。',
+            default => '',
+        };
+
+        return [
+            'dingtalk_enabled' => (bool) ($row->enabled ?? false),
+            'business_version' => (int) ($row->business_version ?? 0),
+            'payment_sync' => $sync, 'ready' => $message === '', 'message' => $message,
+        ];
+    }
+
+    public function savePaymentSyncConfig(array $payload, object $actor): array
+    {
+        $options = $payload['payment_sync'] ?? $payload;
+        $data = Validator::make([
+            'expected_version' => $payload['expected_version'] ?? $payload['business_version'] ?? null,
+            'payment_sync' => is_array($options) ? array_intersect_key($options, self::DEFAULT_CONFIG['payment_sync']) : null,
+        ], [
+            'expected_version' => 'required|integer|min:0',
+            'payment_sync' => 'required|array',
+            'payment_sync.enabled' => 'sometimes|boolean',
+            'payment_sync.process_codes' => 'sometimes|array|list|max:50',
+            'payment_sync.process_codes.*' => ['required', 'string', 'distinct:strict', 'max:128', 'regex:/^[!-~]+$/D'],
+            'payment_sync.default_pay_account_id' => 'nullable|integer|min:1',
+            'payment_sync.default_payment_entity' => 'sometimes|required|string|max:160',
+            'payment_sync.default_expense_category' => 'sometimes|required|string|max:80',
+        ], [
+            'expected_version.required' => '请先读取钉钉同步配置版本。',
+            'payment_sync.process_codes.*.regex' => '审批模板编码包含无效字符，请重新复制。',
+        ])->validate();
+
+        return DB::transaction(function () use ($data, $actor): array {
+            $row = $this->query()->lockForUpdate()->first(['id', 'business_version', 'config_json']);
+            abort_unless($row, 422, '请先在第三方服务中配置钉钉企业应用。');
+            abort_if((int) $row->business_version !== (int) $data['expected_version'], 409, '钉钉配置已变更，请刷新后重试。');
+            $before = $this->paymentOptions($row);
+            // 模板列表整体替换，递归合并会使已移除的模板继续自动导入。
+            $sync = array_replace($before, $data['payment_sync']);
+            $sync['enabled'] = (bool) $sync['enabled'];
+            if ($sync['default_pay_account_id'] !== null) {
+                $sync['default_pay_account_id'] = (int) $sync['default_pay_account_id'];
+                // 老账户已停用时仍须能立即关闭定时同步。
+                if ($sync['enabled'] || $sync['default_pay_account_id'] !== $before['default_pay_account_id']) {
+                    abort_unless(DB::table('erp_finance_accounts')->where('id', $sync['default_pay_account_id'])
+                        ->where('status', 'enabled')->where('currency', 'CNY')->value('id'), 422, '请选择已启用的人民币出款账户。');
+                }
+            }
+            if ($before === $sync) return $this->paymentSyncConfig();
+
+            $config = json_decode($row->config_json ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+            $config['payment_sync'] = $sync;
+            $operator = mb_substr(($actor->nickname ?? '') ?: ($actor->username ?? ''), 0, 100);
+            $this->query()->where('id', $row->id)->update([
+                'config_json' => json_encode($config, JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR),
+                'business_version' => (int) $row->business_version + 1,
+                'updated_by_legacy_id' => $actor->legacy_id, 'updated_by_name' => $operator, 'updated_at' => now(),
+            ]);
+            DB::table('erp_operation_logs')->insert([
+                'module' => 'dingtalk', 'action' => 'payment_sync_config',
+                'target_type' => 'erp_third_party_services', 'target_id' => $row->id,
+                'old_snapshot' => json_encode($before, JSON_THROW_ON_ERROR),
+                'new_snapshot' => json_encode($sync, JSON_THROW_ON_ERROR),
+                'operator_id' => $actor->legacy_id, 'operator_name' => $operator, 'created_at' => now(),
+            ]);
+
+            return $this->paymentSyncConfig();
+        }, 3);
+    }
+
+    private function paymentOptions(?object $row): array
+    {
+        $saved = json_decode($row->config_json ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+        $defaults = self::DEFAULT_CONFIG['payment_sync'];
+
+        return array_replace($defaults, array_intersect_key((array) ($saved['payment_sync'] ?? []), $defaults));
+    }
+
     public function seasonForDate(string $date, ?array $config = null): array
     {
         $config ??= $this->scheduleConfig();
@@ -204,6 +296,8 @@ final class DingTalkConfigService
         $config = $this->publicConfig($row);
         if (! $rotate) {
             $input = array_intersect_key($payload + ($data['config'] ?? []), self::DEFAULT_CONFIG);
+            // 考勤/应用管理权限不能代替财务权限，也不能用旧页面提交的数据覆盖财务配置。
+            unset($input['payment_sync']);
             $config = $this->validateConfig(array_replace_recursive($config, $input));
         }
 
@@ -216,6 +310,11 @@ final class DingTalkConfigService
         ];
         if (! $rotate) {
             $changes['enabled'] = (bool) $data['enabled'];
+        }
+        $changingApp = $pair && $pair['client_id'] !== ($stored['client_id'] ?? null);
+        if (! $rotate || $changingApp) {
+            // 不同企业的审批模板、默认主体与出款账户不能沿用，换应用时恢复关闭状态。
+            $config['payment_sync'] = $changingApp ? self::DEFAULT_CONFIG['payment_sync'] : $this->paymentOptions($row);
             $changes['config_json'] = json_encode($config, JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
         }
 
@@ -277,6 +376,7 @@ final class DingTalkConfigService
     {
         $saved = json_decode($row->config_json ?? '{}', true, flags: JSON_THROW_ON_ERROR);
         $config = array_replace_recursive(self::DEFAULT_CONFIG, array_intersect_key($saved, self::DEFAULT_CONFIG));
+        unset($config['payment_sync']);
         foreach (['summer', 'winter'] as $season) {
             $config[$season] = array_intersect_key($config[$season], self::DEFAULT_CONFIG[$season]);
         }

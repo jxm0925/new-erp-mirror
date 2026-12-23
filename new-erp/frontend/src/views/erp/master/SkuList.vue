@@ -276,6 +276,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { routeSearchKeyword } from '../../../utils/routeAccess'
 import { deleteEntity, disableEntity, enableEntity, listEntity } from '../../../api/erp/master'
 import { legacyMediaUrl, ossImageThumbUrl } from '../../../utils/legacyMedia'
@@ -283,6 +284,9 @@ import { materialListPath, materialRecordScope } from '../../../utils/materialMa
 import { canViewItemList, canEditItemForm } from '../../../utils/masterItemAccess'
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.fetch()
+  })],
   name: 'SkuList',
   data() {
     return {

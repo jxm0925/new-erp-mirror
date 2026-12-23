@@ -2,12 +2,12 @@
 
 <view class="warehouse-page">
   <view wx:if="{{loading}}" class="warehouse-empty">
-    <van-loading color="#008b4b" size="44rpx" />
+    <van-loading color="#d81e06" size="44rpx" />
     <text class="warehouse-muted">正在加载配料/退料单据...</text>
   </view>
 
   <view wx:elif="{{error}}" class="warehouse-empty">
-    <van-icon name="warning-o" size="68rpx" color="#008b4b" />
+    <van-icon name="warning-o" size="68rpx" color="#d81e06" />
     <view class="warehouse-error">{{error}}</view>
     <button class="warehouse-secondary mat-retry-btn" bindtap="load">重新加载</button>
     <button wx:if="{{kind === 'material_preparation' && selections.length}}" class="warehouse-secondary" bindtap="resetSelection" disabled="{{saving}}">清空已选，重新选料</button>
@@ -311,7 +311,7 @@
       </view>
 
       <view wx:if="{{actions.recall && canConfirmInbound}}" class="material-section mat-recall-check" bindtap="toggleRecallReceive">
-        <checkbox checked="{{recallConfirmInbound}}" color="#008b4b" disabled="{{saving || pendingActions.length}}" />
+        <checkbox checked="{{recallConfirmInbound}}" color="#d81e06" disabled="{{saving || pendingActions.length}}" />
         <text>收回时同时接收入库</text>
       </view>
 

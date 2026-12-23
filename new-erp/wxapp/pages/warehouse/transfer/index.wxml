@@ -53,7 +53,7 @@
   </view>
 
   <view wx:if="{{loading}}" class="warehouse-empty">
-    <van-loading color="#008b4b" size="44rpx" />
+    <van-loading color="#d81e06" size="44rpx" />
     <text class="warehouse-muted">正在加载调拨单列表...</text>
   </view>
   <view wx:elif="{{error}}" class="warehouse-error">{{error}}</view>

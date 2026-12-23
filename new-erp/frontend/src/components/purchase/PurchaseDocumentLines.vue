@@ -64,7 +64,7 @@
               <span v-else class="cell-empty-dash">-</span>
             </template>
           </el-table-column>
-          <el-table-column label="期望到货" width="155">
+          <el-table-column label="采购交期" width="155">
             <template slot-scope="{row}">
               <el-date-picker v-model="row.expected_date" value-format="yyyy-MM-dd" placeholder="选择交期" size="small" style="width: 100%" />
             </template>

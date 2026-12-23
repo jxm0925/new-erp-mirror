@@ -148,7 +148,8 @@ final class OrderProgressTimeline
             if (! $all) return ['state' => 'cancelled', 'title' => '已取消', 'detail' => null, 'upcoming' => []];
             $last = $events[0]['time'] ?? null;
             $lastNode = end($all)['node'];
-            return ['state' => 'completed', 'title' => '已全部完成', 'detail' => trim(($last ? substr($last, 5, 11).' ' : '').($lastNode['status_label'] ?? '')) ?: null, 'upcoming' => []];
+            $result = ($lastNode['key'] ?? null) === 'shipment:dispatch' ? '' : ($lastNode['status_label'] ?? '');
+            return ['state' => 'completed', 'title' => '已全部完成', 'detail' => trim(($last ? substr($last, 5, 11).' ' : '').$result) ?: null, 'upcoming' => []];
         }
         $current = $open[0];
         $node = $current['node'];
@@ -159,7 +160,9 @@ final class OrderProgressTimeline
         $label = $node['label'];
         $statusLabel = $currentRecord['status_label'] ?? ($node['status'] === 'in_progress' ? '进行中' : ($node['status_label'] ?? '待开始'));
         $upcoming = array_values(array_unique(array_map(fn ($e) => $e['node']['label'], array_slice($open, 1))));
-        return ['state' => 'doing', 'title' => $label.' · '.$statusLabel, 'detail' => null, 'upcoming' => $upcoming, 'stage' => $current['stage'], 'node_key' => $current['key']];
+        // 只剩发运结果时，直接显示“待完成”或“部分完成”，避免把“完成”误读为当前作业。
+        $title = $current['key'] === 'shipment:dispatch' ? $node['status_label'] : $label.' · '.$statusLabel;
+        return ['state' => 'doing', 'title' => $title, 'detail' => null, 'upcoming' => $upcoming, 'stage' => $current['stage'], 'node_key' => $current['key']];
     }
 
     private function ts(mixed $value): ?string

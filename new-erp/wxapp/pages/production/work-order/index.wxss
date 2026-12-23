@@ -1,160 +1,40 @@
+@import "../final.wxss";
 @import "../shared.wxss";
-
-.wo-v2-page {
-  position: relative;
-  overflow-x: hidden;
-  padding-top: 16rpx;
-}
-
-.wo-top-bg {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 136rpx;
-  background: linear-gradient(180deg, #d81e06 0%, #ef1008 100%);
-  border-radius: 0 0 38rpx 38rpx;
-  z-index: 0;
-  pointer-events: none;
-}
-
-/* ==================== 1. 工单与销售订单关联主卡 ==================== */
-.wo-main-card {
-  position: relative;
-  z-index: 1;
-  background: #ffffff;
-  border-radius: 28rpx;
-  padding: 24rpx 24rpx 20rpx;
-  margin-bottom: 18rpx;
-  box-shadow: 0 10rpx 28rpx rgba(15, 23, 42, 0.06);
-  border: 1rpx solid rgba(15, 23, 42, 0.05);
-}
-
-.wo-mc-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14rpx;
-  padding-bottom: 16rpx;
-  border-bottom: 1rpx solid #f1f5f9;
-}
-
-.wo-mc-head-left {
-  display: flex;
-  align-items: center;
-  gap: 8rpx;
-  flex-wrap: wrap;
-  flex: 1;
-  min-width: 0;
-}
-
-.wo-mc-wo-no {
-  font-size: 25rpx;
-  font-weight: 800;
-  color: #334155;
-  letter-spacing: 0.3rpx;
-}
-
-.wo-mc-status-pill {
-  flex-shrink: 0;
-  font-size: 22rpx;
-  font-weight: 800;
-  color: #059669;
-  background: #ecfdf5;
-  border: 1rpx solid #a7f3d0;
-  padding: 6rpx 18rpx;
-  border-radius: 999rpx;
-  white-space: nowrap;
-}
-.wo-mc-status-pill.sub {
-  color: #b45309;
-  background: #fffbeb;
-  border-color: #fde68a;
-}
-
-.wo-mc-hero {
-  padding-top: 16rpx;
-}
-
-.wo-mc-title-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 14rpx;
-  flex-wrap: wrap;
-}
-
-.wo-mc-title {
-  font-size: 33rpx;
-  font-weight: 900;
-  color: #1f2329;
-  line-height: 1.35;
-  flex: 1;
-  min-width: 0;
-}
-
-.wo-mc-qty {
-  font-size: 32rpx;
-  color: #d81e06;
-  font-weight: 900;
-  flex-shrink: 0;
-}
-
-.wo-mc-spec {
-  font-size: 24rpx;
-  color: #64748b;
-  margin-top: 8rpx;
-  line-height: 1.4;
-}
-
-/* 结构化 2×2 关联信息网格 */
-.wo-meta-box {
-  margin-top: 18rpx;
-  background: #f8fafc;
-  border: 1rpx solid #e2e8f0;
-  border-radius: 18rpx;
-  overflow: hidden;
-}
+@import "../order-card.wxss";
 
 .wo-meta-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  padding: 14rpx 18rpx;
-  gap: 12rpx 20rpx;
+  grid-template-columns: minmax(0, 42fr) minmax(0, 35fr) minmax(0, 23fr);
+  margin: 32rpx 4rpx 22rpx;
 }
-
 .wo-meta-cell {
   display: flex;
-  align-items: center;
-  gap: 10rpx;
+  flex-direction: column;
   min-width: 0;
+  padding: 0 10rpx 0 16rpx;
+  border-left: 1rpx solid #edf1f5;
 }
-
+.wo-meta-cell:first-child {
+  padding-left: 0;
+  border: 0;
+}
+.wo-meta-cell:last-child {
+  padding-right: 0;
+}
 .wo-meta-lbl {
-  font-size: 22rpx;
   color: #94a3b8;
-  font-weight: 600;
-  flex-shrink: 0;
+  font-size: 21rpx;
 }
-
 .wo-meta-val {
-  font-size: 23rpx;
+  margin-top: 4rpx;
   font-weight: 700;
-  color: #1f2329;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex: 1;
-  min-width: 0;
+  font-size: 23rpx;
 }
-
-.wo-meta-val.is-so {
-  color: #1e40af;
+.wo-meta-val.mono {
+  font-size: 22rpx;
 }
-
-.wo-meta-val.is-muted {
-  color: #64748b;
-  font-weight: 600;
+.wo-meta-val.mt-red {
+  font-size: 25rpx;
 }
 
 .wo-meta-parent {
@@ -173,7 +53,7 @@
   gap: 8rpx;
   flex: 1;
   min-width: 0;
-  overflow: hidden;
+  flex-wrap: wrap;
 }
 
 .wo-meta-parent-tag {
@@ -201,239 +81,92 @@
   flex-shrink: 0;
 }
 
-.wo-mini-tag {
-  font-size: 20rpx;
-  font-weight: 700;
-  padding: 3rpx 12rpx;
-  border-radius: 8rpx;
-  background: #f1f5f9;
-  color: #475569;
-  white-space: nowrap;
-  flex-shrink: 0;
-  line-height: 1.3;
-}
-.wo-mini-tag.amber {
-  background: #fffbeb;
-  color: #b45309;
-  border: 1rpx solid #fde68a;
-}
-.wo-mini-tag.red {
-  background: #fff1f0;
-  color: #d81e06;
-  border: 1rpx solid #fecaca;
-}
-
-.wo-config-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8rpx;
-  min-width: 0;
-  margin-top: 10rpx;
-}
-
-.wo-mini-tag.config {
-  min-width: 0;
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.6;
-  background: #eff6ff;
-  color: #4767aa;
-}
-
-.oi-anchor .mt-kv .v,
-.oi-anchor .mt-error {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-/* 4 列核心进度指标栏 */
 .wo-kpi-bar {
-  margin-top: 20rpx;
-  padding-top: 20rpx;
-  border-top: 1rpx solid #f1f5f9;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: center;
-}
-
-.wo-kpi-cell {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
   text-align: center;
-  border-right: 1rpx solid #f1f5f9;
-  padding: 0 6rpx;
-}
-.wo-kpi-cell:last-child {
-  border-right: 0;
-}
-
-.wo-kpi-val {
-  height: 40rpx;
-  display: flex;
-  align-items: baseline;
-  justify-content: center;
-  font-size: 32rpx;
-  font-weight: 900;
-  color: #1f2329;
-  line-height: 1;
-}
-.wo-kpi-val.red {
-  color: #d81e06;
-}
-.wo-kpi-val.warn {
-  font-size: 26rpx;
-  color: #d81e06;
-  text-decoration: underline;
-  text-underline-offset: 4rpx;
-  align-items: center;
-}
-.wo-kpi-val.ok {
-  font-size: 26rpx;
-  color: #059669;
-  align-items: center;
-}
-
-.wo-kpi-unit {
-  font-size: 22rpx;
-  font-weight: 700;
-  color: #64748b;
-  margin-left: 4rpx;
-}
-
-.wo-kpi-lbl {
-  font-size: 22rpx;
-  color: #94a3b8;
-  font-weight: 600;
-  margin-top: 8rpx;
-  line-height: 1.2;
-}
-
-/* ==================== 2. 三栏分段工作区切换器 ==================== */
-.wo-seg-tabs {
-  display: flex;
-  background: #e2e8f0;
-  padding: 8rpx;
-  border-radius: 22rpx;
-  gap: 8rpx;
-  margin-bottom: 18rpx;
-}
-
-.wo-seg-item {
-  flex: 1;
-  height: 68rpx;
-  border-radius: 16rpx;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8rpx;
-  font-size: 25rpx;
-  font-weight: 700;
+  padding: 14rpx 0;
+  margin-top: 16rpx;
+  font-size: 24rpx;
   color: #475569;
-}
-
-.wo-seg-item.active {
-  background: #ffffff;
-  color: #d81e06;
-  box-shadow: 0 4rpx 12rpx rgba(15, 23, 42, 0.08);
-}
-
-.wo-seg-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 34rpx;
-  padding: 0 12rpx;
-  border-radius: 999rpx;
-  font-size: 20rpx;
-  font-weight: 800;
-  line-height: 1;
-  background: rgba(15, 23, 42, 0.08);
-  color: #475569;
-  white-space: nowrap;
-}
-.wo-seg-item.active .wo-seg-badge {
-  background: #fff1f0;
-  color: #d81e06;
-}
-.wo-seg-badge.warn {
-  background: #d81e06 !important;
-  color: #ffffff !important;
-}
-
-/* ==================== 工序进度与直达入口卡片 ==================== */
-.wo-op-card {
-  padding: 20rpx;
-  border-radius: 20rpx;
-  border: 2rpx solid #e2e8f0;
   background: #f8fafc;
-  margin-bottom: 14rpx;
+  border: 1rpx solid #edf1f5;
+  border-radius: 18rpx;
 }
-.wo-op-card:last-of-type {
-  margin-bottom: 0;
-}
-
-.wo-op-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12rpx;
+.wo-kpi-bar > view + view {
+  border-left: 1rpx solid #e2e8f0;
 }
 
+.wo-op-card {
+  padding: 22rpx;
+  border-radius: 20rpx;
+  border: 2rpx solid #f1f5f9;
+  margin-top: 16rpx;
+}
+.wo-op-card.current {
+  border-color: #fecaca;
+  background: #fffbfb;
+}
+.wo-op-top,
 .wo-op-left {
   display: flex;
   align-items: center;
-  gap: 10rpx;
+  gap: 14rpx;
+}
+.wo-op-left {
   flex-wrap: wrap;
   flex: 1;
   min-width: 0;
 }
-
 .wo-op-seq {
-  width: 36rpx;
-  height: 36rpx;
+  width: 40rpx;
+  line-height: 40rpx;
+  text-align: center;
   border-radius: 50%;
-  background: #fff1f0;
-  color: #d81e06;
-  font-size: 21rpx;
+  background: #e2e8f0;
+  color: #475569;
+  font-size: 22rpx;
   font-weight: 800;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   flex-shrink: 0;
 }
-
 .wo-op-name {
   font-size: 29rpx;
   font-weight: 800;
-  color: #1f2329;
 }
-
 .wo-op-btn {
   font-size: 23rpx;
   font-weight: 700;
   padding: 8rpx 20rpx;
   border-radius: 999rpx;
-  background: #ffffff;
-  color: #475569;
-  border: 1rpx solid #cbd5e1;
+  color: #d81e06;
   flex-shrink: 0;
-  white-space: nowrap;
 }
-.wo-op-btn.primary {
-  background: linear-gradient(135deg, #d81e06 0%, #ef1008 100%);
-  color: #ffffff;
-  border-color: transparent;
-  box-shadow: 0 4rpx 12rpx rgba(216, 30, 6, 0.2);
+.wo-op-btn.primary,
+.current .wo-op-seq {
+  background: #d81e06;
+  color: #fff;
 }
-
+.wo-op-meta,
+.wo-op-card .mt-bar,
+.wo-op-note {
+  margin: 12rpx 0 0 54rpx;
+}
+.wo-op-card .mt-bar {
+  height: 8rpx;
+}
 .wo-op-meta {
-  margin-top: 10rpx;
   font-size: 23rpx;
   color: #64748b;
-  line-height: 1.45;
+}
+.wo-op-note {
+  font-size: 23rpx;
+  color: #92400e;
+  white-space: pre-wrap;
+  background: #fffbeb;
+  border: 1rpx solid #fde68a;
+  padding: 12rpx 18rpx;
+  border-radius: 14rpx;
 }
 
 .wo-link-go {
@@ -605,7 +338,7 @@
   white-space: nowrap;
 }
 .wo-state-pill.short {
-  background: #fff1f0;
+  background: #fff1f2;
   color: #d81e06;
   border: 1rpx solid #fecaca;
 }
@@ -613,4 +346,10 @@
   background: #ecfdf5;
   color: #059669;
   border: 1rpx solid #a7f3d0;
+}
+.wo-actual-qty {
+  max-width: 42%;
+  color: #d81e06;
+  font-size: 28rpx;
+  font-weight: 800;
 }

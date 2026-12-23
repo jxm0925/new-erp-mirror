@@ -19,6 +19,7 @@ final class StorageFileManagementService
         private readonly StorageFilePaths $paths,
         private readonly StorageFileObjects $objects,
         private readonly StorageFileOrphanScanner $scanner,
+        private readonly PaymentRequestAttachmentService $paymentFiles,
     ) {}
 
     public function listing(array $filters, bool $manage): array
@@ -222,9 +223,15 @@ final class StorageFileManagementService
         return $this->present($row) + ['exists_on_storage' => (bool) $stat, 'references' => array_values(array_unique($refs, SORT_REGULAR))];
     }
 
-    public function stream(string $key, bool $preview): StreamedResponse
+    public function stream(string $key, bool $preview, object $actor): StreamedResponse
     {
         [$row] = $this->lookup($key);
+        // 文件管理权限不能代替付款单权限。即使是共用对象或上传尚未登记时签出的孤儿键也不放行。
+        if (isset($row['payment_attachment_id'])) {
+            return $this->paymentFiles->file((int) $row['payment_attachment_id'], $actor, ! $preview);
+        }
+        abort_if(str_starts_with(strtolower($row['storage_path']), FinanceAttachmentApplicationService::PAYMENT_DIRECTORY),
+            403, '请通过付款申请查看该附件。');
         $stat = $this->objects->stat($row['disk'], $row['storage_path'], $row['legacy_import'] ?? false);
         abort_unless($stat, 404, '文件不存在或无法安全访问。');
 

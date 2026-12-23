@@ -541,6 +541,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { listPermissions, listRoles, saveRole, deleteRole, listRoleUsers, saveRoleUsers } from '@/api/erp/rbac'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import { newSystemCommand, permissionClosure, systemMutation, systemFormCommand } from '@/utils/systemManagement'
@@ -549,6 +550,11 @@ import '@/styles/system-management.css'
 const emptyRole = () => ({ id: null, code: '', name: '', data_scope: 'self', enabled: true, remark: '', is_system: false })
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading && !this.saving && !this.memberSaving && !this.filterTimer && !this.hasPermissionDraft) {
+      this.load({ preserveDraft: true })
+    }
+  })],
   components: { SystemRecordPicker },
   data: () => ({
     roles: [],
@@ -589,6 +595,13 @@ export default {
     }
   }),
   computed: {
+    hasPermissionDraft() {
+      if (!this.currentRole) return false
+      const original = this.roles.find(role => role.id === this.currentRole.id)
+      if (!original || original.data_scope !== this.currentRole.data_scope) return true
+      const saved = new Set((original.permission_ids || []).map(String))
+      return saved.size !== this.checkedPermissionIds.length || this.checkedPermissionIds.some(id => !saved.has(String(id)))
+    },
     canSavePermissions() {
       return typeof this.$can === 'function' ? this.$can('system.role.save_permissions') : true
     },
@@ -657,7 +670,10 @@ export default {
     roleKeyword() {
       this.rolePage = 1
       if (this.filterTimer) clearTimeout(this.filterTimer)
-      this.filterTimer = setTimeout(() => this.load(), 250)
+      this.filterTimer = setTimeout(() => {
+        this.filterTimer = null
+        this.load()
+      }, 250)
     },
     filterPermissionText(val) {
       if (this.$refs.permTree) {
@@ -666,7 +682,7 @@ export default {
     }
   },
   methods: {
-    async load() {
+    async load({ preserveDraft = false } = {}) {
       const serial = ++this.loadSerial
       this.loading = true
       try {
@@ -674,17 +690,20 @@ export default {
           listPermissions({ tree: 1 }),
           listRoles({ page: this.rolePage, per_page: this.rolePageSize, keyword: this.roleKeyword })
         ])
-        if (serial !== this.loadSerial) return
+        // 回切请求期间仍可编辑右侧授权，不能替换勾选或抬高草稿的提交版本。
+        if (serial !== this.loadSerial || (preserveDraft && this.hasPermissionDraft)) return
+        if (!roleResponse.data?.length && this.rolePage > 1) {
+          this.rolePage -= 1
+          return this.load({ preserveDraft })
+        }
         this.permissions = permissions || []
         this.roles = roleResponse.data || []
         this.roleTotal = roleResponse.meta.total
-        if (!this.roles.length && this.rolePage > 1) {
-          this.rolePage -= 1
-          return this.load()
-        }
         this.selectRole(this.currentRole ? this.roles.find(item => item.id === this.currentRole.id) || this.roles[0] : this.roles[0])
+        if (this.filterPermissionText) this.$nextTick(() => this.$refs.permTree?.filter(this.filterPermissionText))
       } catch (error) {
         if (serial !== this.loadSerial) return
+        if (preserveDraft) return this.$message.error(error.userMessage || '角色权限加载失败')
         this.roles = []
         this.roleTotal = 0
         this.currentRole = null

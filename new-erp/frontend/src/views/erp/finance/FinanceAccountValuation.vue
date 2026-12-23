@@ -29,12 +29,16 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listFinanceAccountValuations, listFinanceCurrencies } from '../../../api/erp/finance'
 import FinanceRateMaintenanceDialog from './FinanceRateMaintenanceDialog.vue'
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load()
+  })],
   components: { PagedRecordSelect, FinanceRateMaintenanceDialog },
   data: () => ({ loading: false, rows: [], currencies: [], page: 1, perPage: 10, total: 0, summary: {}, rateMaintenanceVisible: false, viewRow: null, query: { valuation_date: new Date().toISOString().slice(0, 10), currency: '', status: '', keyword: '' } }),
   computed: { foreignCount () { return this.rows.filter(row => row.account?.currency && row.account.currency !== 'CNY').length } },

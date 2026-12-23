@@ -43,6 +43,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 
@@ -52,6 +53,10 @@ import { erpDateTime } from '@/utils/dateTime'
 import '@/styles/technical-drawings.css'
 const emptyFilters = today => ({ date_from: today ? `${today.slice(0, 7)}-01` : '', date_to: today || '', designer_legacy_id: null, source_type: '', keyword: '' })
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    const { date_from, date_to } = this.filters
+    if (!this.loading && date_from && date_to && date_from <= date_to) this.load()
+  })],
   name: 'TechnicalDrawingStatistics',
   components: { EntityDetailDialogHost, PagedRecordSelect },
   data: () => ({ tab: 'people', metadata: {}, filters: emptyFilters(''), selectedEmployees: [], rows: [], expandedGroups: [], summary: {}, page: 1, perPage: 10, total: 0, loading: false, error: '', sequence: 0, employeeColumns: [{ prop: 'name', label: '姓名' }, { prop: 'department_name', label: '部门' }] }),

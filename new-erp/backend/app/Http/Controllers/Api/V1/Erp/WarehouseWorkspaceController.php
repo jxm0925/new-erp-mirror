@@ -87,7 +87,7 @@ final class WarehouseWorkspaceController extends Controller
             'keyword' => 'nullable|string|max:100', 'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100',
             'id' => 'nullable|integer|min:1', 'ids' => 'nullable|array|max:100', 'ids.*' => 'integer|min:1|distinct',
             'stocktake_id' => 'nullable|integer|min:1',
-            'kind' => 'nullable|in:inventory_transfer,material_physical_transfer,stocktake',
+            'kind' => 'nullable|in:inventory_transfer,material_physical_transfer,stocktake,cutting_run',
             'location_purpose' => 'nullable|in:general,finished,shipping_staging,repair',
             'location_purposes' => 'nullable|array|max:4',
             'location_purposes.*' => 'required|in:general,finished,shipping_staging,repair|distinct']);
@@ -107,19 +107,40 @@ final class WarehouseWorkspaceController extends Controller
                         if ($doc->stocktake_status === 'counting') $q->orWhereIn('status', ['enabled', 'active']);
                     });
             }
+        } elseif (($filters['kind'] ?? '') === 'cutting_run') {
+            abort_unless(array_intersect(['production.task.execute', 'production.work_order.edit'], $permissions), 403);
+            // 仓库页也只展示至少有一个可入库位置的仓库。实际过账还要在锁内复核盘点。
+            $locations = DB::table('erp_locations as l')->join('erp_warehouses as w', 'w.id', '=', 'l.warehouse_id')
+                ->whereIn('w.status', ['enabled', 'active'])->where('w.management_scope', 'factory')
+                ->whereIn('w.warehouse_type', ['general', 'semi_finished'])
+                ->whereIn('l.status', ['enabled', 'active'])->where('l.location_purpose', 'general')
+                ->whereNotExists(fn ($q) => $q->from('erp_inventory_stocktakes as st')->where('st.stocktake_status', 'counting')
+                    ->whereColumn('st.warehouse_id', 'w.id')->where(fn ($p) => $p->whereNull('st.location_id')->orWhereColumn('st.location_id', 'l.id')));
+            $query->whereIn('id', $locations->select($mode === 'warehouse' ? 'w.id' : 'l.id'));
+            $filters['per_page'] = min(50, $filters['per_page'] ?? 10);
         } else {
-            $query->whereIn('status', ($filters['kind'] ?? '') === 'stocktake' ? ['enabled', 'active'] : ['enabled']);
+            $statuses = ($filters['kind'] ?? '') === 'stocktake' ? ['enabled', 'active'] : ['enabled'];
+            $query->whereIn('status', $statuses);
+            if ($mode === 'warehouse' && (! empty($filters['location_purpose']) || ! empty($filters['location_purposes']))) {
+                $query->whereExists(function ($q) use ($filters, $statuses) {
+                    $q->selectRaw('1')->from('erp_locations as l')->whereColumn('l.warehouse_id', 'erp_warehouses.id')
+                        ->whereIn('l.status', $statuses);
+                    if (! empty($filters['location_purpose'])) $q->where('l.location_purpose', $filters['location_purpose']);
+                    if (! empty($filters['location_purposes'])) $q->whereIn('l.location_purpose', $filters['location_purposes']);
+                });
+            }
         }
         if ($mode === 'location') $query->where('warehouse_id', $filters['warehouse_id']);
         if (! empty($filters['id'])) $query->where('id', $filters['id']);
         if (! empty($filters['ids'])) $query->whereIn('id', $filters['ids']);
         if ($mode === 'location' && ! empty($filters['location_purpose'])) $query->where('location_purpose', $filters['location_purpose']);
         if ($mode === 'location' && ! empty($filters['location_purposes'])) $query->whereIn('location_purpose', $filters['location_purposes']);
-        if (! empty($filters['kind'])) {
+        if (! empty($filters['kind']) && $filters['kind'] !== 'cutting_run') {
             $ids = InventoryTransferService::warehouseIds($user);
             if ($ids !== null) $query->whereIn($mode === 'warehouse' ? 'id' : 'warehouse_id', $ids);
         }
-        if (array_intersect(['sales_order.shipment.post', 'inventory.outbound.execute', 'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality', 'production.task.execute', 'production.receipt.execute'], $permissions)
+        if (($filters['kind'] ?? '') !== 'cutting_run'
+            && array_intersect(['sales_order.shipment.post', 'inventory.outbound.execute', 'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality', 'production.task.execute', 'production.receipt.execute'], $permissions)
             && ! array_intersect(['inventory.post.repair', 'sales_return.receive', 'inventory.balance.view', 'inventory.stocktake.view', 'inventory.stocktake.create',
                 'production.material_return.approve', 'inventory.inbound.confirm'], $permissions)) {
             if ($mode === 'warehouse') $query->where('management_scope', 'factory');

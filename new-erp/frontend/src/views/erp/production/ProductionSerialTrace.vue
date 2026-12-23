@@ -486,15 +486,19 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import { lookupSerial } from '../../../api/erp/production'
 import { bomLabel, errorText } from './mfg-helpers'
 
 export default {
   name: 'ProductionSerialTrace',
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+    if (!this.loading && this.lastSearch) this.search({ preserveView: true })
+  })],
   data: () => ({
     keyword: '',
+    lastSearch: '',
     loading: false,
     searchSerial: 0,
     result: null,
@@ -558,10 +562,12 @@ export default {
   beforeDestroy() { this.searchSerial++ },
   methods: {
     bomLabel,
-    async search() {
-      const sn = (this.keyword || '').trim()
+    async search(options) {
+      // 回切只更新上一次已查询的设备，不提交用户正在填写的新序列号。
+      const sn = options?.preserveView ? this.lastSearch : (this.keyword || '').trim()
       if (!sn) return this.$message.warning('请输入或扫描设备序列号')
-      this.keyword = sn
+      if (!options?.preserveView) this.keyword = sn
+      this.lastSearch = sn
       const serial = ++this.searchSerial
       this.suggestions = []
       this.loading = true
@@ -572,7 +578,7 @@ export default {
         this.message = data.data ? '' : (data.message || '未检索到匹配的序列号档案，请核对输入是否准确。')
         this.suggestions = data.data ? [] : Array.from(new Set(data.suggestions || []))
         // 追溯结果可能在切换标签后才返回，只更新本页数据，不能改写别的标签地址。
-        if (this.isPageRouteActive && this.pageRoute.query.sn !== sn) {
+        if (!options?.preserveView && this.isPageRouteActive && this.pageRoute.query.sn !== sn) {
           const { path, hash, query } = this.pageRoute
           this.$router.replace({ path, hash, query: { ...query, sn } }).catch(() => {})
         }
@@ -601,6 +607,7 @@ export default {
       this.searchSerial++
       this.loading = false
       this.keyword = ''
+      this.lastSearch = ''
       this.result = null
       this.message = ''
       this.suggestions = []

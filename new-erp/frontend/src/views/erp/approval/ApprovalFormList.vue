@@ -52,10 +52,27 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { erpDateTime } from '../../../utils/dateTime'
 import { copyApprovalForm, deleteApprovalForm, getApprovalForm, getApprovalFormSummary, listApprovalForms, toggleApprovalForm, validateApprovalForms } from '@/api/erp/approval'
 const blank=()=>({business_module:'',status:'',keyword:''})
-export default{name:'ApprovalFormList',inject:['currentMenuTitle'],data:()=>({loading:false,validating:false,rows:[],summary:{},filters:blank(),page:1,perPage:10,total:0,modules:['采购管理','销售管理','库存管理','财务管理','行政管理','其他']}),created(){this.loadAll()},methods:{async loadAll(){this.loading=true;try{await Promise.all([this.load(),this.loadSummary()])}finally{this.loading=false}},async load(){const{data}=await listApprovalForms({...this.filters,page:this.page,per_page:this.perPage});this.rows=data.data||[];this.total=Number(data.total||0)},async loadSummary(){const{data}=await getApprovalFormSummary();this.summary=data.data||{}},search(){this.page=1;this.load()},reset(){this.filters=blank();this.search()},sizeChange(v){this.perPage=v;this.page=1;this.load()},edit(row){this.$router.push(`/approvals/forms/${row.id}/edit`)},async copy(row){await this.$confirm(`复制表单“${row.form_name}”为新草稿？`,'复制表单');await copyApprovalForm(row.id);this.$message.success('已复制为新草稿');await this.loadAll()},async toggle(row){const enabled=row.status!=='enabled';await this.$confirm(`确认${enabled?'启用':'停用'}表单“${row.form_name}”？`,'状态确认',{type:'warning'});await toggleApprovalForm(row.id,enabled);this.$message.success(enabled?'表单已启用':'表单已停用');await this.loadAll()},async remove(row){await this.$confirm(`删除草稿“${row.form_name}”？删除后不可恢复。`,'删除确认',{type:'warning'});await deleteApprovalForm(row.id);this.$message.success('表单草稿已删除');await this.loadAll()},async versions(row){const{data}=await getApprovalForm(row.id);const versions=(data.data&&data.data.versions)||[];this.$alert(versions.map(v=>`v${v.version_no} · ${v.version_status==='published'?'已发布':'草稿'} · ${this.time(v.published_at||v.updated_at)} · ${v.published_by||v.updated_by||'-'}`).join('\n')||'暂无版本','版本记录',{customClass:'approval-version-dialog',confirmButtonText:'关闭'})},async validateAll() {
+export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading && !this._rowsRequest) this.loadAll().catch(error => this.$message.error(error.userMessage || '表单列表加载失败'))
+  })],
+  name:'ApprovalFormList',inject:['currentMenuTitle'],data:()=>({loading:false,validating:false,rows:[],summary:{},filters:blank(),page:1,perPage:10,total:0,modules:['采购管理','销售管理','库存管理','财务管理','行政管理','其他']}),created(){this.loadAll()},methods:{async loadAll(){this.loading=true;try{await Promise.all([this.load(),this.loadSummary()])}finally{this.loading=false}},
+    async load() {
+      const request = this._rowsRequest = {}
+      try {
+        const { data } = await listApprovalForms({ ...this.filters, page: this.page, per_page: this.perPage })
+        if (this._rowsRequest !== request) return
+        this.rows = data.data || []
+        this.total = Number(data.total || 0)
+      } finally {
+        if (this._rowsRequest === request) this._rowsRequest = null
+      }
+    },
+    async loadSummary(){const{data}=await getApprovalFormSummary();this.summary=data.data||{}},search(){this.page=1;this.load()},reset(){this.filters=blank();this.search()},sizeChange(v){this.perPage=v;this.page=1;this.load()},edit(row){this.$router.push(`/approvals/forms/${row.id}/edit`)},async copy(row){await this.$confirm(`复制表单“${row.form_name}”为新草稿？`,'复制表单');await copyApprovalForm(row.id);this.$message.success('已复制为新草稿');await this.loadAll()},async toggle(row){const enabled=row.status!=='enabled';await this.$confirm(`确认${enabled?'启用':'停用'}表单“${row.form_name}”？`,'状态确认',{type:'warning'});await toggleApprovalForm(row.id,enabled);this.$message.success(enabled?'表单已启用':'表单已停用');await this.loadAll()},async remove(row){await this.$confirm(`删除草稿“${row.form_name}”？删除后不可恢复。`,'删除确认',{type:'warning'});await deleteApprovalForm(row.id);this.$message.success('表单草稿已删除');await this.loadAll()},async versions(row){const{data}=await getApprovalForm(row.id);const versions=(data.data&&data.data.versions)||[];this.$alert(versions.map(v=>`v${v.version_no} · ${v.version_status==='published'?'已发布':'草稿'} · ${this.time(v.published_at||v.updated_at)} · ${v.published_by||v.updated_by||'-'}`).join('\n')||'暂无版本','版本记录',{customClass:'approval-version-dialog',confirmButtonText:'关闭'})},async validateAll() {
   if (this.validating) return
   this.validating = true
   try {

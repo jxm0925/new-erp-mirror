@@ -173,7 +173,9 @@ final class AssemblyDisplayQueryService
         }
         $changes = SalesOrderChange::query()
             ->where('sales_order_id', $salesOrder->id)
+            ->where('change_status', 'applied')
             ->whereNotNull('applied_at')
+            ->orderBy('applied_at')
             ->orderBy('id')
             ->get();
 
@@ -203,7 +205,7 @@ final class AssemblyDisplayQueryService
 
     public function change(int $id): array
     {
-        $change = SalesOrderChange::query()->whereNotNull('applied_at')->findOrFail($id);
+        $change = SalesOrderChange::query()->where('change_status', 'applied')->whereNotNull('applied_at')->findOrFail($id);
         $wo = $this->base('all')
             ->where('sales_order_id', $change->sales_order_id)
             ->orderByRaw("CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END")
@@ -316,9 +318,11 @@ final class AssemblyDisplayQueryService
         $orderChanges = $salesOrderIds
             ? SalesOrderChange::query()
                 ->whereIn('sales_order_id', $salesOrderIds)
+                ->where('change_status', 'applied')
                 ->whereNotNull('applied_at')
+                ->orderBy('applied_at')
                 ->orderBy('id')
-                ->get(['id', 'sales_order_id', 'operator', 'reason', 'applied_at'])
+                ->get(['id', 'sales_order_id', 'operator', 'applied_at'])
                 ->groupBy('sales_order_id')
             : collect();
 
@@ -535,7 +539,6 @@ final class AssemblyDisplayQueryService
                 'change_count' => $changesForOrder->count(),
                 'latest_change_id' => $latestChange?->id,
                 'latest_change_by' => $latestChange?->operator,
-                'latest_change_reason' => $latestChange?->reason,
                 'latest_change_at' => $latestChange?->applied_at?->toIso8601String(),
                 'main_work_order_count' => $mainWoCount,
                 'sub_work_order_count' => $subWoCount,
@@ -1185,7 +1188,6 @@ final class AssemblyDisplayQueryService
                 'name' => $wo->product_name ?: $wo->item_name,
                 'quantity' => $wo->planned_qty,
                 'unit' => $wo->unit_name,
-                'unit_price' => null,
                 'remark' => $config['bom_options_text']
                     ? collect([$wo->special_requirement, $config['bom_options_text']])->filter(fn ($part) => filled($part))->unique()->implode("\n")
                     : $wo->special_requirement,
@@ -1243,7 +1245,7 @@ final class AssemblyDisplayQueryService
             'customer_name' => ($data['customer_name_snapshot'] ?? null) ?: ($data['customer_name'] ?? null),
             'customer_phone' => ($data['contact_phone_snapshot'] ?? null) ?: (($data['contact_phone'] ?? null) ?: ($data['customer_phone'] ?? null)),
             'address' => ($data['full_address'] ?? null) ?: (($data['address'] ?? null) ?: data_get($data, 'shipping_address_snapshot.full_address')),
-            'order_note' => ($data['order_remark'] ?? null) ?: ($data['remark'] ?? null),
+            'order_note' => WorkshopOrderChangeDisplay::safeText((string) (($data['order_remark'] ?? null) ?: ($data['remark'] ?? ''))) ?: null,
             'products' => collect($data['lines'] ?? [])
                 ->reject(fn ($line) => ($line['line_status'] ?? null) === 'removed')
                 ->map(fn ($line) => $this->product($line))->values()->all(),
@@ -1277,8 +1279,7 @@ final class AssemblyDisplayQueryService
             'name' => $line['product_name'] ?? $line['item_name'] ?? $line['sku_name'] ?? null,
             'quantity' => $line['order_qty'] ?? null,
             'unit' => $line['unit_name_snapshot'] ?? null,
-            'unit_price' => $line['unit_price'] ?? null,
-            'remark' => $remark,
+            'remark' => WorkshopOrderChangeDisplay::safeText((string) $remark) ?: null,
             'attachments' => $this->attachments($line),
         ] + $config;
     }

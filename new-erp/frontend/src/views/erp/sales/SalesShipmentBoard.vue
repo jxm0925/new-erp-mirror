@@ -1,6 +1,6 @@
 <template>
   <section class="shipment-board">
-    <shipment-packing-panel v-if="executionOnly" execution-only />
+    <shipment-packing-panel v-if="executionOnly" ref="executionPanel" execution-only />
     <template v-else>
     <stocktake-freeze-alert />
     <header class="shipment-header"><h1>{{ currentMenuTitle() || '销售发货单' }}</h1><div class="shipment-actions"><el-button v-if="$can('sales_order.shipment.post')" size="small" icon="el-icon-check" @click="reviewOpen = true">出库申请审核</el-button><el-button v-if="$can('sales_order.shipment.create')" type="success" size="small" icon="el-icon-plus" @click="openCreate()">新建发货单</el-button></div></header>
@@ -174,6 +174,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import { erpDateTime } from '../../../utils/dateTime'
 import ShipmentPackingPanel from './ShipmentPackingPanel.vue'
@@ -186,7 +187,15 @@ import { pendingProductionDecision } from '@/api/erp/production-decisions'
 export default {
   inject: ['currentMenuTitle'],
   name: 'SalesShipmentBoard',
-  mixins: [cachedPageRoute],
+  mixins: [
+    cachedPageRoute,
+    createTabRefreshMixin(function () {
+      if (this.executionOnly) {
+        const panel = this.$refs.executionPanel
+        if (panel && !panel.loading && !panel.busy) panel.load()
+      } else if (!this.loading && !this.busy) this.load()
+    })
+  ],
   components: { ShipmentPackingPanel, ShipmentOutboundReviewDialog, SystemRecordPicker, StocktakeFreezeAlert },
   data: () => ({ loading: false, busy: false, error: '', rows: [], total: 0, query: { keyword: '', shipment_status: '', sales_order_id: '', page: 1, per_page: 10 },
     states: [{ value: 'draft', label: '草稿' }, { value: 'pending_outbound', label: '待移待发区' }, { value: 'prepared', label: '待发作业' }, { value: 'partially_shipped', label: '部分发货' }, { value: 'outbound_posted', label: '已出库待发货' }, { value: 'shipped', label: '已发货' }, { value: 'cancelled', label: '已取消' }],

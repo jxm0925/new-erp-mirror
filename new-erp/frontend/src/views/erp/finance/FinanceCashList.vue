@@ -476,6 +476,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listCashDocuments, confirmCashDocument, voidCashDocument, listFinanceAccounts, resolveFinanceSource, getCashDocument } from '../../../api/erp/finance'
@@ -487,7 +488,12 @@ const blankQuery = () => ({ keyword: '', party_keyword: '', finance_account_id: 
 const positiveId = value => /^\d+$/.test(String(value || '')) && Number(value) > 0 ? Number(value) : null
 
 export default {
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+    if (this.loading || this.sourceLoading) return
+    // 核销弹窗会监听来源并重置分配草稿，打开期间只刷新单据行。
+    if (this.hasSourceReference && !this.allocationVisible) this.loadSourceAndRows({ preserveView: true })
+    else this.load({ preserveScroll: true })
+  })],
   components: { CancelledOrderFunds, PagedRecordSelect, FinanceAllocation, PurchasePaymentLinkDialog: () => import('../../../components/finance/PurchasePaymentLinkDialog.vue') },
   props: { direction: { type: String, required: true } },
   data: () => ({
@@ -530,13 +536,11 @@ export default {
     paymentMethodName(row) { return row.payment_method_snapshot?.method_name || row.payment_method_snapshot?.name || row.payment_method || '—' },
     canAllocate(row) { return row.status === 'confirmed' && Number(row.unallocated_amount) > 0 && this.$can('finance.allocation.create') },
     canUseSource(row) {
-      return !!this.sourceContext && !this.sourceError && this.canAllocate(row) &&
+      return !!this.sourceContext && !this.sourceLoading && !this.sourceError && this.canAllocate(row) &&
         row.party_type === this.sourceContext.partyType && Number(row.party_id) === Number(this.sourceContext.partyId) && row.currency === this.sourceContext.currency
     },
     allocationLabel(row) { return this.hasSourceReference ? '使用预付款' : this.canAllocate(row) ? '核销' : '核销记录' },
     async initializeFromRoute() {
-      const revision = ++this.contextRevision
-      this.loadRevision++
       this.allocationVisible = false
       this.allocationId = null
       this.purchaseLinksVisible = false
@@ -559,6 +563,12 @@ export default {
       if (['supplier', 'customer'].includes(routeQuery.party_type) && positiveId(routeQuery.party_id)) {
         this.partyFilter = { party_type: routeQuery.party_type, party_id: positiveId(routeQuery.party_id) }
       }
+      return this.loadSourceAndRows()
+    },
+    async loadSourceAndRows({ preserveView = false } = {}) {
+      const revision = ++this.contextRevision
+      this.loadRevision++
+      const routeQuery = this.pageRoute.query
       if (this.hasSourceReference) {
         this.sourceLoading = true
         try {
@@ -571,11 +581,13 @@ export default {
           if (source.partyType !== 'supplier' || !source.partyId || !(Number(source.remainingAmount) > 0)) {
             throw new Error('这笔应付当前没有可结算余额，请返回应付管理刷新。')
           }
+          this.sourceError = ''
           this.sourceContext = source
           this.partyFilter = { party_type: source.partyType, party_id: source.partyId, currency: source.currency }
-          this.query.allocation_status = 'pending'
+          if (!preserveView) this.query.allocation_status = 'pending'
         } catch (error) {
           if (revision !== this.contextRevision) return
+          this.sourceContext = null
           this.sourceError = error.userMessage || error.message || '应付来源加载失败，请重新选择。'
         } finally {
           if (revision === this.contextRevision) this.sourceLoading = false
@@ -583,7 +595,7 @@ export default {
       } else {
         this.sourceLoading = false
       }
-      if (revision === this.contextRevision) await this.load()
+      if (revision === this.contextRevision) await this.load({ preserveScroll: preserveView })
     },
     resetTableScroll() {
       this.$nextTick(() => {
@@ -591,7 +603,7 @@ export default {
         if (body) body.scrollLeft = 0
       })
     },
-    async load() {
+    async load({ preserveScroll = false } = {}) {
       const revision = ++this.loadRevision
       if (this.sourceLoading || this.sourceError) { this.rows = []; this.total = 0; this.loading = false; return }
       this.loading = true
@@ -605,7 +617,7 @@ export default {
         if (revision !== this.loadRevision) return
         this.rows = response.data.data || []
         this.total = Number(response.data.total || 0)
-        this.resetTableScroll()
+        if (!preserveScroll) this.resetTableScroll()
       } catch (error) {
         if (revision !== this.loadRevision) return
         this.rows = []

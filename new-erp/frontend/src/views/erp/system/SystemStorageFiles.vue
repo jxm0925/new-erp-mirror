@@ -347,6 +347,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { listStorageFiles, getStorageFileDetail, fetchStorageFileBlob, scanOrphanStorageFiles, cleanupStorageFiles } from '../../../api/erp/storageFiles'
 import { canAccessRoute, sessionAccess } from '../../../utils/routeAccess'
 
@@ -366,6 +367,10 @@ function bytes(value) {
 }
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    // 孤儿文件是用户主动扫描生成的快照，切回只更新登记列表和存储概况。
+    if (!this.loading && !this.scanning && !this.cleaning && !this.cleanupVisible) this.loadRecords()
+  })],
   name: 'SystemStorageFiles',
   data() {
     return {

@@ -5,10 +5,14 @@ namespace App\Http\Controllers\Api\V1\Erp;
 use App\Http\Controllers\Controller;
 use App\Models\Erp\InventoryBalance;
 use App\Models\Erp\SalesShipment;
+use App\Models\Erp\SalesShipmentLine;
 use App\Models\Erp\ShipmentPackingOperation;
+use App\Models\Erp\TechnicalDrawingRevision;
+use App\Models\Erp\TechnicalDrawingUsage;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\InventoryAvailabilityService;
 use App\Services\Erp\ItemManagementScopeService;
+use App\Services\Erp\Manufacturing\WorkshopReferenceService;
 use App\Services\Erp\PendingShipmentWorkerQuery;
 use App\Services\Erp\SalesOrderVisibilityService;
 use App\Services\Erp\ShipmentOutboundApplicationService;
@@ -17,8 +21,10 @@ use App\Services\Erp\ProductionMediaService;
 use App\Services\Erp\OperationNoteService;
 use App\Services\Erp\ShipmentPickTaskService;
 use App\Services\Erp\ShipmentWorkstationService;
+use App\Services\Erp\TechnicalDrawingApplicationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 
 class ShipmentPackingController extends Controller
 {
@@ -133,7 +139,7 @@ class ShipmentPackingController extends Controller
     public function workstationDetail(Request $request, string $station, int $id, ShipmentWorkstationService $workstations)
     {
         $actor = $this->authorizeStation($request, $station);
-        $data = $request->validate(['operation_id' => 'nullable|integer|min:1']);
+        $data = $request->validate(['operation_id' => 'nullable|integer|min:1', 'dispatch_id' => 'nullable|integer|min:1']);
         $projection = null;
         if (!empty($data['operation_id'])) {
             $operationType = match ($station) {
@@ -147,7 +153,54 @@ class ShipmentPackingController extends Controller
             $projection = $this->operationData($request, (int) $operation->id,
                 app(ShipmentPackingApplicationService::class), app(ShipmentOutboundApplicationService::class));
         }
-        return response()->json(['data' => $workstations->workstationDetail($station, $id, $actor, $projection)]);
+        return response()->json(['data' => $workstations->workstationDetail($station, $id, $actor, $projection, $data['dispatch_id'] ?? null)]);
+    }
+
+    public function downloadConfirmedDrawing(Request $request, int $lineId, int $requestRevisionId, ShipmentWorkstationService $workstations)
+    {
+        $line = $this->referenceLine($request, $lineId, $workstations);
+        $sale = $line->orderLine;
+        $version = collect((array) data_get($sale->drawing_snapshot, 'confirmed_versions', []))
+            ->first(fn ($row) => $requestRevisionId > 0 && (int) ($row['request_revision_id'] ?? 0) === $requestRevisionId
+                && !empty($row['confirmed_at']) && (int) ($row['customer_id'] ?? 0) === (int) $sale->order->customer_id);
+        abort_unless($version, 404, '该发货行未关联此客户确认版本。');
+        $revision = TechnicalDrawingRevision::query()->findOrFail((int) ($version['revision_id'] ?? 0));
+        return $this->drawingResponse($request, $revision, $version);
+    }
+
+    public function downloadWorkOrderDrawing(Request $request, int $lineId, int $usageId, ShipmentWorkstationService $workstations)
+    {
+        $line = $this->referenceLine($request, $lineId, $workstations);
+        $usage = TechnicalDrawingUsage::query()->with('revision')->where('source_type', 'work_order')
+            ->where('active', true)->findOrFail($usageId);
+        abort_unless($usage->revision && app(WorkshopReferenceService::class)->hasShipmentWorkOrderDrawing($line, $usage),
+            404, '该发货行未关联此工单图纸。');
+        return $this->drawingResponse($request, $usage->revision);
+    }
+
+    private function referenceLine(Request $request, int $lineId, ShipmentWorkstationService $workstations): SalesShipmentLine
+    {
+        $actor = $request->attributes->get('erp_user') ?? app(AuthContextService::class)->currentUser($request);
+        abort_unless($actor, 401, '未登录或登录已过期。');
+        $line = $workstations->visibleReferenceLine($lineId, $actor);
+        abort_unless($line->orderLine?->order && (int) $line->shipment->sales_order_id === (int) $line->orderLine->sales_order_id,
+            404, '该发货行未关联有效的销售订单明细。');
+        return $line;
+    }
+
+    private function drawingResponse(Request $request, TechnicalDrawingRevision $revision, ?array $version = null)
+    {
+        $params = $request->validate(['file_id' => 'nullable|integer|min:0']);
+        $file = app(TechnicalDrawingApplicationService::class)->revisionFile(
+            $revision, isset($params['file_id']) ? (int) $params['file_id'] : null, $version
+        );
+        abort_unless(filled($file['storage_path'] ?? null), 404, '该历史图纸原件已清理。');
+        $disk = Storage::disk($file['storage_disk']);
+        abort_unless($disk->exists($file['storage_path']), 404, '图纸文件不存在。');
+        return $disk->response($file['storage_path'], $file['original_name'], [
+            'Content-Type' => $file['mime_type'] ?: 'application/octet-stream',
+            'X-Content-Type-Options' => 'nosniff', 'Cache-Control' => 'private, no-store',
+        ], 'attachment');
     }
 
     /** 旧通知只保存作业 ID，在服务端解析工位，避免客户端先读取整份作业再跳页。 */
@@ -335,6 +388,11 @@ class ShipmentPackingController extends Controller
         // 和生产任务一样分「我的」（我接的或协同、没做完；有质检权限的含待质检）「可接」（轮到了还没人接）「做完的」
         $execute = $super || in_array('sales_order.shipment.packing.execute', $permissions, true);
         $scoped = function ($q, ?string $scope) use ($me, $quality, $execute, $outbound) {
+            // 变更撤行后，同包其他商品仍可能有效，待办和计数只认本作业关联的有效内容。
+            if (in_array($scope, ['mine', 'available'], true)) {
+                $q->whereHas('package.packingContents', fn ($content) => $content->current()
+                    ->whereRaw('JSON_CONTAINS(erp_shipment_packing_operations.packing_content_ids, CAST(erp_shipment_packing_contents.id AS JSON))'));
+            }
             $mine = fn ($w) => $w->where(fn ($x) => $x->whereHas('participants', fn ($p) => $p->where('employee_legacy_id', $me)->where('is_active', true))
                 ->when($quality, fn ($y) => $this->includePendingQuality($y)));
             return match ($scope) {

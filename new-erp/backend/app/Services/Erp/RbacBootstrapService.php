@@ -46,6 +46,23 @@ class RbacBootstrapService
         $completed[$cacheKey] = true;
     }
 
+    private const PAYMENT_REQUEST_FINANCE_ROLES = ['finance_manager', 'finance'];
+    private const PAYMENT_REQUEST_APPLICANT_ROLES = [
+        ...self::PAYMENT_REQUEST_FINANCE_ROLES,
+        'department_principal', 'sales_manager', 'sales_user', 'fulfillment_manager', 'purchaser',
+        'warehouse_manager', 'production_manager', 'production_operator', 'technology_user',
+    ];
+    private const PAYMENT_REQUEST_DEFAULTS = [
+        'finance.payment_request' => self::PAYMENT_REQUEST_APPLICANT_ROLES,
+        'finance.payment_request.view' => self::PAYMENT_REQUEST_APPLICANT_ROLES,
+        'finance.payment_request.create' => self::PAYMENT_REQUEST_APPLICANT_ROLES,
+        'finance.payment_request.pay' => self::PAYMENT_REQUEST_FINANCE_ROLES,
+        'finance.payment_request.invoice' => self::PAYMENT_REQUEST_FINANCE_ROLES,
+        'finance.payment_request.refund' => self::PAYMENT_REQUEST_FINANCE_ROLES,
+        'finance.payment_request.dingtalk_sync' => self::PAYMENT_REQUEST_FINANCE_ROLES,
+        'finance.payment_request.phone_book' => self::PAYMENT_REQUEST_FINANCE_ROLES,
+    ];
+
     /** 内置角色默认权限：精确码或“前缀.*”；授予按钮时自动带上各级父菜单。 */
     private const BUILTIN_ROLE_DEFAULTS = [
         'sales_manager' => [
@@ -102,7 +119,14 @@ class RbacBootstrapService
         $permissions = DB::table('erp_rbac_permissions')->whereNotIn('code', self::EXPLICIT_GRANT_ONLY)->get(['id', 'code', 'parent_id']);
         $byCode = $permissions->keyBy('code');
         $byId = $permissions->keyBy('id');
-        foreach (self::BUILTIN_ROLE_DEFAULTS as $roleCode => $patterns) {
+        // 目录可能已由 Seeder 预置。仅全新安装补齐付款申请模板，升级只授予本次新增的权限码。
+        $defaults = self::BUILTIN_ROLE_DEFAULTS;
+        foreach (self::PAYMENT_REQUEST_DEFAULTS as $permissionCode => $roleCodes) {
+            foreach ($roleCodes as $roleCode) {
+                $defaults[$roleCode][] = $permissionCode;
+            }
+        }
+        foreach ($defaults as $roleCode => $patterns) {
             $roleId = DB::table('erp_rbac_roles')->where('code', $roleCode)->value('id');
             if (! $roleId) continue;
             // Seeder 可能已先登记权限目录；全新安装也要给指定角色工作台，升级时不恢复人工撤销的授权。
@@ -146,6 +170,7 @@ class RbacBootstrapService
      * 库管角色若还没有任何权限（审核流程种子建的空角色），一并初始化库管的默认权限。
      */
     private const NEW_PERMISSION_DEFAULTS = [
+        ...self::PAYMENT_REQUEST_DEFAULTS,
         // AI 成本和密钥管理不参与自动授权，工作台入口只在权限首次创建时增量授予。
         'ai' => ['admin', 'sales_manager', 'sales_user', 'department_principal', 'finance_manager', 'fulfillment_manager', 'purchaser', 'warehouse_manager'],
         'ai.chat' => ['admin', 'sales_manager', 'sales_user', 'department_principal', 'finance_manager', 'fulfillment_manager', 'purchaser', 'warehouse_manager'],
@@ -646,6 +671,7 @@ class RbacBootstrapService
             // 6. 财务管理 二级菜单
             ['finance.receipt', '收款管理', 'menu', 'finance', '/finance/receipts', 'FinanceCashList', 'el-icon-money', 601],
             ['finance.payment', '付款管理', 'menu', 'finance', '/finance/payments', 'FinanceCashList', 'el-icon-wallet', 602],
+            ['finance.payment_request', '付款申请', 'menu', 'finance', '/finance/payment-requests', 'FinancePaymentRequestList', 'el-icon-bank-card', 602],
             ['finance.payable', '应付管理', 'menu', 'finance', '/finance/payables', 'FinancePayableList', 'el-icon-tickets', 603],
             ['finance.invoice', '发票管理', 'menu', 'finance', '/finance/invoices', 'FinanceInvoiceList', 'el-icon-document-copy', 604],
             ['finance.supplier-ledger', '供应商往来', 'menu', 'finance', '/finance/supplier-ledgers', 'FinanceSupplierLedgerList', 'el-icon-office-building', 605],
@@ -670,6 +696,14 @@ class RbacBootstrapService
             ['finance.payment.confirm', '确认付款出账', 'button', 'finance.payment', null, null, 'el-icon-mouse', 3],
             ['finance.payment.void', '作废付款单', 'button', 'finance.payment', null, null, 'el-icon-mouse', 4],
             ['finance.payment.delete_draft', '删除付款草稿', 'button', 'finance.payment', null, null, 'el-icon-delete', 5],
+
+            ['finance.payment_request.view', '查看付款申请', 'button', 'finance.payment_request', null, null, 'el-icon-view', 1],
+            ['finance.payment_request.create', '发起付款申请', 'button', 'finance.payment_request', null, null, 'el-icon-plus', 2],
+            ['finance.payment_request.pay', '确认付款、退回更新及驳回', 'button', 'finance.payment_request', null, null, 'el-icon-wallet', 3],
+            ['finance.payment_request.invoice', '修改发票归属及登记收票', 'button', 'finance.payment_request', null, null, 'el-icon-tickets', 4],
+            ['finance.payment_request.refund', '登记退款及差额退回', 'button', 'finance.payment_request', null, null, 'el-icon-refresh-left', 5],
+            ['finance.payment_request.dingtalk_sync', '配置及同步钉钉报销', 'button', 'finance.payment_request', null, null, 'el-icon-refresh', 6],
+            ['finance.payment_request.phone_book', '维护充值号码簿', 'button', 'finance.payment_request', null, null, 'el-icon-phone-outline', 7],
 
             ['finance.payable.view', '查看应付账款', 'button', 'finance.payable', null, null, 'el-icon-mouse', 1],
             ['finance.payable.export', '导出应付对账', 'button', 'finance.payable', null, null, 'el-icon-mouse', 2],
@@ -819,6 +853,7 @@ class RbacBootstrapService
         // 财务管理
         'finance.receipt' => '收付款与往来结算',
         'finance.payment' => '收付款与往来结算',
+        'finance.payment_request' => '收付款与往来结算',
         'finance.payable' => '收付款与往来结算',
         'finance.invoice' => '收付款与往来结算',
         'finance.account' => '资金账户与换汇',

@@ -14,7 +14,10 @@ Component({
     loadWarehouses() {
       const sequence = this.warehouseSequence = (this.warehouseSequence || 0) + 1;
       this.setData({ warehouseLoading: true, error: '' });
-      return warehouse.locators({ mode: 'warehouse', kind: this.properties.kind || undefined, stocktake_id: this.properties.stocktakeId || undefined, id: this.properties.warehouseId || undefined, keyword: this.data.warehouseKeyword, page: this.data.warehousePage, per_page: 10 }).then(response => {
+      return warehouse.locators({ mode: 'warehouse', kind: this.properties.kind || undefined, stocktake_id: this.properties.stocktakeId || undefined,
+        id: this.properties.warehouseId || undefined, location_purposes: this.properties.locationPurposes,
+        location_purpose: this.properties.locationPurposes.length ? undefined : this.properties.locationPurpose || undefined,
+        keyword: this.data.warehouseKeyword, page: this.data.warehousePage, per_page: 10 }).then(response => {
         if (sequence !== this.warehouseSequence) return;
         const result = page.rows(response); this.setData({ warehouses: result.rows, warehousePage: result.page, warehouseLast: result.lastPage, warehouseTotal: result.total, warehouseLoading: false });
       }).catch(error => { if (sequence === this.warehouseSequence) this.setData({ warehouseLoading: false, error: page.errorText(error) }); });

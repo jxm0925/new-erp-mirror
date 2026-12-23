@@ -1,6 +1,6 @@
 {
   "navigationBarTitleText": "调拨 / 移库",
-  "navigationBarBackgroundColor": "#008b4b",
+  "navigationBarBackgroundColor": "#d81e06",
   "navigationBarTextStyle": "white",
   "enablePullDownRefresh": true,
   "usingComponents": {

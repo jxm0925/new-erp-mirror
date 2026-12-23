@@ -328,6 +328,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { listDepartments, listDepartmentMembers, saveDepartmentPrincipals, saveDepartment, deleteDepartment } from '@/api/erp/rbac'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import { departmentTree, flatDepartmentTree, newSystemCommand, systemMutation, systemTime, systemFormCommand } from '@/utils/systemManagement'
@@ -336,6 +337,11 @@ import '@/styles/system-management.css'
 const emptyDepartment = () => ({ legacy_id: null, name: '', parent_legacy_id: 0, status: 'normal', sort: 0 })
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading && !this.memberLoading && !this.saving && !this.filterTimer && !this.principalPickerVisible) {
+      this.load(this.current?.legacy_id, { preserveView: true })
+    }
+  })],
   name: 'SystemDepartmentManagement',
   components: { SystemRecordPicker },
   data: () => ({
@@ -421,7 +427,7 @@ export default {
     }
   },
   methods: {
-    async load(preferredId = this.current?.legacy_id) {
+    async load(preferredId = this.current?.legacy_id, { preserveView = false } = {}) {
       const serial = ++this.loadSerial
       this.loading = true
       try {
@@ -429,9 +435,10 @@ export default {
         if (serial !== this.loadSerial) return
         this.departments = data || []
         this.memberCountMap = this.departments.reduce((map, dept) => ({ ...map, [dept.legacy_id]: dept.member_count || 0 }), {})
-        await this.selectDepartment(data.find(item => item.legacy_id === preferredId) || data[0])
+        await this.selectDepartment(data.find(item => item.legacy_id === preferredId) || data[0], { preserveView })
       } catch (error) {
         if (serial !== this.loadSerial) return
+        if (preserveView) return this.$message.error(error.userMessage || '部门列表加载失败')
         this.departments = []
         await this.selectDepartment(null)
         this.$message.error(error.userMessage || '部门列表加载失败')
@@ -439,15 +446,17 @@ export default {
         if (serial === this.loadSerial) this.loading = false
       }
     },
-    async selectDepartment(dept) {
+    async selectDepartment(dept, { preserveView = false } = {}) {
       const serial = ++this.memberSerial
       if (this.filterTimer) clearTimeout(this.filterTimer)
       this.filterTimer = null
       this.principalPickerVisible = false
       this.membersLoadedFor = null
       this.memberError = ''
-      this.members = []
-      this.principalUsers = []
+      if (!preserveView || !dept || this.current?.legacy_id !== dept.legacy_id) {
+        this.members = []
+        this.principalUsers = []
+      }
       if (!dept || this.current?.legacy_id !== dept.legacy_id) this.memberTotal = 0
       this.current = dept || null
       this.memberLoading = !!dept
@@ -467,7 +476,7 @@ export default {
         }
         if (!data.data.length && this.page > 1) {
           this.page -= 1
-          return this.selectDepartment(dept)
+          return this.selectDepartment(dept, { preserveView })
         }
         this.members = data.data.map(row => ({ ...row, is_principal: Boolean(row.is_principal) }))
         this.principalUsers = data.principals.map(row => ({ ...row, is_principal: Boolean(row.is_principal) }))
@@ -475,6 +484,8 @@ export default {
         this.membersLoadedFor = dept.legacy_id
       } catch (error) {
         if (serial !== this.memberSerial) return
+        this.members = []
+        this.principalUsers = []
         this.memberTotal = 0
         this.memberError = error.userMessage || '部门成员或负责人加载失败，请重试。'
       } finally {

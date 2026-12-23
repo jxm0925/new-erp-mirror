@@ -53,9 +53,9 @@
             </div>
             <div v-if="d.reference_attachments && d.reference_attachments.length" class="attachment-list">
               <span class="text-muted">参考技术附件：</span>
-              <a v-for="a in d.reference_attachments" :key="a.id" class="theme-link" :href="a.url" target="_blank" rel="noopener">
+              <button v-for="a in d.reference_attachments" :key="a.id" type="button" class="theme-link" @click="previewFile(a)">
                 <i class="el-icon-paperclip" /> {{ a.name }}
-              </a>
+              </button>
             </div>
           </div>
 
@@ -70,9 +70,9 @@
             </div>
             <div class="drawing-grid">
               <div v-for="g in d.drawings" :key="g.id" class="drawing-card">
-                <a class="drawing-thumb" :href="g.url" target="_blank" rel="noopener" @click="openDrawing($event,g)">
+                <button type="button" class="drawing-thumb" @click="openDrawing($event, g)">
                   <technical-drawing-thumbnail :drawing="g" />
-                </a>
+                </button>
                 <div class="drawing-info">
                   <div class="drawing-name" :title="g.drawing_name"><b>{{ g.drawing_name }}</b> <span class="ver-badge">V{{ g.version_no }}</span></div>
                   <div class="drawing-meta">{{ g.uploaded_by || '-' }} · {{ (g.uploaded_at || '').slice(5, 10) }}<span v-if="g.replaced_drawing_id"> · 更新自 V{{ g.version_no - 1 }}</span></div>
@@ -100,7 +100,7 @@
               </span>
               <div v-if="showHistory" class="history-list">
                 <div v-for="g in d.drawing_history" :key="g.id" class="history-item">
-                  <a :href="g.url" target="_blank" rel="noopener" class="theme-link" @click="openDrawing($event,g)"><i class="el-icon-document" /> {{ g.drawing_name }} V{{ g.version_no }}</a>
+                  <button type="button" class="theme-link" @click="openDrawing($event, g)"><i class="el-icon-document" /> {{ g.drawing_name }} V{{ g.version_no }}</button>
                   <span class="text-muted">· {{ g.uploaded_by }} {{ (g.uploaded_at || '').slice(5, 16) }}</span>
                 </div>
               </div>
@@ -444,11 +444,14 @@
     </el-dialog>
     <bom-item-picker :picker="itemPicker" :categories="itemCategories" :can-edit="editable && !saving" :current-single-picked-item-id="itemPickerRow && itemPickerRow.component_item_id" @load="loadItemPicker" @select="selectBomItem" />
     <technical-drawing-register-dialog ref="drawingRegister" @saved="load" /><entity-detail-dialog-host entity="drawing" ref="drawingDetail" @changed="load" /><entity-detail-dialog-host entity="drawing-files" ref="drawingFile" />
+    <file-preview-dialog ref="filePreview" />
   </div>
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
+import FilePreviewDialog from '@/components/common/FilePreviewDialog.vue'
 import unitOptionsMixin from './unit-options-mixin'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import BomItemPicker from '@/components/bom/BomItemPicker.vue'
@@ -466,8 +469,10 @@ let uid = 0
 
 export default {
   name: 'ProductionTechDetail',
-  components: { EntityDetailDialogHost, BomItemPicker, TechnicalDrawingSourcePanel, TechnicalDrawingRegisterDialog, TechnicalDrawingThumbnail },
-  mixins: [unitOptionsMixin, cachedPageRoute],
+  components: { EntityDetailDialogHost, FilePreviewDialog, BomItemPicker, TechnicalDrawingSourcePanel, TechnicalDrawingRegisterDialog, TechnicalDrawingThumbnail },
+  mixins: [unitOptionsMixin, cachedPageRoute, createTabRefreshMixin(function () {
+    if (!this.loading && !this.stdEdit && !this.hasTechDraft) this.load({ preserveView: true })
+  })],
   data: () => ({
     CHANGE,
     loading: false,
@@ -499,6 +504,12 @@ export default {
     stdNodes() { return this.std.nodes || [] },
     stdView() { return !!(this.std.permissions && this.std.permissions.view) },
     stdEdit() { return !!(this.std.permissions && this.std.permissions.edit) },
+    hasTechDraft() {
+      // 工时、路线、下发备注和 BOM 编辑也可能独立于提成编辑权限存在。
+      return this.stdDirty || this.routingDirty || this.bomDialog || this.itemPicker.visible
+        || this.saving || this.savingRouting || this.releasing || this.uploading
+        || (this.editable && this.remark !== (this.tech.remark || ''))
+    },
     stdEditable() { return !!(this.editable && this.std.editable) },
     stdDirty() {
       return this.stdRows.some(r => this.normMinutes(r.setup_hours, r.setup_minutes) !== this.minuteValue(r.setup_minutes)
@@ -541,21 +552,34 @@ export default {
       const { mode, status, keyword, page } = this.pageRoute.query
       this.$router.push({ path: '/production/tech', query: { mode: mode === 'drawings' ? 'drawings' : 'workorders', status, keyword, page } })
     },
-    openDrawing(event, drawing) { if (drawing.technical_drawing) { event.preventDefault(); this.$refs.drawingFile.open(drawing) } },
+    openDrawing(event, drawing) {
+      event.preventDefault()
+      if (drawing.technical_drawing) return this.$refs.drawingFile.open(drawing)
+      this.previewFile(drawing)
+    },
+    previewFile(file) {
+      this.$refs.filePreview.open({
+        file,
+        title: file.original_name || file.drawing_name || file.name,
+        src: file.url,
+        downloadUrl: file.url
+      })
+    },
     registerDrawing(drawing) { this.$refs.drawingRegister.open({ source: {type:'work_order',id:this.wo.id,file_id:drawing.id,version:this.wo.business_version}, sourceLabel:'工单 · ' + this.wo.work_order_no, fileName:drawing.original_name || drawing.drawing_name }) },
-    async load() {
+    async load(options) {
       if (this._isDestroyed) return
       this.loading = true
       try {
         const { data } = await getProductionTech(this.pageRoute.params.id)
-        this.apply(data.data)
+        if (options?.preserveView && (this.stdEdit || this.hasTechDraft)) return
+        this.apply(data.data, options?.preserveView)
       } catch (e) {
         if (!this._isDestroyed && this.isPageRouteActive) this.$message.error(errorText(e, '定制工艺工单详情加载失败'))
       } finally {
         this.loading = false
       }
     },
-    apply(data) {
+    apply(data, preserveView = false) {
       if (this._isDestroyed) return
       if (!data) return this.load()
       if (Number(data.work_order.id) !== Number(this.pageRoute.params.id)) return
@@ -569,7 +593,7 @@ export default {
       const canManage = data.can_manage === undefined && this.d ? this.d.can_manage : data.can_manage
       this.d = { ...data, bom_lines: bomLines, can_manage: canManage }
       this.selectedRoutingId = data.routing ? Number(data.routing.id) : null
-      if (!this.remark && data.tech && data.tech.remark && data.tech.status === 'pending') this.remark = data.tech.remark
+      if ((preserveView || !this.remark) && data.tech?.status === 'pending') this.remark = data.tech.remark || ''
       this.initStandards()
     },
     async handleWriteError(error, fallback) {
@@ -1166,6 +1190,18 @@ export default {
   margin-top: 10px;
   font-size: 12px;
 }
+.attachment-list .theme-link,
+.history-item .theme-link {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
 .theme-link {
   color: #008b4b;
   font-weight: 500;
@@ -1200,7 +1236,12 @@ export default {
   display: flex;
   align-items: center;
   justify-content: center;
+  width: 100%;
   height: 96px;
+  box-sizing: border-box;
+  min-width: 0;
+  border: 0;
+  cursor: pointer;
   background: #f1f5f9;
   color: #64748b;
   font-size: 12px;

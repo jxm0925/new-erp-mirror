@@ -3,14 +3,14 @@ const page = require('../../../utils/warehouse-page');
 const util = require('../../../utils/util');
 
 const KIND_TAGS = {
-  mfg_receipt: 'tag-green',
+  mfg_receipt: 'tag-brand',
   material_preparation: 'tag-orange',
   material_delivery: 'tag-blue',
   material_return: 'tag-amber',
   stocktake: 'tag-purple',
   inventory_transfer: 'tag-blue',
   material_physical_transfer: 'tag-blue',
-  purchase_receipt: 'tag-green',
+  purchase_receipt: 'tag-brand',
   sales_shipment: 'tag-blue',
   sales_return: 'tag-orange',
   purchase_return: 'tag-amber',
@@ -33,16 +33,16 @@ const OUTBOUND_KINDS = [
 ];
 
 const SHORTCUTS = [
-  { key: 'inbound', label: '入库办理', subtitle: '采购 · 销退入库', theme: 'green', icon: 'wap-home-o', url: '/pages/warehouse/list/index?direction=inbound' },
-  { key: 'outbound', label: '出库办理', subtitle: '待发移位 · 采退出库', theme: 'green', icon: 'upgrade', url: '/pages/warehouse/list/index?direction=outbound' },
-  { key: 'pick', label: '发货拣配', theme: 'green', icon: 'scan', url: '/pages/production/shipment-packing/index?station=pick' },
+  { key: 'inbound', label: '入库办理', subtitle: '采购 · 销退入库', theme: 'brand', icon: 'wap-home-o', url: '/pages/warehouse/list/index?direction=inbound' },
+  { key: 'outbound', label: '出库办理', subtitle: '待发移位 · 采退出库', theme: 'brand', icon: 'upgrade', url: '/pages/warehouse/list/index?direction=outbound' },
+  { key: 'pick', label: '发货拣配', theme: 'brand', icon: 'scan', url: '/pages/production/shipment-packing/index?station=pick' },
   { key: 'shipmentReview', label: '出库申请审核', subtitle: '包装用料 · 成品发货', theme: 'orange', icon: 'todo-list-o', action: 'shipmentReview' },
   { key: 'material_preparation', label: '生产配料', subtitle: '按工单齐套拣料', theme: 'orange', icon: 'setting-o', url: '/pages/warehouse/deliveries/index' },
   { key: 'material_return', label: '退料接收', subtitle: '车间退料核对', theme: 'amber', icon: 'revoke', url: '/pages/warehouse/list/index?direction=all&kind=material_return' },
-  { key: 'mfg_receipt', label: '入库确认', subtitle: '生产完工入库', theme: 'green', icon: 'passed', url: '/pages/warehouse/list/index?direction=inbound&kind=mfg_receipt' },
-  { key: 'transfer', label: '调拨', subtitle: '跨仓 · 库位移动', theme: 'green', icon: 'exchange', url: '/pages/warehouse/transfer/index' },
-  { key: 'inventory', label: '库存查询', subtitle: '批次 · 序列号 · 实物', theme: 'green', icon: 'search', url: '/pages/warehouse/inventory/index' },
-  { key: 'stocktake', label: '盘点', subtitle: '实盘录入 · 复核', theme: 'green', icon: 'records-o', url: '/pages/warehouse/stocktake/index' },
+  { key: 'mfg_receipt', label: '入库确认', subtitle: '生产完工入库', theme: 'brand', icon: 'passed', url: '/pages/warehouse/list/index?direction=inbound&kind=mfg_receipt' },
+  { key: 'transfer', label: '调拨', subtitle: '跨仓 · 库位移动', theme: 'brand', icon: 'exchange', url: '/pages/warehouse/transfer/index' },
+  { key: 'inventory', label: '库存查询', subtitle: '批次 · 序列号 · 实物', theme: 'brand', icon: 'search', url: '/pages/warehouse/inventory/index' },
+  { key: 'stocktake', label: '盘点', subtitle: '实盘录入 · 复核', theme: 'brand', icon: 'records-o', url: '/pages/warehouse/stocktake/index' },
 ];
 
 Page({
@@ -149,7 +149,7 @@ Page({
                 : row.kind === 'material_return'
                   ? 'revoke'
                   : 'records-o',
-            tagClass: KIND_TAGS[row.kind] || 'tag-green',
+            tagClass: KIND_TAGS[row.kind] || 'tag-brand',
           })
         );
         const inboundPending = INBOUND_KINDS.reduce((sum, k) => sum + Number(pendingCounts[k] || 0), 0);
@@ -236,6 +236,7 @@ Page({
     if (!page.permissions()('inventory.balance.view')) {
       return wx.showModal({
         title: result.name || '扫码结果',
+        confirmColor: '#d81e06',
         content: [
           result.code,
           result.item_name,

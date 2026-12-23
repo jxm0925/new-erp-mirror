@@ -207,6 +207,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import { erpDateTime } from '../../../utils/dateTime'
 import { listProductionOperations, getProductionOperation, createProductionOperation, updateProductionOperation, enableProductionOperation, disableProductionOperation, deleteProductionOperation, getOperationReferences, getOperationWorkers, saveOperationWorkers } from '../../../api/erp/production'
@@ -219,7 +220,9 @@ const blankCreateForm = () => ({ operation_no: '', operation_name: '', sort: 0, 
 
 export default {
   name: 'ProductionOperationList',
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+    if (!this.loading) this.load(false)
+  })],
   components: { SystemRecordPicker },
   data: () => ({
     loading: false, loadSerial: 0, detailLoading: false, detailSerial: 0,

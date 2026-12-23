@@ -116,7 +116,7 @@ final class WorkOrderQueryService
 
     public function detail(int $id, bool $amounts): array
     {
-        $wo = MfgWorkOrder::query()->with(['operations', 'units.components', 'materials', 'item:id,item_type,spec,model,material_grade'])->findOrFail($id);
+        $wo = MfgWorkOrder::query()->with(['operations', 'units.components', 'materials', 'item:id,item_type,spec,model,material_grade,image_url'])->findOrFail($id);
         $row = $this->row($wo, $amounts);
         $operations = $wo->operations->map(fn ($op) => $this->operationArray($op))->values()->all();
         $activeUnitIds = CancellationProductionService::productionUnitIds((int) $wo->id);
@@ -165,7 +165,9 @@ final class WorkOrderQueryService
         // 订单信息（销售员、客户、电话、地址、各种备注），取订单现在的内容，销售改过的标出来
         $row['order_info'] = app(OrderBrief::class)->forWorkOrder($wo);
         $row += BomOptionDisplay::forWorkOrder($row['order_info'], $wo->bom_snapshot);
-        $row['workshop_reference'] = app(WorkshopReferenceService::class)->forWorkOrder($wo, null, $row['work_order_drawings']);
+        $references = app(WorkshopReferenceService::class);
+        $row['product_image'] = $references->productImageForWorkOrder($wo);
+        $row['workshop_reference'] = $references->forWorkOrder($wo, null, $row['work_order_drawings']);
         $row['shipment_repairs'] = self::shipmentRepairs($wo);
         $row['logs'] = MfgWorkOrderLog::query()->where('work_order_id', $wo->id)->orderByDesc('id')->limit(30)->get()
             ->map(fn ($log) => ['id' => $log->id, 'action' => $log->action, 'content' => $log->content, 'operator_name' => $log->operator_name,
@@ -182,10 +184,11 @@ final class WorkOrderQueryService
         $inventoryAmounts = app(\App\Services\Erp\InventoryAmountVisibilityService::class)->canView();
         $row['estimated_material_cost_per_unit'] = $inventoryAmounts ? $this->plans->estimateMaterialCost($materials, (float) $wo->planned_qty) : null;
         $row['actual_material_cost_amount'] = null;
+        $row['actual_material_records'] = app(ActualMaterialReportService::class)->records($wo);
         $row['actual_material_cost_per_unit'] = null;
         $row['material_cost_collection_complete'] = false;
         if ($inventoryAmounts) {
-            $issued = MfgMaterialIssue::query()->where('work_order_id', $wo->id)
+            $issued = MfgMaterialIssue::query()->effective()->where('work_order_id', $wo->id)
                 ->selectRaw('COUNT(*) AS fact_count, COALESCE(SUM(cost_amount), 0) AS total_cost')->first();
             $cut = MfgCuttingBatch::query()->where('work_order_id', $wo->id)->where('status', 'settled')
                 ->selectRaw('COUNT(*) AS fact_count, COALESCE(SUM(net_cost_amount), 0) AS total_cost')->first();
@@ -268,10 +271,16 @@ final class WorkOrderQueryService
             $o = $owners->get($op['id']) ?? collect();
             $opModel = $ops->get($op['id']);
             $workStatus = $opModel?->work_status ?: 'pending';
+            $salesNote = $opModel ? $noteSvc->matchSalesNoteForMfgOp($noteBatch, (int) $wo->id, $opModel) : null;
+            $supervisorNote = $noteSvc->matchSupervisorNoteForMfgOp($noteBatch, (int) $op['id']);
+            // 已清空的销售备注仍可能带有修改历史，进度卡只汇总本工序当前有效的内容。
+            $sales = trim($salesNote['content'] ?? '');
+            $supervisor = trim($supervisorNote['content'] ?? '');
+            $note = $sales !== '' && $supervisor !== '' ? "销售：{$sales} · 主管：{$supervisor}" : $sales.$supervisor;
             return $op + [
                 'status' => $opModel?->status ?? 'pending', 'work_status' => $workStatus, 'work_status_label' => TaskService::WORK_STATUS_LABELS[$workStatus] ?? $workStatus,
-                'sales_note' => $opModel ? $noteSvc->matchSalesNoteForMfgOp($noteBatch, (int) $wo->id, $opModel) : null,
-                'supervisor_note' => $noteSvc->matchSupervisorNoteForMfgOp($noteBatch, (int) $op['id']),
+                'sales_note' => $salesNote, 'supervisor_note' => $supervisorNote,
+                'operation_note' => $op['execution_context'] === 'production' && $note !== '' ? $note : null,
                 'here_qty' => (int) ($here[$op['id']] ?? 0), 'rework_qty' => (int) ($rework[$op['id']] ?? 0),
                 'dispatch_lanes' => $lanes[$op['id']] ?? [],
                 'owner_name' => $o->firstWhere('lane', 'normal')?->employee_name, 'rework_owner_name' => $o->firstWhere('lane', 'rework')?->employee_name,

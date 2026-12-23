@@ -658,6 +658,7 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { erpDateTime } from '../../../utils/dateTime'
 import { createApprovalFlow, getApprovalFlow, getApprovalFlowConfigOptions, getApprovalRegistryCandidate, listApprovalRegistryCandidates, publishApprovalFlow, registerApprovalBusinessObject, updateApprovalFlow, validateApprovalFlow } from "@/api/erp/approval";
 import ApprovalConditionBuilder from "./ApprovalConditionBuilder.vue";
@@ -734,6 +735,7 @@ const freshRegistryDraft = () => ({
   installed_actions: [],
 });
 export default {
+  mixins: [cachedPageRoute],
   name: "ApprovalFlowForm",
   components: { ApprovalConditionBuilder },
   data: () => ({
@@ -787,10 +789,10 @@ export default {
   }),
   computed: {
     isNew() {
-      return !this.$route.params.id;
+      return !this.pageRoute.params.id;
     },
     readonly() {
-      return this.$route.query.mode === "view";
+      return this.pageRoute.query.mode === "view";
     },
     selected() {
       return this.definition.nodes[this.selectedIndex];
@@ -1016,7 +1018,7 @@ export default {
         const { data: od } = await getApprovalFlowConfigOptions();
         this.options = { ...this.options, ...(od.data || {}) };
         if (this.isNew) return;
-        const { data } = await getApprovalFlow(this.$route.params.id);
+        const { data } = await getApprovalFlow(this.pageRoute.params.id);
         this.flow = data.data || {};
         this.editingVersion = this.flow.editing_version || {};
         [
@@ -1159,7 +1161,8 @@ export default {
       this.$message.success("审核流程草稿已保存");
       if (this.isNew) {
         this.flow = data.data || {};
-        await this.$router.replace(`/approvals/flows/${data.data.id}/edit`);
+        if (!this.isPageRouteActive) return this.$emit("form-finished", this.$vnode.key);
+        return this.$router.replace(`/approvals/flows/${data.data.id}/edit`);
       }
       await this.load();
     },
@@ -1188,8 +1191,8 @@ export default {
         const { data } = await createApprovalFlow(this.payload());
         await publishApprovalFlow(data.data.id, this.payload());
         this.$message.success("审核流程新版本已发布");
-        await this.$router.replace(`/approvals/flows/${data.data.id}/edit`);
-        return this.load();
+        if (!this.isPageRouteActive) return this.$emit("form-finished", this.$vnode.key);
+        return this.$router.replace(`/approvals/flows/${data.data.id}/edit`);
       }
       await publishApprovalFlow(this.flow.id, this.payload());
       this.$message.success("审核流程新版本已发布");

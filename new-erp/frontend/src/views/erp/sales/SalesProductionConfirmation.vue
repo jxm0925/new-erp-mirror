@@ -121,6 +121,19 @@
                     <span v-if="row.production_qty > 0" :class="['chip', bomReadiness(row).ready ? 'chip-ready' : 'chip-muted']">
                       {{ bomReadiness(row).text }}
                     </span>
+                    <template v-if="!row.plan_locked && !confirmed && row.bom_detail && (row.bom_detail.items || []).length && bomEditable(row)">
+                      <el-button
+                        class="bom-entry"
+                        type="success"
+                        plain
+                        size="mini"
+                        icon="el-icon-edit"
+                        @click="openCurrentBom(row)"
+                      >调整本单 BOM ({{ row.bom_detail.items.length }}项)</el-button>
+                      <span v-if="row.bom_draft && !bomConflict(row)" class="chip chip-adjusted">
+                        已调整 {{ Object.keys(row.bom_draft.replacements).length + row.bom_draft.removals.length }} 项
+                      </span>
+                    </template>
                     <span v-if="row.routing_summary && (!row.production_qty || hasProductionRoute(row))" class="chip chip-ready">
                       {{ row.routing_summary.routing_name }} V{{ row.routing_summary.version }} ✓
                     </span>
@@ -259,6 +272,7 @@
               <production-confirmation-bom
                 v-if="!row.plan_locked && !confirmed && (row.bom_detail || bomConflict(row))"
                 key="current-bom"
+                :ref="'currentBom-' + row.sales_order_line_id"
                 :bom="pending && bomConflict(row) ? null : row.bom_detail"
                 :draft="displayBomDraft(row)"
                 :quantity="productionBaseQty(row)"
@@ -591,6 +605,10 @@ export default {
     },
     bomEditable (row) {
       return !!this.editable && !this.loading && !this.submitting && !row.plan_locked
+    },
+    openCurrentBom (row) {
+      const [panel] = this.$refs['currentBom-' + row.sales_order_line_id] || []
+      panel?.expandAndScroll()
     },
     confirmedBatchKey (row) {
       const batchIds = (row.confirmed_production_batches || []).map(batch => batch.fulfillment_id).sort()
@@ -1166,6 +1184,32 @@ export default {
 }
 .readiness-flow {
   margin-top: 2px;
+}
+.readiness-flow .chip-adjusted {
+  flex: none;
+  background: #008b4b;
+  color: #fff;
+  white-space: nowrap;
+}
+.prod-confirm-page ::v-deep .bom-entry.el-button.is-plain {
+  box-sizing: border-box;
+  flex: none;
+  padding: 7px 10px;
+  border-color: #008b4b;
+  background: #f0fdf4;
+  color: #00763f;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.prod-confirm-page ::v-deep .bom-entry.el-button.is-plain:hover,
+.prod-confirm-page ::v-deep .bom-entry.el-button.is-plain:focus {
+  border-color: #00763f;
+  background: #00763f;
+  color: #fff;
+}
+.prod-confirm-page ::v-deep .bom-entry.el-button.is-plain:active {
+  border-color: #006334;
+  background: #006334;
 }
 .route-tip {
   margin-top: 2px;

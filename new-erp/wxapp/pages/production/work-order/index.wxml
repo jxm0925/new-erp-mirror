@@ -1,54 +1,26 @@
 <import src="../order-info.wxml" />
-<view class="mt-page wo-v2-page">
+<import src="../final-info.wxml" />
+<view class="mt-page production-detail wo-v2-page">
   <view wx:if="{{error}}" class="mt-error">{{error}}</view>
   <view wx:if="{{loading && !wo}}" class="mt-empty">正在读取工单详情…</view>
 
   <block wx:if="{{wo}}">
-    <!-- 顶部精简红底背景弧线 -->
     <view class="wo-top-bg"></view>
-
-    <!-- 1. 工单与销售订单关联主卡（清爽结构化主卡，消除杂乱粉框与截断标签） -->
     <view class="wo-main-card">
-      <view class="wo-mc-head">
-        <view class="wo-mc-head-left">
-          <text class="mono wo-mc-wo-no">{{wo.work_order_no}}</text>
-          <text wx:if="{{wo.is_sub_work_order}}" class="wo-mini-tag amber">半成品子工单</text>
-          <text wx:if="{{wo.priority === 1}}" class="wo-mini-tag red">特急</text>
-          <text wx:elif="{{wo.is_urgent}}" class="wo-mini-tag red">加急</text>
-          <text wx:if="{{wo.is_custom}}" class="wo-mini-tag amber">定制</text>
-        </view>
-        <view class="wo-mc-status-pill {{wo.is_sub_work_order ? 'sub' : ''}}">{{wo.status_label}}</view>
-      </view>
-
-      <view class="wo-mc-hero">
-        <view class="wo-mc-title-row">
-          <text class="wo-mc-title">{{wo.productText}}</text>
-          <text class="wo-mc-qty">× {{wo.plannedText}} {{wo.unit_name || '台'}}</text>
-        </view>
-        <view class="wo-mc-spec">规格型号：{{wo.specText || '标准规格'}}</view>
-        <view wx:if="{{wo.configTags.length}}" class="wo-config-tags">
-          <text wx:for="{{wo.configTags}}" wx:key="text" class="wo-mini-tag config">{{item.text}}</text>
-        </view>
-      </view>
-
-      <!-- 结构化 2×2 关联信息网格 -->
+      <template is="production-product" data="{{wo}}" />
       <view class="wo-meta-box">
         <view class="wo-meta-grid">
           <view class="wo-meta-cell">
             <text class="wo-meta-lbl">销售订单</text>
-            <text class="wo-meta-val mono {{wo.salesOrderNo ? 'is-so' : 'is-muted'}}">{{wo.salesOrderNo || '备货生产'}}</text>
+            <text class="wo-meta-val mono">{{wo.salesOrderNo || '备货生产'}}</text>
           </view>
           <view class="wo-meta-cell">
-            <text class="wo-meta-lbl">计划交期</text>
-            <text class="wo-meta-val">{{wo.dueText || '-'}}</text>
+            <text class="wo-meta-lbl">客户 / 销售</text>
+            <text class="wo-meta-val">{{wo.customerSales || '-'}}</text>
           </view>
           <view class="wo-meta-cell">
-            <text class="wo-meta-lbl">客户名称</text>
-            <text class="wo-meta-val">{{wo.customerName || '-'}}</text>
-          </view>
-          <view class="wo-meta-cell">
-            <text class="wo-meta-lbl">负责销售</text>
-            <text class="wo-meta-val">{{wo.salespersonName || '-'}}</text>
+            <text class="wo-meta-lbl">要求交期</text>
+            <text class="wo-meta-val mt-red">{{wo.dueText || '-'}}</text>
           </view>
         </view>
 
@@ -69,26 +41,15 @@
         </view>
       </view>
 
-      <!-- 4 列核心进度指标栏 -->
       <view class="wo-kpi-bar">
-        <view class="wo-kpi-cell">
-          <view class="wo-kpi-val">{{wo.plannedText}}<text class="wo-kpi-unit">{{wo.unit_name || '台'}}</text></view>
-          <view class="wo-kpi-lbl">计划数量</view>
-        </view>
-        <view class="wo-kpi-cell">
-          <view class="wo-kpi-val red">{{wo.inProgressCount}}<text class="wo-kpi-unit">{{wo.unit_name || '台'}}</text></view>
-          <view class="wo-kpi-lbl">当前在制</view>
-        </view>
-        <view class="wo-kpi-cell">
-          <view class="wo-kpi-val">{{wo.storedText}}<text class="wo-kpi-unit">{{wo.unit_name || '台'}}</text></view>
-          <view class="wo-kpi-lbl">已入库</view>
-        </view>
-        <view class="wo-kpi-cell" data-tab="materials" bindtap="switchWoTab">
-          <view class="wo-kpi-val {{materialSummary.short > 0 ? 'warn' : 'ok'}}">{{materialSummary.short > 0 ? '缺 ' + materialSummary.short + ' 项' : '已齐套'}}</view>
-          <view class="wo-kpi-lbl">工序用料 ▾</view>
-        </view>
+        <view>计划 <text class="tk-num-bold">{{wo.plannedText}}</text> {{wo.unit_name || '台'}}</view>
+        <view>在制 <text class="tk-num-red">{{wo.inProgressCount}}</text> {{wo.unit_name || '台'}}</view>
+        <view>已入库 <text class="tk-num-bold">{{wo.storedText}}</text> {{wo.unit_name || '台'}}</view>
       </view>
     </view>
+
+    <template is="pending-order-change" data="{{pendingChange: wo.pendingChange}}" />
+    <template is="final-changes" data="{{changes: wo.changes}}" />
 
     <!-- 异常与阻塞提醒 -->
     <view wx:for="{{wo.completion_blockers}}" wx:key="type" class="mt-note" style="margin-bottom: 16rpx;">{{item.text}}</view>
@@ -97,12 +58,12 @@
     <!-- 2. 三栏分段工作区切换器 -->
     <view class="wo-seg-tabs">
       <view class="wo-seg-item {{woTab === 'ops' ? 'active' : ''}}" data-tab="ops" bindtap="switchWoTab">
-        <text>工序与进度</text>
+        <text>工序进度</text>
         <view class="wo-seg-badge">{{ops.length}}</view>
       </view>
       <view class="wo-seg-item {{woTab === 'materials' ? 'active' : ''}}" data-tab="materials" bindtap="switchWoTab">
         <text>工序用料</text>
-        <view class="wo-seg-badge {{materialSummary.short > 0 ? 'warn' : ''}}">{{materialSummary.short > 0 ? '缺' + materialSummary.short : (materialSummary.total > 0 ? '齐套' : '0')}}</view>
+        <view class="wo-seg-badge {{materialSummary.short > 0 ? 'warn' : ''}}">{{materialSummary.short > 0 ? '缺' + materialSummary.short : '齐套'}}</view>
       </view>
       <view class="wo-seg-item {{woTab === 'docs' ? 'active' : ''}}" data-tab="docs" bindtap="switchWoTab">
         <text>图纸与订单</text>
@@ -110,32 +71,33 @@
       </view>
     </view>
 
-    <!-- ==================== TAB 1: 工序与进度 ==================== -->
+    <!-- ==================== TAB 1: 工序进度 ==================== -->
     <block wx:if="{{woTab === 'ops'}}">
       <!-- 工序进度与直达作业卡 -->
       <view class="mt-card">
         <view class="mt-card-title">
-          <text>工序进度与作业入口</text>
+          <text>生产工序</text>
           <text class="mt-muted">点击工序进入报工</text>
         </view>
         <view wx:if="{{!ops.length}}" class="mt-muted">当前工单未配置车间生产工序</view>
-        <view wx:for="{{ops}}" wx:key="id" class="wo-op-card" data-id="{{item.id}}" bindtap="openTask">
+        <view wx:for="{{ops}}" wx:key="id" class="wo-op-card {{item.actionPrimary ? 'current' : ''}}" data-id="{{item.id}}" data-lane="{{item.lane}}" bindtap="openTask">
           <view class="wo-op-top">
             <view class="wo-op-left">
               <text class="wo-op-seq">{{index + 1}}</text>
               <text class="wo-op-name">{{item.operation_name}}</text>
-              <text wx:if="{{item.work_status_label}}" class="mt-tag {{item.statusTheme}}">{{item.work_status_label}}</text>
+              <text wx:if="{{item.statusText}}" class="mt-tag {{item.statusTheme}}">{{item.statusText}}</text>
               <text wx:if="{{item.rework_qty}}" class="mt-tag red">返工 {{item.rework_qty}}</text>
             </view>
             <view class="wo-op-btn {{item.actionPrimary ? 'primary' : ''}}">{{item.actionText}} ›</view>
           </view>
           <view class="wo-op-meta">
+            <text wx:if="{{item.here_qty > 0}}">本道待做 <text class="tk-num-red">{{item.here_qty}}</text> {{wo.unit_name || '台'}} · </text>
             <text>已完成 {{item.doneText}} / {{wo.plannedText}} {{wo.unit_name || '台'}}</text>
-            <text> · 本道待做 <text class="{{item.here_qty > 0 ? 'tk-num-red' : 'tk-num-bold'}}">{{item.here_qty || 0}}</text> {{wo.unit_name || '台'}}</text>
-            <text wx:if="{{item.owner_name}}"> · 主责：{{item.owner_name}}</text>
+            <text wx:if="{{item.owner}}"> · 主责：{{item.owner}}</text>
             <text wx:if="{{item.labor_minutes > 0}}"> · 工时 {{item.labor_minutes}}分</text>
           </view>
-          <view class="mt-bar"><view class="mt-bar-in" style="width: {{item.percent}}%"></view></view>
+          <view wx:if="{{item.actionPrimary || item.percent}}" class="mt-bar"><view class="mt-bar-in" style="width: {{item.percent}}%"></view></view>
+          <view wx:if="{{item.operation_note}}" class="wo-op-note"><text class="f-bold">本道备注：</text>{{item.operation_note}}</view>
         </view>
       </view>
 
@@ -167,13 +129,13 @@
       <!-- 设备/单件序列号状态追踪 -->
       <view class="mt-card">
         <view class="mt-card-title">
-          <text>{{!wo.unit_name || wo.unit_name === '台' ? '设备序列号状态追踪' : '单件工序状态追踪'}}</text>
+          <text>{{!wo.unit_name || wo.unit_name === '台' ? '设备编号追踪' : '单件工序状态追踪'}}</text>
           <text wx:if="{{units.length}}" class="mt-muted">共 {{units.length}} {{wo.unit_name || '台'}}</text>
         </view>
         <view wx:if="{{!units.length}}" class="mt-muted">当前工单按数量汇总追踪，不生成单台序列号</view>
         <view wx:for="{{units}}" wx:key="id" class="mt-kv">
           <text class="k mono" style="color: #1f2329; font-weight: 700;">{{item.serial_no || ('第 ' + item.unit_no + ' ' + (wo.unit_name || '件'))}}</text>
-          <text wx:if="{{item.disposition_status === 'stock'}}" class="mt-tag green">继续备货</text>
+          <text wx:if="{{item.disposition_status === 'stock'}}" class="mt-tag gray">继续备货</text>
           <text wx:elif="{{item.disposition_status === 'pending' || item.disposition_status === 'postponed' || item.disposition_status === 'terminating'}}" class="mt-tag amber">订单变更待处理</text>
           <text class="mt-tag {{item.tag}}">{{item.text}}</text>
         </view>
@@ -182,6 +144,20 @@
 
     <!-- ==================== TAB 2: 工序用料（结构化表格） ==================== -->
     <block wx:if="{{woTab === 'materials'}}">
+      <view wx:if="{{wo.actual_material_records.length}}" class="mt-card">
+        <view class="mt-card-title">
+          <text>现场实耗登记明细</text>
+          <text class="mt-tag red">{{wo.actual_material_records.length}} 条</text>
+        </view>
+        <view wx:for="{{wo.actual_material_records}}" wx:key="id" class="clean-item-row">
+          <view class="clean-item-left">
+            <view class="clean-item-name">{{item.operation_name}} · {{item.item_name}}</view>
+            <view wx:if="{{item.spec}}" class="clean-item-spec">{{item.spec}}</view>
+            <view class="clean-item-spec">{{item.operator_name}} · {{item.timeText}}</view>
+          </view>
+          <view class="clean-item-right wo-actual-qty">{{item.qtyText}} {{item.unit_name}}</view>
+        </view>
+      </view>
       <view class="mt-card">
         <view class="mt-card-title">
           <text>各工序用料与规格明细 ({{materialSummary.total}})</text>
@@ -237,15 +213,7 @@
 
     <!-- ==================== TAB 3: 图纸与订单 ==================== -->
     <block wx:if="{{woTab === 'docs'}}">
-      <workshop-reference reference="{{wo.workshop_reference}}" />
-
-      <view wx:if="{{!wo.hasReference}}" class="mt-card">
-        <view class="mt-card-title"><text>生产要求与图纸</text></view>
-        <view class="mt-muted">当前工单暂无附加生产要求或技术图纸</view>
-      </view>
-
-      <!-- 订单与客户信息 -->
-      <template is="orderInfo" data="{{info: wo.order_info}}" />
+      <template is="production-docs" data="{{reference: wo.workshop_reference, hasReference: wo.hasReference, info: wo.order_info}}" />
     </block>
   </block>
 </view>

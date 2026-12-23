@@ -528,6 +528,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { createDocumentNumberRule, disableDocumentNumberRule, enableDocumentNumberRule, listDocumentNumberRules, listDocumentNumberRuleTypes, updateDocumentNumberRule } from '../../../api/erp/master'
 
 const emptyForm = () => ({
@@ -542,6 +543,9 @@ const emptyForm = () => ({
 })
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading && !this.refreshing && !this.saving) this.refresh()
+  })],
   name: 'DocumentNumberRuleList',
   data: () => ({
     loading: false,

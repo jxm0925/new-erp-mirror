@@ -152,7 +152,8 @@
             <div class="spec-item" v-if="mode==='plans'"><span class="spec-label">订单生成</span><span class="spec-value"><el-tag size="mini" :type="tagType(selected.order_status)">{{ labelOf(selected.order_status) }}</el-tag></span></div>
             <div class="spec-item" v-if="mode==='orders'"><span class="spec-label">到货状态</span><span class="spec-value"><el-tag size="mini" :type="tagType(selected.receipt_status)">{{ labelOf(selected.receipt_status) }}</el-tag></span></div>
             <div class="spec-item"><span class="spec-label">物料/供应商</span><strong class="spec-value">{{ selectedTitle(selected) }}</strong></div>
-            <div class="spec-item"><span class="spec-label">单据日期</span><span class="spec-value">{{ selected.required_date || selected.request_date || selected.plan_date || selected.order_date || selected.receipt_date || '--' }}</span></div>
+            <div class="spec-item"><span class="spec-label">单据日期</span><span class="spec-value">{{ mode === 'requests' ? (selected.request_date || '--') : (selected.required_date || selected.request_date || selected.plan_date || selected.order_date || selected.receipt_date || '--') }}</span></div>
+            <div class="spec-item" v-if="mode==='requests'"><span class="spec-label">采购交期</span><span class="spec-value">{{ selected.required_date || '--' }}</span></div>
             <div class="spec-item" v-if="mode==='plans'"><span class="spec-label">计划总量</span><strong class="spec-value highlight-qty">{{ quantityByUnit(selected.items || [], 'purchase_quantity', false) }}</strong></div>
             <div class="spec-item" v-if="mode==='plans'"><span class="spec-label">预计总额</span><strong class="spec-value grand-total">¥{{ money(selected.total_amount) }}</strong></div>
             <div class="spec-item" v-if="mode==='orders'"><span class="spec-label">预计到货</span><span class="spec-value">{{ selected.expected_arrival_date || '--' }}</span></div>
@@ -232,7 +233,7 @@
                 <span v-else class="text-muted">--</span>
               </template>
             </el-table-column>
-            <el-table-column v-if="mode==='requests'" prop="expected_date" label="期望到货" width="100" align="center">
+            <el-table-column v-if="mode==='requests'" prop="expected_date" label="采购交期" width="100" align="center">
               <template slot-scope="{row}">{{ row.expected_date || '--' }}</template>
             </el-table-column>
             <el-table-column v-if="mode==='requests'" label="目标仓库" width="105">
@@ -537,6 +538,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import PurchaseSalesDemands from '@/components/purchase/PurchaseSalesDemands.vue'
 import PurchaseSalesCustomContext from '@/components/purchase/PurchaseSalesCustomContext.vue'
@@ -607,18 +609,21 @@ const metaMap = {
 }
 
 export default {
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () { this.refreshBoard() })],
   inject: ['currentMenuTitle'],
   components: { PurchaseSalesDemands, PurchaseSalesCustomContext, PurchaseAttachmentPanel, PurchasePaymentPlanDialog: () => import('@/components/finance/PurchasePaymentPlanDialog.vue') },
   props: { mode: { type: String, required: true } },
   data: () => ({
     boardView: 'documents',
+    documentsDirty: false,
     rows: [],
     total: 0,
     page: 1,
     perPage: 10,
     listRevision: 0,
+    listLoading: false,
     detailRevision: 0,
+    detailLoading: false,
     filters: { management_scope: '', keyword: '', status: '', dateRange: [] },
     selected: null,
     paymentPlanVisible: false,
@@ -648,7 +653,7 @@ export default {
         { label: '明细行数', prop: 'request_summary.line_count', width: 76, align: 'right' },
         { label: '需求总量', prop: 'request_summary.request_qty', width: 96, align: 'right' },
         { label: '剩余未转', prop: 'request_summary.remaining_qty', width: 96, align: 'right' },
-        { label: '期望日期', prop: 'request_summary.expected_date', width: 100 },
+        { label: '采购交期', prop: 'request_summary.expected_date', width: 100 },
         { label: '状态', prop: 'request_status', tag: true, width: 90 }
       ]
       if (this.mode === 'plans') return [
@@ -695,12 +700,37 @@ export default {
       ]
     }
   },
-  mounted() { this.bootstrap() },
-  beforeDestroy() { this.listRevision++; this.detailRevision++ },
+  mounted() {
+    window.addEventListener('erp:purchase-saved', this.onPurchaseSaved)
+    this.bootstrap()
+  },
+  beforeDestroy() {
+    window.removeEventListener('erp:purchase-saved', this.onPurchaseSaved)
+    this.listRevision++
+    this.detailRevision++
+  },
   watch: {
+    boardView(view) {
+      // 待采组件切入时由 created 取数，单据列表则一直保留在父组件，切回时才更新。
+      if (view === 'sales-demands') this.documentsDirty = true
+      else if (this.documentsDirty) this.load({ preserveDetail: true })
+    },
     mode() { this.boardView = 'documents'; this.listRevision++; this.closeDetail(); this.page = 1; this.paymentPlanVisible = false; this.paymentPlanOrderId = 0; this.bootstrap() }
   },
   methods: {
+    onPurchaseSaved({ detail: type }) {
+      if (!this.isPageRouteActive) return
+      if (this.boardView === 'sales-demands' || this.mode === `${type}s`) this.refreshBoard()
+    },
+    refreshBoard() {
+      // 切回时上次请求可能早于保存。让新请求覆盖旧请求，由各列表的 revision 拦截迟到响应。
+      if (this.boardView === 'sales-demands') {
+        this.documentsDirty = true
+        this.$refs.salesDemands?.load()
+      } else if (['requests', 'orders'].includes(this.mode) || !this.listLoading) {
+        this.load({ preserveDetail: true })
+      }
+    },
     approval(row) { return purchaseApproval(row, this.$can) },
     scopeLabel(scope) { return purchaseScopeLabel(scope) },
     scopeIssue(document) { return purchaseScopeIssue(document) },
@@ -712,6 +742,7 @@ export default {
     },
     closeDetail() {
       this.detailRevision++
+      this.detailLoading = false
       this.selected = null
       this.allocationTrace = { visible: false, line: null, keyword: '' }
       this.clearPreview()
@@ -832,8 +863,10 @@ export default {
       }
       return this.reloadDetail(id)
     },
-    async load() {
+    async load({ preserveDetail = false } = {}) {
+      if (this.boardView === 'documents') this.documentsDirty = false
       const revision = ++this.listRevision
+      this.listLoading = true
       const detailRevision = this.detailRevision
       const params = { keyword: this.filters.keyword, status: this.filters.status, management_scope: this.filters.management_scope || undefined, page: this.page, per_page: this.perPage }
       if (this.filters.dateRange && this.filters.dateRange.length === 2) {
@@ -846,6 +879,8 @@ export default {
       } catch (error) {
         if (revision === this.listRevision) this.$message.error(error.userMessage || '单据列表加载失败')
         return
+      } finally {
+        if (revision === this.listRevision) this.listLoading = false
       }
       if (revision !== this.listRevision) return
       this.rows = (res.data.data || []).map(row => ({ ...row, receipt_quantity_summary: this.receiptQuantitySummary(row) }))
@@ -853,6 +888,11 @@ export default {
       // 按 ID 打开的到货单可能不在本页，列表的迟到响应不能覆盖用户刚选中的详情。
       if (detailRevision !== this.detailRevision) return
       const currentId = this.selected && this.selected.id
+      // 按 ID 打开的到货单或回收站单据可能不在本页，切回时不能据此关闭弹窗。
+      if (preserveDetail && currentId) {
+        if (!this.detailLoading && this.previewState !== 'loading') await this.reloadDetail(currentId)
+        return
+      }
       const next = currentId ? this.rows.find(r => Number(r.id) === Number(currentId)) : null
       if (next) await this.reloadDetail(next.id)
       else if (currentId) this.closeDetail()
@@ -860,6 +900,7 @@ export default {
     async reloadDetail(id, focusPreview = false) {
       if (!id) return
       const revision = ++this.detailRevision
+      this.detailLoading = true
       const mode = this.mode
       this.clearPreview()
       const isDeleted = Boolean(this.selected && this.selected.deleted_at)
@@ -871,6 +912,8 @@ export default {
           this.$message.error(error.response?.status === 404 ? '目标单据不存在或已删除' : (error.userMessage || '单据详情加载失败'))
         }
         return
+      } finally {
+        if (revision === this.detailRevision) this.detailLoading = false
       }
       if (revision !== this.detailRevision || mode !== this.mode) return
       this.selected = res.data
@@ -1203,7 +1246,7 @@ export default {
         request_qty: this.quantityByUnit(lines, 'purchase_quantity', false),
         converted_qty: this.quantityByUnit(lines, line => line.converted_qty ?? line.planned_qty ?? 0, false),
         remaining_qty: this.quantityByUnit(lines, 'remaining_qty', false),
-        expected_date: first.expected_date || row.required_date || '--',
+        expected_date: row.required_date || first.expected_date || '--',
         priority: first.priority || row.priority || '--'
       }
     },
@@ -1235,7 +1278,7 @@ export default {
         if (row.audit_status === 'pending') return { text: '待审核', type: 'warning', sub: this.approval(row).reason }
         if (row.order_status === 'partially_ordered') return { text: '部分生成订单', type: 'warning' }
         if (['order_generated', 'ordered'].includes(row.order_status)) return { text: '已生成订单', type: 'success' }
-        return { text: '待生成订单', type: 'primary', sub: '审核已通过' }
+        return { text: '待生成订单', type: 'warning', sub: '审核已通过' }
       }
       if (this.mode === 'orders') {
         if (row.purchase_status === 'cancelled') return { text: '已取消', type: 'info' }
@@ -1248,7 +1291,7 @@ export default {
         const partial = row.receipt_status === 'partial'
         if (overdue > 0) return { text: partial ? '部分到货·逾期' : '逾期未到货', type: 'danger', sub: `已超预计到货 ${overdue} 天` }
         if (partial) return { text: '部分到货', type: 'warning', sub: row.expected_arrival_date ? `预计 ${String(row.expected_arrival_date).slice(5, 10)} 到齐` : '' }
-        return { text: '待到货', type: 'primary', sub: row.expected_arrival_date ? `预计 ${String(row.expected_arrival_date).slice(5, 10)} 到货` : '未填写预计到货' }
+        return { text: '待到货', type: 'warning', sub: row.expected_arrival_date ? `预计 ${String(row.expected_arrival_date).slice(5, 10)} 到货` : '未填写预计到货' }
       }
       const status = row.request_status || row.plan_status || row.purchase_status || row.confirm_status || row.receipt_status || row.status
       return { text: this.labelOf(status), type: this.tagType(status) }
@@ -1437,8 +1480,11 @@ export default {
   border-color: #008b4b;
   box-shadow: -1px 0 0 0 #008b4b;
 }
-.purchase-sales-tabs ::v-deep .el-radio-button__inner:hover {
+.purchase-sales-tabs ::v-deep .el-radio-button__orig-radio:not(:checked) + .el-radio-button__inner:hover {
   color: #008b4b;
+}
+.purchase-sales-tabs ::v-deep .el-radio-button:focus:not(.is-focus):not(:active):not(.is-disabled) {
+  box-shadow: 0 0 0 2px #bbf7d0;
 }
 
 .purchase-page {
@@ -1520,6 +1566,7 @@ export default {
 }
 
 .head-actions .el-button + .el-button,
+.dialog-footer-custom .el-button + .el-button,
 .filter-actions .el-button + .el-button {
   margin-left: 0;
 }
@@ -1714,8 +1761,12 @@ export default {
   border-radius: 4px;
 }
 
-::v-deep .el-pagination.is-background .el-pager li:not(.disabled):hover {
+::v-deep .el-pagination.is-background .el-pager li:not(.disabled):not(.active):hover {
   color: #008b4b !important;
+}
+
+::v-deep .el-loading-spinner .path {
+  stroke: #008b4b;
 }
 
 ::v-deep .current-purchase-row td {
@@ -1757,9 +1808,12 @@ export default {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  padding-right: 32px;
 }
 
 .dialog-title-left {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: 8px;

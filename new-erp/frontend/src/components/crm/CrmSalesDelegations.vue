@@ -24,7 +24,7 @@
       <footer class="crm-pager"><el-pagination background layout="total, sizes, prev, pager, next, jumper" :total="total" :current-page.sync="query.page" :page-size.sync="query.per_page" :page-sizes="[10,20,50,100]" @size-change="search" @current-change="load" /></footer>
     </section>
 
-    <el-dialog class="crm-dialog" :title="selfService ? '安排我的销售代班' : '新增销售代班'" :visible.sync="editor.visible" width="780px" append-to-body :close-on-click-modal="false" :before-close="closeCreate">
+    <el-dialog class="crm-dialog" :title="selfService ? '安排我的销售代班' : '新增销售代班'" :visible="editor.visible && tabActive" width="780px" append-to-body :close-on-click-modal="false" :before-close="closeCreate">
       <el-form v-if="editor.visible" label-width="106px" size="small" :disabled="editor.saving">
         <div class="crm-form-grid">
           <el-form-item :label="selfService ? '请假销售' : '原负责销售'" required><el-input v-if="selfService" :value="staffLabel(currentUser)" disabled /><paged-record-select v-else :key="'owner-' + session" v-model="editor.form.owner_legacy_id" :request="listStaff" :category-request="staffCategories" :params="{ effective_only: 1 }" :columns="staffColumns" :label="staffLabel" title="选择原负责销售" placeholder="搜索在职销售" :disabled="editor.saving" /></el-form-item>
@@ -57,12 +57,16 @@ export default {
     currentUser: { type: Object, default: () => ({}) }
   },
   data: () => ({
+    tabActive: true,
     rows: [], total: 0, query: blankQuery(), loading: false, error: '', sequence: 0, session: 0, endingId: null,
     statuses: { scheduled: '未开始', active: '代班中', expired: '已到期', ended: '已提前结束' },
     staffColumns: [{ prop: 'name', label: '销售人员' }, { prop: 'department_name', label: '所属部门' }],
     editor: { visible: false, saving: false, form: blankForm() }
   }),
   created() { this.load() },
+  // 弹窗挂在 body 上，停用时只隐藏浮层，保留已填写的代班信息。
+  deactivated() { this.tabActive = false },
+  activated() { this.tabActive = true },
   beforeDestroy() { this.sequence += 1; this.session += 1 },
   methods: {
     listStaff({ category_id, ...params }) {

@@ -3,6 +3,7 @@
 namespace App\Services\Erp\Manufacturing;
 
 use App\Services\Erp\CuttingDecimal;
+use App\Services\Erp\Inventory\ProductionInventoryPosting;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -57,7 +58,9 @@ final class PurchaseCostManufacturingRecalculator
             'mfg_material_return_dispositions' => ['id', 'return_line_id', 'action', 'qty', 'cost_amount', 'inventory_transaction_id'],
             'mfg_cutting_batches' => ['id', 'work_order_id', 'cutting_run_id', 'status', 'input_lines', 'remnants', 'net_cost_amount', 'pool_measure', 'allocated_measure', 'allocated_cost_amount'],
             'mfg_cutting_allocations' => ['id', 'cutting_batch_id', 'work_order_id', 'unit_ids', 'qty', 'measure', 'cost_amount'],
-            'mfg_cutting_runs' => ['id', 'status', 'lines', 'material_cost_amount'],
+            'mfg_cutting_runs' => ['id', 'mode', 'status', 'lines', 'material_cost_amount', 'run_no', 'output_item_id',
+                'output_qty', 'output_warehouse_id', 'output_location_id', 'inventory_receipt_transaction_id'],
+            'mfg_cutting_run_inputs' => ['id', 'cutting_run_id', 'item_id', 'qty', 'picks', 'status', 'cost_amount', 'inventory_transaction_id', 'reversal_transaction_id'],
             'mfg_cutting_run_allocations' => ['id', 'cutting_run_id', 'work_order_id', 'line_key', 'unit_ids', 'pieces', 'material_qty', 'cost_amount'],
             'mfg_receipts' => ['id', 'work_order_id', 'status', 'qty', 'serial_nos', 'cost_amount', 'inventory_transaction_id'],
             'mfg_work_order_units' => ['id', 'work_order_id', 'serial_no', 'inventory_serial_id', 'status'],
@@ -136,7 +139,7 @@ final class PurchaseCostManufacturingRecalculator
         if ($this->facts !== null) return $this->facts;
         $facts = [];
         foreach (['mfg_work_orders', 'mfg_material_issues', 'mfg_material_returns', 'mfg_material_return_lines', 'mfg_material_return_dispositions', 'mfg_cutting_batches',
-            'mfg_cutting_allocations', 'mfg_cutting_runs', 'mfg_cutting_run_allocations', 'mfg_receipts',
+            'mfg_cutting_allocations', 'mfg_cutting_runs', 'mfg_cutting_run_inputs', 'mfg_cutting_run_allocations', 'mfg_receipts',
             'mfg_work_order_units', 'mfg_unit_components', 'mfg_unit_component_removals', 'inventory_serials', 'inventory_serial_events',
             'inventory_balances', 'cancellation_production_dispositions', 'material_holdings', 'material_movements',
             'mfg_cutting_remnant_receipts'] as $name) {
@@ -152,9 +155,16 @@ final class PurchaseCostManufacturingRecalculator
                     ->orWhereIn('id', array_keys($this->scopeBatches))
                     ->orWhereIn('id', DB::table('erp_mfg_cutting_allocations')->whereIn('work_order_id', $workOrderIds)->select('cutting_batch_id'))
                     ->orWhereIn('cutting_run_id', DB::table('erp_mfg_cutting_run_allocations')->whereIn('work_order_id', $workOrderIds)->select('cutting_run_id')));
-                elseif ($name === 'mfg_cutting_runs') $query->where(fn ($q) => $q->whereIn('id', array_keys($this->scopeRuns))
-                    ->orWhereIn('id', DB::table('erp_mfg_cutting_run_allocations')->whereIn('work_order_id', $workOrderIds)->select('cutting_run_id')));
-                elseif ($name === 'mfg_unit_component_removals') $query->whereIn('component_id', array_keys($facts['mfg_unit_components']));
+                elseif ($name === 'mfg_cutting_runs') {
+                    // 调价范围已含全部关联批次。单工单归集保留旧 BOM 领件关联，避免 OR 子查询扩大锁范围。
+                    $runIds = $this->onlyWorkOrder === null ? array_keys($this->scopeRuns)
+                        : DB::table('erp_mfg_cutting_run_allocations')->whereIn('work_order_id', $workOrderIds)->select('cutting_run_id');
+                    $query->whereIn('id', $runIds)->lockForUpdate();
+                } elseif ($name === 'mfg_cutting_run_inputs') {
+                    $freeIds = array_keys(array_filter($facts['mfg_cutting_runs'], fn ($run) => $run->mode === 'free_stock'));
+                    if (!$freeIds) { $facts[$name] = []; continue; }
+                    $query->whereIn('cutting_run_id', $freeIds)->lockForUpdate();
+                } elseif ($name === 'mfg_unit_component_removals') $query->whereIn('component_id', array_keys($facts['mfg_unit_components']));
                 elseif ($name === 'inventory_serials') $query->whereIn('id', collect($facts['mfg_material_issues'])->flatMap(fn ($i) =>
                     collect($this->json($i->issue_lines))->flatMap(fn ($l) => collect($l['picks'] ?? [])->flatMap(fn ($p) => $p['serial_ids'] ?? [])))
                     ->merge(collect($facts['mfg_work_order_units'])->pluck('inventory_serial_id')->filter())->unique()->all());
@@ -179,13 +189,31 @@ final class PurchaseCostManufacturingRecalculator
             $serialNos = collect($origins)->flatMap(fn ($r) => $this->json($r->serial_nos))->all();
             $facts['mfg_work_order_units'] += DB::table('erp_mfg_work_order_units')->whereIn('serial_no', $serialNos)->orderBy('id')->get()->keyBy('id')->all();
         }
+        $bomRuns = []; $transactions = [];
+        foreach ($facts['mfg_cutting_runs'] as $run) {
+            if ($run->mode !== 'free_stock') $bomRuns[] = $run->id;
+            elseif ($run->inventory_receipt_transaction_id) $transactions[] = $run->inventory_receipt_transaction_id;
+        }
+        foreach ($facts['mfg_cutting_run_inputs'] as $input) {
+            $transactions[] = $input->inventory_transaction_id;
+            if ($input->reversal_transaction_id) $transactions[] = $input->reversal_transaction_id;
+        }
         $query = DB::table('erp_inventory_transaction_items')->whereIn('source_type', ['mfg_material_issue', 'mfg_material_return', 'mfg_material_return_disposition', 'mfg_cutting_batch', 'mfg_cutting_run', 'mfg_receipt']);
-        $query->where(function ($q) use ($facts) {
+        $query->where(function ($q) use ($facts, $bomRuns) {
             foreach (['mfg_material_issue' => 'mfg_material_issues', 'mfg_material_return' => 'mfg_material_returns', 'mfg_material_return_disposition' => 'mfg_material_return_dispositions',
-                'mfg_cutting_batch' => 'mfg_cutting_batches', 'mfg_cutting_run' => 'mfg_cutting_runs', 'mfg_receipt' => 'mfg_receipts'] as $type => $name)
+                'mfg_cutting_batch' => 'mfg_cutting_batches', 'mfg_receipt' => 'mfg_receipts'] as $type => $name)
                 $q->orWhere(fn ($where) => $where->where('source_type', $type)->whereIn('source_id', array_keys($facts[$name])));
+            $q->orWhere(fn ($where) => $where->where('source_type', 'mfg_cutting_run')->whereIn('source_id', $bomRuns));
         });
         $facts['movements'] = $query->orderBy('id')->get()->keyBy('id')->all();
+        // 持有批次锁后按正式流水主键当前读，避免等待期间已撤销或已入库却仍按旧快照计价。
+        if ($transactions) {
+            $facts['movements'] += DB::table('erp_inventory_transaction_items as m')
+                ->join('erp_inventory_transactions as t', 't.id', '=', 'm.transaction_id')
+                ->whereIntegerInRaw('m.transaction_id', $transactions)->where('t.posting_status', 'posted')
+                ->whereColumn('m.source_type', 't.source_type')->whereColumn('m.source_id', 't.source_id')
+                ->select('m.*', 't.transaction_type')->orderBy('m.id')->lockForUpdate()->get()->keyBy('id')->all();
+        }
         return $this->facts = $facts;
     }
 
@@ -211,7 +239,9 @@ final class PurchaseCostManufacturingRecalculator
         }
         $serialSources = [];
         foreach ($f['mfg_material_issues'] as $issue) {
-            $lines = collect($this->json($issue->issue_lines))->keyBy('material_id');
+            $rows = $this->json($issue->issue_lines);
+            if (($rows[0]['mode'] ?? null) === 'actual_report') continue;
+            $lines = collect($rows)->keyBy('material_id');
             foreach ($bySource['mfg_material_issue'][$issue->id] ?? [] as $m) if (bccomp((string) $m->change_qty, '0', 8) < 0 && ($line = $lines->get($m->source_item_id))) {
                 $parts = $this->sourceSerialParts($line, $m, $f, $this->different($cost($m), $m->cost_amount) || isset($collectWorkOrders[(int) $issue->work_order_id]));
                 if ($parts) $serialSources[$m->id] = $parts;
@@ -260,7 +290,22 @@ final class PurchaseCostManufacturingRecalculator
             if ($this->different($amount, $d->cost_amount)) $put('mfg_material_return_dispositions', (int) $d->id, ['cost_amount' => $amount]);
         }
         foreach ($f['mfg_material_issues'] as $issue) {
-            $lines = collect($this->json($issue->issue_lines))->keyBy('material_id'); $total = '0'; $issueChanged = false;
+            $rows = $this->json($issue->issue_lines);
+            if (($rows[0]['mode'] ?? null) === 'actual_report' && ($rows[0]['status'] ?? null) === 'revoked') {
+                // 采购调价仍沿原出库重算对应冲回流水，净材料成本和逐台成本都必须保持为零。
+                $movements = $bySource['mfg_material_issue'][$issue->id] ?? [];
+                $returns = collect($movements)->where('transaction_id', $rows[0]['reversal_transaction_id']);
+                foreach ($movements as $out) {
+                    if (bccomp((string) $out->change_qty, '0', 8) >= 0) continue;
+                    $matches = $returns->where('item_id', $out->item_id)->where('warehouse_id', $out->warehouse_id)
+                        ->where('location_id', $out->location_id)->whereStrict('batch_no', $out->batch_no);
+                    if ($matches->count() !== 1 || bccomp((string) $matches->first()->change_qty, $this->abs($out->change_qty), 8) !== 0)
+                        $this->fail('已撤销实耗缺少对应批次的冲回明细，请核对原流水。');
+                    $derived[$matches->first()->id] = $this->abs($cost($out));
+                }
+                continue;
+            }
+            $lines = collect($rows)->keyBy('material_id'); $total = '0'; $issueChanged = false;
             foreach ($bySource['mfg_material_issue'][$issue->id] ?? [] as $m) {
                 if (bccomp((string) $m->change_qty, '0', 8) >= 0) continue;
                 $amount = $this->abs($cost($m)); $old = $this->abs($m->cost_amount); $total = bcadd($total, $amount, 4);
@@ -367,7 +412,13 @@ final class PurchaseCostManufacturingRecalculator
             }
             if (isset($changedBatches[$batch->id])) $put('mfg_cutting_batches', (int) $batch->id, ['allocated_cost_amount' => $allocated]);
         }
+        $inputsByRun = [];
+        foreach ($f['mfg_cutting_run_inputs'] as $input) $inputsByRun[$input->cutting_run_id][] = $input;
         foreach ($f['mfg_cutting_runs'] as $run) {
+            if ($run->mode === 'free_stock') {
+                $derived += $this->freeStockCosts($run, $inputsByRun[$run->id] ?? [], $bySource, $cost, $put);
+                continue;
+            }
             $lines = $this->json($run->lines); $totals = []; $changed = false;
             foreach ($f['mfg_cutting_batches'] as $batch) if ((int) $batch->cutting_run_id === (int) $run->id
                 && !(!empty(data_get($this->json($batch->input_lines), '0.physical_material_id')) && data_get($this->json($batch->input_lines), '0.mode') === 'sheet')) {
@@ -454,6 +505,71 @@ final class PurchaseCostManufacturingRecalculator
             'serial_costs' => $serialCosts, 'receipt_serial_costs' => $receiptSerialCosts, 'old_serial_costs' => $oldSerialCosts];
     }
 
+    /** 自由开料只通过正式入库向下游传递材料成本，不能再参与 BOM 领件分摊。 */
+    private function freeStockCosts(object $run, array $inputs, array $bySource, callable $cost, callable $put): array
+    {
+        $derived = []; $total = '0.0000'; $oldTotal = '0.0000'; $active = 0;
+        foreach ($inputs as $input) {
+            $revoked = $input->status === 'revoked';
+            if ((!$revoked && $input->status !== 'active') || $revoked !== (bool) $input->reversal_transaction_id)
+                $this->fail('集中开料原料登记与撤销状态不一致，请核对原单。');
+            $out = []; $returns = []; $qty = '0'; $old = '0'; $amount = '0';
+            foreach ($bySource['mfg_cutting_run_input'][$input->id] ?? [] as $m) {
+                $key = $m->warehouse_id.':'.$m->location_id.':'.$m->unit_id.':'.$m->material_lot_id.':'.$m->batch_no;
+                if ((int) $m->item_id !== (int) $input->item_id) $this->fail('集中开料实耗与原库存物料不一致。');
+                if ((int) $m->transaction_id === (int) $input->inventory_transaction_id
+                    && $m->transaction_type === ProductionInventoryPosting::CUTTING_RUN_ISSUE
+                    && bccomp((string) $m->change_qty, '0', 8) < 0 && !isset($out[$key])
+                    && bccomp((string) $m->cost_amount, '0', 4) <= 0 && bccomp($cost($m), '0', 4) <= 0) {
+                    $out[$key] = $m;
+                    $qty = bcsub($qty, (string) $m->change_qty, 8);
+                    $old = bcsub($old, (string) $m->cost_amount, 4);
+                    $amount = bcsub($amount, $cost($m), 4);
+                } elseif ($revoked && (int) $m->transaction_id === (int) $input->reversal_transaction_id
+                    && $m->transaction_type === ProductionInventoryPosting::CUTTING_RUN_INPUT_REVERSAL && !isset($returns[$key])) {
+                    $returns[$key] = $m;
+                } else $this->fail('集中开料实耗缺少唯一的出库或冲回来源。');
+            }
+            if (!$out || bccomp($qty, (string) $input->qty, 8) !== 0 || count($out) !== count($this->json($input->picks))
+                || $this->different($revoked ? '0' : $old, $input->cost_amount))
+                $this->fail('集中开料原料实耗与库存流水数量或金额不一致。');
+            if ($revoked) {
+                // 每个库存批次有自己的舍入尾差，逐行取原出库的新金额冲回，不能按整笔均价重分。
+                if (count($returns) !== count($out)) $this->fail('集中开料撤销缺少对应的原批次冲回明细。');
+                foreach ($out as $key => $source) {
+                    $back = $returns[$key] ?? null;
+                    if (!$back || bccomp((string) $back->change_qty, $this->abs($source->change_qty), 8) !== 0
+                        || $this->different($back->cost_amount, $this->abs($source->cost_amount)))
+                        $this->fail('集中开料原批次冲回的数量或金额不一致。');
+                    $derived[$back->id] = bcsub('0', $cost($source), 4);
+                }
+                continue;
+            }
+            ++$active;
+            $oldTotal = bcadd($oldTotal, $old, 4);
+            $total = bcadd($total, $amount, 4);
+            if ($this->different($old, $amount)) $put('mfg_cutting_run_inputs', (int) $input->id, ['cost_amount' => $amount]);
+        }
+        if ($this->different($oldTotal, $run->material_cost_amount)) $this->fail('集中开料原批次成本与有效实耗合计不一致。');
+        if (bccomp($total, '99999999999999.9999', 4) > 0) $this->fail('重估后的集中开料批次成本超过金额精度范围。');
+        if ($this->different($oldTotal, $total)) $put('mfg_cutting_runs', (int) $run->id, ['material_cost_amount' => $total]);
+        $receipts = $bySource['mfg_cutting_run'][$run->id] ?? [];
+        if (bccomp((string) $run->output_qty, '0', 4) === 0) {
+            if ($receipts || $run->inventory_receipt_transaction_id) $this->fail('零产出的集中开料批次存在入库流水。');
+            return $derived;
+        }
+        $receipt = $receipts[0] ?? null;
+        if (!$active || $run->status !== 'finished' || count($receipts) !== 1
+            || $receipt->transaction_type !== ProductionInventoryPosting::CUTTING_RUN_RECEIPT
+            || (int) $receipt->transaction_id !== (int) $run->inventory_receipt_transaction_id
+            || (int) $receipt->item_id !== (int) $run->output_item_id || $receipt->batch_no !== $run->run_no || $receipt->material_lot_id !== null
+            || (int) $receipt->warehouse_id !== (int) $run->output_warehouse_id || (int) $receipt->location_id !== (int) $run->output_location_id
+            || bccomp((string) $receipt->change_qty, (string) $run->output_qty, 8) !== 0 || $this->different($receipt->cost_amount, $oldTotal))
+            $this->fail('集中开料产出与正式入库流水不一致，请核对原批次。');
+        $derived[$receipt->id] = $total;
+        return $derived;
+    }
+
     private function projection(array $costs): array
     {
         $this->projectedSerialCosts = []; $derived = [];
@@ -472,14 +588,15 @@ final class PurchaseCostManufacturingRecalculator
     {
         $signature = hash('sha256', json_encode([$costs, $this->purchaseSerialCosts, $this->purchaseOldSerialCosts], JSON_THROW_ON_ERROR));
         if ($signature === $this->scopeSignature) return (bool) ($this->scopeOrders || $this->scopeBatches || $this->scopeRuns);
-        $orders = []; $batches = []; $runs = []; $issues = [];
+        $orders = []; $batches = []; $runs = []; $issues = []; $inputIds = [];
         foreach (array_chunk(array_keys($costs), 1000) as $ids) {
             $rows = DB::table('erp_inventory_transaction_items')->whereIn('id', $ids)->whereIn('source_type',
-                ['mfg_material_issue', 'mfg_material_return', 'mfg_material_return_disposition', 'mfg_cutting_batch', 'mfg_cutting_run', 'mfg_receipt'])->get();
+                ['mfg_material_issue', 'mfg_material_return', 'mfg_material_return_disposition', 'mfg_cutting_batch', 'mfg_cutting_run', 'mfg_cutting_run_input', 'mfg_receipt'])->lockForUpdate()->get();
             foreach ($rows as $m) {
                 if (!$this->different($costs[$m->id], $m->cost_amount)) continue;
                 if ($m->source_type === 'mfg_cutting_batch') $batches[(int) $m->source_id] = true;
                 elseif ($m->source_type === 'mfg_cutting_run') $runs[(int) $m->source_id] = true;
+                elseif ($m->source_type === 'mfg_cutting_run_input') $inputIds[(int) $m->source_id] = true;
                 else {
                     $table = ['mfg_material_issue' => 'erp_mfg_material_issues', 'mfg_material_return' => 'erp_mfg_material_returns',
                         'mfg_material_return_disposition' => 'erp_mfg_material_return_dispositions', 'mfg_receipt' => 'erp_mfg_receipts'][$m->source_type];
@@ -487,6 +604,11 @@ final class PurchaseCostManufacturingRecalculator
                     if ($id) $orders[(int) $id] = true;
                 }
             }
+        }
+        if ($inputIds) {
+            $parents = DB::table('erp_mfg_cutting_run_inputs')->whereIntegerInRaw('id', array_keys($inputIds))->lockForUpdate()->pluck('cutting_run_id');
+            if ($parents->count() !== count($inputIds)) $this->fail('集中开料原料流水缺少对应的实耗记录。');
+            foreach ($parents as $id) $runs[(int) $id] = true;
         }
         $changedSerials = array_keys(array_filter($this->purchaseSerialCosts, fn ($value, $id) => !isset($this->purchaseOldSerialCosts[$id])
             || $this->different($value, $this->purchaseOldSerialCosts[$id]), ARRAY_FILTER_USE_BOTH));

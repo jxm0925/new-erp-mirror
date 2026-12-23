@@ -64,7 +64,7 @@ export const SECTION_GROUPS = {
     { name: '订单与履约交付', paths: ['/sales/orders', '/sales/shipments', '/sales/returns', '/sales/aftersales'] }
   ],
   finance: [
-    { name: '收付款与往来结算', paths: ['/finance/receipts', '/finance/payments', '/finance/payables', '/finance/invoices'] },
+    { name: '收付款与往来结算', paths: ['/finance/receipts', '/finance/payments', '/finance/payment-requests', '/finance/payables', '/finance/invoices'] },
     { name: '资金账户与换汇', paths: ['/finance/accounts', '/finance/transfers', '/finance/account-valuations'] },
     { name: '财务统计与规则', paths: ['/finance/statistics', '/finance/funding-policies'] }
   ],

@@ -427,6 +427,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import CrmProgressControls from '@/components/crm/CrmProgressControls.vue'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
@@ -489,7 +490,9 @@ const ACTION_META = [
 ]
 
 export default {
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+    if (this.metadataReady && !this.loading) this.load({ preserveView: true })
+  })],
   name: 'CrmLeadList',
   components: { EntityDetailDialogHost, CrmProgressControls, CrmListViewControls, CrmLeadFormDialog, CrmLeadActionDialog, CrmFollowupDialog, CrmIdentityReviewDialog, CrmOpportunityFormDialog },
   data: () => ({
@@ -842,8 +845,8 @@ export default {
       this.query.due = this.query.due === dueVal ? '' : dueVal
       this.search()
     },
-    async load() {
-      this.syncRouteQuery()
+    async load(options) {
+      if (!options?.preserveView) this.syncRouteQuery()
       const sequence = ++this.sequence
       this.loading = true
       this.error = ''

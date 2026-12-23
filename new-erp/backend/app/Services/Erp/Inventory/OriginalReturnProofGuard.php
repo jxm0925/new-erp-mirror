@@ -16,6 +16,8 @@ class OriginalReturnProofGuard
 {
     private const RULES = [
         'sales_return_inbound' => 'sales_shipment_outbound',
+        ProductionInventoryPosting::ACTUAL_MATERIAL_REVERSAL => 'production_material_issue_outbound',
+        ProductionInventoryPosting::CUTTING_RUN_INPUT_REVERSAL => ProductionInventoryPosting::CUTTING_RUN_ISSUE,
     ];
 
     public function __construct(private readonly WarehouseManagementScopeService $scope)
@@ -38,6 +40,13 @@ class OriginalReturnProofGuard
             $source = InventoryTransactionItem::query()->with('transaction')->whereKey($sourceId)->lockForUpdate()->first();
             if (!$source || $source->transaction?->transaction_type !== $originalType) {
                 throw ValidationException::withMessages(['stock' => '历史退回缺少对应业务的原出库流水证明。']);
+            }
+            // 旧 BOM 批次和逐笔实耗共用出库类型，撤销只能引用同一笔登记，不能挪用旧批次的证明。
+            if ($transaction->transaction_type === ProductionInventoryPosting::CUTTING_RUN_INPUT_REVERSAL
+                && ($transaction->source_type !== 'mfg_cutting_run_input'
+                    || $source->transaction->source_type !== $transaction->source_type
+                    || (int) $source->transaction->source_id !== (int) $transaction->source_id)) {
+                throw ValidationException::withMessages(['stock' => '撤销原料实耗必须使用本笔登记的原出库流水。']);
             }
             $item = $this->scope->assertOriginalReturn($source, array_replace($line, ['change_qty' => $quantity]));
             $restored = bcadd($restored, $quantity, 8);

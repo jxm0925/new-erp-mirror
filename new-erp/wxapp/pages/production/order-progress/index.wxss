@@ -1,5 +1,19 @@
 @import "../shared.wxss";
 @import "../final.wxss";
+@import "../order-card.wxss";
+
+.progress-page .wo-main-card {
+  min-height: 108rpx;
+}
+.progress-main .f-card {
+  padding: 0;
+  margin: 0;
+  box-shadow: none;
+}
+.progress-main .f-heading {
+  padding-bottom: 16rpx;
+  border-bottom: 1rpx solid #edf1f5;
+}
 .progress-sticky {
   position: fixed;
   z-index: 20;
@@ -23,4 +37,41 @@
   gap: 10rpx 20rpx;
   padding-top: 8rpx;
   font-size: 23rpx;
+}
+.shipment-logistics,
+.shipment-location {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6rpx 18rpx;
+  color: #475569;
+  font-size: 23rpx;
+}
+.shipment-logistics {
+  padding: 14rpx 16rpx;
+  margin-bottom: 16rpx;
+  background: #f8fafc;
+  border-radius: 14rpx;
+}
+.shipment-item {
+  padding-top: 16rpx;
+  border-top: 1rpx solid #edf1f5;
+}
+.shipment-item + .shipment-item {
+  margin-top: 16rpx;
+}
+.shipment-item .progress-product {
+  flex-basis: 280rpx;
+}
+.shipment-spec {
+  margin-top: 6rpx;
+  color: #64748b;
+  font-size: 23rpx;
+}
+.shipment-location {
+  margin-top: 8rpx;
+}
+.shipment-state {
+  margin-left: auto;
+  font-weight: 700;
+  font-size: 24rpx;
 }

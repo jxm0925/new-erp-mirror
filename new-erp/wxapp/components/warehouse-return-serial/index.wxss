@@ -130,7 +130,7 @@
 .return-serial-summary {
   text-align: center;
   background: #fff5f5;
-  border: 1rpx solid #ffccc7;
+  border: 1rpx solid #fecaca;
   border-radius: 16rpx;
   padding: 16rpx 12rpx;
   font-size: 28rpx;

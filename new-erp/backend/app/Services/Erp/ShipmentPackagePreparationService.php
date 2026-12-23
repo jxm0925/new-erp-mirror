@@ -22,18 +22,34 @@ final class ShipmentPackagePreparationService
 
     public function freezeRequirements(SalesShipment $shipment): void
     {
+        $covered = $shipment->packingContents()->current()->pluck('shipment_line_id')->flip();
         foreach ($shipment->lines()->current()->get() as $line) {
             if (! empty($line->serial_snapshot['deferred_serial_selection']) && empty($line->serial_snapshot['inventory_serial_ids'])) continue;
+            if ($covered->has($line->id) || ($line->line_status === 'prepared' && $line->packing_routing_snapshot !== null)) continue;
             if ($line->packing_source_snapshot === null) {
                 $context = app(ShipmentSourceResolver::class)->contextForShipmentLine($line);
-                $line->fill(['packing_routing_snapshot' => $context['routing_snapshot'] ?? null,
-                    'packing_source_snapshot' => $context['source_rows'] ?? []]);
+                $line->packing_routing_snapshot ??= $context['routing_snapshot'] ?? null;
+                $line->packing_source_snapshot = $context['source_rows'] ?? [];
             }
-            if (in_array($line->line_status, ['draft', 'pending_outbound', 'prepared'], true)
-                && $this->policy->shipmentNodes($line->packing_routing_snapshot)->isEmpty() && $this->policy->isDirectDispatchableAccessory($line)) {
-                // 冻结系统直发节点，使来源追溯、候选人员、实际装车及零提成都引用同一事实。
-                $line->packing_routing_snapshot = ['routing_id' => null, 'version' => null, 'output_item_id' => (int) $line->item_id,
-                    'direct_accessory' => true, 'operations' => [$this->directLoadingNode()]];
+            // 只在拣配前重查兜底行。移位后再次冻结时，已执行的路线和历史免打包约定必须保持不变。
+            $nodes = $this->policy->shipmentNodes($line->packing_routing_snapshot);
+            if (in_array($line->line_status, ['draft', 'pending_outbound'], true) && ! empty($line->packing_routing_snapshot['direct_accessory'])) {
+                $orderLine = $line->orderLine;
+                $master = app(ProductionMasterDataService::class);
+                $matches = $master->defaultRoutingMatches((int) $line->item_id,
+                    $orderLine?->product_id ? (int) $orderLine->product_id : null,
+                    $orderLine?->sku_id ? (int) $orderLine->sku_id : null, false);
+                $route = $matches->count() === 1 ? $master->snapshot($matches->first(), (int) $line->item_id) : null;
+                if ($this->policy->shipmentNodes($route)->isNotEmpty()) {
+                    $line->packing_routing_snapshot = $route;
+                } elseif (! $this->policy->isDirectDispatchableAccessory($line)) {
+                    $this->fail(ShipmentPackingPolicy::MISSING_SHIPMENT_ROUTE);
+                } elseif (! $nodes->contains('shipment_operation_type', 'packing')) {
+                    $line->packing_routing_snapshot = $this->directAccessorySnapshot((int) $line->item_id);
+                }
+            } elseif (in_array($line->line_status, ['draft', 'pending_outbound', 'prepared'], true)
+                && $nodes->isEmpty() && $this->policy->isDirectDispatchableAccessory($line)) {
+                $line->packing_routing_snapshot = $this->directAccessorySnapshot((int) $line->item_id);
             }
             if ($line->isDirty()) $line->save();
         }
@@ -47,7 +63,7 @@ final class ShipmentPackagePreparationService
         if ($lines->count() !== count(array_unique($lineIds))) $this->fail('追加的发货明细不存在或已撤销。');
         $covered = ShipmentPackingContent::query()->current()->where('shipment_id', $shipment->id)
             ->whereIn('shipment_line_id', $lines->keys())->pluck('shipment_line_id')->all();
-        $lines = $lines->except($covered);
+        $lines = $lines->except($covered)->keyBy('id');
         $routes = [];
         foreach ($lines as $line) {
             $routes[$line->id] = $line->packing_routing_snapshot;
@@ -144,7 +160,7 @@ final class ShipmentPackagePreparationService
                     $route = $routes[$line->id];
                     $schemeId = (int) ($row['packaging_scheme_id'] ?? 0);
                     $allNodes = $this->policy->shipmentNodes($route)->sortBy('sequence')->values();
-                    if ($allNodes->isEmpty() && $this->policy->isDirectDispatchableAccessory($line)) $allNodes = collect([$this->directLoadingNode()]);
+                    if ($allNodes->isEmpty() && $this->policy->isDirectDispatchableAccessory($line)) $allNodes = collect($this->directAccessoryNodes());
                     $nodes = $deferPacking
                         ? $this->prePackingNodes($allNodes)
                         : $allNodes->filter(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') !== 'packing'
@@ -231,6 +247,32 @@ final class ShipmentPackagePreparationService
         return collect($before)->values();
     }
 
+    private function directAccessorySnapshot(int $itemId): array
+    {
+        return ['routing_id' => null, 'version' => null, 'output_item_id' => $itemId,
+            'direct_accessory' => true, 'operations' => $this->directAccessoryNodes()];
+    }
+
+    public function directAccessoryNodes(): array
+    {
+        return [$this->directPackingNode(), $this->directLoadingNode()];
+    }
+
+    public function directPackingNode(): array
+    {
+        $enabled = \App\Models\Erp\ProductionOperation::query()->where('status', 'enabled')
+            ->orderByDesc('is_public')->orderBy('sort')->orderBy('id');
+        $operation = (clone $enabled)->whereExists(fn ($node) => $node->selectRaw('1')->from('erp_production_routing_operations as node')
+            ->whereColumn('node.operation_id', 'erp_production_operations.id')->where('node.execution_context', 'shipment')
+            ->where('node.shipment_operation_type', 'packing'))->first()
+            ?? $enabled->whereIn('operation_name', ['打包', '包装', '装箱'])->first();
+        return ['routing_operation_id' => null, 'operation_id' => $operation ? (int) $operation->id : 0,
+            'operation_no' => $operation?->operation_no, 'operation_name' => $operation?->operation_name ?: '打包',
+            'execution_context' => 'shipment', 'shipment_operation_type' => 'packing',
+            'packaging_scheme_id' => null, 'packaging_scheme_name' => '默认包装', 'is_public' => true,
+            'performance_rate' => '0', 'sequence' => 10, 'quality_mode' => 'none', 'packaging_materials' => []];
+    }
+
     public function directLoadingNode(): array
     {
         $operation = \App\Models\Erp\ProductionOperation::query()->where('status', 'enabled')
@@ -243,7 +285,7 @@ final class ShipmentPackagePreparationService
             'operation_id' => $operation ? (int) $operation->id : 0,
             'operation_no' => $operation?->operation_no, 'operation_name' => $operation?->operation_name ?: '装车发运',
             'execution_context' => 'shipment', 'shipment_operation_type' => 'loading', 'is_public' => true,
-            'performance_rate' => '0', 'sequence' => 1, 'quality_mode' => 'none', 'packaging_materials' => []];
+            'performance_rate' => '0', 'sequence' => 20, 'quality_mode' => 'none', 'packaging_materials' => []];
     }
 
     public function canonicalSnapshot(array $snapshot): array

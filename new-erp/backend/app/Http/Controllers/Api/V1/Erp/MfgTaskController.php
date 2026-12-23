@@ -9,6 +9,7 @@ use App\Services\Erp\BusinessStaffService;
 use App\Services\Erp\ProductionMediaService;
 use App\Services\Erp\ThirdPartyServiceConfigService;
 use App\Services\Erp\UploadStorage;
+use App\Services\Erp\Manufacturing\ActualMaterialReportService;
 use App\Services\Erp\Manufacturing\MaterialReturnService;
 use App\Services\Erp\Manufacturing\ReceiptService;
 use App\Services\Erp\Manufacturing\TaskQueryService;
@@ -39,6 +40,28 @@ class MfgTaskController extends Controller
         [$user, $codes] = $this->user($request, ['production.task.execute', 'production.task.view']);
         $lane = $request->validate(['lane' => 'nullable|in:normal,rework'])['lane'] ?? null;
         return response()->json(['data' => $query->task($id, $user, $codes, $lane)]);
+    }
+
+    public function actualMaterialCandidates(Request $request, int $id, ActualMaterialReportService $reports)
+    {
+        [$user] = $this->user($request, ['production.task.execute', 'production.work_order.edit']);
+        $filters = $request->validate(['category_id' => 'nullable|integer|min:1', 'keyword' => 'nullable|string|max:120',
+            'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:50']);
+        return response()->json($reports->candidates($id, $filters, $user));
+    }
+
+    public function recordActualMaterial(Request $request, int $id, ActualMaterialReportService $reports)
+    {
+        [$user] = $this->user($request, ['production.task.execute', 'production.work_order.edit']);
+        $issue = $reports->record($id, $request->only(['item_id', 'qty', 'remark', 'client_command_id']), $user);
+        return response()->json(['message' => '实耗已登记并扣库。', 'data' => ['id' => $issue->id, 'issue_no' => $issue->issue_no]]);
+    }
+
+    public function revokeActualMaterial(Request $request, int $id, int $issueId, ActualMaterialReportService $reports)
+    {
+        [$user] = $this->user($request, ['production.task.execute', 'production.work_order.edit']);
+        $issue = $reports->revoke($id, $issueId, $user);
+        return response()->json(['message' => '实耗已撤销，库存已原路冲回。', 'data' => ['id' => $issue->id]]);
     }
 
     public function action(Request $request, int $id, TaskService $tasks, TaskQueryService $query)

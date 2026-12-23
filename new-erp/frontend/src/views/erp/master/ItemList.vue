@@ -586,6 +586,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { routeSearchKeyword } from '../../../utils/routeAccess'
 import { canViewItemList, canEditItemForm } from '../../../utils/masterItemAccess'
 import { ossImageThumbUrl } from '@/utils/legacyMedia'
@@ -611,7 +612,10 @@ const emptyConversion = () => ({
 })
 
 export default {
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+    // 只刷新物料，重建分类树会丢失展开状态。
+    if (!this.loading) this.load()
+  })],
   name: 'ItemList',
   components: { PagedRecordSelect, WarehouseLabelPrintDialog,
     ItemCategoryManagerDialog: () => import('../../../components/master/ItemCategoryManagerDialog.vue')
@@ -622,7 +626,6 @@ export default {
       loadVersion: 0,
       optionsVersion: 0,
       detailVersion: 0,
-      listLoaded: false,
       saving: false,
       detailDialogVisible: false,
       categoryDialogVisible: false,
@@ -784,10 +787,6 @@ export default {
       this.openCategories()
     }
   },
-  activated () {
-    // 回切时按现有筛选刷新物料。重建分类树会丢失展开状态，分类变更由管理弹窗主动刷新。
-    if (this.listLoaded && !this.loading) this.load()
-  },
   methods: {
     ossImageThumbUrl,
     openLabelPrint () {
@@ -821,7 +820,6 @@ export default {
         if (!this.hasSearchFilters) {
           this.$set(this.scopeCounts, currentScope, this.total)
         }
-        this.listLoaded = true
       } catch (e) {
         if (version === this.loadVersion) this.$message.error(e.userMessage || '物料列表加载失败')
       } finally {

@@ -83,12 +83,16 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
 import { purchaseScopes, purchaseScopeLabel } from '@/utils/purchaseManagementScope.mjs'
 import { listPurchaseExchangeOrders } from '@/api/erp/purchase'
 import { purchaseReceiptRoute } from '@/utils/purchaseDocumentAccess'
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load().catch(error => this.$message.error(error.userMessage || '采购换货单加载失败'))
+  })],
   components: { PagedRecordSelect },
   name: 'PurchaseExchangeList',
   data() { return { loading:false, listRevision:0, rows:[], stats:{}, query:{management_scope:'',exchange_no:'',source_receipt_no:'',purchase_order_no:'',supplier_id:'',keyword:'',current_step:'',dateRange:[]}, pagination:{page:1,per_page:10,total:0}, statCards:[{key:'pending_original_return',label:'待原货退回',icon:'el-icon-position',color:'#ee9d22',bg:'#fff1d9'},{key:'supplier_receipt_pending',label:'待供应商收货',icon:'el-icon-truck',color:'#008b4b',bg:'#f0fdf4'},{key:'pending_replacement_shipment',label:'待补发',icon:'el-icon-s-promotion',color:'#37a64a',bg:'#e7f7ea'},{key:'pending_replacement_acceptance',label:'待替换品验收',icon:'el-icon-s-claim',color:'#7255d9',bg:'#f0ebff'},{key:'completed',label:'已完成',icon:'el-icon-circle-check',color:'#2ab0aa',bg:'#e4f8f6'}], stepOptions:[{value:'pending_original_return',label:'待原货退回'},{value:'supplier_receipt_pending',label:'待供应商收货'},{value:'pending_replacement_shipment',label:'待补发'},{value:'replacement_in_transit',label:'替换品运输中'},{value:'pending_replacement_acceptance',label:'替换品待验收'},{value:'completed',label:'已完成'}] } },

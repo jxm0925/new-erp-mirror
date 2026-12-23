@@ -5,6 +5,7 @@ namespace App\Services\Erp;
 use App\Models\Erp\ApprovalNodeAssignee;
 use App\Models\Erp\ApprovalTask;
 use App\Models\Erp\ApprovalTaskNode;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -48,16 +49,39 @@ class ApprovalAssigneeResolver
         $this->resolve($rule, new ApprovalTask(), []);
     }
 
+    private function activeDepartments(): Builder
+    {
+        return DB::table('erp_departments as d')->whereNull('d.deleted_at')->where('d.status', 'normal')
+            ->select('d.legacy_id', 'd.name');
+    }
+
+    public function activeDepartment(int $departmentId): ?object
+    {
+        return $departmentId > 0 ? $this->activeDepartments()->where('d.legacy_id', $departmentId)->first() : null;
+    }
+
+    public function firstActiveDepartmentForUser(int $userId): ?object
+    {
+        if ($userId < 1) return null;
+
+        // 多部门账号沿用账号档案的关联顺序，跳过已停用和已删除的部门。
+        return $this->activeDepartments()->join('erp_department_users as du', 'd.legacy_id', '=', 'du.department_legacy_id')
+            ->where('du.user_legacy_id', $userId)->where('d.legacy_id', '>', 0)->orderBy('du.id')->first();
+    }
+
     private function ruleDepartmentManagers(mixed $value, int $taskDepartment): array
     {
         if ($value === 'task_department') {
             $department = $taskDepartment;
+            if ($department < 1) {
+                throw ValidationException::withMessages(['approver_rule' => '当前发起人账号未归属任何启用部门，无法按「发起人所属部门负责人」解析审核人，请先为该账号配置部门或在流程配置中改用指定部门/指定人员。']);
+            }
         } elseif ((is_int($value) || is_string($value)) && ctype_digit((string) $value)) {
             $department = (int) $value;
         } else {
             throw ValidationException::withMessages(['approver_rule' => '请指定负责人所属部门或选择发起人所属部门。']);
         }
-        if ($department < 1 || !DB::table('erp_departments')->where('legacy_id', $department)->whereNull('deleted_at')->where('status', 'normal')->exists()) {
+        if (!$this->activeDepartment($department)) {
             throw ValidationException::withMessages(['approver_rule' => '负责人所属部门不存在或已停用。']);
         }
         return $this->departmentManagers($department);

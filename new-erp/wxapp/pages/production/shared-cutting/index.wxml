@@ -68,7 +68,7 @@
       <view class="sc-src" data-key="{{item.source_key}}" bindtap="toggleSource">
         <view class="tk-check {{picked[item.source_key] ? 'on' : ''}}">{{picked[item.source_key] ? '✓' : ''}}</view>
         <view class="k">
-          <view><text class="mono" style="font-weight: 700;">{{item.physical_no || item.batch_no || item.source_key}}</text> <text wx:if="{{item.material_form === 'REMNANT'}}" class="mt-tag green">余料</text></view>
+          <view><text class="mono" style="font-weight: 700;">{{item.physical_no || item.batch_no || item.source_key}}</text> <text wx:if="{{item.material_form === 'REMNANT'}}" class="mt-tag amber">余料</text></view>
           <view class="mt-muted">{{item.sizeText}} · {{item.warehouse_name}} / {{item.location_name}}</view>
         </view>
         <text style="font-weight: 700;">可用 {{item.availableText}}</text>

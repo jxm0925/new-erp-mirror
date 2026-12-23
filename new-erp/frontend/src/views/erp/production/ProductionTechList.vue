@@ -191,12 +191,19 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import { listProductionTech } from '../../../api/erp/production'
 import { qty, shortDate, errorText } from './mfg-helpers'
 
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.loadWorkOrders()
+    const requests = this.$refs.drawingRequests?.getCurrent()
+    // query 会把图纸需求重置到首页，初始化还在读取元数据时由子组件自己加载。
+    if (requests && !requests.loading && (requests.metadata.current_user || requests.error)) requests.load()
+  })],
   name: 'ProductionTechList',
   components: { EntityDetailDialogHost,  },
   data: () => ({

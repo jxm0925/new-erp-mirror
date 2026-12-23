@@ -1,21 +1,40 @@
-<!-- 订单信息卡：生产任务、整张工单、发货作业共用。info = 接口里的 order_info -->
-<template name="orderInfo">
-  <view wx:if="{{info}}" class="mt-card oi-anchor">
-    <view class="mt-card-title"><text>订单信息</text><text class="mt-muted mono">{{info.sales_order_no}}{{info.line_no ? ' 第' + info.line_no + '行' : ''}}</text></view>
-    <view wx:if="{{info.changed && info.changed.length}}" class="mt-error">
-      <view>销售订单已变更，请按最新要求执行：</view>
-      <view wx:for="{{info.changed}}" wx:for-item="c" wx:key="field">{{c.label}}：{{c.before}} → {{c.after}}</view>
+<import src="./final-info.wxml" />
+
+<template name="production-product">
+  <view class="wo-mc-head">
+    <view class="wo-mc-head-left">
+      <text class="mono wo-mc-wo-no">{{wo.work_order_no}}</text>
+      <text wx:if="{{wo.urgentText}}" class="mt-tag red">{{wo.urgentText}}</text>
+      <text wx:if="{{wo.custom}}" class="mt-tag amber">定制</text>
+      <text wx:if="{{rework || wo.rework_of_work_order_id}}" class="mt-tag red">返工</text>
+      <text wx:elif="{{!report && wo.is_sub_work_order}}" class="mt-tag amber">半成品子工单</text>
     </view>
-    <view class="mt-kv"><text class="k">客户</text><text class="v">{{info.customer_name || '-'}}</text></view>
-    <view class="mt-kv"><text class="k">销售员</text><text class="v">{{info.salesperson_name || '-'}}</text></view>
-    <view class="mt-kv"><text class="k">联系人</text><text class="v">{{info.contact_name || '-'}} <text wx:if="{{info.contact_phone}}" class="oi-phone mono" data-phone="{{info.contact_phone}}" bindtap="callPhone">{{info.contact_phone}}</text></text></view>
-    <view wx:if="{{info.address}}" class="mt-kv"><text class="k">收货地址</text><text class="v">{{info.address}}</text></view>
-    <view wx:if="{{info.required_delivery_date}}" class="mt-kv"><text class="k">要求交期</text><text class="v mono">{{info.required_delivery_date}}</text></view>
-    <view wx:if="{{info.config_summary}}" class="mt-kv"><text class="k">配置选配</text><text class="v">{{info.config_summary}}</text></view>
-    <view wx:if="{{info.shipment_no}}" class="mt-kv"><text class="k">发货单</text><text class="v mono">{{info.shipment_no}}{{info.carrier_name ? ' · ' + info.carrier_name : ''}}</text></view>
-    <view wx:if="{{info.receiver_text}}" class="mt-kv"><text class="k">收货人</text><text class="v">{{info.receiver_text}}</text></view>
-    <view wx:if="{{info.customer_remark}}" class="mt-note">客户备注：{{info.customer_remark}}</view>
-    <view wx:if="{{info.logistics_requirement}}" class="mt-note">物流要求：{{info.logistics_requirement}}</view>
-    <view wx:if="{{info.shipment_remark}}" class="mt-note">发货备注：{{info.shipment_remark}}</view>
+    <view wx:if="{{report}}" class="tk-mc-detail-btn" bindtap="openWorkOrder">工单详情 ›</view>
+    <text wx:else class="mt-tag wo-mc-status-pill {{wo.status === 'paused' ? 'amber' : (wo.status === 'released' || wo.status === 'completed' ? 'green' : 'gray')}}">{{wo.status_label}}</text>
   </view>
+  <view class="wo-mc-product">
+    <view wx:if="{{wo.product_image}}" class="wo-mc-photo" bindtap="previewProduct" aria-role="button" aria-label="放大产品图">
+      <image class="wo-mc-image" src="{{wo.product_image}}" mode="aspectFit" binderror="hideProductImage" />
+      <text class="wo-mc-zoom">+</text>
+    </view>
+    <view class="wo-mc-product-info">
+      <view class="wo-mc-title-row">
+        <text class="wo-mc-title">{{wo.productText}}</text>
+        <text class="wo-mc-qty">× {{wo.plannedText}} {{wo.unit_name || '台'}}</text>
+      </view>
+      <scroll-view wx:if="{{wo.specText}}" scroll-x class="wo-mc-spec {{wo.specText.length > 22 ? 'long' : ''}}">{{wo.specText}}</scroll-view>
+      <view wx:if="{{wo.configTags.length}}" class="wo-config-tags">
+        <text wx:for="{{wo.configTags}}" wx:key="text" class="mt-tag red">{{item.text}}</text>
+      </view>
+    </view>
+  </view>
+</template>
+
+<template name="production-docs">
+  <workshop-reference reference="{{reference}}" bind:activity="mediaActivity" />
+  <view wx:if="{{!hasReference}}" class="mt-card">
+    <view class="mt-card-title">生产要求与图纸</view>
+    <view class="mt-muted">暂无附加生产要求或技术图纸</view>
+  </view>
+  <template is="final-order-card" data="{{info, productionDetail: true, customerRemark: true}}" />
 </template>

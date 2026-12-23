@@ -354,6 +354,7 @@
     <!-- 按供应商往来视图 (嵌入模式) -->
     <div v-if="activeView === 'suppliers'" class="view-suppliers-pane">
       <finance-supplier-ledger-list
+        ref="supplierLedger"
         v-if="supplierVisited"
         embedded
         :active="activeView === 'suppliers'"
@@ -496,6 +497,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import { formatMoney as displayMoney, settlementAmount } from '../../../utils/money.js'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
@@ -513,7 +515,9 @@ const blankFilters = () => ({
 })
 
 export default {
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+    this.refreshCurrent()
+  })],
   components: { PagedRecordSelect, FinanceSupplierLedgerList, PurchaseActualAmountDialog },
   data: () => ({
     rows: [],
@@ -654,9 +658,10 @@ export default {
     },
     refreshCurrent() {
       if (this.activeView === 'documents') {
-        this.load()
-      } else {
-        this.syncRoute(this.pageRoute)
+        if (!this.loading) this.load()
+      } else if (this.activeView === 'suppliers') {
+        const ledger = this.$refs.supplierLedger
+        if (ledger && !ledger.loading) ledger.load()
       }
     },
     viewSupplier(row) {

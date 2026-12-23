@@ -3,8 +3,8 @@
 .selection-dialog { max-height: 88vh; }
 .selection-row { border: 1rpx solid #e2e8f0; border-radius: 16rpx; padding: 20rpx; margin: 12rpx 0; }
 .selection-chosen {
-  border-color: #008b4b;
-  background: #f0fdf4;
+  border-color: #d81e06;
+  background: #fff1f2;
 }
 .selection-category { padding: 16rpx 0; color: #475569; }
 .selection-summary { border-top: 1rpx solid #e2e8f0; padding-top: 16rpx; }

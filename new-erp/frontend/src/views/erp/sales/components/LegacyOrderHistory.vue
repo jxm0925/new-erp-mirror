@@ -61,22 +61,27 @@
         <template v-if="(selectedLog.attachments || []).length">
           <h4>附件</h4>
           <div class="history-attachments">
-            <a v-for="(file, index) in selectedLog.attachments" :key="index" :href="file.url" target="_blank" rel="noopener noreferrer">{{ file.name || `附件 ${index + 1}` }}</a>
+            <el-button v-for="(file, index) in selectedLog.attachments" :key="index" type="text" @click="$refs.filePreview.open({ file, src: file.url, downloadUrl: file.url })">
+              {{ file.name || `附件 ${index + 1}` }}
+            </el-button>
           </div>
         </template>
       </div>
       <span slot="footer"><el-button size="small" @click="selectedLog = null">关闭</el-button></span>
     </el-dialog>
+    <file-preview-dialog ref="filePreview" />
   </section>
 </template>
 
 <script>
 import { formatMoney as displayMoney } from '../../../../utils/money.js'
 import { getSalesOrderLegacyHistory } from '@/api/erp/sales'
+import FilePreviewDialog from '@/components/common/FilePreviewDialog.vue'
 import { erpDateTime } from '@/utils/dateTime'
 
 export default {
   name: 'LegacyOrderHistory',
+  components: { FilePreviewDialog },
   props: { orderId: { type: [Number, String], required: true } },
   data: () => ({ result: {}, page: 1, selectedWorkOrder: null, selectedLog: null, loading: false, error: '', sequence: 0 }),
   computed: { logs() { return this.result.logs || {} } },
@@ -188,7 +193,16 @@ export default {
   flex-wrap: wrap;
   gap: 12px;
 }
-.history-attachments a,
+.history-attachments .el-button {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.history-attachments .el-button,
 .legacy-order-history ::v-deep .el-button--text {
   color: #008b4b;
 }

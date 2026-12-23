@@ -36,16 +36,19 @@
         </template>
       </el-table-column>
     </el-table>
+    <file-preview-dialog ref="filePreview" />
   </section>
 </template>
 
 <script>
 import { erpDateTime } from '../../utils/dateTime'
 import { deletePurchaseAttachment, downloadPurchaseAttachment, previewPurchaseAttachment, uploadPurchaseAttachment } from '@/api/erp/purchase'
+import FilePreviewDialog, { saveFileBlob } from '@/components/common/FilePreviewDialog.vue'
 
 const labels = { contract: '采购合同', quotation: '报价资料', delivery_note: '送货单', inspection_report: '验收报告', invoice: '发票资料', technical: '技术资料', other: '其他附件' }
 
 export default {
+  components: { FilePreviewDialog },
   props: {
     documentType: { type: String, required: true },
     documentId: { type: [Number, String], default: null },
@@ -92,11 +95,20 @@ export default {
         this.$emit('uploading-change', false)
       }
     },
-    async preview(row) {
-      try { this.openBlob((await previewPurchaseAttachment(row.id)).data, row.original_name, true) } catch (error) { this.$message.error(error.userMessage || '附件预览失败') }
+    preview(row) {
+      this.$refs.filePreview.open({
+        file: row,
+        loadBlob: () => previewPurchaseAttachment(row.id),
+        downloadBlob: () => downloadPurchaseAttachment(row.id)
+      })
     },
     async download(row) {
-      try { this.openBlob((await downloadPurchaseAttachment(row.id)).data, row.original_name, false) } catch (error) { this.$message.error(error.userMessage || '附件下载失败') }
+      try {
+        const { data } = await downloadPurchaseAttachment(row.id)
+        saveFileBlob(data, row.original_name || '采购附件')
+      } catch (error) {
+        this.$message.error(error.userMessage || '附件下载失败')
+      }
     },
     canRemove(row) {
       if (!this.canDelete || row.status !== 'active' || row.document_type !== this.documentType) return false
@@ -120,12 +132,6 @@ export default {
         this.$emit('change', this.attachments)
         this.$message.success('附件已删除')
       } catch (error) { if (error !== 'cancel' && error !== 'close') this.$message.error(error.userMessage || '附件删除失败') }
-    },
-    openBlob(blob, filename, preview) {
-      const url = URL.createObjectURL(blob)
-      if (preview) window.open(url, '_blank', 'noopener')
-      else { const link = document.createElement('a'); link.href = url; link.download = filename || '采购附件'; document.body.appendChild(link); link.click(); link.remove() }
-      window.setTimeout(() => URL.revokeObjectURL(url), 60000)
     },
     isPreviewable(row) { return ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(String(row.mime_type || '').toLowerCase()) },
     typeText(value) { return labels[value] || value || '其他附件' },

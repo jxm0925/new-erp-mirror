@@ -794,6 +794,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
@@ -804,7 +805,9 @@ import { listDefaultSkuItemRelations, getDefaultSkuItemRelation, getSkuItemRelat
 export default {
   components: { PagedRecordSelect },
   name: 'SkuItemRelationList',
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+    if (!this.loading) this.load()
+  })],
   data () {
     return {
       loading: false,

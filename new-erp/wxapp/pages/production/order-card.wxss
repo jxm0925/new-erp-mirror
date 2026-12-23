@@ -1,0 +1,203 @@
+/* 工单详情与工序报工共用产品卡和常驻页签。 */
+.mt-page.production-detail {
+  position: relative;
+  padding: 16rpx 24rpx calc(48rpx + env(safe-area-inset-bottom));
+  color: #1e293b;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.production-detail.has-footer {
+  padding-bottom: calc(184rpx + env(safe-area-inset-bottom));
+}
+.production-detail .mt-card-title {
+  padding-left: 0;
+  flex-wrap: wrap;
+}
+.production-detail .mt-card-title::before {
+  display: none;
+}
+.production-detail .mt-error {
+  position: relative;
+  z-index: 1;
+}
+.wo-top-bg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 132rpx;
+  background: linear-gradient(180deg, #d81e06, #ef1008);
+  border-radius: 0 0 40rpx 40rpx;
+  pointer-events: none;
+}
+.wo-main-card {
+  position: relative;
+  background: #fff;
+  border-radius: 28rpx;
+  padding: 26rpx;
+  margin-bottom: 22rpx;
+  box-shadow: 0 10rpx 28rpx rgba(15, 23, 42, .06);
+  border: 1rpx solid #f1f5f9;
+}
+.wo-mc-head,
+.wo-mc-head-left,
+.wo-mc-title-row,
+.wo-config-tags {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  min-width: 0;
+}
+.wo-mc-head {
+  justify-content: space-between;
+  padding-bottom: 18rpx;
+  border-bottom: 1rpx solid #edf1f5;
+}
+.wo-mc-head-left,
+.wo-config-tags {
+  flex-wrap: wrap;
+}
+.wo-mc-wo-no {
+  color: #334155;
+  font-size: 24rpx;
+  font-weight: 800;
+}
+.wo-mc-head .mt-tag {
+  padding: 4rpx 14rpx;
+  font-size: 22rpx;
+  flex-shrink: 0;
+}
+.wo-mc-product {
+  display: flex;
+  align-items: center;
+  gap: 20rpx;
+  padding: 20rpx;
+  margin-top: 20rpx;
+  background: #f8fafc;
+  border: 1rpx solid #edf1f5;
+  border-radius: 20rpx;
+}
+.wo-mc-photo {
+  position: relative;
+  width: 116rpx;
+  height: 116rpx;
+  flex: none;
+  background: #fff;
+  border-radius: 16rpx;
+  border: 1rpx solid #e2e8f0;
+}
+.wo-mc-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+.wo-mc-zoom {
+  position: absolute;
+  right: 4rpx;
+  bottom: 4rpx;
+  width: 30rpx;
+  line-height: 30rpx;
+  text-align: center;
+  border-radius: 50%;
+  font-size: 22rpx;
+  color: #fff;
+  background: rgba(15, 23, 42, .52);
+}
+.wo-mc-product-info {
+  flex: 1;
+  min-width: 0;
+}
+.wo-mc-title-row {
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.wo-mc-title {
+  flex: 1 1 240rpx;
+  min-width: 0;
+  font-size: 29rpx;
+  font-weight: 800;
+}
+.wo-mc-qty {
+  max-width: 100%;
+  font-size: 30rpx;
+  color: #d81e06;
+  font-weight: 800;
+}
+.wo-mc-spec {
+  width: 100%;
+  margin-top: 6rpx;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: #64748b;
+  font-size: 23rpx;
+}
+.wo-config-tags {
+  margin-top: 10rpx;
+}
+.wo-config-tags .mt-tag {
+  max-width: 100%;
+  white-space: normal;
+}
+.wo-seg-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 6rpx;
+  gap: 4rpx;
+  margin-bottom: 22rpx;
+  background: #fff;
+  border-radius: 999rpx;
+  box-shadow: 0 6rpx 18rpx rgba(15, 23, 42, .05);
+}
+.wo-seg-item {
+  min-width: 0;
+  min-height: 66rpx;
+  border-radius: 999rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8rpx;
+  font-size: 25rpx;
+  font-weight: 700;
+  white-space: nowrap;
+  color: #475569;
+}
+.wo-seg-badge {
+  padding: 0 10rpx;
+  min-width: 36rpx;
+  text-align: center;
+  border-radius: 999rpx;
+  font-size: 21rpx;
+  line-height: 32rpx;
+  background: #f1f5f9;
+}
+.wo-seg-badge.warn {
+  color: #d81e06;
+  background: #fff1f2;
+}
+.wo-seg-item.active {
+  color: #fff;
+  background: #d81e06;
+}
+.wo-seg-item.active .wo-seg-badge {
+  color: #fff;
+  background: rgba(255, 255, 255, .22);
+}
+@media (max-width: 350px) {
+  .wo-seg-item {
+    font-size: 24rpx;
+    gap: 4rpx;
+  }
+  .wo-seg-badge {
+    padding: 0 6rpx;
+  }
+  .wo-mc-head-left {
+    gap: 6rpx;
+  }
+  .wo-mc-head .mt-tag {
+    padding: 4rpx 10rpx;
+  }
+}

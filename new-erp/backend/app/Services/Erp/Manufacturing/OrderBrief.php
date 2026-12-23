@@ -4,12 +4,14 @@ namespace App\Services\Erp\Manufacturing;
 
 use App\Models\Erp\MfgWorkOrder;
 use App\Models\Erp\MfgWorkOrderLink;
+use App\Models\Erp\SalesOrderChange;
+use App\Models\Erp\SalesOrderChangeCandidate;
 use App\Services\Erp\ErpUserProjectionService;
 use Illuminate\Support\Facades\DB;
 
 /**
  * 车间看的订单信息：销售员、客户、联系人电话、收货地址、订单备注、客户备注、物流要求、本行备注。
- * 都取订单现在的内容（销售改了马上能看到）；工单第一次读到时存一份快照，之后和快照不一样的字段标「销售已修改」。
+ * 取实时要求，按生效记录展示历次变更，未记录的差异由开单快照补充。
  * 半成品工单、返工工单顺着总装工单找到订单。
  */
 class OrderBrief
@@ -20,6 +22,8 @@ class OrderBrief
     private array $snapshots = [];
     private array $resolved = [];
     private array $noteChanges = [];
+    private array $pendingChanges = [];
+    private array $appliedChanges = [];
 
     /** 列表按本页订单批量取数，请求结束即释放缓存，销售变更在下一请求实时可见。 */
     public function preload(array $orderIds): void
@@ -40,9 +44,93 @@ class OrderBrief
             ->get(['sales_order_id', 'sales_order_line_id', 'order_info_snapshot']) as $wo) {
             $this->snapshots[(int) $wo->sales_order_id][(int) $wo->sales_order_line_id] ??= $wo->order_info_snapshot;
         }
+        $this->preloadPendingChanges($ids);
+        $this->preloadAppliedChanges($ids);
     }
 
-    public function preloadWorkOrders(\Illuminate\Support\Collection $wos): void
+    private function preloadAppliedChanges(array $ids): void
+    {
+        $changes = SalesOrderChange::query()->whereIn('sales_order_id', $ids)->where('change_status', 'applied')
+            ->orderBy('applied_at')->orderBy('id')
+            ->get(['id', 'sales_order_id', 'change_no', 'applied_at', 'operator', 'structured_diffs']);
+        $carrierIds = [];
+        foreach ($changes as $change) {
+            foreach ((array) $change->structured_diffs as $diff) {
+                if (! in_array($diff['semantic_key'] ?? null, ['carrier_id', 'default_carrier_id'], true)) continue;
+                foreach (['before', 'after'] as $side) {
+                    if (is_numeric($diff[$side] ?? null) && $diff[$side] > 0) $carrierIds[(int) $diff[$side]] = true;
+                }
+            }
+        }
+        $carriers = $carrierIds ? DB::table('erp_sales_order_deliveries')->whereIn('legacy_id', array_keys($carrierIds))
+            ->pluck('name', 'legacy_id')->all() : [];
+        foreach ($changes as $change) {
+            $id = (int) $change->sales_order_id;
+            foreach (WorkshopOrderChangeDisplay::items($change, $this->lines[$id] ?? [], $carriers) as $item) {
+                $this->appliedChanges[$id][] = $item;
+            }
+        }
+    }
+
+    private function preloadPendingChanges(array $ids): void
+    {
+        $latestIds = SalesOrderChangeCandidate::query()->whereIn('sales_order_id', $ids)
+            ->where('candidate_status', 'PENDING_APPROVAL')->groupBy('sales_order_id')->selectRaw('MAX(id)');
+        $candidates = SalesOrderChangeCandidate::query()->whereIn('id', $latestIds)->get([
+            'id', 'sales_order_id', 'candidate_no', 'submitted_by', 'submitted_at', 'structured_diffs', 'production_impact',
+        ]);
+        foreach ($candidates as $candidate) {
+            $items = [];
+            foreach ((array) $candidate->structured_diffs as $diff) {
+                $key = $diff['semantic_key'] ?? null;
+                if (! is_string($key) || $key === '') continue;
+                $types = (array) ($diff['impact_types'] ?? []);
+                $production = in_array('PRODUCTION', $types, true);
+                $label = $this->pendingChangeLabel($key, $production, in_array('FULFILLMENT', $types, true));
+                if ($label === null) continue;
+                $items[] = [
+                    'label' => $label, 'production' => $production, 'added' => $key === 'line_added',
+                    'header' => ($diff['scope'] ?? null) === 'header', 'line_id' => (int) ($diff['line_id'] ?? 0),
+                ];
+            }
+            if (! $items) continue;
+            $this->pendingChanges[(int) $candidate->sales_order_id] = [
+                'meta' => [
+                    'candidate_no' => $candidate->candidate_no,
+                    'submitted_by' => $candidate->submitted_by,
+                    'submitted_at' => $candidate->submitted_at?->format('Y-m-d H:i'),
+                ],
+                'items' => $items,
+                'work_order_ids' => array_map('intval', (array) ($candidate->production_impact['affected_work_order_ids'] ?? [])),
+            ];
+        }
+    }
+
+    /** 付款规则也可能标记交付影响。先排除商业字段，其他项只取固定文案，原标签和新旧值都可能含报价。 */
+    private function pendingChangeLabel(string $key, bool $production, bool $fulfillment): ?string
+    {
+        if (in_array($key, WorkshopOrderChangeDisplay::EXCLUDED, true)) return null;
+        return match ($key) {
+            'product_id', 'sku_id' => '商品/规格变动',
+            'order_qty' => '数量变动',
+            'line_added' => '新增商品行',
+            'line_removed' => '删除商品行',
+            'fulfillment_method' => '备货方式变动',
+            'electric', 'need_pump', 'bom_options', 'configuration_snapshot' => '配置选配变动',
+            'is_customized', 'is_special_customized', 'customization_description', 'special_custom_description' => '定制要求变动',
+            'confirmed_drawing_revision_ids', 'confirmed_drawing_selections', 'drawing_snapshot', 'technical_attachment_snapshot' => '图纸资料变动',
+            'required_delivery_date', 'is_delay', 'delay_date' => '要求交期变动',
+            'is_urgent' => '加急要求变动',
+            'remark', 'order_remark', 'customer_remark' => '备注变动',
+            'logistics_requirement', 'is_self_pickup', 'default_carrier_id', 'carrier_id', 'pcs', 'gw', 'vol',
+            'si_date', 'cy_date', 'cargo_ready_date' => '物流要求变动',
+            'full_address', 'address', 'customer_address_id', 'customer_contact_id', 'contact_name', 'contact_phone',
+            'customer_name', 'customer_id', 'country_id', 'province_id', 'city_id', 'area_id' => '收货信息变动',
+            default => $production ? '生产要求变动' : ($fulfillment ? '交付要求变动' : null),
+        };
+    }
+
+    public function preloadWorkOrders(\Illuminate\Support\Collection $wos, array $additionalOrderIds = []): void
     {
         $all = $wos->keyBy('id');
         $parents = [];
@@ -68,46 +156,67 @@ class OrderBrief
             if (! $result[0] && isset($legacyIds[$wo->sales_order_no])) $result = [(int) $legacyIds[$wo->sales_order_no], null];
             $this->resolved[(int) $wo->id] = $result;
         }
-        $this->preload(array_column($this->resolved, 0));
+        $this->preload(array_merge($additionalOrderIds, array_column($this->resolved, 0)));
     }
 
     /** 比对是否被修改的字段 => 页面叫法 */
     public const WATCHED = [
-        'customer_name' => '客户', 'contact_name' => '联系人', 'contact_phone' => '联系电话', 'address' => '收货地址',
+        'customer_name' => '客户名称', 'contact_name' => '收货联系人', 'contact_phone' => '联系电话', 'address' => '收货地址',
         'order_remark' => '订单备注', 'customer_remark' => '客户备注', 'logistics_requirement' => '物流要求', 'line_remark' => '本行备注',
         'required_delivery_date' => '要求交期', 'bom_options_text' => '配置选配',
     ];
 
+    /** 仅由开单流程调用。查询旧工单时不能把今天的要求补成开单快照，否则之后会漏掉开单至今的修改。 */
+    public function captureForWorkOrder(MfgWorkOrder $wo): void
+    {
+        [$orderId, $lineId] = $this->resolve($wo);
+        if (! $orderId || ! ($info = $this->current($orderId, $lineId))) return;
+        $snapshot = $this->watched($info) + ['sales_order_id' => $orderId, 'taken_at' => now()->toDateTimeString()];
+        $saved = MfgWorkOrder::query()->whereKey($wo->id)->whereNull('order_info_snapshot')
+            ->update(['order_info_snapshot' => json_encode($snapshot, JSON_UNESCAPED_UNICODE)]);
+        if (! $saved) return;
+        $wo->setAttribute('order_info_snapshot', $snapshot);
+        if ($wo->sales_order_id) $this->snapshots[$orderId][(int) $lineId] ??= $snapshot;
+    }
+
     public function forWorkOrder(MfgWorkOrder $wo): ?array
     {
         [$orderId, $lineId] = $this->resolve($wo);
-        if (! $orderId) return null;
-        $info = $this->current($orderId, $lineId);
-        if (! $info) return null;
+        if (! $orderId || ! ($info = $this->current($orderId, $lineId))) return null;
         $snapshot = $wo->order_info_snapshot;
-        if (! is_array($snapshot) || (int) ($snapshot['sales_order_id'] ?? 0) !== $orderId) {
-            // 第一次读到（或老工单）：以现在的内容为准存一份，之后销售再改就能比出来。
-            $snapshot = $this->watched($info) + ['sales_order_id' => $orderId, 'taken_at' => now()->toDateTimeString()];
-            MfgWorkOrder::query()->whereKey($wo->id)->update(['order_info_snapshot' => json_encode($snapshot, JSON_UNESCAPED_UNICODE)]);
-            $wo->setAttribute('order_info_snapshot', $snapshot);
-            if ($wo->sales_order_id) $this->snapshots[$orderId][(int) $lineId] ??= $snapshot;
-        }
-        return $info + ['changed' => $this->changes($snapshot, $info), 'snapshot_at' => $snapshot['taken_at'] ?? null];
+        if ((int) ($snapshot['sales_order_id'] ?? 0) !== $orderId) $snapshot = null;
+        $baseline = ($snapshot['taken_at'] ?? null) ?: $wo->created_at?->toDateTimeString();
+        $changes = $this->changes($snapshot, $info, $lineId);
+        return $info + [
+            'changed' => $this->mergeChanges($orderId, $changes, $lineId, $lineId ? [$lineId] : [], $baseline, true),
+            'snapshot_at' => $snapshot['taken_at'] ?? null,
+            'pending_change' => $this->pendingChange($orderId, $lineId, workOrderId: (int) $wo->id),
+        ];
     }
 
-    /** 发货单与订单进度：按订单取实时信息；若该订单已有工单快照则复用最早快照比对销售变更。 */
+    /** 整单保留开单前的历史。包裹和指定行只显示自己可见的行级修改。 */
     public function forSalesOrder(int $orderId, ?int $lineId = null, ?array $visibleLineIds = null): ?array
     {
+        if ($visibleLineIds !== null) {
+            $visibleLineIds = array_map('intval', $visibleLineIds);
+            if ($lineId !== null && ! in_array($lineId, $visibleLineIds, true)) {
+                // 两个行范围没有交集时只展示表头，不借用其他商品的配置或备注。
+                $lineId = null;
+                $visibleLineIds = [];
+            }
+        }
         $info = $this->current($orderId, $lineId);
         if (! $info) return null;
         $snapshots = $this->snapshots[$orderId] ?? [];
-        // 整单客户、地址等仍对比最早快照。行备注和选配只能和同一商品行的快照比。
         $snapshot = $lineId ? ($snapshots[$lineId] ?? null) : (reset($snapshots) ?: null);
-        $changed = $this->changes($snapshot, $info, $lineId === null);
+        $changed = $this->changes($snapshot, $info, $lineId);
         if ($lineId === null) {
             $lines = array_filter($this->lines[$orderId] ?? [], fn ($line) => $line->line_status !== 'removed');
-            if ($visibleLineIds !== null) $lines = array_intersect_key($lines, array_flip($visibleLineIds));
-            $before = $after = [];
+            if ($visibleLineIds !== null) {
+                $lines = array_intersect_key($lines, array_flip($visibleLineIds));
+                $info['operation_note_changes'] = array_values(array_filter($info['operation_note_changes'],
+                    fn ($note) => isset($lines[(int) ($note['sales_order_line_id'] ?? 0)])));
+            }
             foreach ($lines as $id => $line) {
                 $config = BomOptionDisplay::forLine($line);
                 // 合包/多商品不能把首行的配置套给整单，商品明细各自展示。
@@ -115,34 +224,114 @@ class OrderBrief
                     $info = count($lines) === 1 ? $config + $info
                         : ['electric' => null, 'need_pump' => null, 'pump_label' => null, 'config_summary' => null] + $info;
                 }
-                $old = $snapshots[$id] ?? null;
-                if (! is_array($old) || (int) ($old['sales_order_id'] ?? 0) !== $orderId || ! array_key_exists('bom_options_text', $old)) continue;
-                $previous = trim((string) $old['bom_options_text']);
-                $current = (string) $config['bom_options_text'];
-                if ($previous === $current) continue;
-                $prefix = count($lines) === 1 ? '' : '第'.($line->line_no ?: $id).'行 ';
-                $before[] = $prefix.($previous !== '' ? $previous : '（空）');
-                $after[] = $prefix.($current !== '' ? $current : '（空）');
+                $lineInfo = ['line_no' => $line->line_no, 'line_remark' => $line->remark] + $config + $info;
+                array_push($changed, ...$this->changes($snapshots[$id] ?? null, $lineInfo, $id, lineOnly: true));
             }
-            if ($before) $changed[] = ['field' => 'bom_options_text', 'label' => self::WATCHED['bom_options_text'],
-                'before' => implode('；', $before), 'after' => implode('；', $after)];
         }
-        return $info + ['changed' => $changed, 'snapshot_at' => $snapshot['taken_at'] ?? null];
+        return $info + [
+            'changed' => $this->mergeChanges($orderId, $changed, $lineId, $visibleLineIds),
+            'snapshot_at' => $snapshot['taken_at'] ?? null,
+            'pending_change' => $this->pendingChange($orderId, $lineId, $visibleLineIds),
+        ];
     }
 
-    private function changes(mixed $snapshot, array $info, bool $orderOnly = false): array
+    private function mergeChanges(int $orderId, array $snapshots, ?int $lineId, ?array $visibleLineIds,
+        ?string $baseline = null, bool $workOrder = false): array
+    {
+        $visible = $visibleLineIds === null ? null : array_fill_keys($visibleLineIds, true);
+        $changed = $covered = [];
+        foreach ($this->appliedChanges[$orderId] ?? [] as $item) {
+            if ($baseline !== null && ($item['applied_at'] ?? '') < $baseline) continue;
+            $id = $item['line_id'];
+            if ($id !== null) {
+                if ($workOrder && $item['field'] === 'line_added') continue;
+                if ($lineId !== null && $id !== $lineId) continue;
+                if ($visible !== null && (! $id || ! isset($visible[$id]))) continue;
+            }
+            $changed[] = $item;
+            // 按行归并，不能让一行的选配变更掩盖另一行只有快照才能发现的差异。
+            $covered[$id][$item['field']] = true;
+            $aliases = match ($item['field']) {
+                'configuration_snapshot', 'electric', 'need_pump' => ['bom_options_text'],
+                'customer_id' => ['customer_name'],
+                'customer_contact_id' => ['contact_name', 'contact_phone'],
+                'customer_address_id' => ['address'],
+                default => [],
+            };
+            foreach ($aliases as $alias) $covered[$id][$alias] = true;
+        }
+        foreach ($snapshots as $item) {
+            if (! isset($covered[$item['line_id']][$item['field']])) $changed[] = $item;
+        }
+        if ($lineId === null) {
+            foreach ($changed as &$item) {
+                if ($item['line_no']) $item['label'] = '第'.$item['line_no'].'行 '.$item['label'];
+            }
+            unset($item);
+        }
+        return $changed;
+    }
+
+    /** 待审要求尚未生效，只在返回时附加。按当前视角筛选后再定提醒级别，避免其他商品的生产变更误报。 */
+    private function pendingChange(int $orderId, ?int $lineId, ?array $visibleLineIds = null, ?int $workOrderId = null): ?array
+    {
+        $change = $this->pendingChanges[$orderId] ?? null;
+        if (! $change) return null;
+
+        $wholeOrder = $workOrderId === null && $lineId === null;
+        $visible = $visibleLineIds === null ? null : array_fill_keys($visibleLineIds, true);
+        $direct = $workOrderId !== null && in_array($workOrderId, $change['work_order_ids'], true);
+        $affectsProduction = $direct;
+        $labels = [];
+        $hasExistingChange = false;
+        foreach ($change['items'] as $item) {
+            // 新增行尚无正式行号，不能归入已有工单或限定商品行的包裹。
+            if ($item['added']) {
+                if (! $wholeOrder || $visible !== null) continue;
+            } else {
+                $hasExistingChange = true;
+                if (! $item['header']) {
+                    if (! $wholeOrder && $item['line_id'] !== $lineId) continue;
+                    if ($visible !== null && ! isset($visible[$item['line_id']])) continue;
+                }
+            }
+            $labels[$item['label']] = true;
+            $affectsProduction = $affectsProduction || $item['production'];
+        }
+        // 关联子工单可能只命中生产处置清单。此时只提示生产影响，不展示其他行的具体变更项。
+        if (! $labels && $direct && $hasExistingChange) $labels['生产要求变动'] = true;
+        if (! $labels) return null;
+
+        return $change['meta'] + [
+            'affects_production' => $affectsProduction,
+            'summary_items' => array_slice(array_keys($labels), 0, 6),
+            'headline' => $affectsProduction
+                ? '关联订单正在申请变更审核（涉及生产/规格或数量）'
+                : '关联订单正在申请变更审核（涉及交期/备注或图纸）',
+            'tip' => $affectsProduction
+                ? '审核通过前仍可正常报工；为避免返工或浪费材料，建议先与销售或主管确认后再继续加工。'
+                : '审核通过前仍可正常报工；正式生效后页面将自动同步最新要求。',
+        ];
+    }
+
+    private function changes(mixed $snapshot, array $info, ?int $lineId, bool $lineOnly = false): array
     {
         if (! is_array($snapshot) || (int) ($snapshot['sales_order_id'] ?? 0) !== $info['sales_order_id']) return [];
         $changed = [];
         foreach (self::WATCHED as $key => $label) {
-            if ($orderOnly && in_array($key, ['line_remark', 'bom_options_text'], true)) continue;
-            // 旧快照没有选配基准，不能把第一次展示当作销售改过。新快照显式存 null 仍可检测首次选配。
+            $lineField = in_array($key, ['line_remark', 'bom_options_text'], true);
+            if ($lineField ? $lineId === null : $lineOnly) continue;
+            // 老快照没有选配基准，不能把首次展示当作销售修改。
             if ($key === 'bom_options_text' && ! array_key_exists($key, $snapshot)) continue;
-            $before = trim((string) ($snapshot[$key] ?? ''));
-            $after = trim((string) ($info[$key] ?? ''));
-            if ($before !== $after) {
-                $changed[] = ['field' => $key, 'label' => $label, 'before' => $before !== '' ? $before : '（空）', 'after' => $after !== '' ? $after : '（空）'];
-            }
+            $before = WorkshopOrderChangeDisplay::safeText((string) ($snapshot[$key] ?? ''));
+            $after = WorkshopOrderChangeDisplay::safeText((string) ($info[$key] ?? ''));
+            if ($before === $after) continue;
+            $id = $lineField ? $lineId : null;
+            $changed[] = [
+                'key' => 'snapshot-'.($id ?? 'header').'-'.$key, 'field' => $key, 'label' => $label,
+                'before' => $before !== '' ? $before : '（空）', 'after' => $after !== '' ? $after : '（空）',
+                'line_id' => $id, 'line_no' => $lineField ? $info['line_no'] : null,
+            ];
         }
         return $changed;
     }

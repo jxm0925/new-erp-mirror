@@ -3,14 +3,19 @@
 namespace App\Services\Erp\ApprovalIntegrations;
 
 use App\Models\Erp\ApprovalTask;
+use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderChangeCandidate;
+use App\Services\Erp\ApprovalAssigneeResolver;
 use App\Services\Erp\ApprovalTriggerEngine;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class SalesOrderChangeApprovalIntegration
 {
-    public function __construct(private readonly ApprovalTriggerEngine $triggers) {}
+    public function __construct(
+        private readonly ApprovalTriggerEngine $triggers,
+        private readonly ApprovalAssigneeResolver $assignees,
+    ) {}
 
     public function submit(SalesOrderChangeCandidate $candidate, ?object $actor = null): ApprovalTask
     {
@@ -34,6 +39,7 @@ class SalesOrderChangeApprovalIntegration
         if (!$submitter) throw ValidationException::withMessages(['initiator' => '订单变更提交人未关联有效系统账号。']);
         $result = $this->triggers->dispatch('SALES_ORDER_CHANGE', $candidate->id, 'submit_change', $submitter, [
             'integration_source' => 'sales_order_change',
+            'fallback_department_id' => $this->fallbackDepartmentId($candidate->order),
             'subject' => '销售订单变更审核申请',
             'business_no' => $candidate->candidate_no,
             'source_route' => '/sales/orders/'.$candidate->sales_order_id.'/detail',
@@ -42,7 +48,14 @@ class SalesOrderChangeApprovalIntegration
             'approval_requirements' => (array) $candidate->approval_requirements,
             'approval_reasons' => (array) $candidate->approval_reasons,
         ]);
-        $task = $result['task'] ?? throw ValidationException::withMessages(['approval_flow' => '当前业务数据未命中审批启动条件，已按 BYPASS 处理。']);
+        $task = $result['task'] ?? null;
+        if (!$task) {
+            // 订单变更已判定为必须审核，未创建任务时须回滚候选版本。
+            $message = ($result['reason'] ?? null) === 'NO_MATCHING_FLOW'
+                ? '尚未发布并启用「销售订单变更审核」流程，请先到「审核中心 → 流程配置」校验并发布启用后再提交修改。'
+                : '本次订单变更未满足「销售订单变更审核」流程的启动条件，请到「审核中心 → 流程配置」检查启动条件配置。';
+            throw ValidationException::withMessages(['approval_flow' => $message]);
+        }
         $task->forceFill([
             'business_no' => $candidate->candidate_no,
             'subject' => '销售订单变更审核申请',
@@ -56,5 +69,14 @@ class SalesOrderChangeApprovalIntegration
         ])->save();
 
         return $task->fresh(['nodes.decisions', 'nodes.assignees', 'flowTemplate', 'flowVersion']);
+    }
+
+    private function fallbackDepartmentId(?SalesOrder $order): ?int
+    {
+        // 按正式订单归属选审核人，避免候选修改中的销售员或部门影响本次审核。
+        $department = $this->assignees->activeDepartment((int) $order?->sales_department_id)
+            ?? $this->assignees->firstActiveDepartmentForUser((int) $order?->sales_user_legacy_id);
+
+        return $department ? (int) $department->legacy_id : null;
     }
 }

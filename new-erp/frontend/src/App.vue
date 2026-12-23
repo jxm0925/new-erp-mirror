@@ -198,7 +198,8 @@
         </nav>
 
         <section class="erp-content-container">
-          <tab-keep-alive :active-keys="cachedViewKeys" :max="20" @evict="forgetScroll">
+          <!-- 仍打开的表单和列表可能含未保存输入，随标签关闭回收，避免打开第 21 页时静默丢失。 -->
+          <tab-keep-alive :active-keys="cachedViewKeys" :max="cachedViewKeys.length" @evict="forgetScroll">
             <router-view v-if="isRouterAlive" :key="routeViewKey" @form-finished="closeSavedBackgroundTag" />
           </tab-keep-alive>
         </section>
@@ -269,7 +270,7 @@ export default {
     homeTitle() { return this.$router.resolve('/console').route.meta.title },
     routeViewKey() { return this.computeRouteViewKey(this.$route) },
     cachedViewKeys() {
-      return this.isRouterAlive && isTabRoute(this.$route) ? this.visitedViews.map(view => view.viewKey) : []
+      return this.isRouterAlive && isTabRoute(this.$route) ? this.visitedViews.filter(view => view.keepAlive).map(view => view.viewKey) : []
     },
     isPublicDisplay() { return this.$route.meta.public === true && this.$route.meta.fullscreen === true },
     totalNotificationCount() { return this.inventoryAlertCount + this.approvalNotificationCount },
@@ -588,6 +589,7 @@ export default {
         path: route.path,
         fullPath: route.fullPath,
         affix: route.path === '/console',
+        keepAlive: route.meta?.keepAlive === true,
         viewKey: this.computeRouteViewKey(route)
       }
     },

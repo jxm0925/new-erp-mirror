@@ -45,21 +45,21 @@
               <strong class="metric-val code-mono">{{ total === null ? '—' : total }}</strong>
             </div>
           </div>
-          <div class="metric-card metric-enabled is-filter" :class="{ active: query.status === 'enabled' }" title="筛选正常启用结算方式" @click="filterStatus('enabled')">
+          <div class="metric-card metric-enabled is-filter" :class="{ active: query.status === 'enabled' && !query.usage }" title="筛选正常启用结算方式" @click="filterStatus('enabled')">
             <div class="metric-icon-box"><i class="el-icon-circle-check" /></div>
             <div class="metric-info">
               <span class="metric-label">正常启用方式</span>
               <strong class="metric-val code-mono text-success">{{ enabledCount }}</strong>
             </div>
           </div>
-          <div class="metric-card metric-sales is-filter" :class="{ active: query.usage === 'sales' }" title="筛选支持销售订单/收款的方式" @click="filterUsage('sales')">
+          <div class="metric-card metric-sales is-filter" :class="{ active: query.usage === 'sales' && !query.status }" title="筛选支持销售订单/收款的方式" @click="filterUsage('sales')">
             <div class="metric-icon-box"><i class="el-icon-money" /></div>
             <div class="metric-info">
               <span class="metric-label">支持销售/收款</span>
               <strong class="metric-val code-mono">{{ salesCount }}</strong>
             </div>
           </div>
-          <div class="metric-card metric-payment is-filter" :class="{ active: query.usage === 'payment' }" title="筛选支持采购付款的方式" @click="filterUsage('payment')">
+          <div class="metric-card metric-payment is-filter" :class="{ active: query.usage === 'payment' && !query.status }" title="筛选支持采购付款的方式" @click="filterUsage('payment')">
             <div class="metric-icon-box"><i class="el-icon-wallet" /></div>
             <div class="metric-info">
               <span class="metric-label">支持采购付款</span>
@@ -552,10 +552,12 @@ export default {
     },
     filterStatus (status) {
       this.query.status = status
+      if (this.kind === 'payments') this.query.usage = ''
       this.search()
     },
     filterUsage (usage) {
       this.query.usage = usage
+      this.query.status = ''
       this.search()
     },
     isEnabled (row) {

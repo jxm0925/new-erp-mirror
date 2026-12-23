@@ -55,6 +55,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { formatMoney as displayMoney, settlementAmount } from '../../../utils/money.js'
 import { listFundingPolicies, createFundingPolicy, updateFundingPolicy, setFundingPolicyStatus } from '../../../api/erp/finance'
 
@@ -65,6 +66,9 @@ const TYPES = [
 const blank = () => ({ id: null, policy_code: '', policy_name: '', policy_type: 'deposit_production', production_threshold_type: 'ratio', threshold: 30, remark: '', business_version: 1 })
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading && !this.saving) this.load()
+  })],
   name: 'FinanceFundingPolicyList',
   data: () => ({ loading: false, saving: false, rows: [], total: 0, page: 1, query: { keyword: '', status: '' }, dialog: false, form: blank(), types: TYPES }),
   computed: {

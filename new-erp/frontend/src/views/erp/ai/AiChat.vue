@@ -231,7 +231,7 @@
                       <div v-if="drafts[row.message._key].missing_capabilities.length" class="draft-warning"><strong>以下能力尚未挂载</strong><ul><li v-for="capability in drafts[row.message._key].missing_capabilities" :key="capability">{{ capability }}</li></ul></div>
                       <details class="draft-instructions">
                         <summary><i class="el-icon-document" aria-hidden="true"></i>查看 / 微调系统指引<i class="el-icon-arrow-down" aria-hidden="true"></i></summary>
-                        <textarea v-model="drafts[row.message._key].system_prompt" class="ai-input prompt-editor" rows="5" maxlength="12000" :disabled="publishingKey === row.message._key || !!publishedCards[row.message._key]" aria-label="智能体系统指引"></textarea>
+                        <textarea v-model="drafts[row.message._key].system_prompt" class="ai-input prompt-editor" rows="5" maxlength="30000" :disabled="publishingKey === row.message._key || !!publishedCards[row.message._key]" aria-label="智能体系统指引"></textarea>
                       </details>
                       <div class="draft-footer">
                         <div v-if="permissions.studio_manage" class="scope-field"><span>发布范围</span><div class="segmented" role="group" aria-label="发布范围"><button v-for="scope in scopeOptions" :key="scope.value" type="button" :class="{ selected: drafts[row.message._key].scope_type === scope.value }" :aria-pressed="String(drafts[row.message._key].scope_type === scope.value)" :disabled="publishingKey === row.message._key || !!publishedCards[row.message._key]" @click="drafts[row.message._key].scope_type = scope.value">{{ scope.label }}</button></div></div>
@@ -539,7 +539,7 @@
       <form class="action-form" @submit.prevent="submitAction">
         <template v-if="actionType === 'editAgent'">
           <label>名称<input v-model="actionForm.name" class="ai-input" maxlength="100" :disabled="actionBusy" required></label>
-          <label>系统指引<textarea v-model="actionForm.system_prompt" class="ai-input prompt-editor" rows="4" maxlength="12000" :disabled="actionBusy" required></textarea></label>
+          <label>系统指引<textarea v-model="actionForm.system_prompt" class="ai-input prompt-editor" rows="4" maxlength="30000" :disabled="actionBusy" required></textarea></label>
           <div class="agent-tools" role="group" aria-label="挂载工具">
             <div class="agent-tools-heading">
               挂载工具
@@ -629,6 +629,12 @@ function quotaAmount(period, unit) {
 const promptSuggestions = {
   general: ['列出本周待交付的销售订单，标明交期与当前进度', '帮我查看近期商机的跟进记录和待确认事项', '查看双滤高配智能款的现有 SKU 与默认 BOM', '梳理当前生产工单中需要协调的缺件问题'],
   water_config: ['整理一份选型前需向客户确认的水质、产水量和电源参数清单', '查询双滤高配智能款的现有配置，列出关键部件', '对比现有净水设备 SKU，说明用途与配置差异', '客户只提供了原水用途，下一步需要补充哪些选型资料？'],
+  proposal_writer: [
+    '根据这份水质配置单，按公司一页式报价单模板生成完整井水净化供水方案报价单',
+    '客户是农村/工厂井水（原水发黄有铁锰和异味，自备水泵和5吨水箱，整套含税报价6000元），生成标准方案报价单',
+    '列出当前已录入的所有方案书模板类型与各自适用场景，帮我选一套合适的',
+    '我要出正式方案报价单，先把必须确认的客户需求与报价口径清单发我'
+  ],
   crm_reply: ['客户说双滤高配智能款报价偏高，帮我起草一段解释配置价值的微信回复', '客户催问交期，帮我写一段不擅自承诺日期的回复', '整理近期商机的客户顾虑，并建议下一次跟进怎么问', '客户还在比较不同配置，帮我准备三条需求确认问题'],
   daily_report: ['汇总本周可见日报中的目标、实际进展和待办事项', '查看最近七天的客户跟进，哪些商机需要优先推进？', '整理本周日报里提出的求助，标明已有的处理记录', '根据本周日报和商机记录，整理明天的跟进建议'],
   mfg_insight: ['查看本周待完工工单，按交期列出当前工序与风险', '哪些工单有缺件提醒或子件尚未开工？', '汇总本周焊接、打磨和总装的返工及实际工时', '整理当前工单的主子件进展，列出需要协调的环节'],
@@ -653,7 +659,7 @@ const costCommands = [
   { name: '毛利测算', prompt: '按默认 BOM 测算预计成本与不同折扣档位的毛利，标出采购涨跌异常物料' },
   { name: '亏损排查', prompt: '排查近期低毛利或亏损订单的主要原因，区分已证实原因与待核实因素' }
 ]
-const builtinOrder = ['general', 'water_config', 'crm_reply', 'daily_report', 'mfg_insight', 'cost_advisor']
+const builtinOrder = ['general', 'water_config', 'proposal_writer', 'crm_reply', 'daily_report', 'mfg_insight', 'cost_advisor']
 const ordinaryToolLevels = { L1: ['L1'], L2: ['L1', 'L2'] }
 const toolSources = { builtin: 'ERP 内置', dify_kb: '公司知识库', erp_view: '自定义视图', http_readonly: '外部接口', mcp_remote: '远端 MCP' }
 const imageExtensions = ['.jpg', '.jpeg', '.png', '.webp']
@@ -1345,7 +1351,7 @@ export default {
       this.$router.push({ path: '/system/third-party-services', query: { service: 'crm_ai' } })
     },
     agentIcon(code) {
-      return { general: 'el-icon-magic-stick', water_config: 'el-icon-water-cup', crm_reply: 'el-icon-chat-dot-round', daily_report: 'el-icon-data-analysis', mfg_insight: 'el-icon-setting', cost_advisor: 'el-icon-lock', agent_builder: 'el-icon-circle-plus-outline' }[code] || 'el-icon-user'
+      return { general: 'el-icon-magic-stick', water_config: 'el-icon-water-cup', proposal_writer: 'el-icon-document-checked', crm_reply: 'el-icon-chat-dot-round', daily_report: 'el-icon-data-analysis', mfg_insight: 'el-icon-setting', cost_advisor: 'el-icon-lock', agent_builder: 'el-icon-circle-plus-outline' }[code] || 'el-icon-user'
     },
     modelDescription(model) {
       return { 'deepseek-chat': '对话与查数主力', 'deepseek-reasoner': '深度推理', 'deepseek-flash': '极速响应' }[model] || '已配置的可用型号'

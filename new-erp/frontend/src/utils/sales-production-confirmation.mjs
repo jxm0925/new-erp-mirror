@@ -12,8 +12,10 @@ export function currentConfirmationSuggestion(row) {
   const quantity = Math.max(0, Number(row.confirm_qty || 0))
   if (row.line_type === 'service') return { inventory_qty: 0, production_qty: 0, purchase_qty: 0, service_qty: quantity, no_delivery_qty: 0 }
   if (['no_delivery', 'fee', 'auxiliary', 'deduction'].includes(row.line_type)) return { inventory_qty: 0, production_qty: 0, purchase_qty: 0, service_qty: 0, no_delivery_qty: quantity }
-  if (isCustomPurchase(row)) return { inventory_qty: 0, production_qty: 0, purchase_qty: quantity, service_qty: 0, no_delivery_qty: 0 }
-  const inventory = Math.min(quantity, Math.max(0, Number(row.available_sales_qty || 0)))
+  // 数量变化后沿用后端的定制规则，真实可用量仅供手工调整。
+  const inventory = row.is_customized || row.is_special_customized
+    ? 0
+    : Math.min(quantity, Math.max(0, Number(row.available_sales_qty || 0)))
   return { inventory_qty: inventory, production_qty: row.is_purchase_fulfilled ? 0 : quantity - inventory,
     purchase_qty: row.is_purchase_fulfilled ? quantity - inventory : 0, service_qty: 0, no_delivery_qty: 0 }
 }

@@ -32,7 +32,7 @@
           <strong class="metric-value font-tabular">{{ stats.total || total }}</strong>
         </div>
       </article>
-      <article class="metric-card" :class="{ active: filters.status === 'counting' }" @click="quickFilter('counting', false)">
+      <article class="metric-card" :class="{ active: filters.status === 'counting' && !filters.has_diff }" @click="quickFilter('counting', false)">
         <span class="metric-icon bg-orange"><i class="el-icon-loading" /></span>
         <div class="metric-body">
           <span class="metric-label">盘点进行中（冻结中）</span>
@@ -46,7 +46,7 @@
           <strong class="metric-value font-tabular text-green">{{ stats.completed || 0 }}</strong>
         </div>
       </article>
-      <article class="metric-card" :class="{ active: !!filters.has_diff }" @click="quickFilter('', true)">
+      <article class="metric-card" :class="{ active: !!filters.has_diff && !filters.status }" @click="quickFilter('', true)">
         <span class="metric-icon bg-red"><i class="el-icon-warning-outline" /></span>
         <div class="metric-body">
           <span class="metric-label">存在盘点差异单</span>
@@ -399,6 +399,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { formatPurchasePrice } from '@/utils/purchaseLineAmount'
 import { listStocktakes, getStocktake, getStocktakeLocationPreview, createStocktake, saveStocktakeCounts, completeStocktake, cancelStocktake } from '@/api/erp/inventory'
@@ -408,6 +409,9 @@ import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { getWarehouseLocators } from '@/api/erp/warehouse'
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load()
+  })],
   name: 'InventoryStocktakeList',
   components: { StocktakeEntryDialog, StocktakeFoundLineDialog, PagedRecordSelect },
   data() {

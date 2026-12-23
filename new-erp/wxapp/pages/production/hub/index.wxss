@@ -15,7 +15,7 @@ page {
   position: relative;
   overflow: hidden;
   padding: 24rpx 28rpx 40rpx;
-  background: linear-gradient(135deg, #d81e06 0%, #ef1008 60%, #ff4d3a 100%);
+  background: linear-gradient(135deg, #d81e06 0%, #ef1008 100%);
   border-bottom-left-radius: 36rpx;
   border-bottom-right-radius: 36rpx;
   color: #ffffff;
@@ -252,7 +252,7 @@ page {
 }
 
 .module-card-red::before {
-  background: linear-gradient(90deg, #d81e06, #ff4d3a);
+  background: linear-gradient(90deg, #d81e06, #ef1008);
 }
 
 .module-card-orange::before {
@@ -286,7 +286,7 @@ page {
 }
 
 .icon-wrap-red {
-  background: linear-gradient(135deg, #fff1f0, #ffccc7);
+  background: linear-gradient(135deg, #fff1f2, #fecaca);
 }
 
 .icon-wrap-orange {
@@ -310,7 +310,7 @@ page {
 }
 
 .badge-red {
-  background: #fff1f0;
+  background: #fff1f2;
   color: #d81e06;
 }
 
@@ -418,7 +418,7 @@ page {
 }
 
 .tag-red {
-  background: #fff1f0;
+  background: #fff1f2;
   color: #d81e06;
 }
 
@@ -449,7 +449,7 @@ page {
 .recent-config {
   min-width: 0;
   font-size: 22rpx;
-  color: #4767aa;
+  color: #d81e06;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -469,9 +469,9 @@ page {
 }
 
 .btn-outline-red {
-  background: #fff1f0;
+  background: #fff1f2;
   color: #d81e06;
-  border: 1rpx solid #ffa39e;
+  border: 1rpx solid #fecaca;
 }
 
 /* 空状态与未登录状态 */
@@ -521,9 +521,9 @@ page {
 .ghost-red-btn {
   padding: 12rpx 28rpx;
   border-radius: 999rpx;
-  background: #fff1f0;
+  background: #fff1f2;
   color: #d81e06;
-  border: 1rpx solid #ffccc7;
+  border: 1rpx solid #fecaca;
   font-size: 24rpx;
   font-weight: 700;
 }
@@ -615,7 +615,7 @@ page {
   font-weight: 700;
   padding: 2rpx 12rpx;
   border-radius: 999rpx;
-  background: #fff1f0;
+  background: #fff1f2;
   color: #d81e06;
 }
 
@@ -646,8 +646,8 @@ page {
 }
 
 .kpi-box-red {
-  background: #fff1f0;
-  border-color: #ffccc7;
+  background: #fff1f2;
+  border-color: #fecaca;
 }
 
 .stats-kpi-val {
@@ -708,7 +708,7 @@ page {
   font-size: 22rpx;
   font-weight: 800;
   color: #d81e06;
-  background: #fff1f0;
+  background: #fff1f2;
   padding: 4rpx 14rpx;
   border-radius: 999rpx;
   flex-shrink: 0;

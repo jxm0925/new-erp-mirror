@@ -198,7 +198,7 @@ Page({
     try {
       const result = await warehouse.recoverCommand(job, async () => {
         const action = job.action === 'inventory_transfer.create' ? '保存上一笔调拨草稿' : '执行上一笔调出';
-        const answer = await page.modal(this, { title: '未查到原操作结果', content: `是否使用原单据和原参数重新${action}？`, confirmText: '重发原单', confirmColor: '#008b4b' });
+        const answer = await page.modal(this, { title: '未查到原操作结果', content: `是否使用原单据和原参数重新${action}？`, confirmText: '重发原单', confirmColor: '#d81e06' });
         return answer.confirm;
       });
       // 恢复只处理原命令，不串联调出。即使上次点的是直接调出，也必须在草稿列表重新确认。

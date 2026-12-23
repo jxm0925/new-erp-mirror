@@ -2,7 +2,7 @@
 
 namespace App\Services\Erp;
 
-use App\Models\Erp\{InventoryBalance, InventorySerial, InventoryTransaction, PurchaseReceipt, PurchaseReceiptItem, PurchaseRequestItem, PurchaseRequestSalesLink, SalesOrder, SalesOrderFulfillment, SalesOrderPurchaseLink};
+use App\Models\Erp\{InventoryBalance, InventorySerial, InventoryTransaction, PurchaseReceipt, PurchaseReceiptItem, PurchaseRequestItem, PurchaseRequestSalesLink, SalesOrder, SalesOrderFulfillment, SalesOrderLine, SalesOrderPurchaseLink};
 use Illuminate\Support\Facades\DB;
 
 /** 采购正式入库的增量预算：先匹配显式归属，再用剩余同物料数量回补已确认采购尾差。 */
@@ -15,8 +15,12 @@ class PurchaseReceiptSalesReservationService
         // 入库与预留保持强事务；自动加入发货的预期业务冲突只回滚下面的保存点。
         if (DB::transactionLevel() < 1) throw new \LogicException('采购入库自动占用必须与库存过账在同一事务内执行。');
         $scopes = [];
-        $lines = $receipt->items()->with(['orderItem.request', 'orderItem.requestItem.request', 'orderItem.planItem.request', 'orderItem.planItem.requestItem.request'])
-            ->orderBy('id')->get()->keyBy('id');
+        // 上游申请归档后，已经下单的定制到货仍有归属，不能退化成公共到货。
+        $withArchived = fn ($query) => $query->withTrashed();
+        $lines = $receipt->items()->with([
+            'orderItem.request' => $withArchived, 'orderItem.requestItem.request' => $withArchived,
+            'orderItem.planItem.request' => $withArchived, 'orderItem.planItem.requestItem.request' => $withArchived,
+        ])->orderBy('id')->get()->keyBy('id');
         foreach ($transaction->items()->where('source_type', 'purchase_receipt')->where('source_id', $receipt->id)
             ->where('change_qty', '>', 0)->orderBy('id')->get() as $movement) {
             $line = $lines->get($movement->source_item_id);
@@ -44,6 +48,9 @@ class PurchaseReceiptSalesReservationService
             ->orderBy('erp_sales_order_fulfillments.sales_order_line_id')->orderBy('erp_sales_order_fulfillments.id')
             // 到货确认可能已建立 RR 读快照；当前读必须看见等待期间刚提交的采购尾差，不能错过唯一一批到货。
             ->lockForUpdate()->get();
+        if ($candidates->isEmpty()) return;
+        $candidates->loadMissing(['line' => fn ($query) => $query->lockForUpdate()]);
+        $customScopes = $this->customizedScopes($scopes);
         $changedOrders = [];
         $serialLinesByOrder = [];
         $claimedSerialIds = [];
@@ -51,12 +58,17 @@ class PurchaseReceiptSalesReservationService
         // 必须先完成全单显式归属，才能兜底，避免前一到货行抢走后一行的销售专用份额。
         foreach ([true, false] as $explicit) {
             foreach ($candidates as $candidate) {
+                if (!$candidate->line) continue;
+                $isCustomized = $candidate->line->isCustomized();
+                if (!$explicit && $isCustomized) continue;
                 $limits = []; $protectedLimits = []; $scopeIds = []; $supplementScopeIds = [];
                 foreach ($scopes as $lineId => $scope) {
                     if ($scope['item_id'] !== (int) $candidate->item_id || $scope['unit_id'] !== (int) $candidate->base_unit_id) continue;
-                    // 显式订单可借同单无归属余量凑足最小销售单位，其他已有显式归属的份额仍保护。
-                    $unassignedSupplement = $explicit && !$scope['targets'];
+                    // 只有普通商品能借本到货单无归属的余量凑足一个销售单位。
+                    $unassignedSupplement = $explicit && !$isCustomized && !$scope['targets'];
                     foreach ($scope['limits'] as $balanceId => $qty) $protectedLimits[$balanceId] = bcadd($protectedLimits[$balanceId] ?? '0', $unassignedSupplement ? '0' : $qty, 8);
+                    // 必须先保护再跳过，否则同批标准品可把定制余量当作旧库存补差。
+                    if (!$explicit && isset($customScopes[$lineId])) continue;
                     if ($unassignedSupplement) $supplementScopeIds[] = $lineId;
                     if ($explicit && !collect($scope['targets'])->contains(fn ($target) => $target['order_id'] === (int) $candidate->sales_order_id
                         && (!$target['line_id'] || $target['line_id'] === (int) $candidate->sales_order_line_id))) continue;
@@ -80,17 +92,21 @@ class PurchaseReceiptSalesReservationService
                     }
                     $changedOrders[(int) $reservation->source_order_id] = true;
                     // 2026-12-01 重设计：采购到货序列号设备同样按本次入库 SN 自动加入订单发货单（直接待移待发区）。
-                    // 兼容 optional 序列号物料：优先取本收货行 SN，不足时可补同库存批次可用 SN，再结合无编号可用容量截取可自动带入数量（含 0 SN 纯数量批次）。
+                    // 同一库存余额可包含多张到货明细的设备。定制只取本次归属的 SN，标准品补差也要排除受保护的定制 SN。
                     $trackingMode = $reservation->item?->serialTrackingMode() ?? 'none';
                     $needSerialCount = (int) round((float) $reservation->reserved_qty);
                     if ($trackingMode !== 'none' && (float) $reservation->reserved_qty > 0) {
                         $pickedSerials = [];
                         if ($needSerialCount > 0 && abs((float) $reservation->reserved_qty - $needSerialCount) <= 0.00000001) {
                             $scopeList = implode(',', array_map('intval', $chargeScopeIds ?: [0]));
+                            $excludedSources = array_diff(array_keys($customScopes), $chargeScopeIds);
                             $pickedSerials = InventorySerial::query()
                                 ->where('inventory_balance_id', $reservation->inventory_balance_id)
                                 ->where('item_id', $reservation->item_id)
                                 ->where('serial_status', 'available')
+                                ->when($isCustomized, fn ($q) => $q->whereIn('source_receipt_item_id', $chargeScopeIds))
+                                ->when(!$isCustomized && $excludedSources, fn ($q) => $q->where(fn ($source) =>
+                                    $source->whereNull('source_receipt_item_id')->orWhereNotIn('source_receipt_item_id', $excludedSources)))
                                 ->when($claimedSerialIds !== [], fn ($q) => $q->whereNotIn('id', $claimedSerialIds))
                                 ->orderByRaw("CASE WHEN source_receipt_item_id IN ({$scopeList}) THEN 0 ELSE 1 END ASC")
                                 ->orderBy('id')->limit($needSerialCount)->lockForUpdate()->pluck('id')->map(fn ($id) => (int) $id)->all();
@@ -150,6 +166,33 @@ class PurchaseReceiptSalesReservationService
                 ]);
             }
         }
+    }
+
+    /** 即使订单已取消、行被替换或尾差已清零，显式定制到货仍须保留，不能只看当前待采购的候选。 */
+    private function customizedScopes(array $scopes): array
+    {
+        $targets = collect($scopes)->pluck('targets')->collapse();
+        if ($targets->isEmpty()) return [];
+
+        $lines = SalesOrderLine::query()->whereIn('sales_order_id', $targets->pluck('order_id')->unique())
+            ->where(fn ($q) => $q->whereIn('item_id', array_unique(array_column($scopes, 'item_id')))
+                ->orWhereIn('id', $targets->pluck('line_id')->filter()->unique()))
+            ->lockForUpdate()->get(['id', 'sales_order_id', 'item_id', 'is_customized', 'is_special_customized']);
+        $customLines = $customItems = $protected = [];
+        foreach ($lines as $line) {
+            if (!$line->isCustomized()) continue;
+            $customLines[$line->id] = true;
+            $customItems[$line->sales_order_id][$line->item_id] = true;
+        }
+        foreach ($scopes as $id => $scope) {
+            foreach ($scope['targets'] as $target) {
+                if (isset($customLines[$target['line_id']]) || isset($customItems[$target['order_id']][$scope['item_id']])) {
+                    $protected[$id] = true;
+                    break;
+                }
+            }
+        }
+        return $protected;
     }
 
     private function priorityTargets(PurchaseReceiptItem $line): array

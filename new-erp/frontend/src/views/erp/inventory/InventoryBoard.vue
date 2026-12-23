@@ -1,6 +1,6 @@
 <template>
   <div class="inventory-page">
-    <inventory-posting-view v-if="activeView === 'posting'" :page-route="pageRoute" :refresh-inventory="refreshInventory" />
+    <inventory-posting-view v-if="activeView === 'posting'" ref="posting" :page-route="pageRoute" :refresh-inventory="refreshInventory" />
     <inventory-balances-view v-if="activeView === 'balances'" ref="balances" :page-route="pageRoute" @open-adjustment="openAdjustment" />
     <inventory-transactions-view v-if="activeView === 'transactions'" ref="transactions" :page-route="pageRoute" @open-adjustment="openAdjustment" />
     <inventory-adjustments-view v-if="activeView !== 'posting'" ref="adjustments" :page-route="pageRoute" :show-list="activeView === 'adjustments'" :refresh-inventory="refreshInventory" />
@@ -8,6 +8,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import InventoryPostingView from './components/InventoryPostingView.vue'
 import InventoryBalancesView from './components/InventoryBalancesView.vue'
@@ -16,7 +17,15 @@ import InventoryAdjustmentsView from './components/InventoryAdjustmentsView.vue'
 
 export default {
   name: 'InventoryBoard',
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+    // 余额、流水也挂载调整弹窗，只对当前路由的列表取数。
+    const panel = this.$refs[this.activeView]
+    if (!panel) return
+    if (this.activeView === 'posting' && !panel.postingLoading) panel.loadPostingRows()
+    if (this.activeView === 'balances' && !panel.balanceLoading) panel.loadBalances(panel.stocktakeFreezes.current_page)
+    if (this.activeView === 'transactions' && !panel.transactionLoading) panel.loadTransactions()
+    if (this.activeView === 'adjustments' && !panel.adjustmentLoading) panel.loadAdjustments()
+  })],
   components: { InventoryPostingView, InventoryBalancesView, InventoryTransactionsView, InventoryAdjustmentsView },
   computed: {
     activeView() {

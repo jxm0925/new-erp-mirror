@@ -72,6 +72,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import AftersalesCaseForm from './AftersalesCaseForm.vue'
 import { listAftersalesCases, acceptAftersalesCase } from '@/api/erp/aftersales'
 import { erpDateTime } from '@/utils/dateTime'
@@ -82,6 +83,9 @@ const ISSUE_TYPES = [
   { value: 'consultation', label: '使用咨询' }, { value: 'other', label: '其他' }
 ]
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.load()
+  })],
   name: 'AftersalesList',
   components: { AftersalesCaseForm },
   data() {

@@ -153,6 +153,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import UnitList from './UnitList.vue'
 import ArchiveDictionary from './ArchiveDictionary.vue'
 import CrmStageTemplatePanel from './CrmStageTemplatePanel.vue'
@@ -173,6 +174,9 @@ function archiveSessionKey () {
 }
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    this.refreshActiveTab()
+  })],
   name: 'BaseArchives',
   components: { UnitList, ArchiveDictionary, CrmStageTemplatePanel },
   data () {
@@ -271,63 +275,22 @@ export default {
       }
       if (version === this.sessionVersion && !this.visited[tab]) this.updateCount(tab, count)
     },
-    getRefComp (ref) {
+    activeTabPanel () {
+      const names = {
+        units: 'unitList', categories: 'categoryList', payments: 'paymentList',
+        platforms: 'platformList', carriers: 'carrierList', 'business-lines': 'businessLineList',
+        'customer-pools': 'customerPoolList', 'crm-stage-templates': 'stageTemplateList'
+      }
+      const ref = this.$refs[names[this.activeTab]]
       return Array.isArray(ref) ? ref[0] : ref
     },
     refreshActiveTab () {
-      if (this.activeTab === 'units') {
-        const comp = this.getRefComp(this.$refs.unitList)
-        if (comp && comp.load) comp.load()
-      } else if (this.activeTab === 'categories') {
-        const comp = this.getRefComp(this.$refs.categoryList)
-        if (comp && comp.load) comp.load()
-      } else if (this.activeTab === 'payments') {
-        const comp = this.getRefComp(this.$refs.paymentList)
-        if (comp && comp.load) comp.load()
-      } else if (this.activeTab === 'platforms') {
-        const comp = this.getRefComp(this.$refs.platformList)
-        if (comp && comp.load) comp.load()
-      } else if (this.activeTab === 'carriers') {
-        const comp = this.getRefComp(this.$refs.carrierList)
-        if (comp && comp.load) comp.load()
-      } else if (this.activeTab === 'business-lines') {
-        const comp = this.getRefComp(this.$refs.businessLineList)
-        if (comp && comp.load) comp.load()
-      } else if (this.activeTab === 'customer-pools') {
-        const comp = this.getRefComp(this.$refs.customerPoolList)
-        if (comp && comp.load) comp.load()
-      } else if (this.activeTab === 'crm-stage-templates') {
-        const comp = this.getRefComp(this.$refs.stageTemplateList)
-        if (comp && comp.load) comp.load()
-      }
+      const panel = this.activeTabPanel()
+      if (panel && !panel.loading) panel.load()
     },
     createInActiveTab () {
       if (!this.canCreateCurrent) return
-      if (this.activeTab === 'units') {
-        const comp = this.getRefComp(this.$refs.unitList)
-        if (comp && comp.openCreate) comp.openCreate()
-      } else if (this.activeTab === 'categories') {
-        const comp = this.getRefComp(this.$refs.categoryList)
-        if (comp && comp.openCreate) comp.openCreate()
-      } else if (this.activeTab === 'payments') {
-        const comp = this.getRefComp(this.$refs.paymentList)
-        if (comp && comp.openCreate) comp.openCreate()
-      } else if (this.activeTab === 'platforms') {
-        const comp = this.getRefComp(this.$refs.platformList)
-        if (comp && comp.openCreate) comp.openCreate()
-      } else if (this.activeTab === 'carriers') {
-        const comp = this.getRefComp(this.$refs.carrierList)
-        if (comp && comp.openCreate) comp.openCreate()
-      } else if (this.activeTab === 'business-lines') {
-        const comp = this.getRefComp(this.$refs.businessLineList)
-        if (comp && comp.openCreate) comp.openCreate()
-      } else if (this.activeTab === 'customer-pools') {
-        const comp = this.getRefComp(this.$refs.customerPoolList)
-        if (comp && comp.openCreate) comp.openCreate()
-      } else if (this.activeTab === 'crm-stage-templates') {
-        const comp = this.getRefComp(this.$refs.stageTemplateList)
-        if (comp && comp.openCreate) comp.openCreate()
-      }
+      this.activeTabPanel()?.openCreate()
     }
   }
 }

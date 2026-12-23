@@ -12,6 +12,8 @@ use App\Models\Erp\ShipmentPackingLaborSession;
 use App\Models\Erp\ShipmentPackingOperation;
 use App\Services\Erp\Inventory\InventoryTransferService;
 use App\Services\Erp\Manufacturing\BomOptionDisplay;
+use App\Services\Erp\Manufacturing\WorkshopReferenceService;
+use Illuminate\Database\Eloquent\Collection as ModelCollection;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -71,23 +73,93 @@ final class ShipmentWorkstationService
     }
 
     /** 四工位单据详情（F5 未开始 / F6 计时中）。 */
-    public function workstationDetail(string $station, int $id, object $actor, ?array $selectedOperation = null): array
+    public function workstationDetail(string $station, int $id, object $actor, ?array $selectedOperation = null, ?int $dispatchId = null): array
     {
         $me = (int) $actor->legacy_id;
         $scope = $this->stationScope($actor);
         // selectedOperation 只能来自控制器已校验归属及人员权限的单条投影。
+        if ($selectedOperation) $selectedOperation = $this->withContentDetails($selectedOperation);
         $detail = match ($station) {
             'pick' => $this->pickDetail($id, $me, $scope),
             'water_test' => $selectedOperation ? ['station' => 'water_test'] + $selectedOperation : $this->waterTestDetail($id, $me, $scope),
             'pack' => $this->packDetail($id, $me, $selectedOperation, $scope),
-            'dispatch' => $this->dispatchDetail($id, $me, $scope, $selectedOperation !== null),
+            'dispatch' => $this->dispatchDetail($id, $me, $scope, $selectedOperation, $dispatchId),
             default => $this->fail('不支持的工位类型。'),
         };
         $active = $station === 'pack' ? ($detail['active_packing_operations'] ?? []) : ($detail['loading_labor']['operations'] ?? []);
         if ($selectedOperation && $station !== 'water_test' && !collect($active)->contains('id', $selectedOperation['id'])) {
             $detail['history_operation'] = $selectedOperation;
         }
-        return $detail;
+        if ($station === 'pick' || $station === 'water_test') {
+            $detail['completed'] = ($station === 'pick' ? $detail['pick_task']['status'] : $detail['status']) === 'COMPLETED';
+            if ($detail['completed']) {
+                $detail['next_step'] = $this->nextAfterPreparation((int) $detail['shipment_id'], $station, $scope,
+                    $station === 'pick' ? [$detail['shipment_line_id']] : []);
+            }
+        }
+        return $detail + ['next_step' => null];
+    }
+
+    private function nextAfterPreparation(int $shipmentId, string $station, array $scope, array $lineIds): ?array
+    {
+        $shipment = $this->loadStationShipments(SalesShipment::query())->find($shipmentId);
+        if (! $shipment) return null;
+        return $this->nextStep($shipment, $station, $this->stationReadFacts(collect([$shipment]), false, $scope), $lineIds);
+    }
+
+    /** 仅在本步完成后调用。沿用工位的可见范围与就绪判定，不能为查下一步而建作业或补包裹。 */
+    private function nextStep(SalesShipment $shipment, string $station, array $facts, array $preferredLineIds = []): ?array
+    {
+        if (! in_array($shipment->shipment_status, ['prepared', 'partially_shipped', 'outbound_posted'], true)) return null;
+        $id = (int) $shipment->id;
+        $scope = $facts['scope'];
+        if ($station === 'pick' || $station === 'water_test') {
+            $contents = $shipment->packingContents->whereIn('shipmentLine.line_status', ['prepared', 'outbound_posted']);
+            $contentIds = $contents->pluck('id')->all();
+            $preferred = $contents->whereIn('shipment_line_id', $preferredLineIds)->pluck('id')->all();
+            $water = $shipment->packingOperations->where('shipment_operation_type_snapshot', 'water_test')
+                ->whereIn('status', ['READY', 'IN_PROGRESS', 'WAIT_QUALITY'])
+                ->filter(fn ($op) => isset($scope['operation_ids'][$op->id]) && array_intersect($op->packing_content_ids ?? [], $contentIds))
+                ->sortBy('id');
+            $op = $water->first(fn ($op) => array_intersect($op->packing_content_ids ?? [], $preferred)) ?? $water->first();
+            if ($op) return ['station' => 'water_test', 'id' => (int) $op->id, 'label' => '试水', 'button_text' => '下一步：去试水'];
+        }
+
+        if ($station !== 'dispatch' && $shipment->shipment_status !== 'outbound_posted') {
+            $active = $this->activePackingOperations($shipment, $scope);
+            $packing = $active->firstWhere('status', '!=', 'WAITING') ?? $active->first();
+            if ($packing) {
+                $step = ['station' => 'pack', 'id' => $id, 'label' => '打包', 'button_text' => '下一步：去打包'];
+                if ($station === 'pack') $step['operation_id'] = (int) $packing->id;
+                return $step;
+            }
+            // 可随主件合包的免打包配件也出现在 ready_lines 中，单独剩下时不能拿它新建包裹。
+            $lines = $facts['lines'][$id] ?? $this->readyPackingLines($shipment, $facts['sources'], $scope);
+            if ($lines->contains(fn ($line) => $this->packingNodesInScope($facts['sources'][$line->id]['station_nodes'], $scope)->isNotEmpty())) {
+                return $station === 'pack'
+                    ? ['station' => 'pack', 'id' => $id, 'label' => '继续打包', 'button_text' => '下一步：继续打包', 'same_page_new_package' => true]
+                    : ['station' => 'pack', 'id' => $id, 'label' => '打包', 'button_text' => '下一步：去打包'];
+            }
+        }
+
+        if ($station === 'dispatch' && $shipment->shipment_status !== 'partially_shipped') return null;
+        $direct = $station === 'dispatch' ? $facts['lines'][$id] : $this->directDispatchLines($shipment, $facts['sources'], $scope);
+        if ($direct->isEmpty() && ($facts['eligible_packages'][$id] ?? $this->readyDispatchPackageIds($shipment, null, $scope)) === []) return null;
+        return $station === 'dispatch'
+            ? ['station' => 'dispatch', 'id' => $id, 'label' => '继续发运', 'button_text' => '继续发运剩余包裹']
+            : ['station' => 'dispatch', 'id' => $id, 'label' => '发运', 'button_text' => '下一步：去发运'];
+    }
+
+    public function visibleReferenceLine(int $lineId, object $actor): SalesShipmentLine
+    {
+        $scope = $this->stationScope($actor);
+        abort_unless(in_array(true, $scope['stations'], true), 403, '没有发货工位查看权限。');
+
+        // 已出库、已发运的有效行仍可回看。历史参与和质检记录不能绕过当前仓库范围。
+        $line = SalesShipmentLine::query()->current()->with(['shipment', 'orderLine.order'])->findOrFail($lineId);
+        abort_unless($this->lineInScope($line, $scope), 403, '该发货行不在当前账号的仓库范围内。');
+        abort_unless($line->shipment && $line->shipment->shipment_status !== 'cancelled', 404, '发货单不存在或已取消。');
+        return $line;
     }
 
     /** 仓管扫码拣配并一步移至待发区：可选先锁 SN 加入发货单，再同一事务移至待发区并生成前置作业（全链路接入命令账本幂等重放）。 */
@@ -106,7 +178,7 @@ final class ShipmentWorkstationService
         }
         if ($orderId <= 0) $this->fail('缺少销售订单或发货单编号。');
 
-        return $this->commands->run('workstation_pick_and_stage', $orderId, $payload, $actor, function () use ($payload, $actor, $operator, $commandId, $stagingLocationId, $orderId, $shipmentId): array {
+        $result = $this->commands->run('workstation_pick_and_stage', $orderId, $payload, $actor, function () use ($payload, $actor, $operator, $commandId, $stagingLocationId, $orderId, $shipmentId): array {
             $lineIds = array_values(array_unique(array_map('intval', (array) ($payload['shipment_line_ids'] ?? []))));
             $subPrefix = substr($commandId, 0, 90);
 
@@ -151,6 +223,9 @@ final class ShipmentWorkstationService
                 'business_version' => (int) $locked->fresh()->business_version,
             ];
         });
+        // 幂等重放只复用原移库凭据，下一步按此刻的作业和仓库权限重新读取。
+        $result['next_step'] = $this->nextAfterPreparation((int) $result['shipment_id'], 'pick', $this->stationScope($actor), $result['staged_line_ids']);
+        return $result;
     }
 
     /**
@@ -174,6 +249,7 @@ final class ShipmentWorkstationService
             if (! $lines->every(fn ($line) => $this->lineInScope($line, $scope))) $this->fail('所选打包商品不在当前账号的仓库范围内。');
 
             $schemeId = isset($payload['packaging_scheme_id']) && $payload['packaging_scheme_id'] !== '' ? (int) $payload['packaging_scheme_id'] : null;
+            $hasMainPacking = $this->hasMainPacking($lines);
             $resolvedNodesByLine = [];
             $oldPackageIds = [];
 
@@ -182,9 +258,10 @@ final class ShipmentWorkstationService
                 $route = $line->packing_routing_snapshot;
                 $shipmentNodes = $this->shipmentNodes($route);
                 $packingNodes = $shipmentNodes->filter(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') === 'packing')->values();
-                $accessory = $packingNodes->isEmpty() && $this->packing->isDirectDispatchableAccessory($line)
-                    && ! $shipmentNodes->contains(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') !== 'loading');
-                if ($packingNodes->isEmpty() && ! $accessory) $this->fail('所选产品所在路线没有打包工序，请先核对发货工艺路线。');
+                $direct = ! empty($route['direct_accessory']);
+                if ($direct && ! $this->packing->isDirectDispatchableAccessory($line)) $this->fail(ShipmentPackingPolicy::MISSING_SHIPMENT_ROUTE);
+                $loadingOnly = $this->onlyLoading($shipmentNodes) && ($direct || $this->packing->isDirectDispatchableAccessory($line));
+                if ($packingNodes->isEmpty() && ! $loadingOnly) $this->fail('所选产品所在路线没有打包工序，请先核对发货工艺路线。');
 
                 // 检查该行前置试水作业是否已完成、以及是否已有未取消的打包作业。
                 $existingContents = ShipmentPackingContent::query()->where('shipment_id', $shipment->id)
@@ -218,13 +295,16 @@ final class ShipmentWorkstationService
                         $this->fail('所选设备须先完成全部试水工序并合格，再开始打包。');
                 }
 
-                if ($accessory) {
-                    $resolvedNodesByLine[$line->id] = ['route' => ($route ?? []) + ['mixed_accessory' => true, 'direct_accessory' => $shipmentNodes->isEmpty()],
-                        'accessory' => true, 'loading_nodes' => $shipmentNodes];
+                // 有正式打包路线才借用主件的整条作业链。单独选择新版兜底件时，按自身默认包装开工。
+                $schemes = $packingNodes->pluck('packaging_scheme_id')->filter()->unique()->values();
+                $defaultPacking = $direct && $schemes->isEmpty();
+                if ($loadingOnly || ($hasMainPacking && $defaultPacking)) {
+                    $resolvedNodesByLine[$line->id] = ['route' => $route + ['mixed_accessory' => true],
+                        'accessory' => true, 'loading_nodes' => $direct ? collect() : $shipmentNodes];
                     continue;
                 }
-                $schemes = $packingNodes->pluck('packaging_scheme_id')->filter()->unique()->values();
-                $lineSchemeId = $schemeId;
+                if ($defaultPacking && $schemeId) $this->fail('所选包装方案不在该产品冻结路线允许的包装方案内。');
+                $lineSchemeId = $defaultPacking ? null : $schemeId;
                 if ($lineSchemeId === null) {
                     if ($schemes->count() > 1) $this->fail('该产品有多个包装方案，请现场选择实际使用的包装方案。');
                     $lineSchemeId = $schemes->first() ? (int) $schemes->first() : null;
@@ -468,8 +548,7 @@ final class ShipmentWorkstationService
                     if ($line->line_status !== 'prepared') $this->fail('免打包明细须先移至待发区再发运。');
                     if ($this->packing->requiresRouteSelection($line)) $this->fail(ShipmentPackingApplicationService::MISSING_SHIPMENT_ROUTE);
                     $nodes = $this->shipmentNodes($line->packing_routing_snapshot);
-                    $hasPreDispatch = $nodes->contains(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') !== 'loading');
-                    if ($hasPreDispatch) $this->fail('该明细包含试水或打包工序，请先完成前置工序再发运。');
+                    if (! $this->onlyLoading($nodes)) $this->fail('该明细包含试水或打包工序，请先完成前置工序再发运。');
                     $content = ShipmentPackingContent::create([
                         'shipment_id' => $shipment->id,
                         'package_id' => $parcel->id,
@@ -482,7 +561,6 @@ final class ShipmentWorkstationService
                         'routing_snapshot' => $line->packing_routing_snapshot,
                     ]);
                     $loadingNode = $nodes->first(fn ($n) => ($n['shipment_operation_type'] ?? '') === 'loading');
-                    if (! $loadingNode && $this->packing->isDirectDispatchableAccessory($line)) $loadingNode = $this->packing->directLoadingNode();
                     if ($loadingNode) {
                         ShipmentPackingOperation::create([
                             'shipment_id' => $shipment->id,
@@ -592,7 +670,7 @@ final class ShipmentWorkstationService
                 if ($directLines->count() !== count($directLineIds)) $this->fail('所选明细不属于本发货单或已撤销。');
                 foreach ($directLines as $line) {
                     if ($line->line_status !== 'prepared' || $this->packing->requiresRouteSelection($line)
-                        || $this->shipmentNodes($line->packing_routing_snapshot)->contains(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') !== 'loading')) {
+                        || ! $this->onlyLoading($this->shipmentNodes($line->packing_routing_snapshot))) {
                         $this->fail('免打包明细须已移至待发区并具备有效的直接发货路线。');
                     }
                     $exists = ShipmentPackingContent::query()->current()->where('shipment_id', $shipment->id)->where('shipment_line_id', $line->id)->first();
@@ -820,6 +898,7 @@ final class ShipmentWorkstationService
         $paginator = $query->paginate($perPage, ['*'], 'page', $page);
         $lines = $paginator->getCollection();
         $this->preloadStationNotes($lines->pluck('shipment')->filter()->unique('id'));
+        $images = $this->productImages($lines);
         $tasksByLine = app(ShipmentPickTaskService::class)->ensureForLines($lines);
         $serialIds = $lines->flatMap(fn ($l) => $l->serial_snapshot['inventory_serial_ids'] ?? [])->unique()->values()->all();
         $serialNos = InventorySerial::query()->whereIn('warehouse_id', $lines->pluck('warehouse_id')->unique())
@@ -830,7 +909,7 @@ final class ShipmentWorkstationService
         $noteSvc = app(OperationNoteService::class);
         $pickSvc = app(ShipmentPickTaskService::class);
 
-        $paginator->setCollection($lines->map(function ($line) use ($tasksByLine, $serialNos, $warehouseNames, $locationNames, $brief, $noteSvc, $pickSvc, $actorId, $scope): array {
+        $paginator->setCollection($lines->map(function ($line) use ($tasksByLine, $images, $serialNos, $warehouseNames, $locationNames, $brief, $noteSvc, $pickSvc, $actorId, $scope): array {
             $task = $tasksByLine->get($line->id);
             $pickProj = $task ? $pickSvc->projection($task, $actorId) : null;
             $shipment = $line->shipment;
@@ -848,6 +927,7 @@ final class ShipmentWorkstationService
                 'customer_name' => $orderInfo['customer_name'] ?? $shipment?->order?->customer_name,
                 'order_info' => $orderInfo,
                 'operation_notes' => $notes,
+                'product_image' => $images[$line->id],
                 'item_id' => (int) $line->item_id,
                 'item_code' => $line->item?->item_code,
                 'item_name' => $line->orderLine?->product_name ?: ($line->orderLine?->item_name ?: $line->item?->item_name),
@@ -888,7 +968,7 @@ final class ShipmentWorkstationService
         $this->preloadStationNotes($paginator->getCollection()->pluck('shipment')->filter()->unique('id'));
         $facts = new ShipmentPackingReadContext($paginator->getCollection(), $actorId, true);
         $paginator->setCollection($paginator->getCollection()->map(function ($op) use ($actorId, $facts) {
-            $proj = $this->packing->listProjection($op, $actorId, $facts);
+            $proj = $this->withContentDetails($this->packing->listProjection($op, $actorId, $facts), $facts->contents);
             $proj['labor_summary'] = $this->formatLaborSummary($proj['participants'] ?? [], $proj['my']['timing'] ?? false);
             return $proj;
         }));
@@ -973,6 +1053,15 @@ final class ShipmentWorkstationService
     {
         $lines = $shipments->flatMap(fn ($shipment) => $dispatch ? $shipment->lines->concat($shipment->packingContents->pluck('shipmentLine')) : $shipment->lines)->filter()->unique('id');
         $sources = app(ShipmentSourceResolver::class)->contextsForShipmentLines($lines);
+        // 未冻结的配件按新规则显示打包；每批只查询一次兜底工序，不改写历史仅发货快照。
+        $directNodes = null;
+        foreach ($lines as $line) {
+            $nodes = $this->shipmentNodes($line->packing_routing_snapshot ?? $sources[$line->id]['routing_snapshot'] ?? null);
+            if ($nodes->isEmpty() && ! empty($sources[$line->id]['direct_accessory'])) {
+                $nodes = $directNodes ??= collect($this->packing->directAccessoryNodes());
+            }
+            $sources[$line->id]['station_nodes'] = $nodes;
+        }
         if ($scope !== null) $scope['operation_ids'] = $this->scopeOperations(ShipmentPackingOperation::query()->whereIn('shipment_id', $shipments->pluck('id')), $scope)
             ->pluck('id')->map('intval')->flip()->all();
         return ['sources' => $sources, 'packages' => $dispatch ? $this->packing->packageReadiness($shipments, $sources) : [], 'scope' => $scope];
@@ -992,9 +1081,8 @@ final class ShipmentWorkstationService
         $contentsByLine = $shipment->packingContents->groupBy('shipment_line_id');
         return $shipment->lines->filter(function ($line) use ($shipment, $contentsByLine, $sources, $scope): bool {
             if (! $this->lineInScope($line, $scope)) return false;
-            $nodes = $this->shipmentNodes($line->packing_routing_snapshot);
-            $accessory = $sources[$line->id]['direct_accessory']
-                && ! $nodes->contains(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') !== 'loading');
+            $nodes = $sources[$line->id]['station_nodes'];
+            $accessory = $sources[$line->id]['direct_accessory'] && $this->onlyLoading($nodes);
             if (! $accessory && ! $nodes->contains(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') === 'packing')) return false;
             if (! $accessory && $this->packingNodesInScope($nodes, $scope)->isEmpty()) return false;
             $contentIds = $contentsByLine->get($line->id, collect())->pluck('id')->all();
@@ -1022,10 +1110,9 @@ final class ShipmentWorkstationService
             if (in_array((int) $line->id, $packedLineIds, true)) return false;
             // 路线未确定的明细必须先配置，不能把缺失路线当作免打包。
             if ($sources[$line->id]['requires_route_selection']) return false;
-            $nodes = $this->shipmentNodes($line->packing_routing_snapshot);
-            if ($nodes->isEmpty()) $nodes = collect([$this->packing->directLoadingNode()]);
-            return ! $nodes->contains(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') !== 'loading'
-                || ($scope !== null && in_array((int) ($node['operation_id'] ?? 0), $scope['excluded_operation_ids'], true)));
+            $nodes = $sources[$line->id]['station_nodes'];
+            return $this->onlyLoading($nodes) && ! $nodes->contains(fn ($node) =>
+                $scope !== null && in_array((int) ($node['operation_id'] ?? 0), $scope['excluded_operation_ids'], true));
         })->values();
     }
 
@@ -1047,54 +1134,154 @@ final class ShipmentWorkstationService
             ->filter(fn ($package) => ($readiness[(int) $package->id] ?? null) === [])->pluck('id')->map('intval')->values()->all();
     }
 
+    /** 只读投影使用已通过工位范围判断的行；工位计数不会加载图片、资料或工时。 */
+    private function stationPageFacts(Collection $shipments, bool $dispatch, array $scope): array
+    {
+        $this->preloadStationNotes($shipments);
+        $facts = $this->stationReadFacts($shipments, $dispatch, $scope);
+        $visible = collect();
+        foreach ($shipments as $shipment) {
+            if ($dispatch) {
+                $packages = $this->readyDispatchPackageIds($shipment, $facts['packages'], $facts['scope']);
+                $facts['eligible_packages'][$shipment->id] = $packages;
+                $lines = $this->directDispatchLines($shipment, $facts['sources'], $facts['scope']);
+                $packed = $shipment->packingContents->whereIn('package_id', $packages);
+                $visible = $visible->concat($packed);
+            } else {
+                $lines = $this->readyPackingLines($shipment, $facts['sources'], $facts['scope']);
+            }
+            $facts['lines'][$shipment->id] = $lines;
+            $visible = $visible->concat($lines);
+        }
+        $imageLines = $visible->map(fn ($row) => $row instanceof ShipmentPackingContent ? $row->shipmentLine : $row)->filter()->keyBy('id');
+        $facts['images'] = $this->productImages($imageLines);
+        $facts['references'] = app(WorkshopReferenceService::class)->shipmentReferences($visible);
+        if (!$dispatch) return $facts;
+
+        $loadingPackages = collect($facts['eligible_packages'] ?? [])->flatten();
+        $loading = $shipments->flatMap(fn ($shipment) => $shipment->packingOperations->where('shipment_operation_type_snapshot', 'loading')
+            ->whereIn('package_id', $facts['eligible_packages'][$shipment->id]));
+        (new ModelCollection($loading->all()))->loadMissing(['participants', 'laborSessions']);
+        $facts['loading_operations'] = $loading->groupBy('shipment_id');
+        $facts['packed_labor'] = DB::table('erp_shipment_packing_labor_sessions as labor')
+            ->join('erp_shipment_packing_operations as op', 'op.id', '=', 'labor.operation_id')
+            ->leftJoin('erp_legacy_admin_users as emp', 'emp.legacy_id', '=', 'labor.employee_legacy_id')
+            ->whereIn('op.shipment_id', $shipments->pluck('id'))->where('op.shipment_operation_type_snapshot', 'packing')->where('op.status', '!=', 'CANCELLED')
+            ->whereIn('op.package_id', $loadingPackages)
+            ->whereNotNull('labor.ended_at')->groupBy('op.shipment_id', 'labor.employee_legacy_id', 'emp.nickname', 'emp.username')
+            ->selectRaw('op.shipment_id, emp.nickname, emp.username, SUM(labor.actual_labor_minutes) as minutes')->get()->groupBy('shipment_id');
+        return $facts;
+    }
+
+    private function productImages(Collection $lines): array
+    {
+        // 发运就绪检查会重新载入包裹行，旧行上的 item 预载在此处不再可靠。
+        (new ModelCollection($lines->all()))->loadMissing(['orderLine', 'item:id,item_code,image_url']);
+        $references = app(WorkshopReferenceService::class);
+        $missing = $lines->pluck('orderLine')->filter(fn ($line) => $line && !$references->productImageFromSnapshot($line));
+        (new ModelCollection($missing->all()))->loadMissing(['product:id,image', 'sku:id,image']);
+        return $lines->mapWithKeys(fn ($line) => [
+            $line->id => $references->productImageForOrderLine($line->orderLine, (int) $line->item_id, $line->item),
+        ])->all();
+    }
+
+    private function singleProductImage(Collection $rows): ?string
+    {
+        $products = $rows->unique(fn ($row) => !empty($row['product_id']) ? 'product:'.$row['product_id'] : 'line:'.$row['sales_order_line_id']);
+        return $products->count() === 1 ? $rows->pluck('product_image')->filter()->first() : null;
+    }
+
+    /** 只补已有投影列出的内容。指定作业和历史深链必须保留控制器裁剪后的权限与工时页。 */
+    private function withContentDetails(array $operation, ?Collection $contents = null): array
+    {
+        if (empty($operation['contents'])) return $operation;
+        $contents ??= ShipmentPackingContent::query()->where('shipment_id', $operation['shipment_id'])
+            ->where('package_id', $operation['package_id'])->whereIn('id', array_column($operation['contents'], 'id'))
+            ->with('shipmentLine.orderLine')->get()->keyBy('id');
+        foreach ($operation['contents'] as &$content) {
+            $line = $contents->get($content['id'])?->shipmentLine?->orderLine;
+            if (!$line || (int) $line->id !== (int) $content['sales_order_line_id']) continue;
+            $content += ['product_id' => $line->product_id, 'sku_name' => $line->sku_name,
+                'unit_name' => $line->item_base_unit_name_snapshot ?: ($line->unit_name_snapshot ?: '件')];
+        }
+        unset($content);
+        return $operation;
+    }
+
+    private function stationNotes(SalesShipment $shipment, string $stage, array $lineIds, array $operationIds): array
+    {
+        // 空的销售行数组在通用备注服务中表示整单。阻塞态不应借此展示其他仓库的销售或包裹主管备注。
+        $notes = app(OperationNoteService::class)->forShipmentStation($shipment, $stage, $lineIds ?: [0]);
+        $visible = collect($notes['supervisor_notes'])->filter(fn ($note) => $note['scope_type'] === OperationNoteService::SCOPE_SHIPMENT_STAGE
+            || in_array((int) $note['scope_id'], $operationIds, true))->values();
+        if ($visible->count() === count($notes['supervisor_notes'])) return $notes;
+        $notes['supervisor_notes'] = $visible->all();
+        $notes['supervisor_note'] = $visible->first();
+        if ($visible->count() > 1) {
+            $notes['supervisor_note']['content'] = $visible->pluck('content')->filter()->unique()->implode('；');
+            $notes['supervisor_note']['is_modified'] = $visible->contains('is_modified', true);
+            $notes['supervisor_note']['previous_content'] = $visible->pluck('previous_content')->filter()->unique()->implode('；') ?: null;
+        }
+        return $notes;
+    }
+
     private function packStation(string $keyword, int $page, int $perPage, int $actorId, array $candidateIds, array $scope): array
     {
         $paginator = $this->loadStationShipments($this->stationShipmentQuery('pack', $keyword, $scope)->whereIn('id', $candidateIds))
             ->orderByDesc('id')->paginate($perPage, ['*'], 'page', $page);
-        $this->preloadStationNotes($paginator->getCollection());
-        $facts = $this->stationReadFacts($paginator->getCollection(), false, $scope);
-        $operations = $paginator->getCollection()->flatMap(fn ($shipment) => $this->activePackingOperations($shipment, $facts['scope'])->map(fn ($op) => $op->setRelation('shipment', $shipment)));
-        $projectionFacts = new ShipmentPackingReadContext($operations, $actorId, true);
-        $serialNos = InventorySerial::query()->whereIn('id', $paginator->getCollection()->flatMap(fn ($shipment) => $shipment->lines
-            ->flatMap(fn ($line) => $line->serial_snapshot['inventory_serial_ids'] ?? []))->unique())->pluck('serial_no', 'id');
-        $paginator->setCollection($paginator->getCollection()->map(fn ($shipment) => $this->packShipmentRow($shipment, $actorId, $facts['sources'], $projectionFacts, $serialNos, scope: $facts['scope'])));
+        $pageFacts = $this->stationPageFacts($paginator->getCollection(), false, $scope);
+        $paginator->setCollection($this->packShipmentRows($paginator->getCollection(), $actorId, $pageFacts));
         return $paginator->toArray();
     }
 
-    private function packShipmentRow(SalesShipment $shipment, int $actorId, array $sources, ?ShipmentPackingReadContext $facts = null, ?Collection $serialNos = null, ?array $selectedOperation = null, ?array $scope = null): array
+    private function packShipmentRows(Collection $shipments, int $actorId, array $page, ?array $selectedOperation = null): Collection
     {
-        $lines = $this->readyPackingLines($shipment, $sources, $scope);
-        $serialNos ??= InventorySerial::query()->whereIn('id', $lines->flatMap(fn ($l) => $l->serial_snapshot['inventory_serial_ids'] ?? [])->unique()->all())->pluck('serial_no', 'id');
-        $readyLines = $lines->map(function ($line) use ($serialNos, $sources, $scope): array {
-            $nodes = $this->shipmentNodes($line->packing_routing_snapshot);
+        $operations = $shipments->flatMap(fn ($shipment) => $this->activePackingOperations($shipment, $page['scope'])
+            ->map(fn ($op) => $op->setRelation('shipment', $shipment)));
+        $facts = new ShipmentPackingReadContext($operations, $actorId, true);
+        $serialNos = InventorySerial::query()->whereIn('id', collect($page['lines'] ?? [])->flatten(1)
+            ->flatMap(fn ($line) => $line->serial_snapshot['inventory_serial_ids'] ?? [])->unique())->pluck('serial_no', 'id');
+        return $shipments->map(fn ($shipment) => $this->packShipmentRow($shipment, $actorId, $page, $facts, $serialNos, $selectedOperation));
+    }
+
+    private function packShipmentRow(SalesShipment $shipment, int $actorId, array $page, ShipmentPackingReadContext $facts, Collection $serialNos, ?array $selectedOperation): array
+    {
+        $lines = $page['lines'][$shipment->id];
+        $scope = $page['scope'];
+        $sources = $page['sources'];
+        $readyLines = $lines->map(function ($line) use ($serialNos, $sources, $scope, $page): array {
+            $nodes = $sources[$line->id]['station_nodes'];
             $schemes = $this->packingNodesInScope($nodes, $scope)
                 ->map(fn ($n) => ['id' => (int) ($n['packaging_scheme_id'] ?? 0), 'name' => $n['packaging_scheme_name'] ?? ($n['operation_name'] ?? '默认包装')])
                 ->unique('id')->values()->all();
             $serialIds = $line->serial_snapshot['inventory_serial_ids'] ?? [];
             return ['shipment_line_id' => (int) $line->id, 'sales_order_line_id' => (int) $line->sales_order_line_id,
                 ...BomOptionDisplay::forLine($line->orderLine),
+                'product_image' => $page['images'][$line->id], 'product_id' => $line->orderLine?->product_id,
+                'product_name' => $line->orderLine?->product_name, 'sku_name' => $line->orderLine?->sku_name,
                 'item_name' => $line->orderLine?->product_name ?: $line->orderLine?->item_name,
                 'unit_name' => $line->orderLine?->item_base_unit_name_snapshot ?: ($line->orderLine?->unit_name_snapshot ?: '件'),
                 'base_qty' => (string) $line->base_qty, 'serial_ids' => $serialIds,
                 'serial_nos' => collect($serialIds)->map(fn ($id) => $serialNos[$id] ?? null)->filter()->values()->all(),
                 'water_test_passed' => $nodes->contains('shipment_operation_type', 'water_test'),
-                'can_mix_without_scheme' => $schemes === [] && ! empty($sources[$line->id]['direct_accessory'])
-                    && ! $nodes->contains(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') !== 'loading'),
+                'can_mix_without_scheme' => ! empty($sources[$line->id]['direct_accessory']) && ($schemes === []
+                    || (! empty($line->packing_routing_snapshot['direct_accessory']) && count($schemes) === 1 && (int) $schemes[0]['id'] === 0)),
                 'schemes' => $schemes, 'default_scheme_id' => count($schemes) === 1 ? $schemes[0]['id'] : null];
         })->all();
         $activePackOps = $this->activePackingOperations($shipment, $scope)
             ->map(fn ($op) => $selectedOperation && (int) $selectedOperation['id'] === (int) $op->id ? $selectedOperation
-                : ($facts ? $this->packing->listProjection($op->setRelation('shipment', $shipment), $actorId, $facts)
-                : $this->packing->projection($op->setRelation('shipment', $shipment), $actorId))
+                : $this->withContentDetails($this->packing->listProjection($op, $actorId, $facts), $facts->contents)
                 + ['outbound' => app(ShipmentOutboundApplicationService::class)->operationStatus($op, $actorId, $facts)])->all();
-        $lineIds = collect($readyLines)->merge(collect($activePackOps)->flatMap(fn ($op) => $op['contents'] ?? []))
-            ->pluck('sales_order_line_id')->filter()->unique()->values()->all();
+        $products = collect($readyLines)->merge(collect($activePackOps)->flatMap(fn ($op) => $op['contents'] ?? []));
+        $lineIds = $products->pluck('sales_order_line_id')->filter()->unique()->values()->all();
         $orderInfo = app(\App\Services\Erp\Manufacturing\OrderBrief::class)->forSalesOrder((int) $shipment->sales_order_id, visibleLineIds: $lineIds);
         $firstPackOp = $activePackOps[0] ?? null;
         return ['shipment_id' => (int) $shipment->id, 'shipment_no' => $shipment->shipment_no,
             'business_version' => (int) $shipment->business_version, 'sales_order_id' => (int) $shipment->sales_order_id,
             'sales_order_no' => $shipment->order?->sales_order_no, 'customer_name' => $orderInfo['customer_name'] ?? $shipment->order?->customer_name,
-            'order_info' => $orderInfo, 'operation_notes' => app(OperationNoteService::class)->forShipmentStation($shipment, 'packing'),
+            'order_info' => $orderInfo, 'operation_notes' => $this->stationNotes($shipment, 'packing', $lineIds, array_column($activePackOps, 'id')),
+            'product_image' => $this->singleProductImage($products),
+            'workshop_reference' => app(WorkshopReferenceService::class)->forShipmentLines($shipment, $lines, $page['references']),
             'ready_lines' => $readyLines, 'active_packing_operations' => $activePackOps,
             'route_blockers' => $this->routeBlockers($shipment, $sources, $scope),
             'labor_summary' => $this->formatLaborSummary($firstPackOp['participants'] ?? [], $firstPackOp['my']['timing'] ?? false)];
@@ -1104,8 +1291,7 @@ final class ShipmentWorkstationService
     {
         $paginator = $this->loadStationShipments($this->stationShipmentQuery('dispatch', $keyword, $scope)->whereIn('id', $candidateIds))
             ->orderByDesc('id')->paginate($perPage, ['*'], 'page', $page);
-        $this->preloadStationNotes($paginator->getCollection());
-        $facts = $this->stationReadFacts($paginator->getCollection(), true, $scope);
+        $facts = $this->stationPageFacts($paginator->getCollection(), true, $scope);
         $projectionFacts = new ShipmentPackingReadContext($paginator->getCollection()->flatMap(fn ($shipment) => $shipment->packingOperations), $actorId, false, $paginator->getCollection());
         $paginator->setCollection($paginator->getCollection()->map(fn ($shipment) => $this->dispatchShipmentRow($shipment, $actorId, $facts, $projectionFacts)));
         return $paginator->toArray();
@@ -1122,7 +1308,10 @@ final class ShipmentWorkstationService
         // 列表返回 pick_task_id；不能把任务 ID 与发货行 ID 混用，否则同号时可能打开另一条业务。
         $task = \App\Models\Erp\ShipmentPickTask::query()->findOrFail($id);
         $line = SalesShipmentLine::query()->with(['shipment.order', 'orderLine', 'item'])->findOrFail($task->shipment_line_id);
-        abort_unless($this->lineInScope($line, $scope), 403, '该拣配任务不在当前账号的仓库范围内。');
+        // 跨仓移位后发货行已指向待发仓，原仓库管仍可凭任务保留的来源仓回看已完成的拣配。
+        $completedInSource = $task->status === 'COMPLETED'
+            && ($scope['warehouse_ids'] === null || in_array((int) $task->warehouse_id, $scope['warehouse_ids'], true));
+        abort_unless($this->lineInScope($line, $scope) || $completedInSource, 403, '该拣配任务不在当前账号的仓库范围内。');
         $shipment = $line->shipment;
         $orderInfo = $shipment?->sales_order_id ? app(\App\Services\Erp\Manufacturing\OrderBrief::class)->forSalesOrder((int) $shipment->sales_order_id, $line->sales_order_line_id ? (int) $line->sales_order_line_id : null) : null;
         $notes = $shipment ? app(OperationNoteService::class)->forShipmentStation($shipment, 'pick', array_filter([(int) $line->sales_order_line_id]), null, $task) : ['sales_note' => null, 'supervisor_note' => null];
@@ -1132,11 +1321,16 @@ final class ShipmentWorkstationService
             ->whereIn('id', $serialIds)->pluck('serial_no')->all();
         $whName = $line->warehouse_id ? DB::table('erp_warehouses')->where('id', $line->warehouse_id)->value('warehouse_name') : null;
         $locName = $line->location_id ? DB::table('erp_locations')->where('id', $line->location_id)->value('location_name') : null;
+        // 待发目的地可跨工厂仓，也保留非工厂原仓的待发区。取货和选码仍限原仓。
         $stagingLocations = DB::table('erp_locations as l')->join('erp_warehouses as w', 'w.id', '=', 'l.warehouse_id')
             ->where('l.location_purpose', 'shipping_staging')->whereIn('l.status', ['enabled', 'active'])->whereIn('w.status', ['enabled', 'active'])
-            ->where('l.warehouse_id', $line->warehouse_id)->orderBy('l.id')
-            ->limit(10)->get(['l.id', 'l.location_code', 'l.location_name', 'w.warehouse_name'])
-            ->map(fn ($r) => ['id' => (int) $r->id, 'location_code' => $r->location_code, 'label' => $r->warehouse_name.' · '.$r->location_name.' ('.$r->location_code.')'])->all();
+            ->where(fn ($q) => $q->where('w.management_scope', 'factory')->orWhere('l.warehouse_id', $line->warehouse_id))
+            ->orderByRaw('CASE WHEN l.warehouse_id = ? THEN 0 ELSE 1 END', [$line->warehouse_id])
+            ->orderBy('l.warehouse_id')->orderBy('l.id')->limit(10)
+            ->get(['l.id', 'l.location_code', 'l.location_name', 'l.warehouse_id', 'w.warehouse_name'])
+            ->map(fn ($r) => ['id' => (int) $r->id, 'location_code' => $r->location_code,
+                'warehouse_id' => (int) $r->warehouse_id, 'warehouse_name' => $r->warehouse_name,
+                'label' => $r->warehouse_name.' · '.$r->location_name.' ('.$r->location_code.')'])->all();
 
         return [
             'station' => 'pick',
@@ -1148,6 +1342,8 @@ final class ShipmentWorkstationService
             'sales_order_id' => (int) ($shipment?->sales_order_id ?? 0),
             'order_info' => $orderInfo,
             'operation_notes' => $notes,
+            'product_image' => $this->productImages(collect([$line]))[$line->id],
+            'workshop_reference' => app(WorkshopReferenceService::class)->forShipmentLines($shipment, collect([$line])),
             'item_id' => (int) $line->item_id,
             'item_code' => $line->item?->item_code,
             'item_name' => $line->orderLine?->product_name ?: ($line->orderLine?->item_name ?: $line->item?->item_name),
@@ -1169,62 +1365,64 @@ final class ShipmentWorkstationService
     private function waterTestDetail(int $operationId, int $actorId, array $scope): array
     {
         $op = $this->scopeOperations(ShipmentPackingOperation::query(), $scope)->where('shipment_operation_type_snapshot', 'water_test')->with('shipment')->findOrFail($operationId);
-        return ['station' => 'water_test'] + $this->packing->projection($op, $actorId);
+        return ['station' => 'water_test'] + $this->withContentDetails($this->packing->projection($op, $actorId));
     }
 
     private function packDetail(int $shipmentId, int $actorId, ?array $selectedOperation, array $scope): array
     {
         $shipment = $this->loadStationShipments(SalesShipment::query())->findOrFail($shipmentId);
-        $this->preloadStationNotes(collect([$shipment]));
-        $facts = $this->stationReadFacts(collect([$shipment]), false, $scope);
-        $row = $this->packShipmentRow($shipment, $actorId, $facts['sources'], selectedOperation: $selectedOperation, scope: $facts['scope']);
+        $facts = $this->stationPageFacts(collect([$shipment]), false, $scope);
+        $row = $this->packShipmentRows(collect([$shipment]), $actorId, $facts, $selectedOperation)->first();
         abort_unless($scope['super'] || $selectedOperation || $row['ready_lines'] || $row['active_packing_operations'] || $row['route_blockers']
             || $shipment->packingOperations->contains(fn ($op) => $op->shipment_operation_type_snapshot === 'packing' && isset($facts['scope']['operation_ids'][$op->id])),
             403, '没有本单打包工位的可见任务。');
-        return ['station' => 'pack'] + $row;
+        $completed = $selectedOperation ? $selectedOperation['status'] === 'COMPLETED'
+            : (! $row['active_packing_operations'] && ! $row['ready_lines'] && ! $row['route_blockers']
+                && $shipment->packingOperations->contains(fn ($op) => $op->shipment_operation_type_snapshot === 'packing'
+                    && $op->status === 'COMPLETED' && isset($facts['scope']['operation_ids'][$op->id])));
+        return ['station' => 'pack', 'completed' => $completed,
+            'next_step' => $completed ? $this->nextStep($shipment, 'pack', $facts) : null] + $row;
     }
 
-    private function dispatchDetail(int $shipmentId, int $actorId, array $scope, bool $hasSelectedOperation = false): array
+    private function dispatchDetail(int $shipmentId, int $actorId, array $scope, ?array $selectedOperation = null, ?int $dispatchId = null): array
     {
         $shipment = $this->loadStationShipments(SalesShipment::query())->findOrFail($shipmentId);
-        $this->preloadStationNotes(collect([$shipment]));
-        $facts = $this->stationReadFacts(collect([$shipment]), true, $scope);
+        $facts = $this->stationPageFacts(collect([$shipment]), true, $scope);
         $projectionFacts = new ShipmentPackingReadContext($shipment->packingOperations, $actorId, false, collect([$shipment]));
         $row = $this->dispatchShipmentRow($shipment, $actorId, $facts, $projectionFacts);
-        abort_unless($scope['super'] || $hasSelectedOperation || $row['ready_packages'] || $row['direct_lines'] || $row['route_blockers']
+        abort_unless($scope['super'] || $selectedOperation || $row['ready_packages'] || $row['direct_lines'] || $row['route_blockers']
             || $shipment->packingOperations->contains(fn ($op) => $op->shipment_operation_type_snapshot === 'loading' && isset($facts['scope']['operation_ids'][$op->id])),
             403, '没有本单发运工位的可见任务。');
-        return ['station' => 'dispatch'] + $row;
+        // 部分发货后只有刚确认的批次已完成。重新打开剩余包裹时不携带批次，仍可正常装车。
+        $completed = $shipment->shipment_status === 'shipped' || ($shipment->shipment_status === 'partially_shipped'
+            && (($selectedOperation['status'] ?? null) === 'COMPLETED'
+                || ($dispatchId && $shipment->dispatches()->whereKey($dispatchId)->where('operator_legacy_id', $actorId)->exists())));
+        return ['station' => 'dispatch', 'completed' => $completed,
+            'next_step' => $completed ? $this->nextStep($shipment, 'dispatch', $facts) : null] + $row;
     }
 
     private function dispatchShipmentRow(SalesShipment $shipment, int $actorId, array $facts, ShipmentPackingReadContext $projectionFacts): array
     {
-        $eligiblePackageIds = $this->readyDispatchPackageIds($shipment, $facts['packages'], $facts['scope']);
+        $eligiblePackageIds = $facts['eligible_packages'][$shipment->id];
         $contentsByPackage = $projectionFacts->currentContents->where('shipment_id', $shipment->id)->groupBy('package_id');
         $serialNos = $projectionFacts->serials->pluck('serial_no', 'id');
         $packages = collect($this->packing->dispatchablePackages($shipment, $facts['packages'], $projectionFacts))
             ->filter(fn ($p) => in_array((int) $p['id'], $eligiblePackageIds, true))
-            ->map(function ($package) use ($contentsByPackage, $serialNos) {
+            ->map(function ($package) use ($contentsByPackage, $serialNos, $facts) {
                 // 发运按整包扣库。确认时逐行展示有效内容，不能靠拆分名称、数量拼成的摘要还原交付范围。
                 $lines = $contentsByPackage->get($package['id'], collect())
-                    ->map(fn ($content) => ['content_id' => (int) $content->id] + $this->deliveryLine($content->shipmentLine, $serialNos, $content))->values();
+                    ->map(fn ($content) => ['content_id' => (int) $content->id] + $this->deliveryLine($content->shipmentLine, $serialNos, $facts['images'], $content))->values();
                 return $package + ['delivery_lines' => $lines->all(), 'serial_nos' => $lines->pluck('serial_nos')->flatten()->unique()->values()->all()];
             })->values()->all();
-        $shipment->loadMissing('lines.item');
-        $directLines = $this->directDispatchLines($shipment, $facts['sources'], $facts['scope'])
-            ->map(fn ($line) => $this->deliveryLine($line, $serialNos))->values()->all();
-        $lineIds = collect($directLines)->merge(collect($packages)->flatMap(fn ($package) => $package['delivery_lines']))
-            ->pluck('sales_order_line_id')->filter()->unique()->values()->all();
+        $direct = $facts['lines'][$shipment->id];
+        $directLines = $direct->map(fn ($line) => $this->deliveryLine($line, $serialNos, $facts['images']))->values()->all();
+        $products = collect($directLines)->merge(collect($packages)->flatMap(fn ($package) => $package['delivery_lines']));
+        $lineIds = $products->pluck('sales_order_line_id')->filter()->unique()->values()->all();
+        $lines = $direct->concat($shipment->packingContents->whereIn('package_id', $eligiblePackageIds));
 
-        $loadingLabor = $this->loadingLaborProjection($shipment, array_column($packages, 'id'), $actorId);
+        $loadingLabor = $this->loadingLaborProjection($facts['loading_operations']->get($shipment->id, collect()), $actorId);
         $laborSummary = $this->formatLaborSummary($loadingLabor['participants'] ?? [], $loadingLabor['my']['timing'] ?? false);
-        $packedLabor = DB::table('erp_shipment_packing_labor_sessions as labor')
-            ->join('erp_shipment_packing_operations as op', 'op.id', '=', 'labor.operation_id')
-            ->leftJoin('erp_legacy_admin_users as emp', 'emp.legacy_id', '=', 'labor.employee_legacy_id')
-            ->where('op.shipment_id', $shipment->id)->where('op.shipment_operation_type_snapshot', 'packing')->where('op.status', '!=', 'CANCELLED')
-            ->whereIn('op.package_id', array_column($packages, 'id'))
-            ->whereNotNull('labor.ended_at')->groupBy('labor.employee_legacy_id', 'emp.nickname', 'emp.username')
-            ->selectRaw('emp.nickname, emp.username, SUM(labor.actual_labor_minutes) as minutes')->get();
+        $packedLabor = $facts['packed_labor']->get($shipment->id, collect());
         $packText = $packedLabor->isEmpty() ? '' : '打包 '.round((float) $packedLabor->sum('minutes') / 60, 1).'h（'.$packedLabor->map(fn ($p) => $p->nickname ?: $p->username)->filter()->implode('、').'） · ';
         $laborSummary['text'] = $packText.'装车 '.$laborSummary['text'];
         return [
@@ -1237,7 +1435,9 @@ final class ShipmentWorkstationService
             'carrier_name' => $shipment->carrier_name_snapshot,
             'tracking_no' => $shipment->tracking_no,
             'order_info' => $shipment->sales_order_id ? app(\App\Services\Erp\Manufacturing\OrderBrief::class)->forSalesOrder((int) $shipment->sales_order_id, visibleLineIds: $lineIds) : null,
-            'operation_notes' => app(OperationNoteService::class)->forShipmentStation($shipment, 'loading'),
+            'operation_notes' => $this->stationNotes($shipment, 'loading', $lineIds, $loadingLabor['operation_ids'] ?? []),
+            'product_image' => $this->singleProductImage($products),
+            'workshop_reference' => app(WorkshopReferenceService::class)->forShipmentLines($shipment, $lines, $facts['references']),
             'ready_packages' => $packages,
             'direct_lines' => $directLines,
             'route_blockers' => $this->routeBlockers($shipment, $facts['sources'], $facts['scope']),
@@ -1246,13 +1446,15 @@ final class ShipmentWorkstationService
         ];
     }
 
-    private function deliveryLine(SalesShipmentLine $line, Collection $serialNos, ?ShipmentPackingContent $content = null): array
+    private function deliveryLine(SalesShipmentLine $line, Collection $serialNos, array $images, ?ShipmentPackingContent $content = null): array
     {
         $source = $content ?? $line;
         return [
             'shipment_line_id' => (int) $line->id,
             'sales_order_line_id' => (int) $line->sales_order_line_id,
             ...BomOptionDisplay::forLine($line->orderLine),
+            'product_image' => $images[$line->id] ?? null, 'product_id' => $line->orderLine?->product_id,
+            'product_name' => $line->orderLine?->product_name, 'sku_name' => $line->orderLine?->sku_name,
             'item_name' => $line->orderLine?->product_name ?: $line->orderLine?->item_name,
             'item_code' => $line->item?->item_code,
             'batch_no' => $line->batch_no,
@@ -1263,14 +1465,8 @@ final class ShipmentWorkstationService
         ];
     }
 
-    private function loadingLaborProjection(SalesShipment $shipment, array $packageIds, int $actorId): array
+    private function loadingLaborProjection(Collection $ops, int $actorId): array
     {
-        $ops = ShipmentPackingOperation::query()->with(['participants', 'laborSessions'])
-            ->where('shipment_id', $shipment->id)
-            ->whereIn('package_id', $packageIds)
-            ->where('shipment_operation_type_snapshot', 'loading')
-            ->where('status', '!=', 'CANCELLED')
-            ->get();
         if ($ops->isEmpty()) {
             return ['participants' => [], 'my' => ['is_participant' => false, 'timing' => false, 'started_at' => null, 'closed_minutes' => 0]];
         }
@@ -1409,6 +1605,7 @@ final class ShipmentWorkstationService
         $lines = $packageIds !== [] && $lineIds === [] ? collect() : $shipment->lines()->current()->where('line_status', 'prepared')
             ->when($lineIds !== [], fn ($q) => $q->whereIn('id', $lineIds))->get();
         if ($lineIds !== [] && $lines->count() !== count($lineIds)) $this->fail('所选明细不存在、未移待发区或不属于本发货单。');
+        $hasMainPacking = $type === 'packing' && $this->hasMainPacking($lines);
         foreach ($lines as $line) {
             if ($type === 'loading') {
                 $existingPackages = $shipment->packingContents()->current()->where('shipment_line_id', $line->id)->pluck('package_id');
@@ -1417,18 +1614,22 @@ final class ShipmentWorkstationService
                 if ($existingOps->isNotEmpty()) { $ids = array_merge($ids, $existingOps->all()); continue; }
             }
             $route = $line->packing_routing_snapshot;
-            if ($line->packing_source_snapshot === null) $route = app(ShipmentSourceResolver::class)->contextForShipmentLine($line)['routing_snapshot'] ?? null;
+            if ($route === null && $line->packing_source_snapshot === null) $route = app(ShipmentSourceResolver::class)->contextForShipmentLine($line)['routing_snapshot'] ?? null;
             $nodes = $this->shipmentNodes($route);
+            if ($nodes->isEmpty() && $this->packing->isDirectDispatchableAccessory($line)) {
+                if ($hasMainPacking) continue;
+                $nodes = collect($this->packing->directAccessoryNodes());
+            }
             if ($type === 'packing') {
                 $packingNodes = $nodes->filter(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') === 'packing');
                 $schemes = $packingNodes->pluck('packaging_scheme_id')->filter()->unique();
+                if ($hasMainPacking && ! empty($route['direct_accessory']) && $schemes->isEmpty()) continue;
                 $schemeId = (int) ($filters['packaging_scheme_id'] ?? 0);
                 if (! $schemeId && $schemes->count() > 1) $this->fail('请先选择包装方案，再选择本次协同人员。');
                 if ($schemeId && $schemes->isNotEmpty() && ! $schemes->contains($schemeId)) $this->fail('所选包装方案不属于该产品的冻结路线。');
                 $nodes = $this->nodesFromPacking($nodes, $schemeId ?: ($schemes->first() ? (int) $schemes->first() : null))
                     ->filter(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') === 'packing');
             } else {
-                if ($nodes->isEmpty() && $this->packing->isDirectDispatchableAccessory($line)) $nodes = collect([$this->packing->directLoadingNode()]);
                 $nodes = $nodes->where('shipment_operation_type', 'loading');
             }
             $ids = array_merge($ids, $nodes->pluck('operation_id')->all());
@@ -1464,6 +1665,18 @@ final class ShipmentWorkstationService
                 ->orWhereIn('legacy_id', ProductionOperationWorker::query()->where('operation_id', $opId)->select('employee_legacy_id')));
         }
         return $users;
+    }
+
+    /** 只有明确冻结为仅发货的路线可以直发，空路线不能跳过打包。 */
+    private function onlyLoading(Collection $nodes): bool
+    {
+        return $nodes->isNotEmpty() && $nodes->every(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') === 'loading');
+    }
+
+    private function hasMainPacking(Collection $lines): bool
+    {
+        return $lines->contains(fn ($line) => empty($line->packing_routing_snapshot['direct_accessory'])
+            && $this->shipmentNodes($line->packing_routing_snapshot)->contains(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') === 'packing'));
     }
 
     private function shipmentNodes(?array $route): Collection

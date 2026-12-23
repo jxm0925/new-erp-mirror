@@ -560,6 +560,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { listUsers, getSystemOptions, getAdmin, saveAdmin, deleteAdmin, setAdminStatus } from '@/api/erp/rbac'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import { departmentTree, newSystemCommand, systemMutation, systemFormCommand } from '@/utils/systemManagement'
@@ -582,6 +583,9 @@ const emptyAdmin = () => ({
 })
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading && !this.saving && !this.busyId) this.load()
+  })],
   name: 'SystemAdminManagement',
   components: { SystemRecordPicker },
   data: () => ({

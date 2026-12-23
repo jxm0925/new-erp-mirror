@@ -324,6 +324,7 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listEntity, getEntity, saveIntegratedSku, uploadSkuImage } from '../../../api/erp/master'
 import { legacyMediaUrl, ossImageThumbUrl } from '../../../utils/legacyMedia'
@@ -352,6 +353,7 @@ const empty = () => ({
 })
 
 export default {
+  mixins: [cachedPageRoute],
   name: 'SkuForm',
   components: { PagedRecordSelect, ProductSkuPicker },
   data () {
@@ -370,7 +372,7 @@ export default {
     }
   },
   computed: {
-    editing () { return !!this.$route.params.id },
+    editing () { return !!this.pageRoute.params.id },
     productText () {
       const p = this.product
       return p ? `${p.product_code}｜${p.product_name}` : '—'
@@ -401,7 +403,7 @@ export default {
     },
     imageUrl () { return legacyMediaUrl(this.form.image) },
     completionMode () {
-      return this.$route.path.endsWith('/complete') || (this.editing && this.form.status === 'draft' && !this.isOrderReady)
+      return this.pageRoute.path.endsWith('/complete') || (this.editing && this.form.status === 'draft' && !this.isOrderReady)
     },
     isOrderReady () {
       return !!(this.form.sales_unit_id && (this.form.line_type !== 'physical' || this.defaultRelation))
@@ -414,7 +416,7 @@ export default {
       return ({ hidden: '不启用', optional: '可选', required: '必填' })[value] || '—'
     },
     back () {
-      this.$router.push(this.$route.query.from === 'product' ? '/master/products' : '/master/skus')
+      this.$router.push(this.pageRoute.query.from === 'product' ? '/master/products' : '/master/skus')
     },
     canonicalUnit (unit) { return unit && (unit.standard_unit || unit.standardUnit || unit) },
     unitLabel (unit) {
@@ -425,7 +427,7 @@ export default {
       this.loading = true
       try {
         if (this.editing) {
-          const r = await getEntity('skus', this.$route.params.id)
+          const r = await getEntity('skus', this.pageRoute.params.id)
           this.units = r.data.sales_unit ? [r.data.sales_unit] : []
           this.form = {
             ...empty(),
@@ -444,7 +446,7 @@ export default {
           this.defaultRelation = (this.form.item_relations || []).find(x => x.status === 'active' && x.is_primary && x.item && x.item.status === 'enabled') || null
           this.form.default_item_factor = Number((this.defaultRelation && this.defaultRelation.qty) || 1)
         } else {
-          const productId = Number(this.$route.query.product_id || 0)
+          const productId = Number(this.pageRoute.query.product_id || 0)
           if (productId) {
             const { data: product } = await getEntity('products', productId)
             if (product && product.status === 'enabled') {
@@ -566,7 +568,8 @@ export default {
         await saveIntegratedSku(this.editing ? this.form.id : null, payload)
         if (!this.editing) clearCreatePageReservation(this.reservation)
         this.$message.success(status === 'enabled' ? 'SKU 已成功启用' : status === 'disabled' ? 'SKU 已停用' : '草稿保存成功')
-        this.back()
+        if (this.isPageRouteActive) this.back()
+        else this.$emit('form-finished', this.$vnode.key)
       } catch (e) {
         this.$message.error(e.userMessage || '保存失败')
       } finally {

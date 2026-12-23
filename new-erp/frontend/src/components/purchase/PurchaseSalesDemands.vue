@@ -2,7 +2,7 @@
   <section v-loading="loading" class="purchase-sales-demands">
     <div class="purchase-sales-demands__filters">
       <el-input v-model="keyword" size="small" clearable placeholder="订单号 / 客户 / 物料 / 定制说明" prefix-icon="el-icon-search" @keyup.enter.native="search" @clear="search" />
-      <el-checkbox v-model="specialOnly" @change="search">仅看特殊定制</el-checkbox>
+      <el-checkbox v-model="specialOnly" @change="search">仅看定制需求</el-checkbox>
       <el-button size="small" type="success" icon="el-icon-search" @click="search">搜索</el-button>
       <el-button size="small" icon="el-icon-refresh" @click="reset">重置</el-button>
     </div>
@@ -33,14 +33,25 @@ export default {
       try {
         const { data } = await listPurchaseSalesDemands({ keyword: this.keyword.trim(), special_custom_only: this.specialOnly ? 1 : 0, page: this.page, per_page: this.perPage })
         if (revision !== this.revision) return
-        this.rows = data.data || []; this.total = Number(data.total || 0)
+        this.total = Number(data.total || 0)
+        // 末页最后一行转完后，按新总数直接回到有效页，保留原筛选和页大小。
+        const lastPage = Math.max(1, Math.ceil(this.total / this.perPage))
+        if (this.page > lastPage) {
+          this.page = lastPage
+          if (this.total > 0) return this.load()
+        }
+        this.rows = data.data || []
       } catch (error) {
         if (revision === this.revision) { this.rows = []; this.total = 0; this.error = error.userMessage || '销售外购需求加载失败' }
       } finally { if (revision === this.revision) this.loading = false }
     },
     search() { this.page = 1; this.load() },
     reset() { this.keyword = ''; this.specialOnly = false; this.perPage = 10; this.search() },
-    changePage(page) { this.page = page; this.load() },
+    changePage(page) {
+      if (page === this.page) return
+      this.page = page
+      this.load()
+    },
     changeSize(size) { this.perPage = size; this.search() },
     createRequest(row) {
       this.$router.push({ path: '/purchase/requests/create', query: { sales_demand_id: String(row.fulfillment_id) } })
@@ -53,6 +64,9 @@ export default {
 .purchase-sales-demands {
   box-sizing: border-box;
   min-width: 0;
+}
+.purchase-sales-demands ::v-deep .el-loading-spinner .path {
+  stroke: #008b4b;
 }
 .purchase-sales-demands__filters {
   display: flex;

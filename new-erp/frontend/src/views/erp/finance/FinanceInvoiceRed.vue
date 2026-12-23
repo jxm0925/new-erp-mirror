@@ -250,6 +250,7 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { reserveForCreatePage, clearCreatePageReservation } from '../../../utils/documentNumberReservation'
 import { getFinanceInvoiceRedPreview, createFinanceRedInvoice, createFinanceRedInvoiceDraft, confirmFinanceRedInvoiceDraft } from '../../../api/erp/finance'
@@ -258,6 +259,7 @@ import { roundInvoiceAmount, sumInvoiceAmounts } from '../../../utils/financeInv
 const today = () => new Date().toISOString().slice(0, 10)
 
 export default {
+  mixins: [cachedPageRoute],
   name: 'FinanceInvoiceRed',
   data: () => ({
     loading: false,
@@ -343,8 +345,8 @@ export default {
     async init() {
       this.loading = true
       try {
-        const originalId = this.$route.params.id
-        const draftId = this.$route.query.draft_id
+        const originalId = this.pageRoute.params.id
+        const draftId = this.pageRoute.query.draft_id
         if (draftId !== undefined && (typeof draftId !== 'string' || !/^[1-9]\d*$/.test(draftId))) {
           throw new Error('红冲草稿编号无效，请从发票列表重新进入')
         }
@@ -362,14 +364,14 @@ export default {
         }
       } catch (e) {
         this.$message.error(e.userMessage || e.message || '红冲页面加载失败')
-        this.back()
+        if (this.isPageRouteActive) this.back()
       } finally {
         this.loading = false
       }
     },
     restoreDraft(draft, expectedId) {
       if (!draft?.draft_token || draft.status !== 'draft' || String(draft.id) !== String(expectedId) ||
-          String(draft.red_invoice_of_id) !== String(this.$route.params.id)) {
+          String(draft.red_invoice_of_id) !== String(this.pageRoute.params.id)) {
         throw new Error('红冲草稿已失效或不属于当前蓝票，请重新核对')
       }
       this.draft = draft
@@ -446,7 +448,8 @@ export default {
       if (!existingId) {
         clearCreatePageReservation(this.reservation)
         this.reservation = null
-        await this.$router.replace({ path: this.$route.path, query: { draft_id: String(this.draftId) } })
+        if (!this.isPageRouteActive) return this.$emit('form-finished', this.$vnode.key)
+        await this.$router.replace({ path: this.pageRoute.path, query: { draft_id: String(this.draftId) } })
       }
     },
     async saveDraft() {
@@ -485,6 +488,7 @@ export default {
           : await createFinanceRedInvoice(this.original.id, this.payload())
         if (this.reservation) clearCreatePageReservation(this.reservation)
         this.$message.success('红字发票已确认并完成结算来源净额重算')
+        if (!this.isPageRouteActive) return this.$emit('form-finished', this.$vnode.key)
         this.$router.replace(this.$can('finance.invoice.view') ? '/finance/invoices/' + response.data.data.id : '/console')
       } catch (e) {
         if (e !== 'cancel' && e !== 'close') this.$message.error(e.userMessage || e.message || '确认红冲失败')
@@ -494,7 +498,7 @@ export default {
       }
     },
     back() {
-      this.$router.push(this.$can('finance.invoice.view') ? '/finance/invoices/' + this.$route.params.id : '/console')
+      this.$router.push(this.$can('finance.invoice.view') ? '/finance/invoices/' + this.pageRoute.params.id : '/console')
     }
   }
 }

@@ -681,6 +681,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import CrmAiProviderSettings from '@/components/system/CrmAiProviderSettings.vue'
 import DingTalkSettings from './DingTalkSettings.vue'
 import SecretDecryptDialog from '@/components/system/SecretDecryptDialog.vue'
@@ -688,6 +689,16 @@ import { copyPlainText } from '@/utils/clipboard'
 import { getAliyunOssConfig, saveAliyunOssConfig, rotateAliyunOssSecret, checkAliyunOssConnection, decryptAliyunOssSecret } from '../../../api/erp/thirdPartyService'
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (this.refreshing) return
+    const { ai, dingtalk } = this.$refs
+    if (ai && !ai.busy) ai.load({ preserveDraft: true })
+    if (dingtalk && !dingtalk.busy) {
+      if (dingtalk.saved) dingtalk.refreshSummary({ fromTab: true })
+      else dingtalk.load()
+    }
+    if (!this.loading && !this.saving && !this.checking && !this.hasOssDraft()) this.loadOss({ preserveDraft: true })
+  })],
   name: 'SystemThirdPartyServices',
   components: { CrmAiProviderSettings, DingTalkSettings, SecretDecryptDialog },
   data() {
@@ -919,6 +930,7 @@ export default {
     }
   },
   created() {
+    this._savedOssForm = { ...this.form }
     this.loadOss()
   },
   watch: {
@@ -979,15 +991,22 @@ export default {
       }
       this.hideRevealedSecrets()
       this.useInternalEndpoint = !!this.form.internal_endpoint.trim()
+      this._savedOssForm = { ...this.form }
       this.$nextTick(() => {
         if (this.$refs.ossForm) this.$refs.ossForm.clearValidate()
       })
     },
-    async loadOss() {
+    hasOssDraft() {
+      if (this.rotate.visible || this.decryptDialog.visible) return true
+      const saved = this._savedOssForm
+      return !!saved && (this.useInternalEndpoint !== !!saved.internal_endpoint.trim() ||
+        Object.keys(saved).some(key => this.form[key] !== saved[key]))
+    },
+    async loadOss({ preserveDraft = false } = {}) {
       this.loading = true
       try {
         const { data } = await getAliyunOssConfig()
-        this.applyPayload(data.data)
+        if (!preserveDraft || !this.hasOssDraft()) this.applyPayload(data.data)
       } catch (e) {
         this.$message.error(this.extractError(e, '加载阿里云 OSS 配置失败'))
       } finally {

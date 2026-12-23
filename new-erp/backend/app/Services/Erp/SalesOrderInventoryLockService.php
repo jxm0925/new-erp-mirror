@@ -24,7 +24,7 @@ class SalesOrderInventoryLockService
     {
         $this->permission($permissions, 'sales_order.inventory_lock');
         return $this->command($orderId, $payload, $user, function () use ($orderId, $payload, $user): array {
-            $order = SalesOrder::query()->with('lines.item')->lockForUpdate()->find($orderId);
+            $order = SalesOrder::query()->with(['lines' => fn ($query) => $query->lockForUpdate(), 'lines.item'])->lockForUpdate()->find($orderId);
             if (! $order) $this->fail('sales_order_not_found', '销售订单不存在。', 404);
             $order->assertCurrentBusiness();
             if ((int) $order->business_version !== (int) $payload['expected_version']) {
@@ -41,10 +41,17 @@ class SalesOrderInventoryLockService
 
             $created = 0;
             $plannedByBalance = [];
+            $skippedCustomizedIds = [];
+            $stockLineIds = [];
             $fullyShipped = $order->lines->every(fn ($line) => ! $this->isPhysical($line)
                 || (float) $line->shipped_qty + 0.00000001 >= SalesOrderFulfillmentPolicy::effectiveQuantity((float) $line->order_qty, (float) $line->cancelled_qty));
             foreach ($fullyShipped ? collect() : $order->lines->sortBy('line_no') as $line) {
                 if (! $this->isPhysical($line)) continue;
+                if ($line->isCustomized()) {
+                    $skippedCustomizedIds[] = (int) $line->id;
+                    continue;
+                }
+                $stockLineIds[] = (int) $line->id;
                 $alreadyAllocated = $this->allocatedSalesQty($line);
                 $unallocated = max(0, SalesOrderFulfillmentPolicy::effectiveQuantity((float) $line->order_qty, (float) $line->cancelled_qty) - $alreadyAllocated);
                 $pendingPurchases = SalesOrderFulfillment::where('sales_order_line_id', $line->id)
@@ -61,20 +68,28 @@ class SalesOrderInventoryLockService
                 $this->refreshLineAllocation($line);
             }
 
-            if (! $fullyShipped) $this->reservations->reserveForSalesOrder($order->fresh('fulfillments'));
+            // 逐行跳过还不够，整单预留会顺带执行定制行上已有的 pending 库存切片。
+            if ($stockLineIds) {
+                $pendingIds = $order->fulfillments()->whereIn('sales_order_line_id', $stockLineIds)
+                    ->where('fulfillment_type', 'inventory')->where('reservation_status', 'pending')
+                    ->lockForUpdate()->pluck('id')->all();
+                if ($pendingIds) $this->reservations->reserveForSalesOrder($order, $pendingIds);
+            }
             $this->reservations->refreshSalesOrderExecution((int) $order->id);
             $status = $this->lockStatus($order->fresh(['lines', 'fulfillments']));
-            $changed = $created > 0 || ! $order->inventory_locked_at || $order->inventory_lock_status !== $status;
+            $changed = $created > 0 || ($stockLineIds && ! $order->inventory_locked_at) || $order->inventory_lock_status !== $status;
             if ($changed) {
                 $order->forceFill([
                     'inventory_lock_status' => $status,
-                    'inventory_locked_at' => now(),
-                    'inventory_locked_by_legacy_id' => $this->userId($user),
+                    'inventory_locked_at' => $stockLineIds ? now() : $order->inventory_locked_at,
+                    'inventory_locked_by_legacy_id' => $stockLineIds ? $this->userId($user) : $order->inventory_locked_by_legacy_id,
                     'business_version' => (int) $order->business_version + 1,
                 ])->save();
             }
 
             $result = $this->projection($order->fresh(['lines', 'fulfillments']));
+            $content = $created > 0 ? '销售订单已按当前可用库存完成正式锁定。' : '当前没有新增可锁定库存，未重复占用。';
+            if ($skippedCustomizedIds) $content .= '定制行已跳过公共库存自动锁定。';
             DB::table('erp_sales_order_logs')->insert([
                 'sales_order_id' => $order->id,
                 'action' => 'inventory_lock',
@@ -83,14 +98,16 @@ class SalesOrderInventoryLockService
                 'payload' => json_encode([
                     'client_command_id' => $payload['client_command_id'],
                     'created_fulfillment_count' => $created,
+                    'skipped_customized_line_ids' => $skippedCustomizedIds,
                     'totals' => $result['totals'],
                 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
                 'operator' => $user->nickname ?? $user->username ?? 'system',
-                'content' => $created > 0 ? '销售订单已按当前可用库存完成正式锁定。' : '当前没有新增可锁定库存，未重复占用。',
+                'content' => $content,
                 'created_at' => now(), 'updated_at' => now(),
             ]);
 
             $result['created_fulfillment_count'] = $created;
+            $result['skipped_customized_line_ids'] = $skippedCustomizedIds;
             return $result;
         });
     }

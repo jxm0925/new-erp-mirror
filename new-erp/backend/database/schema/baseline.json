@@ -2,6 +2,11 @@
   "format": 1,
   "source_server_version": "8.0.12",
   "tables": {
+    "erp_payment_requests": "2026_12_23_000010_create_erp_payment_requests_table",
+    "erp_payment_request_refunds": "2026_12_23_000011_create_erp_payment_request_refunds_table",
+    "erp_payment_request_logs": "2026_12_23_000012_create_erp_payment_request_logs_table",
+    "erp_payment_phone_book": "2026_12_23_000013_create_erp_payment_phone_book_table",
+    "erp_payment_user_payees": "2026_12_23_000014_create_erp_payment_user_payees_table",
     "erp_product_order_configs": "2026_12_21_000001_create_erp_product_order_configs_table",
     "erp_bom_option_definitions": "2026_12_21_000002_create_erp_bom_option_definitions_table",
     "erp_bom_condition_rules": "2026_12_21_000003_create_erp_bom_condition_rules_table",
@@ -121,6 +126,7 @@
     "erp_mfg_cutting_run_allocations": "2026_11_03_000003_create_erp_mfg_cutting_run_allocations_table",
     "erp_mfg_cutting_run_sessions": "2026_11_03_000002_create_erp_mfg_cutting_run_sessions_table",
     "erp_mfg_cutting_runs": "2026_11_03_000001_create_erp_mfg_cutting_runs_table",
+    "erp_mfg_cutting_run_inputs": "2026_12_23_000001_add_free_stock_cutting_runs",
     "erp_mfg_drawings": "2026_10_21_000007_create_erp_mfg_drawings_table",
     "erp_mfg_labor_sessions": "2026_10_21_000003_create_erp_mfg_labor_sessions_table",
     "erp_mfg_material_deliveries": "2026_10_25_000002_create_erp_mfg_material_deliveries_table",
@@ -299,6 +305,13 @@
     "erp_crm_cockpit_scopes": "2026_11_22_000003_create_erp_crm_cockpit_scopes_table"
   },
   "migration_sha256": {
+    "2026_11_03_000001_create_erp_mfg_cutting_runs_table": "7a2e10bbbcd55bb944b2a4e07f64016c464cd1ec9fd387b872f92f6cf6bddc07",
+    "2026_12_23_000001_add_free_stock_cutting_runs": "e15825e82d8eb760ca38c5abd36e62052c01342f9033ccde6b3b73fb9744de3f",
+    "2026_12_23_000010_create_erp_payment_requests_table": "8393920c245ebdf7a13c28167196478ab4c8dc8c61f51031c784c518bacc3e39",
+    "2026_12_23_000011_create_erp_payment_request_refunds_table": "40efb84fb35dd0b224cb50c16ede96d1ccb095bfd00873bcc14fa29b288361da",
+    "2026_12_23_000012_create_erp_payment_request_logs_table": "b51257631dcae06a84d8d7535d27177d96a40fd944fd241bdba249ee2fa7d337",
+    "2026_12_23_000013_create_erp_payment_phone_book_table": "728ecf2511e485465829fd7bb177fef538c9a25f68016471dbc3252868b7d711",
+    "2026_12_23_000014_create_erp_payment_user_payees_table": "7d5d4d4797ef064d35d3d253b346a0654a4413400bf1a4729036ed65fe5dfb8a",
     "2026_12_21_000001_create_erp_product_order_configs_table": "059cb795790447e021a98e68a602b447b778530875b9f6c76d625cb51421efb0",
     "2026_12_21_000002_create_erp_bom_option_definitions_table": "be7c8097470f1bd92b0493dc9756841739a01d05bb8ab31c27ff1cb00a2f95ae",
     "2026_12_21_000003_create_erp_bom_condition_rules_table": "51df7830e5cba90a8efb63943e67056d014181ea8be7acb7d9c44065c1bb6e78",

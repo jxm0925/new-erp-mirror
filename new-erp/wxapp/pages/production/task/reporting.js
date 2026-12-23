@@ -24,7 +24,7 @@ module.exports = {
       expected_version: repair.expected_version, finished_location_id: this.data.repairReturnLocator.location_id, reason }).then(response => {
       this.setData({ repairReturn: null });
       this.apply(response.data, false);
-      wx.showModal({ title: '已返回待发区', content: '原设备已交回发货工位，请按发货路线重新作业，无需重复领料。', showCancel: false, confirmColor: '#008b4b' });
+      wx.showModal({ title: '已返回待发区', content: '原设备已交回发货工位，请按发货路线重新作业，无需重复领料。', showCancel: false, confirmColor: '#d81e06' });
     }).catch(error => this.setData({ repairReturnError: view.errorText(error) })).finally(() => this.setData({ busy: false }));
   },
   pass() {

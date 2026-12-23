@@ -44,18 +44,16 @@ final class SalesOrderProgressQueryService
         $reserved = DB::table('erp_inventory_reservations')->where('source_type', 'sales_order')->where('source_order_id', $order->id)
             ->whereExists(fn (Builder $current) => $current->selectRaw('1')->from('erp_sales_order_lines as current_line')->whereColumn('current_line.id', 'erp_inventory_reservations.source_order_line_id')->whereColumn('current_line.item_id', 'erp_inventory_reservations.item_id'))
             ->whereIn('reservation_status', ['active', 'converted_to_shipment'])->selectRaw('source_order_line_id, SUM(reserved_qty) AS qty')->groupBy('source_order_line_id')->pluck('qty', 'source_order_line_id');
-        $shipped = SalesShipmentLine::query()->whereIn('shipment_id', DB::table('erp_sales_shipments')->where('sales_order_id', $order->id)->where('shipment_status', '!=', 'cancelled')->select('id'))
+        $shipments = SalesShipmentLine::query()->whereIn('shipment_id', DB::table('erp_sales_shipments')->where('sales_order_id', $order->id)->where('shipment_status', '!=', 'cancelled')->select('id'))
             ->whereExists(fn (Builder $current) => $current->selectRaw('1')->from('erp_sales_order_lines as current_line')->whereColumn('current_line.id', 'erp_sales_shipment_lines.sales_order_line_id')->whereColumn('current_line.item_id', 'erp_sales_shipment_lines.item_id'))
-            ->where('line_status', 'shipped')->selectRaw('sales_order_line_id, SUM(sales_qty) AS qty')->groupBy('sales_order_line_id')->pluck('qty', 'sales_order_line_id');
-        $shippingStates = $this->treeShippingStates($order, $lines);
-        $awaitingProduction = $this->awaitingProductionConfirmation($order);
-        $unstarted = $awaitingProduction || $order->order_status === 'draft' ? $this->unstartedLineIds($order, $lines) : collect();
-        if ($awaitingProduction) {
-            // 已冻结供货策略的行直接读快照，只有旧行需要批量回查物料主档。
-            $lines->filter(fn ($line) => $unstarted->has($line->id)
-                && !in_array(data_get($line->item_match_snapshot, 'fulfillment_strategy'), ['production', 'purchase'], true))
-                ->loadMissing('item');
-        }
+            ->current()->orderBy('id')->get();
+        $shipped = $shipments->filter(fn ($row) => $row->dispatched_at !== null || $row->line_status === 'shipped')
+            ->groupBy('sales_order_line_id')->map(fn ($rows) => $rows->sum('sales_qty'));
+        $shippingStates = $this->treeShippingStates($shipments, $lines);
+        $canConfirm = $order->order_status === 'confirmed' && ! $order->short_closed_at && ! $order->isLegacyHistory();
+        $context = $canConfirm ? self::fulfillmentContext($lines, $shipments) : null;
+        $confirmedByLine = $context ? $context['fulfillments']->map(fn ($rows) => round($rows->sum('confirmed_qty'), 8)) : [];
+        $unstarted = $order->order_status === 'draft' ? $this->unstartedLineIds($order, $lines) : collect();
         $children = $graph['links']->groupBy('parent_work_order_id');
         $build = function (MfgWorkOrder $wo, int $lineId, array $path = [], bool $historical = false) use (&$build, $graph, $orders, $children, $operations, $installed, $workOrderLinks, $allCounts, $currentCounts, $doneByOperation): array {
             $path[] = (int) $wo->id;
@@ -97,24 +95,30 @@ final class SalesOrderProgressQueryService
                     'completed_qty' => 0, 'status' => 'cancelled', 'status_label' => '历史 '.$this->number($historyQty).' '.($historyWo->unit_name ?: '件'),
                     'unit_name' => $historyWo->unit_name, 'is_historical' => true, 'history_only' => true, 'children' => []];
             }
-            $planned = max(0, (float) $line->order_qty - (float) $line->cancelled_qty);
+            $planned = SalesOrderFulfillmentPolicy::effectiveQuantity((float) $line->order_qty, (float) $line->cancelled_qty);
             $shippedQty = (float) ($shipped[$line->id] ?? 0);
             $factor = max(0.00000001, (float) ($line->fulfillment_factor_snapshot ?: 1));
             $ready = min($planned, (float) ($reserved[$line->id] ?? 0) / $factor + $shippedQty);
             $unfinished = collect($nested)->first(fn ($node) => $node['status'] !== 'cancelled' && $node['status'] !== 'completed');
-            $cancelled = $line->line_status === 'removed' || $planned <= 0;
-            $label = $cancelled ? '已取消' : ($shippedQty + 0.00001 >= $planned ? '已发货'
+            $cancelled = in_array($line->line_status, ['removed', 'cancelled'], true) || $planned <= 0.00000001;
+            // 工艺路线的工序名可自定义，树节点是否完成只认实际已发数量，不能反查展示文案。
+            $fullyShipped = $this->quantityStatus($shippedQty, $planned) === 'completed';
+            $noDelivery = in_array($line->line_type, ['service', 'deduction', 'no_delivery'], true) || in_array($line->fulfillment_type, ['service', 'no_delivery'], true);
+            $label = $cancelled ? '已取消' : ($fullyShipped ? '已完成'
                 : ($unfinished ? ($unfinished['current_node_label'] ?: '待生产') : ($shippingStates[$line->id] ?? ($active->isNotEmpty() ? '已入库' : ($ready > 0 ? '备货 '.$this->number($ready).'/'.$this->number($planned) : '待备货')))));
-            if ($active->isEmpty() && $unstarted->has($line->id)) {
-                if ($order->order_status === 'draft') $label = '待确认';
-                elseif ($awaitingProduction && !SalesOrderFulfillmentPolicy::isPurchaseLine($line)) $label = '待生产确认';
+            $unconfirmed = round($planned - ($confirmedByLine[$line->id] ?? 0), 8);
+            if (! $cancelled && $active->isEmpty() && $unstarted->has($line->id)) {
+                $label = '待确认';
+            } elseif ($canConfirm && ! $cancelled && ! $fullyShipped && $unconfirmed > 0.00000001
+                && SalesOrderFulfillmentPolicy::isPhysical((string) $line->line_type) && ! $context['purchase_lines']->has($line->id)) {
+                $label = $active->isEmpty() ? '待生产确认' : $label.' · 待确认 '.$this->number($unconfirmed, 8);
             }
-            if (in_array($line->line_type, ['service', 'deduction', 'no_delivery'], true) || in_array($line->fulfillment_type, ['service', 'no_delivery'], true)) $label = '无需发货';
+            if ($noDelivery) $label = '无需发货';
             $nodes[] = ['key' => 'line:'.$line->id, 'id' => (int) $line->id, 'type' => 'line', 'line_id' => (int) $line->id, 'work_order_id' => null,
                 'name' => $line->sku_name ?: $line->product_name ?: $line->item_name, 'subtitle' => '第 '.$line->line_no.' 行 · '.$this->number($line->order_qty).($line->unit_name_snapshot ?: ''),
                 'image_url' => $line->image ?: null, 'document_no' => null, 'quantity' => (float) $line->order_qty, 'unit_name' => $line->unit_name_snapshot,
                 'completed_qty' => $currentDone, 'planned_qty' => $planned,
-                'status' => $cancelled ? 'cancelled' : ($label === '已发货' || $label === '无需发货' ? 'completed' : ($ready > 0 || collect($nested)->contains('status', 'in_progress') ? 'in_progress' : 'pending')),
+                'status' => $cancelled ? 'cancelled' : ($fullyShipped || $noDelivery ? 'completed' : ($ready > 0 || collect($nested)->contains('status', 'in_progress') ? 'in_progress' : 'pending')),
                 'status_label' => $label, 'children' => $nested];
         }
         return ['data' => $nodes, 'meta' => ['order_id' => (int) $order->id, 'order_no' => $order->sales_order_no, 'permissions' => ['work_order_links' => $workOrderLinks]]];
@@ -123,6 +127,31 @@ final class SalesOrderProgressQueryService
     private function awaitingProductionConfirmation(SalesOrder $order): bool
     {
         return $order->order_status === 'confirmed' && in_array($order->production_confirm_status, ['pending', 'blocked'], true);
+    }
+
+    /** 车间与销售进度共用。传入有效发货行，已被替代的履约只保留实际已发部分，不能把同一批已发数量重复算入新需求。 */
+    public static function fulfillmentContext(EloquentCollection $lines, Collection $shipments): array
+    {
+        // 无冻结策略或须核实外购物料关联的行才批量回查，缺失关联时按订单记录判断。
+        $lines->filter(function ($line) {
+            $strategy = data_get($line->item_match_snapshot, 'fulfillment_strategy');
+            return $strategy !== 'purchase' && ($strategy !== 'production' || $line->fulfillment_type === 'purchase');
+        })->loadMissing('item:id,item_type,manufacturing_strategy,management_scope,is_stock_item,is_purchase_item,is_production_item');
+        $purchaseLines = $lines->filter(fn ($line) => SalesOrderFulfillmentPolicy::isPurchaseLine($line)
+            || ($line->fulfillment_type === 'purchase' && $line->relationLoaded('item') && ! $line->item))->keyBy('id');
+        $shipped = $shipments->filter(fn ($row) => $row->sales_order_fulfillment_id && ($row->dispatched_at !== null || $row->line_status === 'shipped'))
+            ->groupBy('sales_order_fulfillment_id')->map(fn ($rows) => $rows->sum('sales_qty'));
+        $factors = $lines->pluck('fulfillment_factor_snapshot', 'id');
+        $fulfillments = DB::table('erp_sales_order_fulfillments')->whereIn('sales_order_id', $lines->pluck('sales_order_id')->unique())
+            ->where(fn ($q) => $q->where('demand_status', 'confirmed')->orWhereIn('id', $shipped->keys()))
+            ->get(['id', 'sales_order_line_id', 'fulfillment_type', 'demand_status', 'sales_qty', 'item_base_qty', 'fulfillment_qty', 'fulfillment_factor_snapshot']);
+        foreach ($fulfillments as $row) {
+            $factor = (float) $row->fulfillment_factor_snapshot ?: (float) ($factors[$row->sales_order_line_id] ?? 1);
+            $row->confirmed_qty = $row->demand_status !== 'confirmed' ? (float) $shipped[$row->id]
+                : (float) ($row->sales_qty ?? (($row->item_base_qty ?? $row->fulfillment_qty) / ($factor > 0 ? $factor : 1)));
+        }
+
+        return ['fulfillments' => $fulfillments->groupBy('sales_order_line_id'), 'purchase_lines' => $purchaseLines];
     }
 
     /** 调用方按工单和台件判断是否已开工。即使换料、释放预留或撤销发货，也不能用当前路线覆盖原行履约事实。 */
@@ -149,11 +178,8 @@ final class SalesOrderProgressQueryService
     }
 
     /** 树仅批量读取数量和最慢阶段，不调用逐台详情，也不装载报工和影像。 */
-    private function treeShippingStates(SalesOrder $order, Collection $orderLines): array
+    private function treeShippingStates(Collection $lines, Collection $orderLines): array
     {
-        $lines = SalesShipmentLine::query()->with('shipment')->whereIn('shipment_id', DB::table('erp_sales_shipments')->where('sales_order_id', $order->id)->select('id'))
-            ->whereExists(fn (Builder $current) => $current->selectRaw('1')->from('erp_sales_order_lines as current_line')->whereColumn('current_line.id', 'erp_sales_shipment_lines.sales_order_line_id')->whereColumn('current_line.item_id', 'erp_sales_shipment_lines.item_id'))
-            ->whereNotIn('line_status', ['cancelled', 'replaced'])->orderBy('id')->get()->filter(fn ($line) => $line->shipment?->shipment_status !== 'cancelled');
         $contents = ShipmentPackingContent::query()->whereIn('shipment_line_id', $lines->pluck('id'))->get(['id', 'shipment_line_id']);
         $operations = ShipmentPackingOperation::query()->whereIn('shipment_id', $lines->pluck('shipment_id')->unique())->where('status', '!=', 'CANCELLED')->orderBy('sequence')->orderBy('id')
             ->get(['id', 'sequence', 'status', 'operation_name_snapshot', 'packing_content_ids']);
@@ -165,7 +191,7 @@ final class SalesOrderProgressQueryService
             $expected = (float) ($orderLine?->item_base_required_qty ?: max(0, (float) $orderLine?->order_qty - (float) $orderLine?->cancelled_qty));
             if ((float) $shipments->sum('base_qty') + 0.00001 < $expected) $states[] = ['rank' => 0, 'label' => '待发准备'];
             foreach ($shipments as $line) {
-                if ($line->line_status === 'shipped') { $states[] = ['rank' => 100000, 'label' => '已发货']; continue; }
+                if ($line->dispatched_at !== null || $line->line_status === 'shipped') { $states[] = ['rank' => 100000, 'label' => '已完成']; continue; }
                 if ($line->line_status === 'repair') { $states[] = ['rank' => -1, 'label' => '返工']; continue; }
                 if (! $line->prepared_at) { $states[] = ['rank' => 0, 'label' => '待发准备']; continue; }
                 $ids = $contents->where('shipment_line_id', $line->id)->pluck('id')->all();
@@ -177,7 +203,7 @@ final class SalesOrderProgressQueryService
                     $pending = ['rank' => 10 + $index, 'label' => $op->operation_name_snapshot];
                     break;
                 }
-                $states[] = $pending ?: ['rank' => $related->isEmpty() ? 0 : 10000, 'label' => $related->isEmpty() ? '待发准备' : '待发货'];
+                $states[] = $pending ?: ['rank' => $related->isEmpty() ? 0 : 10000, 'label' => $related->isEmpty() ? '待发准备' : '待完成'];
             }
             $labels[$lineId] = collect($states)->sortBy('rank')->first()['label'] ?? '待发准备';
         }
@@ -325,7 +351,6 @@ final class SalesOrderProgressQueryService
         ];
         $production = [];
         $shipment = [$node('prepare', '待发准备')];
-        $endsWithLoading = false;
         foreach ($routing->operations as $op) {
             $name = trim((string) $op->operation?->operation_name);
             if ($name === '') continue;
@@ -333,11 +358,10 @@ final class SalesOrderProgressQueryService
                 $production[] = $node((string) $op->id, $name);
             } elseif ($op->execution_context === 'shipment') {
                 $shipment[] = $node((string) $op->id, $name);
-                $endsWithLoading = $op->shipment_operation_type === 'loading' || in_array($name, ['装车发运', '装车', '发货'], true);
             }
         }
-        // 实际装车作业与正式发运分别记账。预览只展示路线末道，避免重复的“发货”。
-        if (!$endsWithLoading) $shipment[] = $node('dispatch', '发货');
+        // 装车是路线工序，完成是正式发运的结果，两者在同一次发运确认时生效。
+        $shipment[] = $node('dispatch', '完成');
         return $payload + [
             'preview_mode' => 'planned_routing', 'preview_routing' => $routing->only(['id', 'routing_no', 'routing_name', 'version']),
             'preview_notice' => "预计工艺路线 · {$routing->routing_name} V{$routing->version} · {$hint}",
@@ -730,7 +754,7 @@ final class SalesOrderProgressQueryService
         if (! $parent) return null;
         $components = MfgUnitComponent::query()->installed()->where('work_order_id', $parent->id)->where('component_item_id', $wo->item_id)
             ->whereIn('component_serial_no', $units->pluck('serial_no'))->get();
-        $issues = MfgMaterialIssue::query()->where('work_order_id', $parent->id)->whereNotNull('inventory_transaction_id')->whereNotIn('id', $handoffIssueIds)->orderBy('id')->get();
+        $issues = MfgMaterialIssue::query()->effective()->where('work_order_id', $parent->id)->whereNotNull('inventory_transaction_id')->whereNotIn('id', $handoffIssueIds)->orderBy('id')->get();
         $balances = DB::table('erp_inventory_balances')->where('item_id', $wo->item_id)->where('batch_no', $wo->work_order_no)->pluck('id')->map(fn ($id) => (int) $id)->all();
         $operations = MfgWorkOrderOperation::query()->whereIn('id', $issues->pluck('work_order_operation_id'))->pluck('operation_name', 'id');
         $key = 'destination:'.$wo->id.':received';
@@ -1047,9 +1071,11 @@ final class SalesOrderProgressQueryService
             }
         }
         $dispatched = 0.0;
+        $lastDispatch = null;
         foreach ($data['dispatches'] as $dispatch) {
             $included = $lines->whereIn('id', $dispatch->shipment_line_ids ?: []);
             if ($included->isEmpty()) continue;
+            $lastDispatch = $dispatch;
             $qty = $quantity ? (float) $included->sum('base_qty') : 1.0;
             $dispatched += $qty;
             $records[] = $this->record('dispatch:'.$dispatch->id, 'shipment:dispatch', $dispatch->delivery_mode === 'pickup' ? '提货' : '发货', [
@@ -1058,18 +1084,20 @@ final class SalesOrderProgressQueryService
                 'description' => implode(' · ', array_filter([$dispatch->dispatch_no, $dispatch->carrier_name, $dispatch->tracking_no])),
                 'scope' => $quantity ? 'line' : 'unit', 'is_cancelled' => $included->every(fn ($l) => $this->cancelledShipmentLine($l))]);
         }
-        $relatedDispatches = $data['dispatches']->filter(fn ($d) => array_intersect($d->shipment_line_ids ?: [], $lines->keys()->all()) !== []);
-        $lastDispatch = $relatedDispatches->last();
-        $deliveryModes = $relatedDispatches->pluck('delivery_mode')->unique();
-        $dispatchStatus = $this->quantityStatus($dispatched, $planned);
-        $nodes['shipment:dispatch'] = $this->node('shipment:dispatch', '发货', $dispatchStatus, $dispatched, $planned,
-            ['status_label' => $dispatchStatus === 'completed' ? ($deliveryModes->count() > 1 ? '已发出' : ($deliveryModes->first() === 'pickup' ? '已提货' : '已发货')) : '待发货',
-                'time' => $dispatched + 0.00001 >= $planned ? $lastDispatch?->dispatched_at?->toDateTimeString() : null]);
-        if ($lines->isNotEmpty() && $activeLines->isEmpty()) {
+        $cancelled = $orderLine->line_status === 'removed' || ($lines->isNotEmpty() && $activeLines->isEmpty());
+        $dispatchStatus = $cancelled ? 'cancelled' : $this->quantityStatus($dispatched, $planned);
+        $nodes['shipment:dispatch'] = $this->node('shipment:dispatch', '完成', $dispatchStatus, $dispatched, $planned, [
+            'status_label' => match ($dispatchStatus) {
+                'completed' => '已完成',
+                'in_progress' => '部分完成',
+                'cancelled' => '已取消',
+                default => '待完成',
+            },
+            'time' => $dispatchStatus === 'completed' ? $lastDispatch?->dispatched_at?->toDateTimeString() : null,
+        ]);
+        if ($cancelled) {
             $nodes['shipment:prepare']['status'] = 'cancelled';
-            $nodes['shipment:dispatch']['status'] = 'cancelled';
             $nodes['shipment:prepare']['status_label'] = '已取消';
-            $nodes['shipment:dispatch']['status_label'] = '已取消';
         }
         $prepare = $nodes['shipment:prepare'];
         $dispatch = $nodes['shipment:dispatch'];
@@ -1100,10 +1128,10 @@ final class SalesOrderProgressQueryService
             if ($latest) {
                 $view = $this->shipment($shipment, $line, $serialId, false);
                 $firstOpen = collect($view['nodes'])->first(fn ($node) => ! in_array($node['status'], ['completed', 'cancelled'], true));
-                if ($latest->line_status === 'shipped') { $key = 'shipment:dispatch'; $label = '已发货'; $status = 'completed'; }
+                if ($latest->dispatched_at !== null || $latest->line_status === 'shipped') { $key = 'shipment:dispatch'; $label = '已完成'; $status = 'completed'; }
                 elseif ($latest->line_status === 'prepared') {
                     $key = $firstOpen['key'] ?? 'shipment:dispatch';
-                    $label = $firstOpen['label'] ?? '待发货';
+                    $label = $key === 'shipment:dispatch' ? ($firstOpen['status_label'] ?? '待完成') : $firstOpen['label'];
                     $status = $firstOpen['status'] ?? 'pending';
                 }
             }
@@ -1168,7 +1196,7 @@ final class SalesOrderProgressQueryService
         return array_values($merged);
     }
 
-    private function number(mixed $value): string { return rtrim(rtrim(number_format((float) $value, 4, '.', ''), '0'), '.'); }
+    private function number(mixed $value, int $precision = 4): string { return rtrim(rtrim(number_format((float) $value, $precision, '.', ''), '0'), '.'); }
     private function deviceLabel(string $serialNo, ?string $workOrderNo, bool $links): string
     {
         return ! $links && $workOrderNo && str_starts_with($serialNo, $workOrderNo.'-') ? substr($serialNo, strlen($workOrderNo)) : $serialNo;

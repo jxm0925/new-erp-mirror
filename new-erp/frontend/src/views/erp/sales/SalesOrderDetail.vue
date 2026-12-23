@@ -341,7 +341,14 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
               <el-table-column label="快递公司" min-width="100"><template slot-scope="{row}">{{ row.carrier_name || '-' }}</template></el-table-column>
               <el-table-column label="运单号" min-width="130"><template slot-scope="{row}"><span class="font-mono">{{ row.tracking_no || '-' }}</span></template></el-table-column>
               <el-table-column label="发货时间" min-width="140"><template slot-scope="{row}">{{ date(row.shipped_at) }}</template></el-table-column>
-              <el-table-column label="物流凭证" min-width="100"><template slot-scope="{row}"><a v-for="(file, index) in row.images || []" :key="index" :href="file.url" target="_blank" rel="noopener noreferrer" class="legacy-shipping-file">凭证 {{ index + 1 }}</a><span v-if="!(row.images || []).length" class="text-muted">-</span></template></el-table-column>
+              <el-table-column label="物流凭证" min-width="100">
+                <template slot-scope="{row}">
+                  <el-button v-for="(file, index) in row.images || []" :key="index" type="text" size="mini" class="legacy-shipping-file" @click="$refs.filePreview.open({ file, src: file.url, downloadUrl: file.url })">
+                    凭证 {{ index + 1 }}
+                  </el-button>
+                  <span v-if="!(row.images || []).length" class="text-muted">-</span>
+                </template>
+              </el-table-column>
             </el-table>
             <div v-else class="dispatch-empty text-muted">旧系统未记录物流信息</div>
           </template>
@@ -633,8 +640,8 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
         </el-tab-pane>
         <el-tab-pane v-if="$can('sales_order.view') && (!order.is_legacy_history || $can('production.work_order.view'))" name="production">
           <span slot="label"><i class="el-icon-s-order" /> 生产与发货进度</span>
-          <legacy-order-history v-if="order.is_legacy_history && activeTab === 'production' && order.id && $can('production.work_order.view')" :order-id="order.id" />
-          <order-progress v-if="!order.is_legacy_history && activeTab === 'production' && order.id" ref="orderProgress" :order-id="order.id" @show-work-orders="loadWorkOrders(loadSequence)">
+          <legacy-order-history v-if="order.is_legacy_history && activeTab === 'production' && order.id && $can('production.work_order.view')" ref="legacyHistory" :order-id="order.id" />
+          <order-progress v-if="!order.is_legacy_history && activeTab === 'production' && order.id" ref="orderProgress" :order-id="order.id" @show-work-orders="loadWorkOrders()">
             <template slot="work-orders">
             <el-table v-loading="workOrderLoading" :data="workOrders" size="small" border :empty-text="workOrderEmptyText">
               <el-table-column v-if="$can('production.work_order.view')" label="工单号" min-width="150"><template slot-scope="{ row }"><el-button type="text" class="font-mono" :disabled="!$can('production.work_order.view')" @click="openRelatedRoute(`/production/work-orders/${row.id}`)">{{ row.work_order_no }}</el-button></template></el-table-column>
@@ -650,7 +657,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
           <sales-order-change-labor v-if="!order.is_legacy_history && activeTab === 'production' && order.id && $can('production.work_order.view')" ref="changeLabor" :order-id="order.id" />
         </el-tab-pane>
         <el-tab-pane v-if="!order.is_legacy_history && $can('sales_order.view')" label="采购关联" name="finance">
-          <div class="tab-pane-content"><sales-order-finance-panel v-if="activeTab === 'finance' && order.id" :order-id="order.id" /></div>
+          <div class="tab-pane-content"><sales-order-finance-panel v-if="activeTab === 'finance' && order.id" ref="financePanel" :order-id="order.id" /></div>
         </el-tab-pane>
 
         <!-- 售后：本订单售后单 + 可售后商品 -->
@@ -790,6 +797,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
 
     <!-- 附件预览弹窗组件 (保持测试契约) -->
     <sales-order-attachment-preview-dialog :visible.sync="previewVisible" :file="previewFile" />
+    <file-preview-dialog ref="filePreview" />
 
     <el-dialog title="工序备注" :visible.sync="operationNotes.visible" width="min(820px, calc(100vw - 32px))" append-to-body :close-on-click-modal="false" :show-close="!operationNotes.saving" :close-on-press-escape="!operationNotes.saving" @closed="closeOperationNotes">
       <div v-loading="operationNotes.loading" class="order-operation-notes">
@@ -889,6 +897,7 @@ import SalesOrderCancellationDialog from '@/components/sales/SalesOrderCancellat
 import CancellationDispositions from '@/components/production/CancellationDispositions.vue'
 import SalesOrderChangeLabor from '@/components/sales/SalesOrderChangeLabor.vue'
 import SalesOrderAttachmentPreviewDialog from '@/components/sales/SalesOrderAttachmentPreviewDialog.vue'
+import FilePreviewDialog from '@/components/common/FilePreviewDialog.vue'
 import SalesOrderConfirmedDrawings from '@/components/sales/SalesOrderConfirmedDrawings.vue'
 import { confirmedFileCount } from '@/components/sales/ConfirmedDrawingFilePicker.vue'
 import { selectedBomOptions } from '@/components/sales/orderLineOptions'
@@ -907,7 +916,7 @@ import { listSalesOrderWorkOrders } from '@/api/erp/production'
 
 export default {
   props: { embeddedOrderId: { type: [Number, String], default: null }, initialTab: { type: String, default: '' } },
-  components: { SalesOrderCancellationDialog, CancellationDispositions, SalesOrderChangeLabor, SalesOrderAttachmentPreviewDialog, SalesOrderConfirmedDrawings, SalesOrderFinancePanel, SalesOrderInvoicePanel, OrderProgress, SalesProductionConfirmation, LegacyOrderHistory, AftersalesCaseForm },
+  components: { SalesOrderCancellationDialog, CancellationDispositions, SalesOrderChangeLabor, SalesOrderAttachmentPreviewDialog, FilePreviewDialog, SalesOrderConfirmedDrawings, SalesOrderFinancePanel, SalesOrderInvoicePanel, OrderProgress, SalesProductionConfirmation, LegacyOrderHistory, AftersalesCaseForm },
   data() { return {
     pageRoute: this.embeddedOrderId ? { ...this.$route, params: { id: this.embeddedOrderId }, query: { tab: this.initialTab } } : this.$route,
     cancelDialogVisible: false,
@@ -921,6 +930,8 @@ export default {
     operationNotesSequence: 0,
     workOrders: [],
     workOrderLoading: false,
+    workOrderSequence: 0,
+    aftersalesSequence: 0,
     previewVisible: false,
     previewFile: null,
     changeLoading: false,
@@ -1098,9 +1109,18 @@ export default {
   },
   activated() {
     // 首次加载由 created 负责，确认生产的入口由路由监听负责，普通回切只更新单据数据。
-    if (this.order.id && !this.orderPending && !this.changeLoading && this.pageRoute.query.confirm_production !== '1') this.load({ preserveView: true })
+    if (this.order.id && !this.orderPending && !this.changeLoading && this.pageRoute.query.confirm_production !== '1') {
+      this.load({ preserveView: true }).catch(error => {
+        if (!this._isDestroyed && this.isPageRouteActive) this.$message.error(error.userMessage || '订单详情刷新失败')
+      })
+    }
   },
-  beforeDestroy() { this.loadSequence += 1; this.operationNotesSequence += 1 },
+  beforeDestroy() {
+    this.loadSequence += 1
+    this.operationNotesSequence += 1
+    this.workOrderSequence += 1
+    this.aftersalesSequence += 1
+  },
   watch: {
     $route(route) {
       if (!this.embeddedOrderId && route.path === this.pageRoute.path) {
@@ -1178,16 +1198,29 @@ export default {
     viewAftersales(id) { if (this.embeddedOrderId) this.$emit('open-aftersales', id); else this.$router.push('/sales/aftersales/' + id + '/detail') },
     async loadAftersalesTab() {
       if (!this.order.id || !this.$can('aftersales.view')) return
+      const sequence = ++this.aftersalesSequence
+      const id = this.order.id
       this.aftersales.loading = true
+      this.eligible.loading = false
       try {
-        const { data } = await listOrderAftersales(this.order.id)
+        const { data } = await listOrderAftersales(id)
+        if (sequence !== this.aftersalesSequence || id !== this.order.id) return
         this.aftersales.rows = data.data || []; this.aftersales.loaded = true
-      } finally { this.aftersales.loading = false }
-      this.eligible.loading = true
-      try {
-        const { data } = await getAftersalesEligible(this.order.id)
-        this.eligible.rows = data.data || []
-      } finally { this.eligible.loading = false }
+        this.aftersales.loading = false
+        this.eligible.loading = true
+        const eligible = await getAftersalesEligible(id)
+        if (sequence === this.aftersalesSequence && id === this.order.id) this.eligible.rows = eligible.data.data || []
+      } catch (error) {
+        if (sequence !== this.aftersalesSequence || id !== this.order.id) return
+        if (this.aftersales.loading) this.aftersales.rows = []
+        this.eligible.rows = []
+        if (this.isPageRouteActive) this.$message.error(error.userMessage || '订单售后信息加载失败')
+      } finally {
+        if (sequence === this.aftersalesSequence) {
+          this.aftersales.loading = false
+          this.eligible.loading = false
+        }
+      }
     },
     onAftersalesSaved() { this.load(); if (this.activeTab === 'aftersales') this.loadAftersalesTab() },
     asIssueLabel: v => ({ quality: '质量故障', transport_damage: '运输破损', wrong_shipment: '错发漏发', installation: '安装问题', consultation: '使用咨询', other: '其他' })[v] || v || '—',
@@ -1291,21 +1324,27 @@ export default {
         if (sequence === this.loadSequence) this.orderPending = false
       }
       if (sequence !== this.loadSequence) return
-      this.invoiceAvailableFor = null
-      if (this.$refs.invoicePanel?.orderId === data.id) this.$refs.invoicePanel.load()
+      const { invoicePanel, changeLabor, orderProgress, legacyHistory, financePanel } = this.$refs
+      if (!preserveView || (!invoicePanel?.loading && !invoicePanel?.dialogVisible)) {
+        this.invoiceAvailableFor = null
+        if (invoicePanel?.orderId === data.id) invoicePanel.load()
+      }
       this.order = data
       this.consumeProductionConfirmation()
       if (data.is_legacy_history && (['finance', 'aftersales'].includes(this.activeTab) || (this.activeTab === 'production' && !this.$can('production.work_order.view')))) this.activeTab = 'info'
-      if (this.$refs.changeLabor) this.$refs.changeLabor.load()
+      if (changeLabor && !changeLabor.loading) changeLabor.load()
       if (!preserveView) {
         if (this.contractFiles.length) this.attachmentsOpen = true
         this.expandedLineRowKeys = [...this.drawingLineIds]
       }
-      const progress = this.$refs.orderProgress
-      if (progress && progress.orderId === data.id) {
-        // 重建进度树会退回第一个产品。回切时只刷新用户已经展开的工单列表。
-        if (!preserveView) progress.loadTree()
-        else if (progress.showWorkOrders) this.loadWorkOrders(sequence, true)
+      if (orderProgress?.orderId === data.id && !data.is_legacy_history) {
+        orderProgress.loadTree({ preserveView })
+        if (preserveView && orderProgress.showWorkOrders) this.loadWorkOrders(true)
+      }
+      if (preserveView) {
+        if (this.activeTab === 'production' && legacyHistory && !legacyHistory.loading) legacyHistory.load()
+        if (this.activeTab === 'finance' && financePanel && !financePanel.loading && !financePanel.busy) financePanel.load()
+        if (this.activeTab === 'aftersales' && !this.aftersales.loading && !this.eligible.loading) this.loadAftersalesTab()
       }
       await this.loadChanges(preserveView ? this.changes.page : 1)
       if (preserveView || sequence !== this.loadSequence) return
@@ -1323,18 +1362,22 @@ export default {
         this.scrollToChanges()
       }
     },
-    async loadWorkOrders(sequence, preserveView = false) {
+    async loadWorkOrders(preserveView = false) {
+      // 工单列表和订单头可独立刷新，订单头更新不能让工单的 loading 永久挂起。
+      if (this.workOrderLoading) return
+      const sequence = ++this.workOrderSequence
+      const id = this.order.id
       const canView = this.$can('sales_order.view')
       if (!preserveView || !canView) this.workOrders = []
       if (!canView) return
       this.workOrderLoading = true
       try {
-        const { data } = await listSalesOrderWorkOrders(this.order.id)
-        if (sequence === this.loadSequence) this.workOrders = data.data || []
+        const { data } = await listSalesOrderWorkOrders(id)
+        if (sequence === this.workOrderSequence && id === this.order.id) this.workOrders = data.data || []
       } catch (error) {
-        if (sequence === this.loadSequence) this.workOrders = []
+        if (sequence === this.workOrderSequence && id === this.order.id) this.workOrders = []
       } finally {
-        if (sequence === this.loadSequence) this.workOrderLoading = false
+        if (sequence === this.workOrderSequence) this.workOrderLoading = false
       }
     },
     async doConfirm() {
@@ -1713,7 +1756,8 @@ export default {
 }
 .legacy-shipping-file {
   display: inline-block;
-  margin-right: 12px;
+  margin: 0 12px 0 0;
+  padding: 0;
   color: #008b4b;
 }
 /* 全局容器与版心 */

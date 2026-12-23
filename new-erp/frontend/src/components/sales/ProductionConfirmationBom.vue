@@ -1,21 +1,37 @@
 <template>
-  <section class="batch-bom">
-    <div class="bom-head">
-      <h3 class="bom-title">{{ historical ? '已确认生产BOM' : '本单生产BOM' }}</h3>
-      <span v-if="bom" class="bom-version">标准BOM V{{ bom.version }}<small v-if="bom.bom_no"> · {{ bom.bom_no }}</small></span>
-      <span v-if="batch" class="bom-batch">批次 {{ batch.fulfillment_id }} · {{ batch.confirmed_at || '—' }}</span>
-      <span v-if="historical && !expanded && removed" class="removed-chip">已移除 {{ removed }} 项</span>
-      <span v-if="batch && batch.demand_status === 'superseded'" class="bom-batch">已被后续安排替代</span>
-      <strong>{{ historical ? '已确认生产' : '本次生产' }} {{ number(quantity) }} {{ unit }}</strong>
+  <section class="batch-bom" :class="{ 'is-collapsed': bom && !expanded }">
+    <div class="bom-head" :class="{ 'is-clickable': bom }" @click="toggle">
+      <div class="bom-info">
+        <div class="bom-summary">
+          <h3 class="bom-title">{{ historical ? '已确认生产BOM' : '本单生产BOM' }}</h3>
+          <template v-if="bom">
+            <span>共 {{ itemCount }} 项物料</span>
+            <strong v-if="(draft || historical) && (replaced || removed)" class="bom-changes">
+              <template v-if="pending">待核实：替换 {{ replaced }} · 移除 {{ removed }}</template>
+              <template v-else>已替换 {{ replaced }} · 已移除 {{ removed }}</template>
+            </strong>
+            <span v-else-if="canAdjust">· 可替换/移除本单用料</span>
+          </template>
+        </div>
+        <div class="bom-meta">
+          <span v-if="bom" class="bom-version">标准BOM V{{ bom.version }}<small v-if="bom.bom_no"> · {{ bom.bom_no }}</small></span>
+          <span v-if="batch" class="bom-batch">批次 {{ batch.fulfillment_id }} · {{ batch.confirmed_at || '—' }}</span>
+          <span v-if="batch && batch.demand_status === 'superseded'" class="bom-batch">已被后续安排替代</span>
+          <strong>{{ historical ? '已确认生产' : '本次生产' }} {{ number(quantity) }} {{ unit }}</strong>
+        </div>
+      </div>
       <el-button
         v-if="bom"
-        class="bom-toggle"
-        type="text"
+        class="bom-entry bom-toggle"
+        :class="{ 'is-secondary': expanded || !canAdjust }"
+        type="success"
+        plain
         size="mini"
-        :aria-expanded="expanded"
-        @click="expanded = !expanded"
+        :icon="expanded ? 'el-icon-arrow-up' : canAdjust ? 'el-icon-edit' : 'el-icon-view'"
+        :aria-expanded="expanded ? 'true' : 'false'"
+        @click.stop="toggle"
       >
-        {{ expanded ? '收起BOM' : '展开BOM' }} <i :class="expanded ? 'el-icon-arrow-up' : 'el-icon-arrow-down'" />
+        {{ expanded ? '收起 BOM' : `${canAdjust ? '调整' : '查看'}本单 BOM (${itemCount}项)` }}
       </el-button>
     </div>
     <div v-if="options.length || rules.length" class="bom-rules">
@@ -154,6 +170,13 @@ export default {
     canEdit () {
       return this.editable && !this.historical && !this.pending && !this.conflict
     },
+    canAdjust () {
+      return this.canEdit && this.itemCount > 0
+    },
+    itemCount () {
+      // 普通折叠行直接取数量，历史批次还要计入单独存放的已移除位置。
+      return (this.bom?.items?.length || 0) + (this.historical ? this.removed : 0)
+    },
     items () {
       const rows = [...(this.bom?.items || [])]
       if (this.historical && this.bom?.removed_items?.length) {
@@ -190,6 +213,15 @@ export default {
     }
   },
   methods: {
+    toggle () {
+      if (this.bom) this.expanded = !this.expanded
+    },
+    expandAndScroll () {
+      this.expanded = true
+      this.$nextTick(() => {
+        this.$el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      })
+    },
     materialLabel (item) {
       return [item.item_name, item.spec].filter(Boolean).join(' / ')
     },
@@ -219,10 +251,15 @@ export default {
   min-width: 0;
   padding: 8px;
   border: 1px solid #b9ddcb;
+  border-left: 4px solid #008b4b;
   border-radius: 6px;
   background: linear-gradient(180deg, #f4fbf7 0%, #fbfdfc 58%);
   font-size: 12px;
   overflow-wrap: anywhere;
+}
+.batch-bom.is-collapsed {
+  border-color: #008b4b;
+  background: #f0fdf4;
 }
 .batch-bom * {
   box-sizing: border-box;
@@ -235,18 +272,37 @@ export default {
   color: #006334;
   text-decoration: underline;
 }
-.bom-head {
+.bom-head,
+.bom-summary,
+.bom-meta {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px 14px;
-  padding: 3px 5px 7px;
+  gap: 5px 10px;
+}
+.bom-head {
+  padding: 3px 5px;
+}
+.bom-head.is-clickable {
+  cursor: pointer;
+}
+.bom-info {
+  flex: 1 1 280px;
+}
+.bom-summary {
+  color: #475569;
+  line-height: 1.5;
 }
 .bom-title {
   margin: 0;
-  padding-left: 8px;
-  border-left: 3px solid #008b4b;
   font-size: 14px;
+  color: #1e293b;
+}
+.bom-changes {
+  color: #00763f;
+}
+.bom-meta {
+  margin-top: 4px;
 }
 .bom-version,
 .replacement-chip {
@@ -267,6 +323,11 @@ button.replacement-chip:hover {
 }
 .bom-toggle {
   margin-left: auto;
+}
+.bom-head ::v-deep .bom-toggle.el-button.is-secondary:not(:hover):not(:focus) {
+  border-color: #b9ddcb;
+  background: #fff;
+  font-weight: 500;
 }
 .bom-rules {
   display: flex;

@@ -139,7 +139,7 @@
   font-weight: 700;
   font-size: 26rpx;
   padding: 8rpx 20rpx;
-  background: #fff1f0;
+  background: #fff1f2;
   border-radius: 999rpx;
   margin-bottom: 18rpx;
 }
@@ -151,7 +151,7 @@
   padding: 12rpx 18rpx;
   border-radius: 14rpx;
   background: #fff5f5;
-  border: 1rpx solid #ffccc7;
+  border: 1rpx solid #fecaca;
   color: #d81e06;
   font-size: 24rpx;
   font-weight: 600;

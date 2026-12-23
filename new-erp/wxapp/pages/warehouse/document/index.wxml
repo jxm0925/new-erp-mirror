@@ -2,7 +2,7 @@
 
 <view class="warehouse-page">
   <view wx:if="{{loading}}" class="warehouse-empty">
-    <van-loading color="#008b4b" size="44rpx" />
+    <van-loading color="#d81e06" size="44rpx" />
     <text class="warehouse-muted">正在加载单据详情...</text>
   </view>
 

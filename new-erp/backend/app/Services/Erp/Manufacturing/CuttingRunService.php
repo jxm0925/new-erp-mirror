@@ -2,7 +2,9 @@
 
 namespace App\Services\Erp\Manufacturing;
 
+use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Models\Erp\MfgCuttingBatch;
+use App\Models\Erp\MfgCuttingRunInput;
 use App\Models\Erp\MfgCuttingRun;
 use App\Models\Erp\MfgCuttingRunAllocation;
 use App\Models\Erp\MfgCuttingRunSession;
@@ -13,13 +15,16 @@ use App\Models\Erp\MfgWorkOrderOperation;
 use App\Models\Erp\ShipmentPackingLaborSession;
 use App\Models\Erp\Item;
 use App\Services\Erp\BomExplosionEngine;
+use App\Services\Erp\AuthContextService;
+use App\Services\Erp\Inventory\ProductionInventoryPosting;
 use App\Services\Erp\CuttingDecimal;
 use App\Services\Erp\DocumentNumberService;
 use Illuminate\Support\Facades\DB;
 
 /**
  * 集中开料记录（按实际工时）：
- * - 一次只开一个 BOM（一种设备／半成品）的料，不能把两个设备的料混在一起开；
+ * - 自由开料按产出物料开批，逐笔实耗出库，结束时一次入库，不再参与以下 BOM 件数分配；
+ * - 旧模式一次只开一个 BOM（一种设备／半成品）的料；
  * - 开料的人各自点开始／暂停，按实际时间记工时，不参考标准工时；
  * - 下料人先选择实际原料／余料来源，逐根／逐张或按米／面积记录领入；
  * - 结束时登记实际件数，已登记的真实余料直接回库并结算净耗；逐张板材仍进入原面积池，其余来源成本挂在这批产出上；
@@ -44,10 +49,12 @@ final class CuttingRunService
             ->whereExists(fn ($q) => $q->selectRaw('1')->from('erp_bom_items as bi')->whereColumn('bi.bom_id', 'b.id')->whereNull('bi.deleted_at')->whereNotNull('bi.cutting_quantity_snapshot'))
             ->when($keyword !== '', fn ($q) => $q->where(fn ($w) => $w->where('b.bom_no', 'like', "%{$keyword}%")->orWhere('b.bom_name', 'like', "%{$keyword}%")
                 ->orWhere('i.item_name', 'like', "%{$keyword}%")->orWhere('i.item_code', 'like', "%{$keyword}%")))
-            ->orderBy('i.item_name')->orderBy('b.id')->limit(100)
-            ->get(['b.id', 'b.bom_no', 'b.bom_name', 'b.version', 'b.output_item_id', 'i.item_name', 'i.item_code', 'i.spec', 'i.model']);
+            ->orderBy('i.item_name')->orderBy('b.id')
+            ->paginate(min(50, max(1, (int) ($filters['per_page'] ?? 10))),
+                ['b.id', 'b.bom_no', 'b.bom_name', 'b.version', 'b.output_item_id', 'i.item_name', 'i.item_code', 'i.spec', 'i.model'],
+                'page', max(1, (int) ($filters['page'] ?? 1)));
         $demand = $this->demandByItem($boms->pluck('output_item_id')->unique()->all());
-        $runs = MfgCuttingRun::query()->whereIn('output_item_id', $boms->pluck('output_item_id')->unique()->all() ?: [0])->whereIn('status', ['running', 'awaiting_confirm', 'finished'])->get();
+        $runs = MfgCuttingRun::query()->where('mode', 'bom')->whereIn('output_item_id', $boms->pluck('output_item_id')->unique()->all() ?: [0])->whereIn('status', ['running', 'awaiting_confirm', 'finished'])->get();
         $out = [];
         foreach ($boms as $b) {
             $lines = $this->bomLines((int) $b->id);
@@ -61,7 +68,8 @@ final class CuttingRunService
                 'running' => $mine->whereIn('status', ['running', 'awaiting_confirm'])->count()];
         }
         usort($out, fn ($a, $b) => [$b['need_sets'] > 0, $b['need_sets']] <=> [$a['need_sets'] > 0, $a['need_sets']]);
-        return ['items' => $out];
+        return ['items' => $out, 'total' => $boms->total(), 'current_page' => $boms->currentPage(),
+            'last_page' => $boms->lastPage(), 'per_page' => $boms->perPage()];
     }
 
     public function index(array $filters): array
@@ -85,7 +93,7 @@ final class CuttingRunService
         return $this->detail(MfgCuttingRun::query()->findOrFail($id), $actor);
     }
 
-    /** 新开一批：选 BOM、开几套，开的人同时开始计时。 */
+    /** 两种模式共用账号互斥、取号与首段实名计时。 */
     public function start(array $data, object $actor): array
     {
         $this->closeOverdueSessions();
@@ -93,26 +101,40 @@ final class CuttingRunService
             $me = (int) $this->actorId($actor);
             DB::table('erp_legacy_admin_users')->where('legacy_id', $me)->lockForUpdate()->first();
             $this->assertFree($me);
-            $bom = DB::table('erp_boms as b')->join('erp_items as i', 'i.id', '=', 'b.output_item_id')->where('b.id', (int) $data['bom_id'])
-                ->whereIn('b.id', app(BomExplosionEngine::class)->eligibleQuery()->select('id'))
-                ->lockForUpdate()->first(['b.id', 'b.bom_no', 'b.bom_name', 'b.output_item_id', 'i.item_name']);
-            if (! $bom) $this->fail('bom_invalid', '请选择已启用且在有效期内的非临时 BOM。');
-            $lines = $this->bomLines((int) $bom->id);
-            if (! $lines) $this->fail('bom_no_cutting', '这个 BOM 里没有要下料的板材／管材。');
-            $sets = max(1, (int) $data['set_qty']);
-            foreach ($lines as &$line) $line += ['source_tracked' => true, 'planned_pieces' => $line['per_set'] * $sets, 'actual_pieces' => $line['per_set'] * $sets, 'allocated_pieces' => 0];
-            unset($line);
-            $run = MfgCuttingRun::create([
-                'run_no' => $this->numbers->next('mfg_cutting_run', 'MCR'), 'bom_id' => $bom->id, 'bom_no' => $bom->bom_no, 'bom_name' => $bom->bom_name,
-                'output_item_id' => $bom->output_item_id, 'output_item_name' => $bom->item_name, 'status' => 'running', 'business_version' => 1,
-                'set_qty' => $sets, 'lines' => array_values($lines), 'total_pieces' => 0, 'allocated_pieces' => 0,
+            $target = ($data['mode'] ?? 'bom') === 'free_stock'
+                ? $this->freeTarget((int) ($data['output_item_id'] ?? 0))
+                : $this->bomTarget($data);
+            $run = MfgCuttingRun::create($target + [
+                'run_no' => $this->numbers->next('mfg_cutting_run', 'MCR'), 'status' => 'running', 'business_version' => 1,
                 'started_by_legacy_id' => $me, 'started_by_name' => $this->actorName($actor), 'started_at' => now(),
-                'remark' => isset($data['remark']) ? mb_substr(trim((string) $data['remark']), 0, 500) ?: null : null,
+                'remark' => trim((string) ($data['remark'] ?? '')) ?: null,
             ]);
             MfgCuttingRunSession::create(['cutting_run_id' => $run->id, 'employee_legacy_id' => $me, 'employee_name' => $this->actorName($actor),
                 'status' => 'active', 'started_at' => now()]);
             return $this->detail($run->fresh(), $actor);
         }, 5);
+    }
+
+    private function freeTarget(int $itemId): array
+    {
+        $item = app(CuttingRunItems::class)->lockItem($itemId, true);
+        return ['mode' => 'free_stock', 'output_item_id' => $item->id, 'output_item_name' => $item->item_name,
+            'output_unit_name' => $item->unit->unit_name, 'lines' => []];
+    }
+
+    private function bomTarget(array $data): array
+    {
+        $bom = DB::table('erp_boms as b')->join('erp_items as i', 'i.id', '=', 'b.output_item_id')->where('b.id', (int) $data['bom_id'])
+            ->whereIn('b.id', app(BomExplosionEngine::class)->eligibleQuery()->select('id'))
+            ->lockForUpdate()->first(['b.id', 'b.bom_no', 'b.bom_name', 'b.output_item_id', 'i.item_name']);
+        if (! $bom) $this->fail('bom_invalid', '请选择已启用且在有效期内的非临时 BOM。');
+        $lines = $this->bomLines((int) $bom->id);
+        if (! $lines) $this->fail('bom_no_cutting', '这个 BOM 里没有要下料的板材／管材。');
+        $sets = max(1, (int) $data['set_qty']);
+        foreach ($lines as &$line) $line += ['source_tracked' => true, 'planned_pieces' => $line['per_set'] * $sets, 'actual_pieces' => $line['per_set'] * $sets, 'allocated_pieces' => 0];
+        unset($line);
+        return ['mode' => 'bom', 'bom_id' => $bom->id, 'bom_no' => $bom->bom_no, 'bom_name' => $bom->bom_name,
+            'output_item_id' => $bom->output_item_id, 'output_item_name' => $bom->item_name, 'set_qty' => $sets, 'lines' => array_values($lines)];
     }
 
     /** 开始／暂停自己的计时（几个人一起开料，各自点）。 */
@@ -138,14 +160,131 @@ final class CuttingRunService
         }, 5);
     }
 
-    /** 登记实际件数并停止实际工时；已登记实际余料的来源在同一事务内结算。 */
+    /** 批次锁将登记、撤销、完工和作废串行化。业务命令只认本批、本人和同一组参数。 */
+    public function registerInput(int $id, array $data, object $actor): array
+    {
+        $data = validator($data, [
+            'item_id' => 'required|integer|min:1', 'qty' => 'required|numeric|decimal:0,4|min:0.0001|max:9999999999.9999',
+            'client_command_id' => 'required|string|max:120', 'remark' => 'nullable|string|max:500',
+        ])->validate();
+        $this->closeOverdueSessions();
+        return DB::transaction(function () use ($id, $actor, $data) {
+            $run = MfgCuttingRun::query()->lockForUpdate()->findOrFail($id);
+            $me = (int) $this->actorId($actor);
+            $command = trim($data['client_command_id']);
+            $qty = number_format((float) $data['qty'], 4, '.', '');
+            $remark = trim((string) ($data['remark'] ?? ''));
+            $prior = MfgCuttingRunInput::where('cutting_run_id', $id)->where('client_command_id', $command)->lockForUpdate()->first();
+            if ($prior) {
+                if ((int) $prior->operator_legacy_id !== $me || (int) $prior->item_id !== (int) $data['item_id']
+                    || $prior->qty !== $qty || (string) $prior->remark !== $remark) {
+                    $this->fail('command_conflict', '该登记请求已用于其他内容，请刷新后确认。', 409);
+                }
+                if ($prior->status !== 'active') $this->fail('already_revoked', '这笔实耗已撤销，请重新登记。');
+                return $this->detail($run, $actor);
+            }
+            $this->assertInputOpen($run);
+            $item = app(CuttingRunItems::class)->lockItem((int) $data['item_id'], false);
+            $unit = $item->unit->unit_name;
+            [$picks, $short] = app(MaterialIssueService::class)->freeStockPicks($item, (float) $qty);
+            if ($short > 0) {
+                $available = round((float) $qty - $short, 4);
+                throw new WorkOrderDomainException('stock_short',
+                    "「{$item->item_name}」可用 {$available} {$unit}，还差 {$short} {$unit}，请联系仓库先办理入库后再登记。",
+                    422, ['available_qty' => $available, 'short_qty' => $short, 'unit_name' => $unit]);
+            }
+            $input = MfgCuttingRunInput::create([
+                'cutting_run_id' => $id, 'client_command_id' => $command, 'item_id' => $item->id, 'item_code' => $item->item_code,
+                'item_name' => $item->item_name, 'spec' => $item->spec === null ? null : mb_substr($item->spec, 0, 191),
+                'model' => $item->model, 'material_grade' => $item->material_grade, 'unit_name' => $unit, 'qty' => $qty,
+                'picks' => $picks, 'status' => 'active', 'operator_legacy_id' => $me, 'operator_name' => $this->actorName($actor),
+                'remark' => $remark === '' ? null : $remark,
+            ]);
+            app(ProductionInventoryPosting::class)->postCuttingRunInputIssue($input, $run, $me);
+            return $this->inputsChanged($run, $actor);
+        }, 5);
+    }
+
+    private function assertInputOpen(MfgCuttingRun $run): void
+    {
+        if ($run->mode !== 'free_stock' || $run->status !== 'running') {
+            $this->fail('status_invalid', '只有进行中的自由开料批次可以登记或撤销原料实耗。');
+        }
+    }
+
+    private function access(?object $actor, MfgCuttingRun $run): array
+    {
+        if (!$actor) return [false, false];
+        $auth = app(AuthContextService::class);
+        $codes = $auth->permissionCodes($actor);
+        $admin = in_array('production.work_order.edit', $codes, true) || $auth->isSuperAdmin($actor);
+        $write = $admin || in_array('production.task.execute', $codes, true);
+        return [$write, $admin || ($write && $this->actorId($actor) === (int) $run->started_by_legacy_id)];
+    }
+
+    public function revokeInput(int $id, int $inputId, object $actor): array
+    {
+        $this->closeOverdueSessions();
+        return DB::transaction(function () use ($id, $inputId, $actor) {
+            $run = MfgCuttingRun::query()->lockForUpdate()->findOrFail($id);
+            $this->assertInputOpen($run);
+            $input = MfgCuttingRunInput::where('cutting_run_id', $id)->lockForUpdate()->findOrFail($inputId);
+            $me = (int) $this->actorId($actor);
+            [$write, $all] = $this->access($actor, $run);
+            if (!$write || (!$all && (int) $input->operator_legacy_id !== $me)) {
+                $this->fail('permission_denied', '仅原登记人、批次发起人或工单管理员可以撤销这笔实耗。', 403);
+            }
+            if ($input->status !== 'active') $this->fail('already_revoked', '这笔原料实耗已撤销。');
+            $return = app(ProductionInventoryPosting::class)->reverseCuttingRunInputIssue($input, $run, $me);
+            $input->update(['status' => 'revoked', 'reversal_transaction_id' => $return->id, 'cost_amount' => '0.0000',
+                'revoked_by_legacy_id' => $me, 'revoked_at' => now()]);
+            return $this->inputsChanged($run, $actor);
+        }, 5);
+    }
+
+    /** 当前读避免仓库命令的前置查询建立旧快照。零金额的真实领料仍算有效实耗。 */
+    private function inputCost(MfgCuttingRun $run): ?string
+    {
+        $inputs = MfgCuttingRunInput::where('cutting_run_id', $run->id)->where('status', 'active')
+            ->orderBy('id')->lockForUpdate()->get(['cost_amount', 'inventory_transaction_id']);
+        $cost = null;
+        foreach ($inputs as $input) {
+            if (!$input->inventory_transaction_id) $this->fail('input_unposted', '原料实耗缺少出库凭证，请核对。');
+            $cost = bcadd($cost ?? '0', $input->cost_amount, 4);
+        }
+        if ($cost !== null && bccomp($cost, '99999999999999.9999', 4) > 0) $this->fail('cost_overflow', '本批原料成本超出库存金额范围。');
+        return $cost;
+    }
+
+    private function inputsChanged(MfgCuttingRun $run, object $actor): array
+    {
+        $run->update(['material_cost_amount' => $this->inputCost($run) ?? '0.0000', 'business_version' => $run->business_version + 1]);
+        return $this->detail($run, $actor);
+    }
+
+    public static function finishRules(string $mode): array
+    {
+        $base = ['expected_version' => 'required|integer|min:1', 'remark' => 'nullable|string|max:500'];
+        if ($mode === 'free_stock') {
+            return $base + ['output_qty' => 'required|numeric|decimal:0,4|min:0|max:9999999999.9999',
+                'warehouse_id' => 'nullable|integer|min:1', 'location_id' => 'nullable|integer|min:1', 'lines' => 'prohibited'];
+        }
+        return $base + ['lines' => 'required|array|min:1|max:1000', 'lines.*.line_key' => 'required|string|max:160|distinct',
+            'lines.*.actual_pieces' => 'required|integer|min:0|max:100000', 'output_qty' => 'prohibited'];
+    }
+
+    /** 结束时按已保存模式分流，不能让客户端选择是否走 BOM 结算。 */
     public function finish(int $id, array $data, object $actor): array
     {
         $this->closeOverdueSessions();
         return DB::transaction(function () use ($id, $data, $actor) {
             $run = MfgCuttingRun::query()->lockForUpdate()->findOrFail($id);
-            if ($run->status !== 'running') $this->fail('status_invalid', '这批已经登记实际产出，无需重复登记或继续计时，请到关联批次补齐实际余料。');
+            if ($run->status !== 'running') $this->fail('status_invalid', '该开料批次已停止，不能再次结束。');
+            if ($run->mode === 'free_stock') {
+                $data = validator($data, self::finishRules($run->mode))->validate();
+            }
             if ((int) $run->business_version !== (int) $data['expected_version']) $this->fail('version_conflict', '这批开料有变化，请刷新后再确认。', 409);
+            if ($run->mode === 'free_stock') return $this->finishFreeStock($run, $data, $actor);
             $rows = collect($data['lines'] ?? []);
             $counts = $rows->mapWithKeys(fn ($l) => [(string) $l['line_key'] => (int) $l['actual_pieces']]);
             if ($counts->count() !== $rows->count() || $counts->count() !== count($run->lines)
@@ -174,6 +313,46 @@ final class CuttingRunService
             $this->finalizeAwaitingRun((int) $run->id, $actor);
             return $this->detail($run->fresh(), $actor);
         }, 5);
+    }
+
+    /** 自由开料的成本只来自仍有效的实耗，产出已进普通库存，不能同时生成可分摊的件数。 */
+    private function finishFreeStock(MfgCuttingRun $run, array $data, object $actor): array
+    {
+        $qty = number_format((float) $data['output_qty'], 4, '.', '');
+        $positive = bccomp($qty, '0', 4) > 0;
+        $reason = trim((string) ($data['remark'] ?? ''));
+        $cost = $this->inputCost($run);
+        if ($positive) {
+            if ($cost === null) $this->fail('input_required', '有实际产出时，至少要先登记一笔有效原料实耗。');
+            if (empty($data['warehouse_id']) || empty($data['location_id'])) $this->fail('location_required', '请选择入库仓库和库位。');
+            $item = app(CuttingRunItems::class)->lockItem((int) $run->output_item_id, true);
+            if ($item->unit->unit_name !== $run->output_unit_name) $this->fail('unit_changed', '产出单位已变化，请先核对物料资料。');
+        } elseif ($reason === '') {
+            $this->fail('loss_reason_required', '零产出时必须填写切废或损耗原因。');
+        }
+        $run->fill(['output_qty' => $qty, 'material_cost_amount' => $cost ?? '0.0000',
+            'output_warehouse_id' => $positive ? $data['warehouse_id'] : null,
+            'output_location_id' => $positive ? $data['location_id'] : null,
+            'labor_minutes' => $this->stopTiming($run)]);
+        if ($positive) {
+            $receipt = app(ProductionInventoryPosting::class)->postCuttingRunOutputReceipt($run, (int) $this->actorId($actor));
+            $run->inventory_receipt_transaction_id = $receipt->id;
+        }
+        $run->update(['status' => 'finished', 'business_version' => $run->business_version + 1,
+            'finished_by_legacy_id' => $this->actorId($actor), 'finished_by_name' => $this->actorName($actor),
+            'finished_at' => now(), 'remark' => $reason === '' ? $run->remark : $reason]);
+        return $this->detail($run, $actor);
+    }
+
+    private function stopTiming(MfgCuttingRun $run): string
+    {
+        $minutes = '0.00';
+        $now = now();
+        foreach (MfgCuttingRunSession::where('cutting_run_id', $run->id)->orderBy('id')->lockForUpdate()->get() as $session) {
+            if ($session->status === 'active') $this->close($session, 'closed', $now);
+            $minutes = bcadd($minutes, (string) $session->labor_minutes, 2);
+        }
+        return $minutes;
     }
 
     /** 补齐实际余料后结算净耗，不重报件数、不重记加工时间。 */
@@ -285,16 +464,18 @@ final class CuttingRunService
             $run = MfgCuttingRun::query()->lockForUpdate()->findOrFail($id);
             if ($run->status === 'cancelled') return $this->detail($run, $actor);
             if ($run->status !== 'running') $this->fail('status_invalid', '只有还没结束的开料记录能作废。');
+            if ($run->mode === 'free_stock' && $this->inputCost($run) !== null) {
+                $this->fail('active_inputs', '请先逐笔撤销已登记的原料实耗，退回库存后再作废。');
+            }
             if (isset($data['expected_version']) && (int) $data['expected_version'] !== (int) $run->business_version)
                 $this->fail('version_conflict', '这批开料有变化，请刷新后再作废。', 409);
-            if (MfgCuttingBatch::query()->where('cutting_run_id', $run->id)->exists()) {
+            if ($run->mode === 'bom' && MfgCuttingBatch::query()->where('cutting_run_id', $run->id)->exists()) {
                 $this->finish($id, ['expected_version' => (int) $run->business_version, 'remark' => $data['remark'] ?? $run->remark,
                     'lines' => array_map(fn ($line) => ['line_key' => $line['line_key'], 'actual_pieces' => 0], $run->lines)], $actor);
                 $run->refresh();
                 if ($run->status !== 'finished') $this->fail('cutting_remnants_required', '请先补齐全部来源的实际余料登记，再作废。');
             }
-            foreach (MfgCuttingRunSession::query()->where('cutting_run_id', $run->id)->where('status', 'active')->lockForUpdate()->get() as $s) $this->close($s, 'closed');
-            $run->update(['status' => 'cancelled', 'labor_minutes' => MfgCuttingRunSession::where('cutting_run_id', $run->id)->sum('labor_minutes'),
+            $run->update(['status' => 'cancelled', 'labor_minutes' => $this->stopTiming($run),
                 'remark' => $data['remark'] ?? $run->remark, 'business_version' => (int) $run->business_version + 1,
                 'finished_by_legacy_id' => $this->actorId($actor), 'finished_by_name' => $this->actorName($actor), 'finished_at' => now()]);
             return $this->detail($run->fresh(), $actor);
@@ -348,7 +529,7 @@ final class CuttingRunService
             }
         }
         if (! $needs) return [];
-        $runs = MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->where('bom_id', self::sourceBomId($wo))
+        $runs = MfgCuttingRun::query()->where('mode', 'bom')->where('output_item_id', $wo->item_id)->where('bom_id', self::sourceBomId($wo))
             ->where('status', 'finished')->whereColumn('allocated_pieces', '<', 'total_pieces')
             ->orderByRaw('id = ? DESC', [(int) $preferRunId])->orderBy('finished_at')->orderBy('id')->lockForUpdate()->get();
         if ($runs->isEmpty()) $this->fail('cutting_run_unavailable', '该产品暂无可用的集中开料成品，请先完成本产品的集中开料批次');
@@ -411,7 +592,7 @@ final class CuttingRunService
     {
         $lines = $this->woLines($wo, $op);
         if (! $lines) return ['runs' => [], 'running' => 0];
-        $matching = MfgCuttingRun::query()->where('output_item_id', $wo->item_id)->where('bom_id', self::sourceBomId($wo));
+        $matching = MfgCuttingRun::query()->where('mode', 'bom')->where('output_item_id', $wo->item_id)->where('bom_id', self::sourceBomId($wo));
         $runs = (clone $matching)
             ->where('status', 'finished')->whereColumn('allocated_pieces', '<', 'total_pieces')
             ->orderBy('finished_at')->orderBy('id')->limit(20)->get();
@@ -580,7 +761,11 @@ final class CuttingRunService
     private function summary(MfgCuttingRun $run): array
     {
         $minutes = $run->status === 'running' ? $this->liveMinutes($run) : (float) $run->labor_minutes;
-        return ['id' => (int) $run->id, 'run_no' => $run->run_no, 'bom_id' => (int) $run->bom_id, 'bom_no' => $run->bom_no, 'bom_name' => $run->bom_name,
+        return ['id' => (int) $run->id, 'run_no' => $run->run_no, 'mode' => $run->mode,
+            'bom_id' => $run->bom_id, 'bom_no' => $run->bom_no, 'bom_name' => $run->bom_name,
+            'output_qty' => $run->output_qty, 'output_unit_name' => $run->output_unit_name,
+            'output_warehouse_id' => $run->output_warehouse_id, 'output_location_id' => $run->output_location_id,
+            'inventory_receipt_transaction_id' => $run->inventory_receipt_transaction_id,
             'output_item_id' => (int) $run->output_item_id, 'output_item_name' => $run->output_item_name, 'status' => $run->status,
             'status_label' => ['running' => '开料中', 'awaiting_confirm' => '产出已记录，待补齐实际余料', 'finished' => '已结束', 'cancelled' => '已作废'][$run->status] ?? $run->status,
             'business_version' => (int) $run->business_version, 'set_qty' => (int) $run->set_qty, 'total_pieces' => (int) $run->total_pieces,
@@ -613,8 +798,10 @@ final class CuttingRunService
     {
         $me = $actor ? (int) $this->actorId($actor) : 0;
         $row = $this->summary($run);
+        [$write, $revokeAll] = $this->access($actor, $run);
+        $row['can_operate'] = $row['can_cancel'] = $write && $run->status === 'running';
         $stock = [];
-        if ($run->status === 'running') {
+        if ($run->mode === 'bom' && $run->status === 'running') {
             $issues = app(MaterialIssueService::class);
             foreach (Item::query()->whereIn('id', array_column($run->lines ?? [], 'component_item_id'))->get() as $item)
                 if ($item->materialManagementMode() !== 'physical') $stock[(int) $item->id] = $issues->freeStockQty($item);
@@ -628,7 +815,8 @@ final class CuttingRunService
             'left_material_qty' => isset($l['material_qty']) ? (float) bcsub((string) $l['material_qty'], (string) ($l['allocated_material_qty'] ?? '0'), 4) : null,
         ], $run->lines ?? []);
         $people = [];
-        foreach (MfgCuttingRunSession::query()->where('cutting_run_id', $run->id)->orderBy('id')->get() as $s) {
+        foreach (MfgCuttingRunSession::query()->where('cutting_run_id', $run->id)->orderBy('id')
+            ->when(DB::transactionLevel() > 0, fn ($q) => $q->sharedLock())->get() as $s) {
             $p = &$people[(int) $s->employee_legacy_id];
             $p ??= ['employee_legacy_id' => (int) $s->employee_legacy_id, 'employee_name' => $s->employee_name, 'labor_minutes' => 0.0, 'timing' => false, 'started_at' => null];
             if ($s->status === 'active') {
@@ -639,6 +827,24 @@ final class CuttingRunService
         }
         $row['people'] = array_values(array_map(fn ($p) => ['labor_minutes' => round($p['labor_minutes'], 1)] + $p, $people));
         $row['my'] = ['timing' => (bool) ($people[$me]['timing'] ?? false), 'joined' => isset($people[$me])];
+        if ($run->mode === 'free_stock') {
+            $inputs = MfgCuttingRunInput::where('cutting_run_id', $run->id)->orderByDesc('id')
+                ->when(DB::transactionLevel() > 0, fn ($q) => $q->sharedLock())->get();
+            $row['inputs'] = $inputs->map(function ($input) use ($me, $revokeAll, $row) {
+                $own = (int) $input->operator_legacy_id === $me;
+                return $input->only(['id', 'item_id', 'item_code', 'item_name', 'spec', 'model', 'material_grade',
+                    'unit_name', 'qty', 'status', 'operator_name', 'remark']) + [
+                    'can_revoke' => $row['can_operate'] && $input->status === 'active' && ($revokeAll || $own),
+                    'created_at' => $input->created_at?->toDateTimeString(), 'revoked_at' => $input->revoked_at?->toDateTimeString(),
+                ] + ($own ? ['client_command_id' => $input->client_command_id] : []);
+            })->all();
+            $row['can_cancel'] = $row['can_cancel'] && !$inputs->contains('status', 'active');
+            $row['output_warehouse_name'] = $run->output_warehouse_id
+                ? DB::table('erp_warehouses')->where('id', $run->output_warehouse_id)->value('warehouse_name') : null;
+            $row['output_location_name'] = $run->output_location_id
+                ? DB::table('erp_locations')->where('id', $run->output_location_id)->value('location_name') : null;
+            return $row + ['allocations' => [], 'sheet_batches' => [], 'sheet_items' => [], 'material_items' => []];
+        }
         $row['allocations'] = MfgCuttingRunAllocation::query()->from('erp_mfg_cutting_run_allocations as a')->join('erp_mfg_work_orders as w', 'w.id', '=', 'a.work_order_id')
             ->leftJoin('erp_mfg_work_order_operations as o', 'o.id', '=', 'a.work_order_operation_id')->where('a.cutting_run_id', $run->id)
             ->orderBy('a.id')->select(['a.work_order_id', 'a.work_order_operation_id', 'w.work_order_no', 'w.sales_order_no', 'w.item_name',

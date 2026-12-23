@@ -1,5 +1,11 @@
 const view = require('./warehouse-page');
 
+function isSkuText(value, wo) {
+  const normalize = text => String(text || '').replace(/\s+/g, '').toLowerCase();
+  const key = normalize(value);
+  return key && [wo?.sku_name, wo?.specification, wo?.specText].some(text => normalize(text) === key);
+}
+
 function configTags(info, workOrder) {
   // 选配项已包含电压和原水泵的真实选值，不能再追加兼容列的简写。
   const items = [info?.bom_option_items, workOrder?.bom_option_items].find(list => Array.isArray(list) && list.length);
@@ -7,11 +13,92 @@ function configTags(info, workOrder) {
   const tags = [];
   (items || [{ text: info?.electric || workOrder?.electric }, { text: info?.pump_label || workOrder?.pump_label }]).forEach(item => {
     const text = String(item?.text || '').trim();
-    if (!text || (item.code && codes.has(item.code)) || tags.some(tag => tag.text === text)) return;
+    if (!text || isSkuText(text, workOrder) || isSkuText(item.value, workOrder)
+      || (item.code && codes.has(item.code)) || tags.some(tag => tag.text === text)) return;
     if (item.code) codes.add(item.code);
     tags.push({ text, tone: 'config' });
   });
   return tags;
+}
+
+// 待审变更尚未生效，沿用 OrderBrief 按工单或包裹筛过的文案，不混入已生效的 changed。
+function pendingChange(info) {
+  const change = info?.pending_change;
+  if (!change) return null;
+  const submission = [change.submitted_by, change.submitted_at].filter(Boolean).join(' · ');
+  const items = Array.isArray(change.summary_items) ? change.summary_items.filter(Boolean) : [];
+  return {
+    headline: change.headline,
+    candidate_no: change.candidate_no,
+    submissionText: submission ? `${submission} 提交` : '',
+    summary_items: items,
+    itemsText: items.join('、'),
+    tip: change.tip,
+  };
+}
+
+function changeText(change, compact = false) {
+  const value = raw => {
+    const text = raw == null || raw === '' ? '（空）' : String(raw);
+    if (!compact) return text;
+    const chars = Array.from(text.replace(/\s+/g, ' '));
+    return chars.length > 18 ? chars.slice(0, 18).join('') + '…' : chars.join('');
+  };
+  return change.label ? `${change.label}：${value(change.before)} → ${value(change.after)}` : value(change.text);
+}
+
+function orderChanges(info) {
+  const changes = [];
+  const seen = new Set();
+  (info?.changed || []).forEach((raw, index) => {
+    if (!raw) return;
+    const change = typeof raw === 'string' ? { text: raw } : raw;
+    const text = changeText(change);
+    // 同一单据里的重复提示只显示一次。不同次生效即使改回相同值也要保留时间顺序。
+    const identity = `${change.change_id || change.change_no || change.applied_at || ''}:${text}`;
+    if (seen.has(identity)) return;
+    seen.add(identity);
+    changes.push({
+      ...change,
+      key: change.key || `order-${index}`,
+      text,
+      metaText: change.applied_at ? view.dateTime(change.applied_at).slice(5, 16) : '',
+    });
+  });
+  return changes;
+}
+
+function appliedChangeLine(info) {
+  const changes = orderChanges(info);
+  const count = changes.length;
+  if (!count) return null;
+  const preview = changes.slice(0, 2).map(change => changeText(change, true)).join('；');
+  return { count, headline: '订单已修改', itemsText: count > 2 ? `${preview} 等 ${count} 项` : preview };
+}
+
+// OrderBrief 的历史 config_summary 会回填 SKU 名。两页只按实际选配构造标签和订单配置。
+function orderCard(wo, info, specText) {
+  const card = Object.assign({}, wo, { specText });
+  const tags = configTags(info, card);
+  const priority = Number(info?.priority || wo.priority);
+  const due = info?.is_delay && info.delay_date || info?.required_delivery_date || wo.required_date || wo.planned_finish_date;
+  const summary = tags.map(tag => tag.text).join(' · ');
+  const custom = String(wo.custom_description || '').trim();
+  const changes = orderChanges(info);
+  const changed = changes.some(change => ['bom_options_text', 'configuration_snapshot', 'electric', 'need_pump'].includes(change.field));
+  return Object.assign(card, {
+    productText: wo.product_name || wo.item_name,
+    plannedText: view.quantity(wo.planned_qty),
+    dueText: String(due || '').slice(5, 10),
+    urgentText: priority === 1 ? '特急' : (priority === 2 || wo.is_urgent || info?.is_urgent ? '加急' : ''),
+    custom: Boolean(wo.is_custom || info?.is_customized || info?.is_special_customized),
+    configTags: tags,
+    pendingChange: pendingChange(info),
+    changes,
+    // 原开单要求仍保留在图纸资料中，销售撤销选配后不能再当作当前配置。
+    customText: isSkuText(custom, card) || custom === summary || (changed && custom === wo.special_requirement) ? '' : custom,
+    order_info: info ? Object.assign({}, orderInfo(info, wo), { config_summary: summary, changed: changes }) : null,
+  });
 }
 
 function configText(info, workOrder) {
@@ -53,7 +140,7 @@ function orderInfo(info, row) {
   return Object.assign({}, info, {
     config_summary: configText(info) || info.config_summary || row?.config_summary || null,
     flags: flags(info, {}, false),
-    addressChanged: (info.changed || []).some(change => change.field === 'address' || change === 'address'),
+    addressChanged: (info.changed || []).some(change => ['address', 'full_address'].includes(change?.field || change)),
     dueTone: info.is_overdue || info.is_urgent ? 'red' : (info.is_delay ? 'amber' : 'muted'),
     dueText: [info.is_delay && info.delay_date ? info.delay_date : info.required_delivery_date, info.due_left_text, info.is_delay ? '已延期' : ''].filter(Boolean).join(' · '),
   });
@@ -62,10 +149,11 @@ function orderInfo(info, row) {
 function notices(info, notes = {}, operationName = '', config = configText(info) || info?.config_summary || notes.config_summary || '') {
   const sales = notes.sales_note || null;
   const supervisor = notes.supervisor_note || null;
-  const changes = ((info && info.changed) || []).filter(change => change.field !== 'line_remark').map(change => ({
-    text: typeof change === 'string' ? change : `${change.label}：${change.before || '（空）'} → ${change.after || '（空）'}`,
-  }));
-  if (sales && sales.is_modified) changes.push({ text: `${operationName}备注：${sales.previous_content || '（空）'} → ${sales.content || '（已清空）'}` });
+  const changes = orderChanges(info);
+  if (sales && sales.is_modified) {
+    const text = `${operationName}备注：${sales.previous_content || '（空）'} → ${sales.content || '（已清空）'}`;
+    if (!changes.some(change => change.text === text)) changes.push({ key: 'sales-operation-note', text });
+  }
   return {
     changes,
     mustKnow: { sales_note: sales, supervisor_note: supervisor, config_summary: config,
@@ -80,14 +168,31 @@ function steps(rows) {
   }));
 }
 
+function dueShort(info) {
+  return (info?.is_delay && info.delay_short) || info?.due_short;
+}
+
+// 总装与发货的进度卡共用同一份展示数据，整单分页只取设备汇总，不逐单拉取详情。
 function progressRow(row) {
   const info = orderInfo(row.order_info, row);
   const tags = info ? info.flags : configTags(null, row);
   const showLineConfigs = !tags.some(tag => tag.tone === 'config');
+  const progressSteps = steps(row.steps);
+  // 待确认量还没有工单，单独提示，不混入已下达设备的四段统计。
+  const unitParts = !progressSteps.length && row.unit_text ? row.unit_text.split(' · ') : [];
+  const unconfirmedText = row.unconfirmed_text ? unitParts.pop() || row.unconfirmed_text : '';
   return Object.assign({}, row, {
-    order_info: info, flags: tags, steps: steps(row.steps),
+    order_info: info, flags: tags, steps: progressSteps,
+    badges: tags.filter(tag => tag.tone !== 'config'),
+    configTags: tags.filter(tag => tag.tone === 'config'),
+    dueLabel: [dueShort(info), info?.due_left_text].filter(Boolean).join(' · '),
+    unitParts, unconfirmedText,
+    salesLine: [info?.salesperson_name && '销售 ' + info.salesperson_name, info?.address].filter(Boolean).join(' · '),
+    pendingChange: pendingChange(info),
+    appliedChange: appliedChangeLine(info),
     config_summary: info?.config_summary || row.config_summary || configText(row) || null,
-    content_items: (row.content_items || []).map(item => Object.assign({}, item, {
+    content_items: (row.content_items || []).map((item, index) => Object.assign({}, item, {
+      key: index,
       configText: showLineConfigs ? item.config_summary || configText(item) : '',
       tone: ({ grn: 'green', amb: 'amber' })[item.state_cls] || item.state_cls || 'muted',
     })),
@@ -151,6 +256,7 @@ function stationRow(row, station) {
     : station === 'dispatch' && !(row.ready_packages || []).length && !(row.direct_lines || []).length);
   return Object.assign({}, row, {
     key: station === 'pick' ? row.pick_task_id : station === 'water_test' ? row.id : row.shipment_id,
+    pendingChange: pendingChange(info),
     config_summary: lineConfigs || info?.config_summary || row.config_summary || configText(row) || null,
     lineConfigs,
     order_info: info, flags: tags, title: title || routeBlockers.map(item => item.item_name).join('、'), station, routeBlockers, routeBlockedOnly, operationName: station === 'dispatch' ? '发货' : names[station],
@@ -159,4 +265,4 @@ function stationRow(row, station) {
   });
 }
 
-module.exports = { configTags, configText, lineConfigText, flags, orderInfo, notices, steps, progressRow, stations, stationExecute, stationRow, clock, laborSeconds };
+module.exports = { orderCard, configTags, configText, lineConfigText, flags, orderInfo, pendingChange, appliedChangeLine, notices, steps, dueShort, progressRow, stations, stationExecute, stationRow, clock, laborSeconds };

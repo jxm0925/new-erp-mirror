@@ -206,11 +206,13 @@
 </template>
 
 <script>
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { getFinanceInvoice, listInvoiceMatchingSources, saveFinanceInvoiceMatches, confirmFinanceInvoice } from '../../../api/erp/finance'
 import { roundInvoiceAmount } from '../../../utils/financeInvoiceAmount'
 
 export default {
+  mixins: [cachedPageRoute],
   name: 'FinanceInvoiceMatch',
   components: {
     AmountColumn: {
@@ -242,7 +244,7 @@ export default {
   }),
   computed: {
     id() {
-      return Number(this.$route.params.id)
+      return Number(this.pageRoute.params.id)
     },
     canMatch() {
       return this.invoice.status === 'draft' && this.invoice.invoice_direction === 'purchase' &&
@@ -289,6 +291,7 @@ export default {
         const r = await getFinanceInvoice(this.id)
         this.invoice = r.data.data || {}
         if (!this.canMatch) {
+          if (!this.isPageRouteActive) return this.$emit('form-finished', this.$vnode.key)
           const resume = this.invoice.status === 'draft' && this.invoice.red_invoice_of_id != null &&
             this.$can(['finance.invoice.create', 'finance.invoice.confirm'])
           return this.$router.replace(resume
@@ -428,7 +431,8 @@ export default {
       try {
         await confirmFinanceInvoice(this.id)
         this.$message.success('发票匹配已确认')
-        this.$router.push('/finance/invoices')
+        if (this.isPageRouteActive) this.$router.push('/finance/invoices')
+        else this.$emit('form-finished', this.$vnode.key)
       } catch (e) {
         this.$message.error((persistedComplete ? '' : '匹配已保存，发票尚未确认。') + (e.userMessage || '确认匹配失败'))
       } finally {

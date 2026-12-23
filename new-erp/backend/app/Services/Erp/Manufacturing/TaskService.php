@@ -211,7 +211,10 @@ final class TaskService
             $this->assertSalesOrderNotCancelled($wo, $order);
             DispositionLaborService::assertNotTiming($me);
             // 自制半成品和下料留到完成时校验。返工沿用原来的料。
-            if ($lane === 'normal') $this->materials->assertReceivedForStart($wo, $op, $units);
+            if ($lane === 'normal') {
+                $actual = app(ActualMaterialReportService::class)->configForOperation($wo, $op);
+                $this->materials->assertReceivedForStart($wo, $op, $units, $actual['enabled']);
+            }
             $this->markStarted($wo, $op, $actor);
             if ($op->status !== 'in_progress') $op->update(['status' => 'in_progress']);
             MfgWorkOrderUnit::query()->whereIn('id', $units->pluck('id'))->where('status', 'waiting')->update(['status' => 'in_progress', 'started_at' => now()]);
@@ -235,6 +238,8 @@ final class TaskService
         $op = MfgWorkOrderOperation::query()->find($opId);
         $wo = $op ? MfgWorkOrder::query()->find($op->work_order_id) : null;
         if (! $wo) return [];
+        // 此提醒会明确告知工人“完工前必须收齐”，不适用于按现场实耗报工的工序。
+        if (app(ActualMaterialReportService::class)->configForOperation($wo, $op)['enabled']) return [];
         $materials = MfgWorkOrderMaterial::query()->where('work_order_operation_id', $op->id)->where('participates_in_kitting', true)
             ->where(fn ($q) => $q->whereNull('supply_mode')->orWhereNotIn('supply_mode', MaterialDeliveryService::NOT_DELIVERED))
             ->where('required_qty', '>', 0)->get(['component_item_id', 'component_item_name', 'unit_name', 'required_qty', 'issued_qty']);
@@ -328,6 +333,7 @@ final class TaskService
             [$wo, $op] = $this->lockTask($opId);
             $this->assertRunnable($wo, $op);
             $this->assertReporter($op, $actor, $lane);
+            $actual = app(ActualMaterialReportService::class)->assertForCompletion($wo, $op);
             $sessions = MfgLaborSession::query()->where('work_order_operation_id', $op->id)->where('lane', $lane)->lockForUpdate()->get();
             if ($sessions->isEmpty()) $this->fail('no_labor', '这道工序'.($lane === 'rework' ? '返工' : '').'还没有计时记录，请先点“开始”。');
             $units = $this->pickUnits($op, $unitIds, $lane);
@@ -344,7 +350,7 @@ final class TaskService
                 })) $this->fail('unit_not_started', $unit->serial_no.($since ? ' 本轮返工' : ' 在本道').'还没有有效计时记录，请先选择该编号开始作业。');
             }
             if ($lane === 'normal') {
-                $this->materials->assertReceivedForCompletion($wo, $op, $units);
+                $this->materials->assertReceivedForCompletion($wo, $op, $units, $actual);
             }
             $reportedAt = now();
             $media = app(ProductionMediaService::class)->normalize($completion['media'] ?? [], $actor, 'complete');
@@ -392,6 +398,10 @@ final class TaskService
         return DB::transaction(function () use ($opId, $unitIds, $remark, $actor, $cuttingRunId, $completion, $submissionKey) {
             [$wo, $op, $order] = $this->lockTask($opId);
             $this->assertRunnable($wo, $op);
+            // 旧客户端的“已备料”会按定额补扣并直接完工，不能绕过现场登记或重复扣料。
+            if (app(ActualMaterialReportService::class)->configForOperation($wo, $op)['enabled']) {
+                $this->fail('prepare_invalid', '本道工序已启用现场实耗，请计时后报完工。');
+            }
             $sheet = in_array((int) $op->id, MaterialIssueService::cuttingOperationIds((int) $wo->id), true);
             if (! $sheet && ! in_array((int) $op->id, MaterialIssueService::prepOperationIds((int) $wo->id), true))
                 $this->fail('prepare_invalid', $op->operation_name.'不用板材／管材，不能按“已备料”交下道，请开始计时后报合格。');

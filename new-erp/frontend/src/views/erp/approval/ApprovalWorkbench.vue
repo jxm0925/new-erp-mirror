@@ -506,6 +506,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import { erpDateTime } from '../../../utils/dateTime'
 import { systemFormCommand } from "@/utils/systemManagement";
@@ -528,7 +529,11 @@ const blankLaunch = () => ({
 });
 export default {
   name: "ApprovalWorkbench",
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+    if (!this.loading && !this._rowsRequest && !this.deciding && !this.launching) {
+      this.load().catch(error => this.$message.error(error.userMessage || '审核工作台加载失败'))
+    }
+  })],
   inject: ["currentMenuTitle"],
   data: () => ({
     loading: false,
@@ -651,7 +656,7 @@ export default {
         await Promise.all([
           this.loadRows(),
           this.loadSummary(),
-          this.loadLaunchOptions(),
+          this.launchVisible ? null : this.loadLaunchOptions(),
         ]);
       } finally {
         this.loading = false;
@@ -666,9 +671,15 @@ export default {
       };
       if (this.submittedRange.length === 2)
         [params.submitted_from, params.submitted_to] = this.submittedRange;
-      const { data } = await listApprovalTasks(params);
-      this.rows = data.data || [];
-      this.total = Number(data.total || 0);
+      const request = this._rowsRequest = {}
+      try {
+        const { data } = await listApprovalTasks(params)
+        if (this._rowsRequest !== request) return
+        this.rows = data.data || []
+        this.total = Number(data.total || 0)
+      } finally {
+        if (this._rowsRequest === request) this._rowsRequest = null
+      }
     },
     async loadSummary() {
       const { data } = await getApprovalSummary();

@@ -38,7 +38,7 @@
           <view class="packing-source-title">{{material.item_name}} <text class="packing-muted mono">{{material.item_code}}</text></view>
           <view wx:if="{{material.spec}}" class="packing-muted">规格型号：{{material.spec}}</view>
           <view class="packing-muted">{{material.warehouse_name}} / {{material.location_name}} · 批次 {{material.batch_no}}</view>
-          <view class="packing-source-avail">可用 <text style="color:#059669;font-weight:700;">{{material.quantity_available}}</text> {{material.unit_name}}</view>
+          <view class="packing-source-avail">可用 <text class="f-red f-bold">{{material.quantity_available}}</text> {{material.unit_name}}</view>
         </view>
         <view class="packing-add-btn {{material.selected ? 'disabled' : ''}}" data-id="{{material.id}}" bindtap="chooseMaterial">{{material.selected ? '已添加' : '+ 添加'}}</view>
       </view>

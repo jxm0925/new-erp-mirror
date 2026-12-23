@@ -320,6 +320,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { listTransfers, getTransferOptions, listTransferBalances, listInventoryBalanceSerials, getTransfer, saveTransfer, postTransfer, confirmTransfer, recordTransferException, cancelTransfer, deleteTransfer } from '@/api/erp/inventory'
 import { pendingWarehouseCommands, submitWarehouseCommand } from '@/api/erp/warehouse'
@@ -332,7 +333,9 @@ const emptyLine = () => ({ inventory_balance_id: null, target_location_id: null,
 
 export default {
   name: 'InventoryTransferList',
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+    if (!this.loading) this.load()
+  })],
   components: { PagedRecordSelect },
   data() {
     return {

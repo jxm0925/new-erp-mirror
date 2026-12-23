@@ -27,3 +27,6 @@ Schedule::call(fn () => app(\App\Services\Erp\Manufacturing\TaskService::class)-
 
 Schedule::command('crm:refresh-staff-tag-suggestions')
     ->weeklyOn(1, '02:30')->name('crm-staff-profile-ai-refresh')->withoutOverlapping();
+
+Schedule::command('erp:payment-requests:sync-dingtalk')
+    ->everyFifteenMinutes()->withoutOverlapping();

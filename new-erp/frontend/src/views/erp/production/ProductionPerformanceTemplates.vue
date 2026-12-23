@@ -304,6 +304,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { listPerformanceTemplates, getPerformanceTemplate, createPerformanceTemplate, updatePerformanceTemplate, deletePerformanceTemplate, syncPerformanceTemplateCategories, setDefaultPerformanceTemplate, listPerformanceTemplateOperations, getProductionShareRule, saveProductionShareRule } from '../../../api/erp/production'
 import { listEntity } from '../../../api/erp/master'
 
@@ -321,6 +322,10 @@ function rateToPercent (value) {
 }
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.listLoading && !this.saving) this.load()
+    if (!this.shareRuleLoading && !this.shareRuleDialog.open) this.loadShareRule()
+  })],
   name: 'ProductionPerformanceTemplates',
   data: () => ({
     listLoading: false, saving: false, detailLoading: false, detailRequest: 0, templates: [], total: 0, page: 1, keyword: '', operations: [], form: null, detail: { is_default: false, categories: [] },

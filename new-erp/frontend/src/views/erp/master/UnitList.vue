@@ -35,7 +35,7 @@
 
         <div
           class="metric-card metric-enabled is-filter"
-          :class="{ active: query.status === 'enabled' }"
+          :class="{ active: query.status === 'enabled' && !query.unit_type }"
           title="点击筛选正常启用单位"
           @click="filterStatus('enabled')"
         >
@@ -48,7 +48,7 @@
 
         <div
           class="metric-card metric-quantity is-filter"
-          :class="{ active: query.unit_type === 'quantity' }"
+          :class="{ active: query.unit_type === 'quantity' && !query.status }"
           title="点击筛选数量类单位"
           @click="filterType('quantity')"
         >
@@ -441,10 +441,12 @@ export default {
     },
     filterStatus (status) {
       this.query.status = status
+      this.query.unit_type = ''
       this.search()
     },
     filterType (type) {
       this.query.unit_type = type
+      this.query.status = ''
       this.search()
     },
     openCreate () {

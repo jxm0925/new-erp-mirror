@@ -428,12 +428,16 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { routeSearchKeyword } from '../../../utils/routeAccess'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
 import { listProductSkuSpecs, saveProductSkuMatrix, listEntity, disableEntity, enableEntity, deleteEntity } from '../../../api/erp/master'
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    if (!this.loading) this.fetchAll()
+  })],
   components: { PagedRecordSelect },
   name: 'ProductList',
   data() {

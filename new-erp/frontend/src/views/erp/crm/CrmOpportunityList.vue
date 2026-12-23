@@ -33,6 +33,7 @@
   </div>
 </template>
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import { poolNames, stageOptions, stageLabel } from '@/utils/crmProgress'
@@ -50,7 +51,9 @@ import '@/styles/crm.css'
 const blank = (perPage = 10, tab = 'all') => ({tab,keyword:'',business_line:'',customer_pool:'',status:'',stage:'',department_legacy_id:'',page:1,per_page:perPage})
 export default {
   name:'CrmOpportunityList',
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+    if (this.sequence && !this.loading) this.load()
+  })],
   components: { EntityDetailDialogHost, CrmProgressControls, CrmListViewControls, CrmOpportunityFormDialog, CrmFollowupDialog },
   data:() => ({
     columnWidths: {

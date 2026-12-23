@@ -250,7 +250,7 @@ final class WorkOrderService
             ], $item, $qty, $actor);
             MfgWorkOrderLink::create(['parent_work_order_id' => $parent->id, 'child_work_order_id' => $child->id, 'component_item_id' => $item->id,
                 'qty' => $qty, 'created_by_legacy_id' => $this->actorId($actor), 'created_by_name' => $this->actorName($actor)]);
-            app(OrderBrief::class)->forWorkOrder($child);
+            app(OrderBrief::class)->captureForWorkOrder($child);
 
             $plan = $bom ? $this->plans->build($item, null, null, null, $qty, $bom->id, $routingId, $snapshot, allowAnyActiveRouting: true) : null;
             $this->applyPlan($child, $item, $bom?->id, $routingId, confirmedPlan: $plan, allowAnyActiveRouting: true);
@@ -1192,7 +1192,7 @@ final class WorkOrderService
     public function scrapSettlementPending(MfgWorkOrder $wo, array $units): bool
     {
         if ((int) ($units['scrapped'] ?? 0) <= 0) return false;
-        $hasInput = MfgMaterialIssue::query()->where('work_order_id', $wo->id)->exists()
+        $hasInput = MfgMaterialIssue::query()->effective()->where('work_order_id', $wo->id)->exists()
             || MfgCuttingBatch::query()->where('work_order_id', $wo->id)->where(fn ($q) => $q->where('status', 'settled')->orWhere('net_cost_amount', '>', 0))->exists()
             || \App\Models\Erp\MfgCuttingAllocation::query()->where('work_order_id', $wo->id)->exists()
             || \App\Models\Erp\MfgCuttingRunAllocation::query()->where('work_order_id', $wo->id)->exists();
@@ -1336,7 +1336,7 @@ final class WorkOrderService
         ]);
         // 开单时记下订单备注、地址等，之后销售改了车间能看出来。
         // 子工单关联在建单后才写入，需等 link 落库再沿父单读取销售行，避免把行备注冻结为空。
-        if ($wo->source_type !== 'work_order' || $wo->rework_of_work_order_id) app(OrderBrief::class)->forWorkOrder($wo);
+        if ($wo->source_type !== 'work_order' || $wo->rework_of_work_order_id) app(OrderBrief::class)->captureForWorkOrder($wo);
         return $wo->fresh();
     }
 

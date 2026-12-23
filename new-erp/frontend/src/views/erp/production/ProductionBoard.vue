@@ -475,6 +475,7 @@
 </template>
 
 <script>
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { getProductionBoard, taskAction, listTaskPeople, reviewScrapReport, receiveWorkOrderUnits } from '../../../api/erp/production'
 import { getEntity } from '../../../api/erp/master'
 import SystemRecordPicker from '../../../components/system/SystemRecordPicker.vue'
@@ -493,6 +494,9 @@ const shipmentStates = {
 }
 
 export default {
+  mixins: [createTabRefreshMixin(function () {
+    this.refreshIfIdle()
+  })],
   name: 'ProductionBoard',
   components: { SystemRecordPicker },
   data: () => ({
@@ -549,9 +553,11 @@ export default {
   methods: {
     startPolling() {
       if (this.timer !== null) return
-      this.timer = setInterval(() => {
-        if (!this.loading && !this.assign.visible && !this.receipt.visible) this.load(true)
-      }, 30000)
+      this.timer = setInterval(this.refreshIfIdle, 30000)
+    },
+    refreshIfIdle() {
+      // 静默请求不显示 loading，同样要挡住轮询和快速回切引起的重复读取。
+      if (!this._boardPending && !this.saving && !this.assign.visible && !this.receipt.visible) this.load(true)
     },
     stopPolling() {
       if (this.timer === null) return
@@ -575,6 +581,7 @@ export default {
     async load(silent) {
       // 筛选、轮询和操作后的刷新共用版本号，旧请求也不能重置新请求的失败提示或加载状态。
       const serial = ++this.loadSerial
+      this._boardPending = true
       if (!silent) this.loading = true
       try {
         const params = {
@@ -599,7 +606,10 @@ export default {
         this.refreshFailures++
         if (!silent) this.$message.error(errorText(e, '看板数据加载失败'))
       } finally {
-        if (serial === this.loadSerial) this.loading = false
+        if (serial === this.loadSerial) {
+          this._boardPending = false
+          this.loading = false
+        }
       }
     },
     openWo(id) {

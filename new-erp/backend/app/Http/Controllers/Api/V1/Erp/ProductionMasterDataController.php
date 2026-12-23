@@ -37,7 +37,9 @@ class ProductionMasterDataController extends Controller
     public function updateRouting(Request $request, int $id, ProductionMasterDataService $service)
     {
         $routing = $service->updateRouting($id, $this->routingData($request, true), $this->user($request), ...$this->context($request));
-        return $this->respond($request, ['message' => $routing->status === 'active' ? '工艺路线已保存并生效。' : '工艺路线已保存。', 'data' => $routing]);
+        $message = $request->has('actual_material_reports') ? '现场实耗配置已生效。'
+            : ($routing->status === 'active' ? '工艺路线已保存并生效。' : '工艺路线已保存。');
+        return $this->respond($request, ['message' => $message, 'data' => $routing]);
     }
     public function activateRouting(Request $request, int $id, ProductionMasterDataService $service) { return $this->respond($request, ['message' => '工艺路线已生效。', 'data' => $service->activateRouting($id, $this->stateData($request), $this->user($request), ...$this->context($request))]); }
     public function setDefaultRouting(Request $request, int $id, ProductionMasterDataService $service) { return $this->respond($request, ['message' => '默认工艺路线已更新。', 'data' => $service->setDefaultRouting($id, $this->stateData($request), $this->user($request), ...$this->context($request))]); }
@@ -79,7 +81,23 @@ class ProductionMasterDataController extends Controller
         'operation_name' => ($editing ? 'sometimes' : 'required').'|string|max:160', 'status' => ($editing ? 'sometimes' : 'nullable').'|in:enabled,disabled',
         'sort' => 'nullable|integer|min:0|max:999999', 'description' => 'nullable|string|max:2000', 'is_public' => 'sometimes|boolean', 'auto_assignment_enabled' => 'nullable|boolean', 'expected_version' => $editing ? 'required|integer|min:1' : 'prohibited',
     ]); }
-    private function routingData(Request $request, bool $editing): array { return $request->validate([
+    private function routingData(Request $request, bool $editing): array
+    {
+        if ($request->has('actual_material_reports')) {
+            abort_if(! $editing || array_diff(array_keys($request->all()), ['client_command_id', 'expected_version', 'actual_material_reports']),
+                422, '现场实耗配置须单独保存，不能同时修改其他路线资料。');
+            return $request->validate([
+                'client_command_id' => 'required|string|max:120', 'expected_version' => 'required|integer|min:1',
+                'actual_material_reports' => 'required|array|list|min:1',
+                'actual_material_reports.*' => 'array:routing_operation_id,enabled,category_ids,required_before_complete',
+                'actual_material_reports.*.routing_operation_id' => 'required|integer|min:1|distinct',
+                'actual_material_reports.*.enabled' => 'required|boolean',
+                'actual_material_reports.*.category_ids' => 'sometimes|array',
+                'actual_material_reports.*.required_before_complete' => 'sometimes|boolean',
+            ]);
+        }
+        // parameters 保留旧版 text 及扩展键，按实登记配置由保存与复制共用的服务统一校验。
+        return $request->validate([
         'client_command_id' => 'required|string|max:120', 'creation_session_id' => $editing ? 'prohibited' : 'required|uuid', 'reservation_token' => $editing ? 'prohibited' : 'required|uuid',
         'routing_name' => ($editing ? 'sometimes' : 'required').'|string|max:160', 'output_item_id' => 'prohibited', 'activate_after_save' => 'sometimes|boolean',
         'product_id' => 'nullable|integer|exists:erp_products,id', 'sku_id' => 'nullable|integer|exists:erp_skus,id', 'version' => 'prohibited', 'remark' => 'nullable|string|max:2000',

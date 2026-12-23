@@ -31,6 +31,10 @@ class PurchaseController extends Controller
     use AuthorizesErpPermissions;
 
     private const DATA_SOURCES = ['manual', 'import', 'legacy_sync', 'api', 'system'];
+    private const REQUEST_DATE_MESSAGES = [
+        'required_date.required' => '请填写采购交期',
+        'required_date.date' => '采购交期格式不正确',
+    ];
     private const INLINE_PREVIEW_MIME_TYPES = [
         'application/pdf',
         'image/jpeg',
@@ -96,6 +100,7 @@ class PurchaseController extends Controller
             'reservation_token' => 'nullable|uuid',
             'creation_session_id' => 'nullable|uuid',
             'request_date' => 'nullable|date',
+            'required_date' => 'required|date',
             'source_type' => 'nullable|in:manual,sales,production',
             'source_id' => 'nullable|integer|min:1',
             'source_no' => 'nullable|string|max:80',
@@ -116,7 +121,7 @@ class PurchaseController extends Controller
             'items.*.priority' => 'nullable|in:low,normal,high,urgent',
             'items.*.spec_model' => 'nullable|string|max:255',
             'items.*.remark' => 'nullable|string',
-        ]);
+        ], self::REQUEST_DATE_MESSAGES);
         $data['request_no'] = !empty($data['reservation_token'])
             ? $this->reservedDocumentNo($data, 'purchase_request', app(AuthContextService::class)->currentUser($request)?->legacy_id)
             : ($request->input('request_no') ?: $this->nextNo('PRQ'));
@@ -131,7 +136,6 @@ class PurchaseController extends Controller
         $data['item_id'] = $data['items'][0]['item_id'];
         $data['request_qty'] = 0; // Replaced by authoritative base quantities when the lines are saved.
         $data['planned_qty'] = 0;
-        $data['required_date'] = $data['items'][0]['expected_date'] ?? null;
         // 记录制单人；未填需求人时默认为制单人（此前两项均为空，列表和控制台无法显示经办人）。
         $data['created_by'] = $this->operatorName($request);
         $data['requester'] = ($data['requester'] ?? null) ?: $data['created_by'];
@@ -169,6 +173,7 @@ class PurchaseController extends Controller
         $actor = $this->authorizePermission($request, 'purchase.request.edit');
         $data = $request->validate([
             'request_date' => 'nullable|date',
+            'required_date' => 'required|date',
             'management_scope' => 'sometimes|required|string|in:factory,office',
             'source_type' => 'nullable|string|max:30',
             'source_id' => 'nullable|integer|min:1',
@@ -188,7 +193,7 @@ class PurchaseController extends Controller
             'items.*.priority' => 'nullable|in:low,normal,high,urgent',
             'items.*.spec_model' => 'nullable|string|max:255',
             'items.*.remark' => 'nullable|string',
-        ]);
+        ], self::REQUEST_DATE_MESSAGES);
         $record = app(\App\Services\Erp\PurchaseRequestApplicationService::class)->update($id, $data, fn () => $this->operatorName($request), $actor);
         return response()->json(['message' => '采购需求已更新', 'data' => $record]);
     }
@@ -622,16 +627,22 @@ class PurchaseController extends Controller
 
     public function showReceipt(Request $request, int $id)
     {
-        $this->erpAuthorize($request, 'purchase.receipt.view');
+        $actor = $this->erpAuthorize($request, 'purchase.receipt.view');
+        $context = app(\App\Services\Erp\PurchaseSalesDemandQueryService::class);
         if ($request->boolean('order_item_candidates')) {
             $this->erpAuthorize($request, 'purchase.receipt.edit');
             $filters = $request->validate([
                 'keyword' => 'nullable|string|max:255',
                 'category_id' => 'nullable|integer|min:1',
             ]);
-            return response()->json(app(PurchaseReceiptApplicationService::class)->orderItemCandidates(
-                PurchaseReceipt::findOrFail($id), $filters, $this->perPage($request),
-            ));
+            $receipt = PurchaseReceipt::findOrFail($id);
+            $page = app(PurchaseReceiptApplicationService::class)->orderItemCandidates($receipt, $filters, $this->perPage($request));
+            // 草稿中新增或换行时只投影当前页允许选择的订单明细，不携带整张订单的图纸。
+            $ids = array_column($page['data'], 'id');
+            $page['sales_custom_context'] = $ids ? $context->forDocument(
+                $receipt->order()->with(['items' => fn ($query) => $query->whereKey($ids)])->firstOrFail(), $actor
+            ) : [];
+            return response()->json($page);
         }
         $receipt = PurchaseReceipt::with([
             'supplier', 'order', 'items.item.unit', 'items.orderItem', 'items.receipt:id,settlement_mode,stock_post_status,confirm_status', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries', 'items.defectHandlings',
@@ -639,6 +650,7 @@ class PurchaseController extends Controller
             'logs' => fn ($query) => $query->withoutCostDetails(),
         ])->findOrFail($id);
         $this->includePendingDefectQuantities($receipt);
+        $receipt->setAttribute('sales_custom_context', $context->forDocument($receipt, $actor));
         return response()->json($receipt);
     }
 
