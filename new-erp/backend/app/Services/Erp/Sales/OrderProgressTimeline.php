@@ -21,7 +21,10 @@ final class OrderProgressTimeline
     public function attach(array $detail, array $groups): array
     {
         $nodes = [];
-        foreach ($groups as $group) $nodes[] = ['stage' => 'sub', 'key' => 'sub:'.$group['work_order_id'], 'node' => $this->groupNode($group)];
+        foreach ($groups as $group) {
+            // 主单入库后仍保留子单记录，但它们不再是这台设备的待办。
+            if ($group['active'] ?? true) $nodes[] = ['stage' => 'sub', 'key' => 'sub:'.$group['work_order_id'], 'node' => $this->groupNode($group)];
+        }
         foreach ($detail['production_nodes'] as $node) $nodes[] = ['stage' => 'production', 'key' => $node['key'], 'node' => $node];
         foreach ($detail['shipment_nodes'] as $node) $nodes[] = ['stage' => 'shipment', 'key' => $node['key'], 'node' => $node];
         $position = [];
@@ -141,7 +144,31 @@ final class OrderProgressTimeline
 
     private function progress(array $nodes, array $detail, array $events): ?array
     {
-        $open = array_values(array_filter($nodes, fn ($e) => in_array($e['node']['status'], ['pending', 'in_progress'], true)));
+        $open = array_values(array_filter($nodes, fn ($e) => in_array($e['node']['status'], self::OPEN, true)));
+        $blocks = collect($detail['production_blocks'] ?? []);
+        if ($blocks->isNotEmpty()) {
+            // 未下达可能连一个工序节点都没有，须在空节点、全部完成及待发准备的兜底之前判断。
+            $production = collect($detail['production_nodes']);
+            $pending = $production->whereIn('status', self::OPEN);
+            // 数量视图可能合并多张主单，已完成的节点只属于先前批次，后续停在计划的主单没有自己的节点。
+            if ($production->isEmpty() || $pending->isNotEmpty() || $blocks->contains('is_sub_work_order', false)) {
+                // 首台正在作业时节点完成量仍为零，需同时看当前接单/计时记录。
+                $started = $pending->whereIn('status', ['in_progress', 'rework'])->isNotEmpty()
+                    || $pending->isNotEmpty() && collect($detail['production_records'])->contains(fn ($r) => str_starts_with($r['key'], 'current:')
+                        && in_array($r['status'], ['in_progress', 'rework'], true) && empty($r['is_cancelled']));
+                $primary = $started ? null : $blocks->firstWhere('type', 'blocked');
+                $primary ??= $blocks->firstWhere('type', 'paused');
+                if ($primary) {
+                    return [
+                        'state' => $primary['type'],
+                        'title' => $primary['type'] === 'blocked' ? '生产受阻（停在计划）' : '生产已暂停',
+                        'detail' => $primary['reason'],
+                        'upcoming' => array_values(array_unique(array_map(fn ($e) => $e['node']['label'], $open))),
+                        'stage' => 'production', 'node_key' => 'production:'.$primary['type'],
+                    ];
+                }
+            }
+        }
         if (! $nodes) return null;
         if (! $open) {
             $all = array_values(array_filter($nodes, fn ($e) => $e['node']['status'] !== 'cancelled'));

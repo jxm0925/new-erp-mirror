@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Erp\CrmOpportunity;
 use App\Models\Erp\CrmOpportunityFile;
 use App\Services\Erp\AuthContextService;
+use App\Services\Erp\Crm\CrmAssignmentAccessService;
 use App\Services\Erp\Crm\CrmBusinessLineOptions;
 use App\Services\Erp\Crm\CrmCustomerAccessService;
 use App\Services\Erp\Crm\CrmOpportunityApplicationService;
@@ -43,7 +44,8 @@ final class CrmOpportunityController extends Controller
             'currencies' => array_values(array_unique(array_merge(['CNY', 'USD', 'EUR', 'HKD'], (clone $query)->distinct()->pluck('currency')->all()))),
             'business_lines' => CrmBusinessLineOptions::forVisibleRecords(opportunities: $query),
             'current_user' => ['id' => (int) $actor->legacy_id, 'name' => ($actor->nickname ?? null) ?: $actor->username,
-                'department_legacy_id' => $department, 'department_name' => $access->departmentName($department)], 'abilities' => $abilities,
+                'department_legacy_id' => $department, 'department_name' => $access->departmentName($department),
+                'is_sales' => app(CrmAssignmentAccessService::class)->activeSales((int) $actor->legacy_id)], 'abilities' => $abilities,
         ]]);
     }
 
@@ -181,9 +183,19 @@ final class CrmOpportunityController extends Controller
     public function storeFile(Request $request, int $id)
     {
         $actor = $this->user($request, 'file');
-        $data = $request->validate(['version' => 'required|integer|min:1'] + $this->fileRules());
-        $file = $this->opportunities->saveFile($id, $data, $actor);
-        return response()->json(['message' => '文件版本已保存', 'data' => $this->opportunities->presentFile($file), 'opportunity_version' => $this->opportunities->visible($id, $actor)->version], 201);
+        $data = $request->validate([
+            'version' => 'required|integer|min:1',
+            'attachment_id' => 'required_without:attachment_ids|prohibits:attachment_ids|integer|min:1',
+            'attachment_ids' => 'required_without:attachment_id|array|min:1|max:10',
+            'attachment_ids.*' => 'required|integer|min:1|distinct',
+        ] + $this->fileRules(), ['attachment_id.prohibits' => '请仅使用单份或批量附件中的一种方式。']);
+        ['opportunity' => $opportunity, 'files' => $files] = $this->opportunities->saveFiles($id, $data, $actor);
+        $refs = $this->opportunities->drawingRequestRefs($opportunity, array_column($files, 'attachment_id'));
+        $items = array_map(fn ($file) => $this->opportunities->presentFile($file, $refs), $files);
+        return response()->json([
+            'message' => count($items) > 1 ? '已保存 '.count($items).' 份需求资料' : '文件版本已保存',
+            'data' => $items[0], 'items' => $items, 'opportunity_version' => $opportunity->version,
+        ], 201);
     }
 
     public function confirmFile(Request $request, int $id, int $fileId)

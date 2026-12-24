@@ -57,6 +57,7 @@ import CrmTeam from './views/erp/crm/CrmTeam.vue'
 import CrmOpportunityList from './views/erp/crm/CrmOpportunityList.vue'
 import CrmWorkbench from './views/erp/crm/CrmWorkbench.vue'
 import CrmDashboard from './views/erp/crm/CrmDashboard.vue'
+import CrmSettings from './views/erp/crm/CrmSettings.vue'
 import SalesOrderForm from './views/erp/sales/SalesOrderForm.vue'
 import SalesOrderDetail from './views/erp/sales/SalesOrderDetail.vue'
 import SalesProductionConfirmation from './views/erp/sales/SalesProductionConfirmation.vue'
@@ -192,6 +193,7 @@ const router = new VueRouter({
     { path: '/sales/customers', component: SalesCustomerList, meta: { keepAlive: true, title: '客户管理', module: '销售管理', parentPath: '/sales/customers' } },
     { path: '/sales/workbench', component: CrmWorkbench, meta: { keepAlive: true, title: '业务管理', module: '销售管理', permission: 'crm.workbench.view' } },
     { path: '/sales/crm-dashboard', component: CrmDashboard, meta: { keepAlive: true, title: '业务管理', module: '销售管理', permission: 'crm.dashboard.view' } },
+    { path: '/sales/crm-settings', component: CrmSettings, meta: { keepAlive: true, title: 'CRM 业务配置', module: '销售管理', permission: ['crm.settings', 'master.base_archive', 'master.base_archive.view'] } },
     { path: '/sales/leads', component: CrmLeadList, meta: { keepAlive: true, title: '业务管理', module: '销售管理', viewKey: 'path', permission: 'crm.lead.view' } },
     { path: '/sales/opportunities', component: CrmOpportunityList, meta: { keepAlive: true, title: '业务管理', module: '销售管理', permission: 'crm.opportunity.view' } },
     { path: '/sales/crm-team', component: CrmTeam, meta: { keepAlive: true, title: '业务管理', module: '销售管理', permission: 'crm.team.view' } },
@@ -216,7 +218,7 @@ const router = new VueRouter({
     { path: '/production/serials', component: ProductionSerialTrace, meta: { keepAlive: true, title: '业务管理', module: '生产管理', permission: 'production.serial.view', viewKeyIgnoredQuery: ['sn'] } },
     { path: '/production/performance/orders', component: ProductionPerformanceStats, meta: { keepAlive: true, title: '业务管理', module: '生产管理', permission: 'production.performance_stats' } },
     { path: '/production/board', component: ProductionBoard, meta: { keepAlive: true, title: '业务管理', module: '生产管理', permission: 'production.board' } },
-    { path: '/production/tech', component: ProductionTechList, meta: { keepAlive: true, title: '定制工艺管理', module: '生产管理', permission: ['production.tech.manage', 'production.work_order.view'] } },
+    { path: '/production/tech', component: ProductionTechList, meta: { keepAlive: true, title: '定制工艺管理', module: '生产管理', viewKey: 'path', permission: ['production.tech.manage', 'production.work_order.view'] } },
     { path: '/production/drawing-statistics', component: () => import('./views/erp/production/TechnicalDrawingStatistics.vue'), meta: { keepAlive: true, title: '业务管理', module: '生产管理', permission: 'production.drawing_stats' } },
     { path: '/production/tech/:id(\\d+)', component: ProductionTechDetail, meta: { keepAlive: true, title: '定制工艺管理 / 详情', module: '生产管理', permission: ['production.tech.manage', 'production.work_order.view'] } },
     { path: '/approvals', redirect: '/approvals/tasks' },

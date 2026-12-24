@@ -234,7 +234,13 @@ class SalesOrderDraftService
         };
         $requirements = SalesOrderFulfillmentPolicy::confirmationRequirements($order->attributesToArray(), $order->lines->map(fn ($line) => $line->getAttributes())->all());
         $add('DRAFT_STATUS', $order->order_status === 'draft', '订单处于草稿状态', '订单状态不是草稿，不能执行确认前检查', 'order_status');
-        $add('CUSTOMER_COMPLETE', $requirements['customer_complete'] && $requirements['shipping_complete'], $requirements['requires_delivery'] ? '客户及收货信息完整' : '客户及联系信息完整', '客户名称、联系电话或实物收货地址不完整', 'customer');
+        $add('CUSTOMER_COMPLETE', $requirements['customer_complete'], '客户及联系信息完整', '订单确认前必须填写客户名称及联系电话。', 'customer');
+        if ($requirements['requires_delivery']) {
+            foreach (['shipping_region_id' => '收货地区已选全', 'shipping_detail_address' => '收货详细地址已填写'] as $field => $message) {
+                $problem = $requirements['shipping_errors'][$field] ?? null;
+                $add(strtoupper($field), $problem === null, $message, (string) $problem, $field);
+            }
+        }
         $platformProblem = app(SalesTradePlatformService::class)->problem($order->trade_type ?: 'domestic', $order->platform, $order->platform2);
         $add('TRADE_PLATFORM', $platformProblem === null, '成交平台已选择', (string) $platformProblem, 'platform');
         if ($order->channel_type_snapshot === 'online_platform') {

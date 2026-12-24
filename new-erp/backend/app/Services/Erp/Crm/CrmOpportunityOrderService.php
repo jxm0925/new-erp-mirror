@@ -8,6 +8,7 @@ use App\Models\Erp\SalesCustomer;
 use App\Models\Erp\SalesOrder;
 use App\Services\Erp\ErpUserDirectoryService;
 use App\Services\Erp\SalesAmountVisibilityService;
+use App\Services\Erp\SalesCustomerOrderDetailsService;
 use App\Services\Erp\SalesOrderVisibilityService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
@@ -30,7 +31,24 @@ final class CrmOpportunityOrderService
         $contact = $contextOnly && !$opportunity->contact_id ? null : $customer->contacts()->where('status', 'enabled')
             ->when($opportunity->contact_id, fn ($q) => $q->whereKey($opportunity->contact_id))
             ->orderByDesc('is_default')->orderBy('id')->first();
-        $tradeType = $opportunity->trade_type ?: data_get($opportunity->source_snapshot, 'trade_type') ?: CrmNineStepCatalog::tradeType($opportunity->department_legacy_id);
+        $snapshot = $opportunity->source_snapshot;
+        $sourceTradeType = $opportunity->trade_type ?: ($snapshot['trade_type'] ?? null);
+        $tradeType = $this->orderTradeType($sourceTradeType);
+        $lead = $opportunity->source_lead_id
+            ? $opportunity->sourceLead()->first(['platform_legacy_id', 'platform_buyer_id']) : null;
+        $platformId = (int) $lead?->platform_legacy_id ?: (int) ($snapshot['platform_legacy_id'] ?? 0);
+        $buyerId = trim((string) $lead?->platform_buyer_id) ?: trim((string) ($snapshot['platform_buyer_id'] ?? ''));
+        // 仅获准从该商机开单时，不能通过回填读出客户在其他店铺的身份。
+        if (!$contextOnly && (!$platformId || !$buyerId)) {
+            $identity = $customer->identities()->where('status', 'confirmed')->latest('id')
+                ->first(['platform_legacy_id', 'buyer_id']);
+            $platformId = $platformId ?: (int) $identity?->platform_legacy_id;
+            $buyerId = $buyerId ?: trim((string) $identity?->buyer_id) ?: trim((string) $customer->platform_buyer_id);
+        }
+        $platform = $this->orderPlatform($platformId, $tradeType);
+        // 部门推断始终有默认值，放在平台之后，避免无贸易类型的商机被默认归为内贸。
+        $sourceTradeType = $sourceTradeType ?: $platform?->trade_type ?: CrmNineStepCatalog::tradeType($opportunity->department_legacy_id);
+        $tradeType ??= $platform?->trade_type ?? $this->orderTradeType($sourceTradeType);
         // 默认值沿用订单销售选择器的有效档案和指派范围，代开锁定仍由商机授权独立决定。
         $owner = app(ErpUserDirectoryService::class)->users([
             'scope' => 'sales', 'ids' => [(int) $opportunity->owner_legacy_id],
@@ -49,13 +67,35 @@ final class CrmOpportunityOrderService
             'contact_name' => $contact?->contact_name ?: ($contextOnly ? null : $customer->contact_name),
             'contact_phone' => $contact?->mobile ?: $contact?->phone ?: ($contextOnly ? null : $customer->contact_phone),
             'currency' => $opportunity->currency,
-            'trade_type' => match ($tradeType) {
-                'domestic', '内贸销售', '内贸业务' => 'domestic',
-                'foreign', '外贸' => 'foreign',
-                default => null,
-            },
-            'source_trade_type' => $tradeType,
-        ];
+            'trade_type' => $tradeType,
+            'source_trade_type' => $sourceTradeType,
+            'platform' => $platform ? (string) ($platform->parent_legacy_id ?: $platform->legacy_id) : null,
+            'platform2' => $platform?->parent_legacy_id ? (string) $platform->legacy_id : null,
+            'platform_buyer_id' => $buyerId ?: null,
+        ] + app(SalesCustomerOrderDetailsService::class)->addressOptions($customer, $actor);
+    }
+
+    private function orderTradeType(?string $type): ?string
+    {
+        return match ($type) {
+            'domestic', '内贸销售', '内贸业务' => 'domestic',
+            'foreign', '外贸' => 'foreign',
+            default => null,
+        };
+    }
+
+    private function orderPlatform(int $platformId, ?string $tradeType): ?object
+    {
+        if ($platformId <= 0) return null;
+        $platforms = DB::table('erp_sales_order_trade_platforms')->where('enabled', true);
+        $row = (clone $platforms)->where('legacy_id', $platformId)->first(['legacy_id', 'parent_legacy_id', 'trade_type']);
+        if (!$row || !in_array($row->trade_type, ['domestic', 'foreign'], true)) return null;
+        if ($tradeType && $row->trade_type !== $tradeType) return null;
+        // 子渠道必须能在订单的同贸易类型主平台下选到，不能只校验子渠道本身。
+        if ($row->parent_legacy_id && !$platforms->where('legacy_id', $row->parent_legacy_id)
+            ->where('parent_legacy_id', 0)->where('trade_type', $row->trade_type)->exists()) return null;
+
+        return $row;
     }
 
     public function orders(int $id, array $filters, object $actor): LengthAwarePaginator

@@ -23,6 +23,7 @@ CREATE TABLE `erp_crm_customer_pools` (
   `pool_name` varchar(80) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_code` varchar(30) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'lead',
   `applicable_scopes` json NOT NULL,
+  `department_legacy_ids` json DEFAULT NULL,
   `legacy_aliases` json DEFAULT NULL,
   `sort_order` int NOT NULL DEFAULT '0',
   `status` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'enabled',

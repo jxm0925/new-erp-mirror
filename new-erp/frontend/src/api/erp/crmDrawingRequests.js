@@ -13,6 +13,7 @@ export const downloadCrmDrawingReference = file => {
 }
 export const saveCrmDrawingRequest = data => data.id ? api.put(`${root}/${data.id}`, data) : api.post(root, data)
 export const deleteCrmDrawingRequest = (id, data) => api.delete(`${root}/${id}`, { data })
+export const cancelCrmDrawingRequest = (id, data) => api.post(`${root}/${id}/cancel`, data)
 export const confirmCrmDrawingRequestRevision = (id, revisionId, data) => api.post(`${root}/${id}/revisions/${revisionId}/confirm`, data)
 export const returnCrmDrawingRequestRevision = (id, revisionId, data) => api.post(`${root}/${id}/revisions/${revisionId}/return`, data)
 export const deliverCrmDrawingRequest = (id, data, files = []) => {

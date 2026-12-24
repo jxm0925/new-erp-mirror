@@ -9,6 +9,7 @@ use App\Services\Erp\AuthContextService;
 use App\Services\Erp\CustomerRegionService;
 use App\Services\Erp\TradePlatformApplicationService;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Carbon;
@@ -19,10 +20,9 @@ use Illuminate\Validation\ValidationException;
 /** 线索的正式写入口；客户归属与线索负责人独立，转交/回收不改历史订单。 */
 final class CrmLeadApplicationService
 {
-    public const CHANNELS = ['线上平台' => '线上平台', '线下咨询' => '线下咨询', '客户介绍' => '客户介绍', '展会活动' => '展会活动', '主动开发' => '主动开发', '其他' => '其他'];
-
     public const STATUSES = ['draft' => '草稿', 'pending_review' => '待核实', 'pending_assignment' => '待分配', 'pending_acceptance' => '待接收', 'active' => '跟进中', 'converted' => '已转商机', 'public_pool' => '公海', 'invalid' => '无效'];
     private const DELEGATED_OWNER_STATUSES = ['active', 'converted', 'invalid'];
+    private const CLAIM_CONFLICT = '该线索已被其他销售领取或状态已变化，请刷新后重试。';
     public const EDITABLE = [
         'customer_id', 'customer_kind', 'customer_name', 'contact_id', 'contact_name', 'contact_role', 'mobile', 'contact_value2', 'wechat', 'email', 'credit_code',
         'customer_grade', 'industry', 'purchasing_power', 'customer_business_lines',
@@ -41,6 +41,7 @@ final class CrmLeadApplicationService
         private readonly CrmCustomerApplicationService $customerApp,
         private readonly CrmPlatformIdentityService $identities,
         private readonly CrmCustomerLogService $customerLogs,
+        private readonly CrmLeadNotificationService $notifications,
     ) {}
 
     public function permission(object $actor, string $code): void
@@ -480,7 +481,6 @@ final class CrmLeadApplicationService
                 $lead->version = 1;
                 $lead->customer_kind = $lead->customer_kind ?: 'individual';
                 $lead->currency = $lead->currency ?: 'CNY';
-                $lead->customer_pool = $lead->customer_pool ?: '新线索4小时快转池';
             }
             if ($lead->entry_method === 'self' && $lead->status === 'draft') {
                 $lead->department_legacy_id = $this->staff->departmentOf((int) $lead->created_by_legacy_id);
@@ -489,7 +489,17 @@ final class CrmLeadApplicationService
                 $lead->department_legacy_id = $lead->department_legacy_id ?: $this->staff->departmentOf((int) $actor->legacy_id);
                 $this->assignments->assert($actor, 'assign', $lead->department_legacy_id, $lead->source_channel);
             }
-            $lead->customer_pool = app(CrmCustomerPoolService::class)->assertSelectable($lead->customer_pool, 'lead', $id ? $lead->getOriginal('customer_pool') : null);
+            // 销售自录会覆盖表单部门，所有档案都必须以最终归属为准。列表中的历史名称不能用作新选项。
+            $department = $lead->department_legacy_id;
+            $pools = app(CrmCustomerPoolService::class);
+            if (!$id && !array_key_exists('customer_pool', $data)) {
+                $lead->customer_pool = $pools->defaultFor('lead', $department);
+            }
+            if (filled($lead->source_channel)) {
+                $lead->source_channel = app(CrmSourceChannelService::class)->assertSelectable($lead->source_channel, $department, $lead->getOriginal('source_channel'));
+            }
+            $lead->customer_pool = $pools->assertSelectable($lead->customer_pool, 'lead', $lead->getOriginal('customer_pool'), $department);
+            $lead->customer_business_lines = CrmBusinessLineOptions::assertSelectable($lead->customer_business_lines, $department, $lead->getOriginal('customer_business_lines'));
             if (!$lead->trade_type || $lead->isDirty('department_legacy_id')) $lead->trade_type = CrmNineStepCatalog::tradeType($lead->department_legacy_id);
             $lead->customer_input_snapshot = $this->input($lead);
             if ($mode === 'review') {
@@ -522,7 +532,6 @@ final class CrmLeadApplicationService
         abort_unless(in_array($lead->customer_kind, ['individual', 'enterprise'], true), 422, '请选择有效的客户类型。');
         abort_if(trim((string) $lead->customer_name) === '' || !$lead->department_legacy_id || trim((string) $lead->source_channel) === '', 422, '请补齐客户姓名、所属部门和来源渠道。');
         abort_unless(DB::table('erp_departments')->where('legacy_id', $lead->department_legacy_id)->exists(), 422, '所属部门不存在。');
-        abort_unless(isset(self::CHANNELS[$lead->source_channel]), 422, '请选择有效的来源渠道。');
         $online = $this->isOnlineLead($lead);
         if ($online) {
             abort_unless($lead->platform_legacy_id && trim((string) $lead->platform_buyer_id) !== '', 422, '线上线索请填写接待店铺和平台买家ID。');
@@ -559,8 +568,15 @@ final class CrmLeadApplicationService
     {
         $this->permission($actor, 'crm.lead.'.$action);
         return DB::transaction(function () use ($id, $action, $data, $actor) {
-            $lead = $this->visible($id, $actor, true);
-            $this->version($lead, $data);
+            try {
+                $lead = $this->visible($id, $actor, true);
+            } catch (ModelNotFoundException $e) {
+                // 等到行锁时可能已失去可见性，不越过数据范围查询线索是否存在或已归谁。
+                if ($action === 'claim') abort(409, self::CLAIM_CONFLICT);
+                if ($action === 'accept') abort(409, '该线索状态已变化，请刷新后重试。');
+                throw $e;
+            }
+            $this->version($lead, $data, $action);
             $abilities = $this->abilities($lead, $actor, true);
             abort_unless($abilities[$action] ?? false, 403, '当前线索状态或授权范围不允许该操作，请刷新后重试。');
             $before = $this->snapshot($lead);
@@ -579,6 +595,11 @@ final class CrmLeadApplicationService
                     if ($action === 'transfer' && !empty($data['transfer_customer'])) {
                         abort_unless($lead->customer_id, 422, '当前线索尚未关联客户。');
                         $this->customerApp->transfer($lead->customer_id, $to, $reason, (int) ($data['customer_version'] ?? 0), $actor);
+                    }
+                    // 历史公海可能仍有旧阶段，即使分回同一部门也必须由接收人重新开始。
+                    if ($action === 'assign' && $lead->status === 'public_pool') {
+                        $lead->nine_step_stage = null;
+                        $lead->win_probability = null;
                     }
                     $lead->previous_owner_legacy_id = $lead->owner_legacy_id;
                     $lead->previous_owner_name = $lead->owner_name;
@@ -600,8 +621,16 @@ final class CrmLeadApplicationService
                     $now = now();
                     $this->setOwner($lead, $owner);
                     $lead->accepted_at = $now;
-                    $lead->nine_step_stage ??= app(CrmStageTemplateService::class)->initialStage('lead', $lead->department_legacy_id)['key'];
-                    $lead->win_probability ??= CrmNineStepCatalog::probability($lead->nine_step_stage, $lead->department_legacy_id);
+                    $deptStageKeys = array_column(app(CrmStageTemplateService::class)->stages('lead', $lead->department_legacy_id), 'key');
+                    $stage = CrmNineStepCatalog::normalizeStage('lead', $lead->nine_step_stage, $lead->department_legacy_id);
+                    if ($stage === '' || !in_array($stage, $deptStageKeys, true)) {
+                        $this->resetLeadStageForDepartment($lead);
+                    } else {
+                        $lead->nine_step_stage = $stage;
+                        if (blank($lead->win_probability)) {
+                            $lead->win_probability = CrmNineStepCatalog::probability($stage, $lead->department_legacy_id);
+                        }
+                    }
                     $lead->status = 'active';
                     $this->customerApp->claimIfUnowned($lead->customer_id, $owner, '接收线索', $actor, $lead->id);
                     break;
@@ -619,6 +648,9 @@ final class CrmLeadApplicationService
                     abort_unless($targetDepartment, 422, '所选目标公海层级不在允许范围内。');
                     $recycleSummary = ($abilities['self_release'] ? '释放线索到公海：' : '人工回收到公海：').$targetDepartment->name;
                     $lead->department_legacy_id = $target;
+                    $lead->trade_type = CrmNineStepCatalog::tradeType($target);
+                    $lead->nine_step_stage = null;
+                    $lead->win_probability = null;
                     $lead->previous_owner_legacy_id = $lead->owner_legacy_id ?: $lead->pending_user_legacy_id;
                     $lead->previous_owner_name = $lead->owner_name ?: $lead->pending_user_name;
                     $lead->owner_legacy_id = null;
@@ -635,14 +667,13 @@ final class CrmLeadApplicationService
                     $this->assignments->assert($actor, 'claim', $lead->department_legacy_id, $lead->source_channel, (int) $actor->legacy_id);
                     $now = now();
                     $this->setOwner($lead, (int) $actor->legacy_id);
+                    $this->resetLeadStageForDepartment($lead);
                     $lead->status = 'active';
                     $lead->accepted_at = $now;
-                    $lead->nine_step_stage ??= app(CrmStageTemplateService::class)->initialStage('lead', $lead->department_legacy_id)['key'];
-                    $lead->win_probability ??= CrmNineStepCatalog::probability($lead->nine_step_stage, $lead->department_legacy_id);
                     $this->customerApp->claimIfUnowned($lead->customer_id, (int) $actor->legacy_id, '领取线索', $actor, $lead->id);
                     break;
                 case 'pool':
-                    $lead->customer_pool = app(CrmCustomerPoolService::class)->assertSelectable($data['customer_pool'] ?? null, 'lead', $lead->customer_pool);
+                    $lead->customer_pool = app(CrmCustomerPoolService::class)->assertSelectable($data['customer_pool'] ?? null, 'lead', $lead->customer_pool, $lead->department_legacy_id);
                     break;
                 case 'invalidate':
                     $lead->status = 'invalid';
@@ -653,6 +684,11 @@ final class CrmLeadApplicationService
             $lead->save();
             $labels = ['assign' => '分配线索', 'transfer' => '转交线索，待新负责人接收', 'accept' => '接收线索', 'return' => '退回待分配', 'recycle' => $recycleSummary ?? '人工回收到公海', 'claim' => '领取公海线索', 'pool' => '人工调整客户池', 'invalidate' => '标记线索无效'];
             $this->log($lead, $action, $labels[$action], $before, $this->snapshot($lead), trim($reason.' '.($data['note'] ?? '')) ?: null, $actor);
+            if (in_array($action, ['assign', 'transfer'], true)) {
+                $this->notifications->notifyAssigned($lead, $action, $actor);
+            } elseif (in_array($action, ['accept', 'return', 'recycle', 'claim', 'invalidate'], true)) {
+                $this->notifications->resolveLeadAssign((int) $lead->id);
+            }
             if ($lead->customer_id) app(CrmFollowupApplicationService::class)->refreshContactFacts($lead->customer_id, $lead->id, false);
             return $lead->fresh();
         }, 3);
@@ -713,9 +749,10 @@ final class CrmLeadApplicationService
             'assignment_attachment_ids' => app(CrmAttachmentApplicationService::class)->ids('lead', $lead->id, 'assignment')];
     }
 
-    public function version(CrmLead $lead, array $data): void
+    public function version(CrmLead $lead, array $data, ?string $action = null): void
     {
         if ((int) ($data['version'] ?? 0) !== (int) $lead->version) {
+            if ($action === 'claim') abort(409, self::CLAIM_CONFLICT);
             throw ValidationException::withMessages(['version' => '线索已被其他人处理，请刷新后重试。']);
         }
     }
@@ -800,7 +837,8 @@ final class CrmLeadApplicationService
 
     private function isOnlineLead(CrmLead $lead): bool
     {
-        return $lead->source_channel === '线上平台' || $lead->platform_legacy_id || trim((string) $lead->platform_buyer_id) !== '';
+        return app(CrmSourceChannelService::class)->isOnlineChannel($lead->source_channel)
+            || $lead->platform_legacy_id || trim((string) $lead->platform_buyer_id) !== '';
     }
 
     private function formalize(CrmLead $lead, array $data, object $actor, bool $reviewed = false): void
@@ -854,7 +892,7 @@ final class CrmLeadApplicationService
                 'business_lines' => $lead->customer_business_lines,
                 'status' => 'potential', 'contacts' => [$contact], 'addresses' => $address,
                 'duplicate_confirmed' => $data['duplicate_confirmed'] ?? false, 'duplicate_reason' => $data['duplicate_reason'] ?? null,
-            ], $actor, null, null, $selfEntry, $selfEntry ? (int) $lead->created_by_legacy_id : null);
+            ], $actor, null, null, $selfEntry, $selfEntry ? (int) $lead->created_by_legacy_id : null, $lead);
             $lead->customer_id = $customer->id;
             $lead->contact_id = $customer->contacts->first()?->id;
         }
@@ -891,8 +929,16 @@ final class CrmLeadApplicationService
         $lead->owner_legacy_id = $userId;
         $lead->owner_name = $this->staff->name($userId);
         $lead->department_legacy_id = $this->staff->departmentOf($userId);
+        $lead->trade_type = CrmNineStepCatalog::tradeType($lead->department_legacy_id);
         $lead->pending_user_legacy_id = null;
         $lead->pending_user_name = null;
+    }
+
+    private function resetLeadStageForDepartment(CrmLead $lead): void
+    {
+        $initial = app(CrmStageTemplateService::class)->initialStage('lead', $lead->department_legacy_id);
+        $lead->nine_step_stage = $initial['key'];
+        $lead->win_probability = $initial['probability'] ?? CrmNineStepCatalog::probability($initial['key'], $lead->department_legacy_id);
     }
 
     private function canFollowCustomer(int $id, object $actor): bool

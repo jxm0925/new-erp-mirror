@@ -11,6 +11,7 @@ use App\Models\Erp\SalesFundingPolicy;
 use App\Models\Erp\SalesOrder;
 use App\Services\Erp\Crm\CrmCustomerAccessService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class SalesOrderSnapshotService
 {
@@ -30,20 +31,33 @@ class SalesOrderSnapshotService
         }
         $addressSupplied = array_key_exists('full_address', $payload) || array_key_exists('address', $payload);
         $enteredAddress = trim((string) (array_key_exists('full_address', $payload) ? $payload['full_address'] : ($payload['address'] ?? '')));
-        if ($addressSupplied) {
-            // 显式清空只清订单地址；兼容字段同步后不会被客户整理流程当成新地址写回主档。
-            $payload['full_address'] = $enteredAddress ?: null;
-            $payload['address'] = $enteredAddress ?: null;
+        $structured = array_key_exists('shipping_region_id', $payload) || array_key_exists('shipping_detail_address', $payload);
+        $shipping = null;
+        if ($structured) {
+            // 先按地区字典生成权威地址，确保新客户查重与最终订单使用同一份地址。
+            $shipping = $this->customerDetails->shippingAddress(
+                $payload['shipping_region_id'] ?? null, (string) ($payload['shipping_detail_address'] ?? ''), $enteredAddress
+            );
+            $enteredAddress = (string) $shipping['full_address'];
+        }
+        if ($structured || $addressSupplied) {
+            $payload['address'] = $payload['full_address'] = $enteredAddress === '' ? null : $enteredAddress;
         }
         // 已有关联在 guardOrderUpdate 校验后会从载荷移除，编辑草稿时以正式商机关联为准。
         $receiverOnly = !empty($payload['opportunity_id']) || ($current && $current->crmOpportunityOrder()->exists());
+        $canSyncAddress = false;
         $customer = app(\App\Services\Erp\Crm\CrmOrderCustomerResolver::class)
-            ->resolve($payload, $current?->customer_id, $actor, $receiverOnly);
+            ->resolve($payload, $current?->customer_id, $actor, $receiverOnly, $canSyncAddress);
+        unset($payload['shipping_region_id'], $payload['shipping_detail_address']);
         abort_if($customer->status === 'blacklisted', 422, '该客户已在黑名单，不能创建销售订单');
 
-        if ($current && (int) $current->customer_id === (int) $customer->id && $actor
-            && app(CrmCustomerAccessService::class)->relation($customer, $actor) === null) {
-            // 旧单协作权不授予实时客档读取权；仍可修改本单联系人与地址文字。
+        $sameCustomer = $current && (int) $current->customer_id === (int) $customer->id;
+        $contextOnly = $actor && ($sameCustomer || !empty($payload['opportunity_id']))
+            && app(CrmCustomerAccessService::class)->relation($customer, $actor) === null;
+        $address = null;
+        $addressId = null;
+        if ($sameCustomer && $contextOnly) {
+            // 协作旧单只允许引用原快照，绝不读取当前客户地址簿，即使提交了原地址 ID。
             foreach (['customer_contact_id', 'customer_address_id'] as $field) {
                 abort_if(!empty($payload[$field]) && (int) $payload[$field] !== (int) $current->{$field}, 403, '无权读取该客户的其他联系人或地址，请先申请客户协作。');
                 if (!array_key_exists($field, $payload)) $payload[$field] = $current->{$field};
@@ -51,78 +65,91 @@ class SalesOrderSnapshotService
             $contactName = trim((string) ($payload['contact_name'] ?? $current->contact_name_snapshot ?? $current->contact_name));
             $contactPhone = $phoneSupplied ? $payload['customer_phone']
                 : trim((string) ($payload['contact_phone'] ?? $current->contact_phone_snapshot ?? $current->contact_phone));
-            $fullAddress = $addressSupplied ? $enteredAddress : $current->full_address;
-            $shipping = array_replace((array) $current->shipping_address_snapshot, [
-                'address_id' => $payload['customer_address_id'],
-                'receiver_name' => $contactName ?: null, 'receiver_phone' => $contactPhone ?: null,
-                'detail_address' => $fullAddress ?: null, 'full_address' => $fullAddress ?: null,
-            ]);
-            if ($addressSupplied && $enteredAddress !== trim((string) $current->full_address)) {
-                $shipping = array_replace($shipping, ['province' => null, 'city' => null, 'district' => null]);
-            }
             $name = $current->customer_name_snapshot ?: $current->customer_name;
-            return array_replace($payload, [
-                'customer_name' => $name, 'customer_name_snapshot' => $name,
-                'contact_name' => $contactName ?: null, 'contact_name_snapshot' => $contactName ?: null,
-                'contact_phone' => $contactPhone ?: null, 'contact_phone_snapshot' => $contactPhone ?: null,
-                'customer_phone' => $contactPhone ?: null, 'full_address' => $fullAddress ?: null,
-                'shipping_address_snapshot' => $shipping,
-                'customer_snapshot' => array_replace((array) $current->customer_snapshot, [
-                    'id' => $current->customer_id, 'name' => $name,
-                    'platform_buyer_id' => $payload['platform_buyer_id'] ?? $current->platform_buyer_id,
-                    'contact' => ['id' => $payload['customer_contact_id'], 'name' => $contactName ?: null, 'phone' => $contactPhone ?: null],
-                    'address' => $shipping,
-                ]),
-            ]);
+            $customerSnapshot = (array) $current->customer_snapshot;
+            $buyer = $payload['platform_buyer_id'] ?? $current->platform_buyer_id;
+        } else {
+            $contact = $receiverOnly && empty($payload['customer_contact_id']) ? null : $this->contact($customer, $payload['customer_contact_id'] ?? null);
+            // 明确填写了新地址或清空时不能再回落到客户的默认地址。
+            $useDefault = !$structured && !$addressSupplied && !$receiverOnly && !$sameCustomer;
+            if (!$contextOnly && (!empty($payload['customer_address_id']) || $useDefault)) {
+                $address = $this->address($customer, $payload['customer_address_id'] ?? null);
+            }
+            $selected = !empty($payload['customer_address_id']) ? $address : null;
+            $contactName = trim((string) ($payload['contact_name'] ?? ''))
+                ?: ($selected?->receiver_name ?: $contact?->contact_name ?: ($contextOnly ? null : $customer->contact_name));
+            $contactPhone = $phoneSupplied ? $payload['customer_phone'] : (trim((string) ($payload['contact_phone'] ?? ''))
+                ?: ($selected?->receiver_phone ?: $contact?->mobile ?: $contact?->phone ?: ($contextOnly ? null : $customer->contact_phone)));
+            $payload['customer_contact_id'] = $contact?->id;
+            $name = $customer->customer_name;
+            $customerSnapshot = [
+                'customer_code' => $customer->customer_code,
+                'customer_kind' => $customer->customer_kind,
+                'source_platform' => $contextOnly ? null : $customer->source_platform,
+            ];
+            $buyer = trim((string) ($payload['platform_buyer_id'] ?? '')) ?: ($contextOnly ? null : $customer->platform_buyer_id);
         }
 
-        $contextOnly = !$current && $actor && !empty($payload['opportunity_id'])
-            && app(CrmCustomerAccessService::class)->relation($customer, $actor) === null;
-        $contact = $receiverOnly && empty($payload['customer_contact_id']) ? null : $this->contact($customer, $payload['customer_contact_id'] ?? null);
-        $address = $contextOnly || ($receiverOnly && empty($payload['customer_address_id'])) || ($addressSupplied && $enteredAddress === '')
-            ? null : $this->address($customer, $payload['customer_address_id'] ?? null);
-
-        $contactName = trim((string) ($payload['contact_name'] ?? ''))
-            ?: ($contact?->contact_name ?: ($contextOnly ? null : $customer->contact_name));
-        $contactPhone = $phoneSupplied ? $payload['customer_phone'] : (trim((string) ($payload['contact_phone'] ?? ''))
-            ?: ($contact?->mobile ?: $contact?->phone ?: ($contextOnly ? null : $customer->contact_phone)));
-        $fullAddress = $addressSupplied ? $enteredAddress : ($address?->full_address ?: ($contextOnly ? null : $customer->full_address));
-
-        $payload['customer_contact_id'] = $contact?->id;
-        $payload['customer_address_id'] = $address?->id;
-        $payload['customer_name'] = $customer->customer_name;
-        $payload['customer_name_snapshot'] = $customer->customer_name;
-        $payload['contact_name'] = $contactName ?: null;
-        $payload['contact_phone'] = $contactPhone ?: null;
-        $payload['customer_phone'] = $contactPhone ?: null;
-        $payload['contact_name_snapshot'] = $contactName ?: null;
-        $payload['contact_phone_snapshot'] = $contactPhone ?: null;
-        $payload['full_address'] = $fullAddress ?: null;
-        $payload['shipping_address_snapshot'] = [
-            'address_id' => $address?->id,
-            'receiver_name' => $contactName ?: $address?->receiver_name,
-            'receiver_phone' => $phoneSupplied ? $contactPhone : ($contactPhone ?: $address?->receiver_phone),
-            'province' => $address?->province,
-            'city' => $address?->city,
-            'district' => $address?->district,
-            'detail_address' => $fullAddress ?: null,
-            'full_address' => $fullAddress ?: null,
-        ];
-        $payload['customer_snapshot'] = [
-            'id' => $customer->id,
-            'customer_code' => $customer->customer_code,
-            'name' => $customer->customer_name,
-            'customer_kind' => $customer->customer_kind,
-            'source_platform' => $contextOnly ? null : $customer->source_platform,
-            // 本单买家ID记在订单快照里；客户主档不再被订单覆盖。
-            'platform_buyer_id' => trim((string) ($payload['platform_buyer_id'] ?? '')) ?: ($contextOnly ? null : $customer->platform_buyer_id),
-            'contact' => [
-                'id' => $contact?->id,
-                'name' => $contactName ?: null,
-                'phone' => $contactPhone ?: null,
-            ],
-            'address' => $payload['shipping_address_snapshot'],
-        ];
+        $receiver = $contactName ?: $address?->receiver_name;
+        $phone = $phoneSupplied ? $contactPhone : ($contactPhone ?: $address?->receiver_phone);
+        $useAddressRecord = $address && !$structured && (!$addressSupplied || $enteredAddress === trim((string) $address->full_address));
+        if ($useAddressRecord) {
+            // 仅指定地址簿 ID 时直接取该客户的启用记录，保留街道门牌与完整地址的区别。
+            if ($address->region_id) $this->customerDetails->shippingAddress((int) $address->region_id, (string) $address->detail_address);
+            $shipping = $address->only(['region_id', 'country', 'province', 'city', 'district', 'detail_address', 'full_address']);
+            // 历史纯文本记录的 detail_address 常是完整地址，补选地区后不能重复拼接。
+            if (!$address->region_id) {
+                $shipping['full_address'] = $address->full_address ?: $address->detail_address;
+                $shipping['detail_address'] = null;
+            }
+            $addressId = $address->id;
+        } elseif ($sameCustomer && !$address && (!$addressSupplied || $enteredAddress === trim((string) $current->full_address))) {
+            $previous = (array) $current->shipping_address_snapshot;
+            if (!$structured) {
+                $shipping = $previous;
+                if (!array_key_exists('region_id', $previous)) $shipping['detail_address'] = null;
+                $addressId = array_key_exists('customer_address_id', $payload) ? $payload['customer_address_id'] : $current->customer_address_id;
+            } elseif ($contextOnly && (int) ($previous['region_id'] ?? 0) === (int) $shipping['region_id']
+                && ($previous['detail_address'] ?? null) === $shipping['detail_address']
+                && ($previous['receiver_name'] ?? null) === $receiver && ($previous['receiver_phone'] ?? null) === $phone) {
+                $addressId = $payload['customer_address_id'];
+            }
+        }
+        // 只换收件人也会形成不同的地址，不能继续挂在原收件人的记录上。
+        $receiverSupplied = $phoneSupplied || isset($payload['contact_phone']) || filled($payload['contact_name'] ?? null);
+        if ($structured || ($useAddressRecord && !empty($payload['customer_address_id']) && $address->region_id && $receiverSupplied)) {
+            $regionId = (int) $shipping['region_id'];
+            $detail = (string) $shipping['detail_address'];
+            if ($regionId && $detail !== '') {
+                $receiver = $receiver ?: $name;
+                if ($address && $this->customerDetails->matchesAddress($address, $regionId, $detail, $receiver, $phone)) {
+                    $addressId = $address->id;
+                } elseif ($canSyncAddress) {
+                    $addressId = $this->customerDetails->syncAddress($customer, $regionId, $detail, $receiver, $phone, $actor)->id;
+                } elseif ($address) {
+                    $addressId = null;
+                }
+            } elseif ($address && !$regionId && !$address->region_id && $enteredAddress === trim((string) $address->full_address)) {
+                $addressId = $address->id;
+            }
+        }
+        if (!$structured) {
+            $fallback = $sameCustomer ? $current->full_address : ($contextOnly ? null : $customer->full_address);
+            $shipping = ($shipping ?? []) + $this->customerDetails->shippingAddress(null, '', $addressSupplied ? $enteredAddress : $fallback);
+        }
+        $shipping['address_id'] = $payload['customer_address_id'] = $addressId;
+        $shipping['receiver_name'] = $receiver ?: null;
+        $shipping['receiver_phone'] = $phone ?: null;
+        $payload['address'] = $payload['full_address'] = $shipping['full_address'];
+        $payload['customer_name'] = $payload['customer_name_snapshot'] = $name;
+        $payload['contact_name'] = $payload['contact_name_snapshot'] = $contactName ?: null;
+        $payload['customer_phone'] = $payload['contact_phone'] = $payload['contact_phone_snapshot'] = $contactPhone ?: null;
+        $payload['shipping_address_snapshot'] = $shipping;
+        $payload['customer_snapshot'] = array_replace($customerSnapshot, [
+            'id' => $customer->id, 'name' => $name, 'platform_buyer_id' => $buyer,
+            'contact' => ['id' => $payload['customer_contact_id'], 'name' => $contactName ?: null, 'phone' => $contactPhone ?: null],
+            'address' => $shipping,
+        ]);
 
         return $payload;
     }
@@ -260,11 +287,13 @@ class SalesOrderSnapshotService
     private function address(SalesCustomer $customer, ?int $id): ?SalesCustomerAddress
     {
         if ($id) {
-            return SalesCustomerAddress::query()
+            $address = SalesCustomerAddress::query()
                 ->where('customer_id', $customer->id)
                 ->where('status', 'enabled')
                 ->lockForUpdate()
-                ->findOrFail($id);
+                ->find($id);
+            if (!$address) throw ValidationException::withMessages(['customer_address_id' => '所选收货地址不可用，请重新选择该客户的启用地址。']);
+            return $address;
         }
 
         return $customer->addresses()->where('status', 'enabled')->orderByDesc('is_default')->first();

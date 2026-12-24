@@ -29,8 +29,10 @@ final class CrmOrderCustomerResolver
         private readonly SalesCustomerOrderDetailsService $details,
     ) {}
 
-    public function resolve(array &$payload, ?int $currentCustomerId = null, ?object $actor = null, bool $receiverOnly = false): SalesCustomer
-    {
+    public function resolve(
+        array &$payload, ?int $currentCustomerId = null, ?object $actor = null, bool $receiverOnly = false,
+        bool &$canSyncAddress = false,
+    ): SalesCustomer {
         $actor ??= request() ? app(AuthContextService::class)->currentUser(request()) : null;
         $created = false;
         $requested = !empty($payload['customer_id'])
@@ -79,13 +81,19 @@ final class CrmOrderCustomerResolver
         if ($contactName === '' && $kind === 'individual') $contactName = $customer->customer_name;
         $contactPhone = trim((string) ($payload['contact_phone'] ?? $payload['customer_phone'] ?? '')) ?: null;
         $fullAddress = trim((string) ($payload['full_address'] ?? $payload['address'] ?? ''));
-        // 订单协作只允许维护本单快照，不能借自动整理覆盖客户主档或默认联系人、地址。
-        // 商机带出的客户可能只有联系人、没有地址 ID。本单收件地址不能据此变成客户默认地址。
+        // 商机仅限制联系人自动整理。结构化收货地址按锁内核定的客户编辑权同步，
+        // 等快照服务解析出本单最终收件人和地址后再决定复用或追加，不能由前端传入授权。
+        $canSyncAddress = $created || !empty($abilities['edit']);
         $writeDetails = $created || (!$receiverOnly && !empty($abilities['edit']));
-        if ($writeDetails && empty($payload['customer_contact_id'])) {
+        // 只选地址簿记录时，收件人要从该记录读取，不能先把客户名当成新联系人写回。
+        $addressOnly = !empty($payload['customer_address_id']) && blank($payload['contact_name'] ?? null) && !$contactPhone;
+        if ($writeDetails && !$addressOnly && empty($payload['customer_contact_id'])) {
             $payload['customer_contact_id'] = $this->details->contact($customer, $contactName, $contactPhone)?->id;
         }
-        if ($writeDetails && empty($payload['customer_address_id'])) {
+        // 旧客户端只能给尚无结构化默认地址的客户整理文本，不能把已维护的地区冲掉。
+        if ($writeDetails && $fullAddress !== '' && empty($payload['customer_address_id'])
+            && !array_key_exists('shipping_region_id', $payload) && !array_key_exists('shipping_detail_address', $payload)
+            && !$customer->addresses()->where('status', 'enabled')->where('is_default', true)->whereNotNull('region_id')->exists()) {
             $payload['customer_address_id'] = $this->details->address($customer, $fullAddress, $contactName, $contactPhone, CrmCustomerDedupeService::dedupeKey($fullAddress))?->id;
         }
         $payload['customer_id'] = $customer->id;

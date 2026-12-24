@@ -137,7 +137,7 @@ Do not change layout without approval.
                 </div>
                 <div v-if="!platformPaymentOnly" class="field">
                   <label>贸易类型</label>
-                  <el-radio-group v-model="form.trade_type" size="small" class="erp-segmented-radio">
+                  <el-radio-group v-model="form.trade_type" size="small" class="erp-segmented-radio" @change="handleTradeTypeChange">
                     <el-radio-button label="domestic">内贸订单</el-radio-button>
                     <el-radio-button label="foreign">外贸出口</el-radio-button>
                   </el-radio-group>
@@ -160,9 +160,10 @@ Do not change layout without approval.
                     </template>
                     <order-field v-if="isOnlinePlatform || platformPaymentOnly" v-bind="errorField('platform_payment_confirmed')" class="platform-payment-field">
                       <div class="platform-payment-inline">
-                        <el-checkbox v-model="platformPaymentChecked" :disabled="!canCheckPlatformPayment || platformPaymentSaving">已核对买家在平台付清</el-checkbox>
-                        <span v-if="platformPaymentDisabledReason" class="platform-inline-meta" :title="platformPaymentDisabledReason">· {{ platformPaymentDisabledReason }}</span>
-                        <span v-else class="platform-inline-meta">· 应收 <strong class="platform-amount">{{ money(platformPaymentAmount) }}</strong> {{ form.currency || 'CNY' }}</span>
+                        <el-checkbox v-model="platformPaymentChecked" :disabled="!canCheckPlatformPayment || saving || platformPaymentSaving">已核对买家在平台付清</el-checkbox>
+                        <span class="platform-inline-meta">应收 <strong class="platform-amount">{{ money(platformPaymentAmount) }} {{ form.currency || 'CNY' }}</strong></span>
+                        <span v-if="platformPaymentDisabledReason" class="platform-inline-meta">{{ platformPaymentDisabledReason }}</span>
+                        <span v-else-if="platformPaymentAutoReset && !platformPaymentChecked && !fieldErrors.platform_payment_confirmed" class="platform-inline-meta platform-reset-tip" role="status">金额或平台信息已变更，请重新勾选确认</span>
                         <el-button v-if="standalonePlatformPayment && canCheckPlatformPayment" size="mini" type="success" class="btn-emerald-primary platform-save-btn" :loading="platformPaymentSaving" :disabled="saving || !platformPaymentChoiceChanged" @click="savePlatformPayment">{{ !platformPaymentChecked && savedPlatformReceipt ? '撤销原核对' : '保存核对' }}</el-button>
                       </div>
                     </order-field>
@@ -238,13 +239,6 @@ Do not change layout without approval.
             </div>
           </div>
           <div class="customer-body">
-            <div class="smart-parse-cabin">
-              <div class="smart-parse-head">
-                <span class="smart-sparkle">✦</span>
-                <span class="smart-title">智能地址解析粘贴板</span>
-              </div>
-              <el-input v-model="customerRawText" type="textarea" :rows="2" :disabled="opportunityContextLoading" placeholder="粘贴姓名、电话、地址，自动识别并回填" @input="recognizeCustomerInfo" />
-            </div>
             <div class="field-grid grid-cols-2">
               <order-field v-bind="errorField('customer_id')" class="field span-2">
                 <label class="required">客户名称</label>
@@ -267,15 +261,27 @@ Do not change layout without approval.
               </order-field>
               <order-field v-bind="errorField('contact_name')" class="field">
                 <label>收货联系人</label>
-                <el-input v-model="form.contact_name" size="small" placeholder="企业联系人或收件人" />
+                <el-input v-model="form.contact_name" size="small" placeholder="企业联系人或收件人" @input="detachChangedAddress" />
               </order-field>
               <order-field v-bind="errorField('customer_phone')" class="field">
                 <label>联系电话</label>
-                <el-input v-model="form.customer_phone" :class="{ 'ai-review-field': aiPrefill }" size="small" placeholder="手机或固话" />
+                <el-input v-model="form.customer_phone" :class="{ 'ai-review-field': aiPrefill }" size="small" placeholder="手机或固话" @input="detachChangedAddress" />
               </order-field>
-              <order-field v-bind="errorField('full_address')" class="field span-full">
-                <label>收货详细地址</label>
-                <el-input v-model="form.full_address" type="textarea" :rows="2" placeholder="省 / 市 / 区 / 详细地址" />
+              <order-field v-bind="errorField('shipping_region_id')" class="field span-full">
+                <label :class="{ required: requiresDelivery }">收货省 / 市 / 区</label>
+                <customer-region-select
+                  v-model="form.shipping_region_id"
+                  :default-country-id="form.trade_type === 'domestic' ? 8 : null"
+                  :columns="4"
+                  :disabled="!canEditOrder || opportunityContextLoading"
+                  :legacy-label="legacyRegionHint"
+                  @input="detachChangedAddress"
+                  @path-change="onRegionPathChange"
+                />
+              </order-field>
+              <order-field v-bind="errorField('shipping_detail_address')" class="field span-full">
+                <label :class="{ required: requiresDelivery }">详细地址（街道/门牌号）</label>
+                <el-input v-model.trim="form.shipping_detail_address" size="small" maxlength="400" :disabled="!canEditOrder || opportunityContextLoading" placeholder="填写街道、路名、门牌号、园区/楼栋等（不含省市区）" @input="detachChangedAddress" />
               </order-field>
             </div>
           </div>
@@ -599,7 +605,11 @@ Do not change layout without approval.
             <div class="panel-title-wrap">
               <h3>合同附件 <span class="count-pill is-emerald">{{ contractFiles.length }} 个</span></h3>
             </div>
-            <el-button size="mini" plain icon="el-icon-folder-opened" @click="contractDialogVisible=true">查看清单 ({{ contractFiles.length }})</el-button>
+            <div class="contract-header-actions">
+              <el-button v-if="canUploadAttachment && !!form.opportunity_id" size="mini" plain icon="el-icon-folder-add" class="btn-pick-opportunity-file"
+                :disabled="saveBusy" @click="opportunityAttachmentVisible = true">从商机选择</el-button>
+              <el-button size="mini" plain icon="el-icon-folder-opened" @click="contractDialogVisible=true">查看清单 ({{ contractFiles.length }})</el-button>
+            </div>
           </div>
           <div v-if="canUploadAttachment" class="contract-upload-list">
             <el-upload v-for="rule in contractAttachmentRules" :key="rule.type" action="#" :accept="rule.accept" :auto-upload="false" :show-file-list="false" :on-change="file => addContractFile(file, rule)">
@@ -622,6 +632,14 @@ Do not change layout without approval.
 
     <system-record-picker :visible.sync="shareDialogVisible" :request="loadShareUsers" :value="selectedShareUsers" :categories="shareDepartmentTree" :config="{ title: '选择共享销售人员', placeholder: '销售人员姓名 / 账号' }" :columns="[{ prop: 'nickname', label: '销售人员姓名' }, { prop: 'username', label: '账号' }]" @confirm="selectShareUsers" />
 
+    <opportunity-attachment-picker-dialog
+      :visible.sync="opportunityAttachmentVisible"
+      :opportunity-id="form.opportunity_id"
+      :sales-order-id="isEdit ? form.id : null"
+      :draft-token="form.draft_token"
+      :existing-crm-attachment-ids="existingContractCrmAttachmentIds"
+      @imported="appendImportedContractFiles"
+    />
     <el-dialog title="合同附件清单" :visible.sync="contractDialogVisible" width="640px" append-to-body>
       <el-table :data="contractFiles" border size="mini" empty-text="暂无合同附件">
         <el-table-column label="序号" width="44" align="center">
@@ -651,12 +669,13 @@ Do not change layout without approval.
 
 <script>
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
-import { formatMoney as displayMoney } from '../../../utils/money.js'
+import { formatMoney as displayMoney, settlementAmount } from '../../../utils/money.js'
 import { erpDateTime } from '../../../utils/dateTime'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import ProductSkuPicker from '@/components/sales/ProductSkuPicker.vue'
 import { bomOptionValue, configureBomOptions, selectedBomOptions } from '@/components/sales/orderLineOptions'
 import SalesOrderAttachmentPreviewDialog from '@/components/sales/SalesOrderAttachmentPreviewDialog.vue'
+import OpportunityAttachmentPickerDialog from '@/components/sales/OpportunityAttachmentPickerDialog.vue'
 import { attachmentError, contractAttachmentRules, lineAttachmentRules } from '@/components/sales/attachmentRules'
 import SalesOrderConfirmedDrawings from '@/components/sales/SalesOrderConfirmedDrawings.vue'
 import OrderField from '@/components/sales/OrderField.vue'
@@ -664,6 +683,7 @@ import { confirmedFileCount, confirmedFiles } from '@/components/sales/Confirmed
 import OrderEditImpactDialog from '@/components/sales/OrderEditImpactDialog.vue'
 import { legacyMediaUrl, ossImageThumbUrl } from '@/utils/legacyMedia'
 import CustomerPicker from '@/components/sales/CustomerPicker.vue'
+import CustomerRegionSelect from '@/components/sales/CustomerRegionSelect.vue'
 import CrmIdentityReviewDialog from '@/components/crm/CrmIdentityReviewDialog.vue'
 import { getCrmOpportunity, getCrmOpportunityOrderContext, crmError } from '@/api/erp/crm'
 import WarehouseManagerPicker from '@/components/master/WarehouseManagerPicker.vue'
@@ -763,7 +783,7 @@ const emptyLine = () => ({
 
 export default {
   mixins: [cachedPageRoute],
-  components: { EntityDetailDialogHost, ProductSkuPicker, CustomerPicker, CrmIdentityReviewDialog, WarehouseManagerPicker, SalesCarrierPicker, SystemRecordPicker, SalesOrderAttachmentPreviewDialog, SalesOrderConfirmedDrawings, OrderEditImpactDialog, OrderField },
+  components: { EntityDetailDialogHost, ProductSkuPicker, CustomerPicker, CustomerRegionSelect, CrmIdentityReviewDialog, WarehouseManagerPicker, SalesCarrierPicker, SystemRecordPicker, SalesOrderAttachmentPreviewDialog, OpportunityAttachmentPickerDialog, SalesOrderConfirmedDrawings, OrderEditImpactDialog, OrderField },
   data: () => ({
     fieldErrors: {},
     aiPrefilling: false,
@@ -779,10 +799,13 @@ export default {
     contractAttachmentRules,
     lineAttachmentRules,
     fileCategory: lineAttachmentRules[0].label,
-    customerRawText: '',
+    selectedRegionPath: [],
+    selectedRegionHasChildren: false,
+    legacyFullAddress: '',
     shareDialogVisible: false,
     shareDepartments: [],
     contractDialogVisible: false,
+    opportunityAttachmentVisible: false,
     previewVisible: false,
     previewFile: null,
     frozenDrawingSources: {},
@@ -794,6 +817,7 @@ export default {
     impactSubmitting: false,
     impactSubmitError: '',
     impactPayload: null,
+    impactPlatformPaymentBasis: null,
     editOrderMeta: null,
     opportunityContextLoading: false,
     opportunityContextError: '',
@@ -830,6 +854,7 @@ export default {
       sales_order_no: '',
       origin_order_no: '',
       trade_type: 'domestic',
+      currency: undefined,
       order_source: 'manual',
       platform: '',
       platform2: '',
@@ -845,6 +870,8 @@ export default {
       customer_id: null,
       customer_contact_id: null,
       customer_address_id: null,
+      shipping_region_id: null,
+      shipping_detail_address: '',
       contact_name: '',
       customer_name: '',
       customer_kind: 'individual',
@@ -904,6 +931,22 @@ export default {
     },
     saveBusy() {
       return this.aiPrefilling || this.saving || this.reservingNumber || this.impactRechecking || this.impactSubmitting || this.platformPaymentSaving || this.deletingFiles.length > 0
+    },
+    requiresDelivery() {
+      return this.form.lines.some(row => row.sku_id && this.lineNeedsItem(row) && Number(row.order_qty) > Number(row.cancelled_qty || 0))
+    },
+    legacyRegionHint() {
+      return this.legacyFullAddress && !this.form.shipping_region_id ? `原地址 ${this.legacyFullAddress}，请补选省/市/区并填写街道门牌` : ''
+    },
+    shippingPathReady() {
+      const path = this.selectedRegionPath
+      return !!path.length && Number(path[path.length - 1].id) === Number(this.form.shipping_region_id)
+    },
+    shippingFullAddress() {
+      // 内贸默认展示国家时尚未选定收货地区，不能把“中国”作为销售填写的地址保存。
+      const names = this.shippingPathReady ? this.selectedRegionPath.map(row => row.name) : []
+      const address = [...names, this.form.shipping_detail_address].filter(Boolean).join(' ')
+      return address || (!this.form.shipping_region_id ? this.legacyFullAddress : '')
     },
     customerLocked() {
       return Boolean(this.form.opportunity_id || (!this.isEdit && this.pageRoute.query.opportunity_id))
@@ -979,7 +1022,8 @@ export default {
       return this.platformPaymentChecked !== this.savedPlatformPayment || (!this.platformPaymentChecked && this.savedPlatformReceipt)
     },
     standalonePlatformPayment() {
-      return this.isConfirmedEdit || this.platformPaymentOnly
+      return this.platformPaymentOnly || (this.isConfirmedEdit && !this.platformPaymentBasisChanged &&
+        this.editOrderMeta.allowed_actions?.platform_payment_confirm && Boolean(this.editOrderMeta.funding_status?.platform_payment_token))
     },
     canRecordPlatformPayment() {
       const actions = this.editOrderMeta?.allowed_actions
@@ -991,10 +1035,7 @@ export default {
         if (!this.isOnlinePlatform) return '先选线上成交平台'
         if (this.platformChildrenOptions.length && !this.form.platform2) return '先选子平台'
         if (!this.form.origin_order_no) return '先填原始单号'
-        if (this.isConfirmedEdit && this.platformPaymentBasisChanged) return '订单修改生效后核对'
-      }
-      if (this.standalonePlatformPayment && (!this.editOrderMeta?.allowed_actions?.platform_payment_confirm ||
-        !this.editOrderMeta?.funding_status?.platform_payment_token)) return '当前订单无法核对'
+      } else if (!this.editOrderMeta?.funding_status?.platform_payment_token) return '当前订单无法核对'
       return ''
     },
     canCheckPlatformPayment() {
@@ -1003,19 +1044,42 @@ export default {
     platformPaymentError() {
       if (this.platformPaymentDisabledReason) return '请先补全线上平台与原始单号，再核对并勾选“已核对买家在平台付清”'
       if (this.platformPaymentAutoReset) return '订单金额或平台信息已变更，请重新核对并勾选“已核对买家在平台付清”'
+      if (this.isConfirmedEdit) return '保存修改前请先核对并勾选“已核对买家在平台付清”'
       return '线上平台订单确认前请先核对并勾选“已核对买家在平台付清”'
     },
     platformPaymentFormAmount() {
-      // 草稿按含税价核对，已保存订单的应收以服务端结算为准。
-      const round = value => Math.sign(value) * Math.round(Math.abs(value) * 10000) / 10000
-      const lines = this.form.lines.reduce((sum, line) => {
-        const amount = round(round(Number(line.order_qty || 0)) * round(Number(line.unit_price || 0)) * Number(line.discount_rate ?? 1))
-        let taxRate = Number(line.tax_rate || 0)
-        if (taxRate > 1) taxRate /= 100
+      // 与订单行结算精度一致，逐行计税后加运费，最后按分结算。
+      const round = (value, scale = 10000) => Math.sign(value) * Math.round(Math.abs(value) * scale) / scale
+      const lineAmount = (line, qty) => {
+        const price = round(Number(line.unit_price || 0))
+        const amount = round(round(qty) * price * round(Number(line.discount_rate ?? 1), 1000000))
+        let taxRate = round(Number(line.tax_rate || 0), 1000000)
+        if (taxRate > 1) taxRate = round(taxRate / 100, 1000000)
         const taxed = line.price_tax_mode === 'tax_exclusive' ? amount + round(amount * taxRate) : amount
-        return sum + (line.line_type === 'deduction' ? -Math.abs(taxed) : taxed)
-      }, 0)
-      return round(lines + Number(this.form.freight_amount || 0))
+        return line.line_type === 'deduction' ? -Math.abs(taxed) : taxed
+      }
+      // 正式改单只对未发余额改价。删除剩余需求时，已发部分也仍按原价计入合同。
+      const protectedLines = new Map((this.isConfirmedEdit ? this.editOrderMeta.lines || [] : [])
+        .filter(line => Number(line.edit_protected_qty) > Number(line.cancelled_qty || 0))
+        .map(line => [line.id, line]))
+      let total = Number(settlementAmount(this.form.freight_amount || 0))
+      for (const line of this.form.lines) {
+        const original = protectedLines.get(line.id)
+        let qty = Number(line.order_qty || 0)
+        if (original) {
+          protectedLines.delete(line.id)
+          const fixed = Number(original.edit_protected_qty)
+          if (Number(original.sku_id) !== Number(line.sku_id) || Math.abs(Number(original.unit_price)) !== Math.abs(Number(line.unit_price)) ||
+            Number(original.discount_rate) !== Number(line.discount_rate) || Number(original.tax_rate) !== Number(line.tax_rate) ||
+            original.price_tax_mode !== line.price_tax_mode) {
+            total += lineAmount(original, fixed)
+            qty = Math.max(0, qty - fixed)
+          }
+        }
+        total += lineAmount(line, qty)
+      }
+      for (const line of protectedLines.values()) total += lineAmount(line, Number(line.edit_protected_qty))
+      return round(total)
     },
     platformPaymentBasis() {
       return JSON.stringify([this.form.platform, this.form.platform2, this.form.origin_order_no,
@@ -1025,8 +1089,10 @@ export default {
       return this.platformPaymentBasis !== this.savedPlatformPaymentBasis
     },
     platformPaymentAmount() {
-      const saved = this.editOrderMeta?.funding_status?.net_receivable_amount
-      return saved == null || (!this.platformPaymentOnly && this.platformPaymentBasisChanged) ? this.platformPaymentFormAmount : saved
+      const funding = this.editOrderMeta?.funding_status
+      if (funding?.net_receivable_amount != null && (this.platformPaymentOnly || !this.platformPaymentBasisChanged)) return funding.net_receivable_amount
+      // 退货抵扣冲减应收，已退款额只冲减实收，不能再减一次。
+      return Math.max(0, Number(settlementAmount(this.platformPaymentFormAmount)) - Number(funding?.return_credit_amount || 0))
     },
     platformPaymentChecked: {
       get() { return Boolean(this.checkedPlatformPaymentBasis) && this.checkedPlatformPaymentBasis === this.platformPaymentSelectionBasis },
@@ -1114,6 +1180,9 @@ export default {
     },
     contractFiles() {
       return (this.form.contract_attachment_snapshot && this.form.contract_attachment_snapshot.files) || []
+    },
+    existingContractCrmAttachmentIds() {
+      return this.contractFiles.map(file => file.source_crm_attachment_id).filter(Boolean)
     }
   },
   async created() {
@@ -1159,13 +1228,7 @@ export default {
       if (this.fieldErrors.platform_payment_confirmed === previous) this.fieldErrors.platform_payment_confirmed = message
     },
     platformPaymentBasis() {
-      if (!this.standalonePlatformPayment) this.resetPlatformPaymentCheck()
-    },
-    'form.trade_type'() {
-      if (this.form.platform && !this.platformOptions.some(item => String(item.id) === String(this.form.platform))) {
-        this.form.platform = ''
-        this.handlePlatformChange()
-      }
+      this.resetPlatformPaymentCheck()
     },
     selectedLine(row) {
       if (!row || !this.isLineExpanded(row)) this.expandedLineKeys = this.expandedLineKeys.filter(key => this.invalidLineKeys.has(key))
@@ -1303,9 +1366,11 @@ export default {
       if (!aiPrefill || this.isEdit || this.saveBusy) return
       // 仅回退本次带入且尚未更改的值，商机锁定客户、手改明细、附件及后来新增的行均保留。
       if (!this.customerLocked && aiPrefill.customer?.some(field => field.key === 'customer_snapshot' && field.applied === form.customer_snapshot)) {
+        this.legacyFullAddress = ''
         aiPrefill.customer.forEach(({ key, before, applied }) => {
           if (form[key] === applied) form[key] = before
         })
+        form.customer_address_id = null
         if (this.delegatedSalesUser) {
           this.selectedSalesUser = this.delegatedSalesUser = null
           this.defaultSalesUser()
@@ -1323,6 +1388,7 @@ export default {
       this.aiPrefill = null
     },
     async initializeCreateForm() {
+      this.legacyFullAddress = ''
       this.fieldErrors = {}
       this.aiPrefill = null
       this.aiPrefilling = false
@@ -1353,13 +1419,21 @@ export default {
         const { data } = await getCrmOpportunityOrderContext(id)
         if (this._isDestroyed || this.isEdit || this.form !== form || String(this.pageRoute.query.opportunity_id) !== String(id)) return
         const context = data.data || data
-        this.applyCustomer({ ...context.customer, contact_name: context.contact_name, contact_phone: context.contact_phone })
+        this.applyCustomer({
+          ...context.customer,
+          addresses: context.customer_addresses ?? context.customer.addresses,
+          contact_name: context.contact_name,
+          contact_phone: context.contact_phone
+        })
         this.form.opportunity_id = context.opportunity_id
         this.sourceOpportunity = context.opportunity || {}
         this.form.customer_contact_id = context.customer_contact_id || null
         this.form.currency = context.currency || 'CNY'
         this.form.order_source = 'crm_clue'
-        if (['domestic','foreign'].includes(context.trade_type)) this.form.trade_type = context.trade_type
+        if (['domestic', 'foreign'].includes(context.trade_type)) this.form.trade_type = context.trade_type
+        if (context.platform) this.form.platform = String(context.platform)
+        if (context.platform2) this.form.platform2 = String(context.platform2)
+        if (context.platform_buyer_id) this.form.platform_buyer_id = String(context.platform_buyer_id)
         this.delegatedSalesUser = context.delegated_sales_user || null
         if (this.delegatedSalesUser) this.salesUserPickerVisible = false
         if (this.delegatedSalesUser || !form.sales_user_legacy_id) {
@@ -1435,6 +1509,7 @@ export default {
         sales_order_no: '',
         origin_order_no: '',
         trade_type: 'domestic',
+        currency: undefined,
         order_source: 'manual',
         platform: '',
         platform2: '',
@@ -1450,6 +1525,8 @@ export default {
         opportunity_id: null,
         customer_contact_id: null,
         customer_address_id: null,
+        shipping_region_id: null,
+        shipping_detail_address: '',
         contact_name: '',
         customer_name: '',
         customer_kind: 'individual',
@@ -1520,6 +1597,16 @@ export default {
       }
       this.shareUserOptions = (data.share_users || []).map(user => ({ id: String(user.user_id), nickname: user.display_name }))
       const formData = { ...data }
+      this.legacyFullAddress = ''
+      const shipping = data.shipping_address_snapshot || {}
+      // 旧快照曾把省市区整段写进 detail_address，不能再当成街道拼一次。新草稿可只填门牌暂存。
+      const detail = shipping.region_id !== undefined ? (shipping.detail_address || '') : ''
+      if (!shipping.region_id && !detail) {
+        this.legacyFullAddress = shipping.full_address || data.full_address || shipping.address || data.address || shipping.detail_address || ''
+      }
+      delete formData.customer_addresses
+      delete formData.can_sync_address
+      delete formData.shipping_address_snapshot
       delete formData.external_order_no
       delete formData.delegated_sales_user
       delete formData.contact_phone
@@ -1528,7 +1615,11 @@ export default {
       this.form = {
         ...withoutInternalFreight(this.form),
         ...formData,
-        customer_phone: data.customer_phone ?? data.contact_phone ?? '',
+        customer_address_id: data.customer_address_id ?? shipping.address_id ?? null,
+        shipping_region_id: Number(shipping.region_id) || null,
+        shipping_detail_address: detail,
+        contact_name: data.contact_name ?? shipping.receiver_name ?? '',
+        customer_phone: data.customer_phone ?? data.contact_phone ?? shipping.receiver_phone ?? '',
         is_urgent: Boolean(data.is_urgent ?? data.quickly),
         is_delay: Boolean(data.is_delay ?? data.delay),
         opportunity_id: data.opportunity_id || (data.crm_opportunity_order && data.crm_opportunity_order.opportunity_id) || null,
@@ -1780,16 +1871,20 @@ export default {
         }
       }
       const contact = (row.contacts || []).find(item => item.is_default) || (row.contacts || [])[0] || null
-      const address = (row.addresses || []).find(item => item.is_default) || (row.addresses || [])[0] || null
+      const addresses = (row.addresses || []).filter(item => !item.status || item.status === 'enabled')
+      const address = addresses.find(item => item.is_default) || addresses[0]
       this.form.customer_id = row.id
       this.form.customer_contact_id = contact && contact.id
-      this.form.customer_address_id = address && address.id
       this.form.customer_name = row.customer_name
       this.form.customer_kind = row.customer_kind || 'individual'
       this.form.platform_buyer_id = row.platform_buyer_id || ''
-      this.form.customer_phone = (contact && (contact.mobile || contact.phone)) || row.contact_phone || ''
-      this.form.contact_name = (contact && contact.contact_name) || row.contact_name || ''
-      this.form.full_address = (address && address.full_address) || row.full_address || row.address || ''
+      // 地址簿中的收件人可能与客户联系人不同，不能用另一人的电话补空。
+      this.form.contact_name = address ? (address.receiver_name || row.customer_name) : (contact?.contact_name || row.contact_name || '')
+      this.form.customer_phone = address ? (address.receiver_phone || '') : (contact?.mobile || contact?.phone || row.contact_phone || '')
+      this.form.customer_address_id = address?.id || null
+      this.form.shipping_region_id = Number(address?.region_id) || null
+      this.form.shipping_detail_address = address?.region_id ? (address.detail_address || '') : ''
+      this.legacyFullAddress = address?.region_id ? '' : (address?.full_address || address?.detail_address || row.full_address || row.address || '')
       this.form.customer_snapshot = {
         id: row.id,
         legacy_customer_id: row.legacy_customer_id,
@@ -1797,6 +1892,21 @@ export default {
         contact_name: (contact && contact.contact_name) || row.contact_name,
         contact_phone: (contact && (contact.mobile || contact.phone)) || row.contact_phone,
         full_address: (address && address.full_address) || row.full_address || row.address || ''
+      }
+    },
+    onRegionPathChange(path, hasChildren) {
+      this.selectedRegionPath = path
+      this.selectedRegionHasChildren = hasChildren
+    },
+    detachChangedAddress() {
+      // 收件人、电话、地区或门牌被手改后，由后端按新内容及客户编辑权限去重关联。
+      this.form.customer_address_id = null
+    },
+    handleTradeTypeChange() {
+      // 只在销售手动切换内外贸时清理不适用的平台，避免选项尚未返回就清空商机回填值。
+      if (this.form.platform && !this.platformOptions.some(item => String(item.id) === this.form.platform)) {
+        this.form.platform = ''
+        this.handlePlatformChange()
       }
     },
     handlePlatformChange() {
@@ -1807,9 +1917,8 @@ export default {
       this.resetPlatformPaymentCheck()
     },
     resetPlatformPaymentCheck() {
-      if (this.standalonePlatformPayment) {
-        this.platformPaymentChecked = !this.platformPaymentBasisChanged && this.savedPlatformPayment
-      } else if (this.checkedPlatformPaymentBasis && this.checkedPlatformPaymentBasis !== this.platformPaymentBasis) {
+      if (this.platformPaymentOnly) return
+      if (this.checkedPlatformPaymentBasis && this.checkedPlatformPaymentBasis !== this.platformPaymentBasis) {
         // 平台选择事件可能早于金额等字段的侦听器执行。只记录真实失效，手工取消不提示金额变更。
         this.platformPaymentAutoReset = true
         this.checkedPlatformPaymentBasis = null
@@ -2021,11 +2130,13 @@ export default {
       this.$set(line, 'drawing_snapshot', { ...(line.drawing_snapshot || {}), confirmed_versions: versions })
     },
     mapAttachment(item) {
+      const contractRule = contractAttachmentRules.find(rule => rule.type === (item.attachment_type || item.file_type))
       return {
         attachment_id: item.attachment_id || item.id,
         uid: item.attachment_id || item.id,
         file_name: item.file_name || item.original_name,
-        file_type: item.file_type || item.attachment_type || '其他附件',
+        file_type: contractRule?.label || item.file_type || item.attachment_type || '其他附件',
+        source_crm_attachment_id: item.source_crm_attachment_id || undefined,
         url: item.url,
         file_hash: item.file_hash,
         uploaded_at: item.uploaded_at,
@@ -2070,7 +2181,7 @@ export default {
       const field = String(this.pageRoute.query.focus || '')
       if (!field) return
       let selector = '.order-basic-card'
-      if (field === 'customer') selector = '.customer-card'
+      if (['customer', 'customer_address_id', 'full_address', 'shipping_region_id', 'shipping_detail_address'].includes(field)) selector = '.customer-card'
       else if (field === 'default_carrier_id') selector = '.logistics-card'
       else if (field === 'origin_order_no') selector = '#sales-original-order-no'
       else if (field === 'lines' || field.startsWith('lines.')) selector = '.order-lines'
@@ -2110,60 +2221,6 @@ export default {
     shareUserName(id) {
       const user = this.shareUserOptions.find(item => String(item.id) === String(id))
       return user ? user.nickname : id
-    },
-    recognizeCustomerInfo(value) {
-      const raw = String(value || '').replace(/(?:收件人|收货人|姓名|联系电话|手机号码?|电话|收货地址|详细地址|地址)\s*[:：]/g, ' ')
-        .replace(/[，,]/g, ' ').replace(/\s+/g, ' ').trim()
-      if (!raw) return
-      const phoneMatch = raw.match(/1[3-9]\d{9}|(?:0\d{2,3}[-\s]?)?\d{7,8}/)
-      const phone = phoneMatch ? phoneMatch[0].replace(/\s+/g, '') : ''
-      const looksAddress = text => /(省|市|区|县|镇|乡|街道|路|街|号|村|小区|公司|园区|室|栋|单元|楼|座|巷|弄)/.test(text)
-      let name = ''
-      let address = ''
-      if (phoneMatch) {
-        const before = raw.slice(0, phoneMatch.index).trim()
-        const after = raw.slice(phoneMatch.index + phoneMatch[0].length).trim()
-        if (before && after) {
-          if (before.length <= 8 && !looksAddress(before)) {
-            name = before
-            address = after
-          } else if (after.length <= 8 && !looksAddress(after)) {
-            name = after
-            address = before
-          } else {
-            address = looksAddress(after) ? after : before
-            name = (looksAddress(before) ? after : before).split(' ')[0]
-          }
-        } else {
-          const remain = (before || after).trim()
-          if (looksAddress(remain)) {
-            const tokens = remain.split(' ').filter(Boolean)
-            const shortToken = tokens.find(item => item.length >= 2 && item.length <= 5 && !looksAddress(item))
-            name = shortToken || ''
-            address = shortToken ? remain.replace(shortToken, '').trim() : remain
-          } else {
-            name = remain
-          }
-        }
-      } else if (looksAddress(raw)) {
-        const [first, ...rest] = raw.split(' ')
-        if (rest.length && /^[\u4e00-\u9fff]{2,5}$/.test(first) && !looksAddress(first) && looksAddress(rest.join(' '))) {
-          name = first
-          address = rest.join(' ')
-        } else address = raw
-      } else {
-        name = raw
-      }
-      if (phone) this.form.customer_phone = phone
-      // 已选客户（含商机锁客）和收件人可以不同，粘贴不改变客户、联系人及来源关联。
-      if (name && (this.customerLocked || this.form.customer_id)) {
-        this.form.contact_name = name
-      } else if (name) {
-        this.form.customer_name = name
-        if (this.form.customer_kind === 'individual') this.form.contact_name = name
-        this.$set(this.form.customer_snapshot, 'name', name)
-      }
-      if (address) this.form.full_address = address
     },
     async addLineFileForRow(file, row) {
       if (!this.canUploadAttachment || !this.form.lines.includes(row)) return false
@@ -2253,29 +2310,17 @@ export default {
         this.$message.error(message)
         return false
       }
-      const uploaded = data.data
-      const files = this.contractFiles
-      files.push({
-        attachment_id: uploaded.id,
-        uid: uploaded.id,
-        file_name: uploaded.original_name,
-        file_type: rule.label,
-        remark: '',
-        file_hash: uploaded.file_hash,
-        uploaded_at: uploaded.uploaded_at,
-        file_size: uploaded.file_size,
-        mime_type: uploaded.mime_type,
-        uploaded_by: uploaded.uploaded_by,
-        version_no: uploaded.version_no || 1,
-        status: uploaded.status || 'active',
-        temporary: Boolean(uploaded.temporary),
-        can_preview: uploaded.can_preview === true,
-        can_download: uploaded.can_download !== false,
-        can_delete: uploaded.can_delete === true
-      })
-      this.form.contract_attachment_snapshot = { files }
+      this.appendImportedContractFiles([data.data])
       this.$message.success(`${rule.label} 已加入附件清单`)
       return false
+    },
+    appendImportedContractFiles(attachments) {
+      const files = [...this.contractFiles]
+      for (const attachment of attachments) {
+        const file = this.mapAttachment(attachment)
+        if (!files.some(item => item.attachment_id === file.attachment_id)) files.push(file)
+      }
+      this.form.contract_attachment_snapshot = { files }
     },
     canDeleteAttachment(file) {
       return this.canEditOrder && this.$can('sales_order.delete_attachment') && file?.can_delete === true &&
@@ -2485,13 +2530,30 @@ export default {
       this.impactPayload = { ...this.impactPayload, production_unit_selections: this.productionSelectionPayload(groups) }
       this.impactRechecking = true; this.impactSubmitError = ''
       try { const { data } = await previewSalesOrderEditImpact(this.pageRoute.params.id, this.impactPayload); this.applyImpactPreview(data.data) }
-      catch (error) { this.impactSubmitError = error.userMessage || '所选编号的修改影响读取失败，请重新选择后重试' }
+      catch (error) {
+        const issues = this.validationIssues(error).filter(issue => ['platform_payment_confirmed', 'platform_payment_token'].includes(issue.field))
+        if (this.showServerErrors(issues)) this.impactDialogVisible = false
+        else this.impactSubmitError = error.userMessage || '所选编号的修改影响读取失败，请重新选择后重试'
+      }
       finally { this.impactRechecking = false }
+    },
+    paymentPreviewCurrent() {
+      // 等待预览时表单仍允许输入，不能把旧金额的勾选带入下一次提交。
+      if (!this.impactPlatformPaymentBasis || (this.impactPlatformPaymentBasis === this.platformPaymentBasis && this.platformPaymentChecked)) return true
+      if (this.isOnlinePlatform && !this.platformPaymentChecked) {
+        this.showValidationErrors({ platform_payment_confirmed: this.platformPaymentError })
+      } else {
+        this.$message.warning('订单金额或平台信息已变更，请重新预览')
+      }
+      this.impactDialogVisible = false
+      this.impactPayload = null
+      return false
     },
     async submitImpactPreview() {
       if (this.saveBusy || !this.impactDialogVisible) return
       this.impactSubmitError = ''
       if (!this.impactPayload) { this.impactDialogVisible = false; return }
+      if (!this.paymentPreviewCurrent()) return
       if (this.impactPreview.canSubmit === false) return this.$message.error('请按本次应选数量选择具体设备或子件编号')
       if (this.impactPreview.requiresApproval && !String(this.impactReason || '').trim()) return this.$message.error('请填写本次修改的变更原因')
       this.saving = this.impactSubmitting = true
@@ -2510,6 +2572,9 @@ export default {
     },
     async savePlatformPayment() {
       if (!this.standalonePlatformPayment || !this.canCheckPlatformPayment || this.saveBusy || !this.platformPaymentChoiceChanged) return
+      await this.persistPlatformPayment()
+    },
+    async persistPlatformPayment() {
       const order = this.editOrderMeta
       const confirmed = this.platformPaymentChecked
       this.platformPaymentSaving = true
@@ -2520,7 +2585,8 @@ export default {
         })
         if (this.editOrderMeta === order && this.isPageRouteActive) {
           this.$set(order, 'funding_status', data.funding_status)
-          this.checkedPlatformPaymentBasis = this.savedPlatformPayment ? this.savedPlatformPaymentBasis : null
+          this.platformPaymentAutoReset = this.savedPlatformPayment && !this.platformPaymentOnly && this.platformPaymentBasisChanged
+          this.checkedPlatformPaymentBasis = this.savedPlatformPayment && !this.platformPaymentAutoReset ? this.savedPlatformPaymentBasis : null
           this.$message.success(data.message)
         }
       } catch (error) {
@@ -2535,7 +2601,7 @@ export default {
         purpose: 'duplicate', subject_type: this.isConfirmedEdit ? 'customer' : 'order_draft',
         subject_id: this.isConfirmedEdit ? this.form.customer_id : (this.form.id || null),
         input_snapshot: { customer_name: this.form.customer_name, customer_kind: this.form.customer_kind,
-          phones: [this.form.customer_phone].filter(Boolean), full_address: this.form.full_address || null,
+          phones: [this.form.customer_phone].filter(Boolean), full_address: this.shippingFullAddress || null,
           platform_legacy_id: Number(this.form.platform) || null, platform_buyer_id: this.form.platform_buyer_id || null }
       })
       return true
@@ -2572,14 +2638,22 @@ export default {
       const errors = {}
       if (!form.customer_id || !String(form.customer_name || '').trim()) errors.customer_id = '请选择客户'
       if (!String(form.customer_phone || '').trim()) errors.customer_phone = '请填写联系电话'
-      const delivery = form.lines.some(row => row.sku_id && this.lineNeedsItem(row) && Number(row.order_qty) > Number(row.cancelled_qty || 0))
-      const address = form.full_address || form.shipping_address_snapshot?.full_address || form.shipping_address_snapshot?.address
-      if (delivery && !String(address || '').trim()) errors.full_address = '请填写收货详细地址'
+      if (this.requiresDelivery) {
+        if (!form.shipping_region_id || !this.shippingPathReady || this.selectedRegionHasChildren) {
+          errors.shipping_region_id = '实物订单确认前请选择完整的收货省/市/区'
+        }
+        if (!form.shipping_detail_address.trim()) errors.shipping_detail_address = '实物订单确认前请填写街道门牌详细地址'
+      }
       return errors
     },
     collectValidationErrors(andConfirm) {
       const form = this.form
-      const errors = andConfirm ? this.confirmationContactErrors() : {}
+      const changedShipping = this.isConfirmedEdit && (
+        Number(form.shipping_region_id) !== Number(this.editOrderMeta.shipping_address_snapshot?.region_id || 0) ||
+        this.shippingFullAddress !== (this.editOrderMeta.full_address || '')
+      )
+      const errors = andConfirm || changedShipping ? this.confirmationContactErrors() : {}
+      if ([...form.shipping_detail_address].length > 400) errors.shipping_detail_address = '收货详细地址最多 400 个字符'
       if (!form.customer_id) errors.customer_id = this.canQueryCustomers ? '请选择客户' : '缺少客户查看权限，请联系管理员'
       if (!form.sales_user_legacy_id) errors.sales_user_legacy_id = '请选择销售人员'
       if (!form.order_time) errors.order_time = '请选择下单时间'
@@ -2587,7 +2661,8 @@ export default {
       if (this.platformChildrenOptions.length && !form.platform2) errors.platform2 = '请选择子渠道'
       const number = form.origin_order_no.trim()
       if (this.isOnlinePlatform && !number) errors.origin_order_no = '线上成交请填写原始单号'
-      if (andConfirm && !this.isConfirmedEdit && this.isOnlinePlatform && this.canRecordPlatformPayment && !this.platformPaymentChecked) {
+      if ((andConfirm || this.isConfirmedEdit || this.platformPaymentAutoReset) &&
+        this.isOnlinePlatform && this.canRecordPlatformPayment && !this.platformPaymentChecked) {
         errors.platform_payment_confirmed = this.platformPaymentError
       }
       if ([...number].length > 120 && !this.keepLegacyOriginalOrderNo()) errors.origin_order_no = '原始单号最多 120 个字符'
@@ -2629,7 +2704,8 @@ export default {
       this.$message.error({ message: `有 ${count} 项信息需要补充或修正，已标红提示`, customClass: 'sales-order-error' })
       this.$nextTick(() => {
         if (this._isDestroyed || !this.isPageRouteActive) return
-        const first = this.$el.querySelector('[data-error-field]')
+        const payment = this.canCheckPlatformPayment && this.$el.querySelector('[data-error-field="platform_payment_confirmed"]')
+        const first = payment || this.$el.querySelector('[data-error-field]')
         if (!first) return
         // 日期、筛选框与销售人员在 focus 时弹出浮层。先聚焦字段容器，避免遮住其他提示。
         const opensPicker = first.querySelector('.el-date-editor, .el-select') || first.dataset.errorField === 'sales_user_legacy_id'
@@ -2654,6 +2730,11 @@ export default {
       const errors = {}
       for (const { field, message, status } of issues) {
         if (!field || !message) continue
+        if (field === 'platform_payment_confirmed' || field === 'platform_payment_token') {
+          this.platformPaymentChecked = false
+          errors.platform_payment_confirmed = message
+          continue
+        }
         if (field === 'customer') {
           const missing = this.confirmationContactErrors()
           if (Object.keys(missing).length) Object.assign(errors, missing)
@@ -2683,10 +2764,12 @@ export default {
           continue
         }
         let key = ({ customer_name: 'customer_id', contact_phone: 'customer_phone', salesperson_id: 'sales_user_legacy_id', carrier_id: 'default_carrier_id' })[field] || field
+        if (key === 'region_id' || key === 'customer_address_id') key = 'shipping_region_id'
+        if (['full_address', 'address', 'addresses'].includes(key)) key = 'shipping_detail_address'
         if (key === 'platform' && this.platformChildrenOptions.length && /子平台|子渠道/.test(message)) key = 'platform2'
         if (key === 'platform2' && !this.platformChildrenOptions.length) key = 'platform'
-        if (['customer_id', 'customer_phone', 'full_address', 'contact_name', 'sales_user_legacy_id', 'order_time', 'platform', 'platform2',
-          'platform_buyer_id', 'origin_order_no', 'platform_payment_confirmed', 'payment_method_id', 'funding_policy_id', 'agreed_deposit_amount', 'required_delivery_date',
+        if (['customer_id', 'customer_phone', 'shipping_region_id', 'shipping_detail_address', 'contact_name', 'sales_user_legacy_id', 'order_time', 'platform', 'platform2',
+          'platform_buyer_id', 'origin_order_no', 'payment_method_id', 'funding_policy_id', 'agreed_deposit_amount', 'required_delivery_date',
           'delay_date', 'default_carrier_id', 'lines'].includes(key)) errors[key] = message
       }
       return Object.keys(errors).length > 0 && this.showValidationErrors(errors)
@@ -2714,6 +2797,11 @@ export default {
       const payload = {
         ...withoutInternalFreight(this.form),
         contact_phone: this.form.customer_phone,
+        customer_address_id: this.form.customer_address_id,
+        shipping_region_id: this.form.shipping_region_id,
+        shipping_detail_address: this.form.shipping_detail_address.trim(),
+        full_address: this.shippingFullAddress,
+        address: this.shippingFullAddress,
         quickly: this.form.is_urgent,
         delay: this.form.is_delay,
         origin_order_no: originalOrderNo || null,
@@ -2758,16 +2846,23 @@ export default {
       delete payload.creator
       delete payload.sales_channel_id
       delete payload.transaction_mode
+      delete payload.platform_payment_confirmed
+      delete payload.platform_payment_token
       if (!this.isEdit && this.effectiveDelegatedSalesUser) payload.delegated_owner_legacy_id = this.effectiveDelegatedSalesUser.id
       else delete payload.delegated_owner_legacy_id
       if (keepLegacyOriginalOrderNo) delete payload.origin_order_no
-      const paymentChoiceChanged = this.platformPaymentBasisChanged
-        ? this.platformPaymentChecked
-        : this.platformPaymentChecked !== this.savedPlatformPayment
-      if (!this.isConfirmedEdit && this.isOnlinePlatform && this.canRecordPlatformPayment && (!this.isEdit || paymentChoiceChanged)) {
-        payload.platform_payment_confirmed = this.platformPaymentChecked
+      if (this.isOnlinePlatform && this.canRecordPlatformPayment) {
+        const paymentChoiceChanged = this.platformPaymentBasisChanged
+          ? this.platformPaymentChecked
+          : this.platformPaymentChecked !== this.savedPlatformPayment
+        if (!this.isEdit || paymentChoiceChanged) payload.platform_payment_confirmed = this.platformPaymentChecked
+        // 预览和提交都使用打开订单时的令牌，退款或撤销核对后必须先读到最新状态。
+        if (this.isConfirmedEdit && payload.platform_payment_confirmed && savedOrder.funding_status?.platform_payment_token) {
+          payload.platform_payment_token = savedOrder.funding_status.platform_payment_token
+        }
       }
       if (this.isConfirmedEdit) {
+        this.impactPlatformPaymentBasis = this.isOnlinePlatform && this.canRecordPlatformPayment ? this.platformPaymentBasis : null
         payload.expected_version = this.editOrderMeta.business_version
         // 变更前后沿用同一载荷，返回修改或预览失败时保留原快照和原始定金基准。
         const cents = value => (value === null || value === undefined || value === '' ? null : Math.round(Number(value) * 100))
@@ -2784,9 +2879,13 @@ export default {
         }
         const { data } = response
         const impact = data.data
+        if (!this.paymentPreviewCurrent()) return
         if (!impact || Number(impact.change_count || 0) === 0) {
           this.impactPayload = null
           this.impactDialogVisible = false
+          if (impact && payload.platform_payment_confirmed && this.standalonePlatformPayment && this.canCheckPlatformPayment) {
+            return this.persistPlatformPayment()
+          }
           this.$message.info('未检测到需要保存的订单修改')
           return
         }
@@ -2800,11 +2899,7 @@ export default {
       const form = this.form
       const reservation = this.numberReservation
       let draftMessage = '订单草稿已保存'
-      if (this.canRecordPlatformPayment && this.platformPaymentAutoReset) {
-        draftMessage += this.isOnlinePlatform
-          ? '，金额或平台信息已变更，平台款项核对已重置，确认前请重新核对'
-          : '，成交平台已变更，原平台款项核对已重置'
-      }
+      if (this.canRecordPlatformPayment && this.platformPaymentAutoReset && !this.isOnlinePlatform) draftMessage += '，成交平台已变更，原平台款项核对已重置'
       let response
       try { response = await saveSalesOrder(payload) } catch (error) {
         const fields = error.response?.data?.errors
@@ -3302,7 +3397,7 @@ export default {
   padding: 14px 18px 16px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 14px;
 }
 .layer-block {
@@ -3314,7 +3409,7 @@ export default {
   flex: 1;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   padding: 12px 14px 14px;
   border-radius: 8px;
   background: #f8fafc;
@@ -3347,52 +3442,21 @@ export default {
   color: #94a3b8;
 }
 
-/* 客户与收货档案：置顶智能解析舱 */
+/* 客户与收货档案 */
 .customer-body {
   flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
   padding: 14px 18px 16px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 12px;
 }
 .customer-body > .field-grid {
   flex: 1;
-  align-content: space-between;
-}
-.smart-parse-cabin {
-  padding: 10px 12px 12px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #f0fdf4 0%, #f8fafc 65%, #ffffff 100%);
-  border: 1px dashed #86efac;
-}
-.smart-parse-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
-  flex-wrap: wrap;
-}
-.smart-sparkle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  background: #008b4b;
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 700;
-}
-.smart-title {
-  font-size: 12px;
-  font-weight: 700;
-  color: #00763f;
-}
-.smart-sub {
-  font-size: 12px;
-  color: #64748b;
+  align-content: flex-start;
 }
 
 /* 字段网格与控件精修 */
@@ -3536,6 +3600,7 @@ export default {
 }
 .platform-payment-field {
   flex: 0 1 auto;
+  min-width: 0;
   max-width: 100%;
 }
 .platform-payment-inline {
@@ -3593,6 +3658,10 @@ export default {
   overflow: visible;
   overflow-wrap: anywhere;
   line-height: 1.5;
+}
+.platform-payment-inline .platform-reset-tip {
+  color: #b45309;
+  font-weight: 600;
 }
 .source-opportunity-link {
   white-space: normal;
@@ -4458,6 +4527,24 @@ export default {
   background: #ecfdf5 !important;
 }
 
+.contract-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+  justify-content: flex-end;
+}
+.contract-header-actions .el-button {
+  margin: 0;
+}
+.contract-header-actions .btn-pick-opportunity-file:not(.is-disabled),
+.contract-header-actions .el-button:not(.is-disabled):hover,
+.contract-header-actions .el-button:not(.is-disabled):focus {
+  color: #008b4b;
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+}
 .contract-upload-list {
   flex: 1;
   padding: 14px 18px 16px;
@@ -4908,6 +4995,12 @@ export default {
   }
 }
 @media (max-width: 780px) {
+  .customer-card .field-grid.grid-cols-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .customer-card .field.span-2 {
+    grid-column: 1 / -1;
+  }
   .sales-form-page {
     padding: 8px 10px 20px;
   }

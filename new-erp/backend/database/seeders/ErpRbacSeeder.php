@@ -2,6 +2,7 @@
 
 namespace Database\Seeders;
 
+use App\Services\Erp\RbacBootstrapService;
 use Database\Seeders\Support\RunsSafeSeed;
 use Database\Seeders\Support\SeedSafety;
 use Illuminate\Database\Seeder;
@@ -53,6 +54,32 @@ class ErpRbacSeeder extends Seeder
             // 已有角色即使被人工清空权限，也不再恢复整组授权。
             if (!in_array($row['role_code'], $newRoleCodes, true)) continue;
             SeedSafety::restoreRows('erp_rbac_role_permissions', [['role_id' => $roleIds[$row['role_code']], 'permission_id' => $permissionIds[$row['permission_code']]]], ['role_id', 'permission_id'], null);
+        }
+        self::installCrmSettings(array_values(array_intersect_key($roleIds, array_flip($newRoleCodes))));
+    }
+
+    /** 升级时只补基础档案角色。重跑安装 Seeder 时保留管理员之后手工撤销的授权。 */
+    public static function installCrmSettings(?array $newRoleIds = null): void
+    {
+        [$code, $name, $type, $parent, $path, $component, $icon, $sort] = RbacBootstrapService::CRM_SETTINGS;
+        $parentId = DB::table('erp_rbac_permissions')->where('code', $parent)->lockForUpdate()->value('id');
+        // 空库迁移时权限目录尚未安装，正式安装会在 restore 完成后再走这里。
+        if (!$parentId) {
+            if (DB::table('erp_rbac_permissions')->exists()) throw new RuntimeException('未找到销售管理父菜单。');
+            return;
+        }
+        $created = SeedSafety::insertMissing('erp_rbac_permissions', compact('code'), [
+            'parent_id' => $parentId, 'enabled' => true, 'is_system' => true, 'remark' => RbacBootstrapService::CRM_SETTINGS_GROUP,
+        ] + compact('name', 'type', 'path', 'component', 'icon', 'sort'));
+        $permissionId = DB::table('erp_rbac_permissions')->where('code', $code)->value('id');
+        $roles = DB::table('erp_rbac_role_permissions as rp')
+            ->join('erp_rbac_permissions as p', 'p.id', '=', 'rp.permission_id')
+            ->whereIn('p.code', ['master.base_archive', 'master.base_archive.view'])
+            ->when(!$created && $newRoleIds !== null, fn ($q) => $q->whereIn('rp.role_id', $newRoleIds))
+            ->distinct()->pluck('rp.role_id');
+        foreach ($roles as $roleId) {
+            SeedSafety::restoreRows('erp_rbac_role_permissions', [['role_id' => $roleId, 'permission_id' => $permissionId]],
+                ['role_id', 'permission_id'], null);
         }
     }
 

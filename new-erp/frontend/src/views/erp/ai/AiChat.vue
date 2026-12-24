@@ -128,7 +128,7 @@
       </div>
       <div v-if="pendingTurn" class="configuration-notice" role="status">
         <span>已保留本轮内容，保存状态待确认。刷新后再继续对话。</span>
-        <button class="text-button" :disabled="syncingTurn" @click="syncPendingTurn()">{{ syncingTurn ? '正在确认…' : '刷新对话' }}</button>
+        <button class="text-button" :disabled="syncingTurn" @click="syncPendingTurn(activeSessionId, true)">{{ syncingTurn ? '正在确认…' : '刷新对话' }}</button>
       </div>
 
       <div v-if="!streamLoading && currentSession && currentSession.context_compression && currentSession.context_compression.has_summary"
@@ -203,10 +203,15 @@
                       </template>
                       <i class="el-icon-arrow-down" aria-hidden="true"></i>
                     </button>
-                    <div v-if="isReasoningOpen(row.message)">{{ stripAgentDraft(row.message.reasoning_content) }}</div>
+                    <div v-if="isReasoningOpen(row.message)">{{ stripAgentDraft(row.message.reasoning_content, row.message.agent_code === 'proposal_writer') }}</div>
                   </div>
                   <div v-if="isConnecting(row.message)" class="connecting" role="status"><span class="breathing-dots" aria-hidden="true"><i></i><i></i><i></i></span>正在连接 {{ selectedModelName || '模型' }}…</div>
                   <div v-copy-feedback="copiedBlock && copiedBlock.key === row.message._key ? copiedBlock : null" class="markdown-body" @click="copyMarkdown($event, row.message._key)" v-html="messageHtml(row.message)"></div>
+                  <div v-if="row.message.streaming && proposalProgress" class="proposal-progress" role="status">
+                    <i class="green-spinner" aria-hidden="true"></i>
+                    <span>{{ proposalProgress }}</span>
+                  </div>
+                  <ai-proposal-card v-if="!isL3Mode && proposalCard(row.message.structured_card_json)" :card="proposalCard(row.message.structured_card_json)" />
                   <ai-prefill-card
                     v-if="!isL3Mode && isPrefill(row.message.structured_card_json)"
                     :card="row.message.structured_card_json"
@@ -221,7 +226,7 @@
                     :message-id="row.message.id"
                     :card="pagedCard(row.message.structured_card_json)"
                   />
-                  <span v-if="row.message.streaming && !isConnecting(row.message)" class="stream-cursor" aria-label="正在生成"></span>
+                  <span v-if="row.message.streaming && !proposalProgress && !isConnecting(row.message)" class="stream-cursor" aria-label="正在生成"></span>
                   <div v-if="row.message.structured_card_json && row.message.structured_card_json.type === 'agent_draft'" class="agent-draft-card">
                     <template v-if="drafts[row.message._key]">
                       <div class="draft-heading"><strong>新智能体配置确认卡</strong><span class="level-badge">{{ drafts[row.message._key].security_level }}</span></div>
@@ -243,6 +248,10 @@
                   </div>
                   <p v-if="row.message.error_message" class="error-text" role="alert">{{ row.message.error_message }}</p>
                   <p v-if="row.message.status === 'stopped'" class="muted">已停止生成，以上内容已保留。</p>
+                  <div v-if="!generating && isTruncated(row.message)" class="continuation-notice" role="status">
+                    <span>内容较长已暂存，尚未全部说完<template v-if="atContentLimit(row.message)">。已达单条消息上限，请发送新消息继续。</template></span>
+                    <button type="button" class="ai-button primary" :disabled="!canContinueMessage(row.message)" @click="continueMessage(row.message)">继续生成</button>
+                  </div>
                 </template>
               </div>
               <div v-if="editingKey !== row.message._key" class="message-actions" :class="{ 'show-feedback': copiedKey === row.message._key || handoffKey === row.message._key || exportKey === row.message._key }">
@@ -604,13 +613,14 @@
 
 <script>
 import { getAiBootstrap, listAiSessions, createAiSession, getAiSession, compactAiSession, renameAiSession, deleteAiSession, extractAiAttachment, deleteAiAttachment, listAiAgents, publishAiAgentDraft, updateAiAgent, deleteAiAgent, listAiAuditLogs, streamAiMessage } from '../../../api/erp/ai'
-import { renderAiMarkdown, stripAgentDraft } from '../../../utils/aiMarkdown'
+import { hasOpenProposal, renderAiMarkdown, stripAgentDraft } from '../../../utils/aiMarkdown'
 import { writeOrderPrefill, clearOrderPrefill } from '@/utils/aiPrefillBridge'
 import { listCrmOpportunities } from '@/api/erp/crm'
 import { listSalesCustomers } from '@/api/erp/sales'
 import CrmFollowupDialog from '@/components/crm/CrmFollowupDialog.vue'
 import AiMcpPager from './AiMcpPager.vue'
 import AiPrefillCard from './AiPrefillCard.vue'
+import AiProposalCard from './AiProposalCard.vue'
 import AiPagedTableCard from './AiPagedTableCard.vue'
 import AiPersonalKbDialog from './AiPersonalKbDialog.vue'
 import AiMyTokensDialog from './AiMyTokensDialog.vue'
@@ -618,6 +628,7 @@ import AiPersonalMemoryDialog from './AiPersonalMemoryDialog.vue'
 
 const quotaPeriods = [['today', '今日'], ['month', '本月']]
 const quotaUnits = ['calls', 'tokens']
+const pendingSyncNotice = '服务端尚未确认本轮保存，请稍后再刷新对话。'
 const atLimit = period => quotaUnits.some(unit => period?.[unit + '_limit'] != null && period[unit] >= period[unit + '_limit'])
 
 function quotaAmount(period, unit) {
@@ -709,7 +720,7 @@ function syncCopyFeedback(el, { value, oldValue }) {
 
 export default {
   name: 'AiChat',
-  components: { AiPagedTableCard, AiPersonalKbDialog, AiMyTokensDialog, AiPersonalMemoryDialog, AiPrefillCard, AiMcpPager, CrmFollowupDialog },
+  components: { AiPagedTableCard, AiPersonalKbDialog, AiMyTokensDialog, AiPersonalMemoryDialog, AiPrefillCard, AiProposalCard, AiMcpPager, CrmFollowupDialog },
   directives: {
     copyFeedback: { inserted: syncCopyFeedback, componentUpdated: syncCopyFeedback }
   },
@@ -735,7 +746,7 @@ export default {
       currentSession: null, messages: [], branches: {}, branchAnchorId: null, messagePage: 1, messageLastPage: 1, messageTotal: 0, loadingSession: false, loadingEarlier: false,
       input: '', attachments: [], uploading: false, atOpen: false, slashOpen: false, atIndex: 0, mention: null,
       handoffKey: '', exportKey: '', handoffPosition: {}, stickToBottom: true,
-      creatingSession: false, activeRuns: {}, pendingTurns: {}, syncingTurns: {}, unreadSessionStatus: {},
+      creatingSession: false, activeRuns: {}, pendingTurns: {}, syncingTurns: {}, pendingSyncTimers: {}, unreadSessionStatus: {},
       notice: { text: '', error: false },
       toast: { text: '' }, showScrollBottom: false, dragDepth: 0,
       drafts: {}, publishedCards: {}, publishingKey: '',
@@ -771,6 +782,14 @@ export default {
     unreadCompletedCount() { return Object.values(this.unreadSessionStatus).filter(result => result.status === 'completed').length },
     activeRunCount() { return Object.keys(this.activeRuns).length },
     activeRun() { return this.activeSessionId ? (this.activeRuns[this.activeSessionId] || null) : null },
+    proposalProgress() {
+      const message = this.activeRun?.assistant
+      if (this.isL3Mode || !message?.streaming || message.structured_card_json) return ''
+      if (this.activeRun.phase === 'proposal_review') return '正在复核并优化原理图…'
+      // 两个围栏可能分属不同的 SSE 分片，方案助手在文档闭合后保留进度条，直到成品卡到达。
+      const waitingForCard = message.agent_code === 'proposal_writer' && /```[ \t]*proposal_doc\b/i.test(message.content)
+      return waitingForCard || hasOpenProposal(message.content) ? '正在绘制高清矢量原理图与成品方案书…' : ''
+    },
     generating() { return this.creatingSession || !!this.activeRun },
     preparingTurn() { return this.creatingSession || !!this.activeRun?.preparing },
     pendingTurn() { return this.activeSessionId ? (this.pendingTurns[this.activeSessionId] || null) : null },
@@ -1034,6 +1053,7 @@ export default {
     this.chatVisible = true
     document.addEventListener('visibilitychange', this.onVisibilityChange)
     window.addEventListener('storage', this.onChatStorage)
+    window.addEventListener('erp:session-cleared', this.resetPendingTurns)
     window.addEventListener('resize', this.onResize)
     document.addEventListener('click', this.onOutsideClick)
     document.addEventListener('keydown', this.onGlobalKeydown)
@@ -1056,6 +1076,8 @@ export default {
     this.alive = false
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
     window.removeEventListener('storage', this.onChatStorage)
+    window.removeEventListener('erp:session-cleared', this.resetPendingTurns)
+    this.resetPendingTurns()
     this.restoreDocumentTitle()
     this.clearAttachments()
     Object.values(this.activeRuns).forEach(run => run.controller?.abort())
@@ -1121,6 +1143,7 @@ export default {
       }
     },
     onChatStorage(event) {
+      if (!this.loginUnchanged()) return this.resetPendingTurns()
       if (!this.chatVisible) return
       if (event.key === `erp_ai_drafts_u${this.storageUid}` || event.key === `erp_ai_pinned_u${this.storageUid}`) this.loadChatPreferences()
     },
@@ -1196,8 +1219,11 @@ export default {
     isPrefill(card) {
       return card?.type === 'sales_order_prefill' || card?.type === 'crm_followup_prefill'
     },
+    proposalCard(card) {
+      return card?.type === 'proposal_doc' ? card : null
+    },
     pagedCard(card) {
-      const page = this.isPrefill(card) ? card.secondary_paged_tables : card
+      const page = this.isPrefill(card) || this.proposalCard(card) ? card.secondary_paged_tables : card
       return page?.type === 'paged_tables' && page.tables?.length ? page : null
     },
     loginUnchanged() {
@@ -1549,8 +1575,7 @@ export default {
           })
           Object.keys(this.pendingTurns).forEach(id => {
             if (this.pendingTurns[id].preview.security_level !== 'L3') return
-            this.$delete(this.pendingTurns, id)
-            this.$delete(this.syncingTurns, id)
+            this.clearPendingTurn(id)
           })
           this.loadSessions({ silent: true })
           if (this.managerOpen) this.loadManagedAgents()
@@ -1620,6 +1645,8 @@ export default {
     sessionRunStatus(sessionId) {
       const run = this.activeRuns[sessionId]
       if (run) {
+        if (run.phase === 'proposal_review') return { kind: 'running', label: '复核中', title: '正在复核并优化原理图…' }
+        if (run.segment) return { kind: 'running', label: `续写中 (第 ${run.segment} 段)`, title: '正在接续上一段回复' }
         if (run.phase === 'thinking') return { kind: 'running', label: '思考中', title: '模型正在思考' }
         if (run.phase === 'streaming') return { kind: 'running', label: '回复中', title: '正在生成回复' }
         if (run.phase === 'tool') {
@@ -1737,7 +1764,8 @@ export default {
       finally { this.renameBusy = false }
     },
     normalizeMessage(message) {
-      const row = { reasoning_content: '', content: '', error_message: '', model_name: '', structured_card_json: null, branch_index: 1, status: 'completed', streaming: false, ...message,
+      const row = { content: '', error_message: '', model_name: '', structured_card_json: null, branch_index: 1, status: 'completed', streaming: false,
+        _reasoningStartedAt: 0, _reasoningMs: 0, _truncated: false, ...message, reasoning_content: message.reasoning_content || '',
         _key: message._key || String(message.id), attachments_json: message.attachments_json || [], tool_trace_json: message.tool_trace_json || [] }
       this.prepareDraft(row)
       return row
@@ -2288,6 +2316,22 @@ export default {
       }
       this.runTurn({ regenerate: true, parent_id: message.parent_id })
     },
+    isTruncated(message) {
+      return message._truncated || !!message.structured_card_json?.continuation_meta?.truncated
+    },
+    atContentLimit(message) {
+      return message.structured_card_json?.continuation_meta?.reason === 'total_limit'
+    },
+    canContinueMessage(message) {
+      return this.canStartTurn && !this.editingKey && this.activeSessionId && this.isServerId(message.id)
+        && message.role === 'assistant' && !message.streaming && message.status !== 'failed'
+        && this.isTruncated(message) && !this.atContentLimit(message)
+        && (!message.agent_code || message.agent_code === this.selectedAgentCode)
+    },
+    continueMessage(message) {
+      if (!this.canContinueMessage(message) || !this.messages.includes(message)) return
+      return this.runTurn({ continue_message_id: message.id }, { continuation: message })
+    },
     selectBranch(row, direction) {
       const target = row.branches[row.branchIndex + direction]
       if (!target || this.generating || this.pendingTurn) return
@@ -2334,10 +2378,12 @@ export default {
       }
     },
     isConnecting(message) { return message.streaming && !message.content && !message.reasoning_content && !message.tool_trace_json.length && !message.error_message },
-    async runTurn(turn, { editing = false, quick = false } = {}) {
+    async runTurn(turn, { editing = false, quick = false, continuation = null } = {}) {
       if (!this.canStartTurn || !this.isCurrentLogin()) return
-      if (this.isL3Mode && this.attachments.some(file => file.metadata.kind === 'archive')) return this.notify(costArchiveNotice, true)
-      if (this.attachments.some(file => file.expires_at <= Date.now())) { this.notify('附件已过期，请移除后重新上传。', true); return }
+      // 续写只使用原消息，不能把输入框中为下一轮准备的草稿、附件或预览一并移交。
+      const files = continuation ? [] : this.attachments
+      if (this.isL3Mode && files.some(file => file.metadata.kind === 'archive')) return this.notify(costArchiveNotice, true)
+      if (files.some(file => file.expires_at <= Date.now())) { this.notify('附件已过期，请移除后重新上传。', true); return }
       this.closeShortcuts()
       this.archiveId = ''
       this.closeModelPanel()
@@ -2346,7 +2392,7 @@ export default {
       const agent = this.activeAgent
       const serviceCode = this.selectedServiceCode
       const modelName = this.selectedModelName
-      const sendingInput = !turn.regenerate && !editing && (!quick || !this.currentSession)
+      const sendingInput = !continuation && !turn.regenerate && !editing && (!quick || !this.currentSession)
       // 新建成功后 sessionKey 会变成正式 ID。接力只覆盖输入框，不能清掉原先的普通草稿。
       const sourceDraftKey = sendingInput && !quick && !this.isL3Mode && !this.handoffDraft ? this.sessionKey : null
       if (!this.currentSession) {
@@ -2380,26 +2426,27 @@ export default {
         controller: new AbortController(), phase: 'connecting', toolName: '', preparing: true,
         messages: this.messages, branches: this.branches, branchAnchorId: this.branchAnchorId,
         messagePage: this.messagePage, messageLastPage: this.messageLastPage, messageTotal: this.messageTotal,
-        user: null, assistant: null, autoCompressed: false,
+        user: null, assistant: continuation, autoCompressed: false, segment: continuation ? 1 : 0,
         submittedDraft: sourceDraftKey && !this.isL3Mode ? draftText(this.input) : '',
-        changingBranch: editing || !!turn.regenerate || !!(previousAgent && previousAgent !== agent.code)
+        changingBranch: !continuation && (editing || !!turn.regenerate || !!(previousAgent && previousAgent !== agent.code))
       }
       const parent = turn.parent_id === 0 ? null : turn.parent_id
       const branchKey = this.branchKey({ role: turn.regenerate ? 'assistant' : 'user', parent_id: parent })
       const previousBranch = run.branches[branchKey]
       const previousAnchorId = run.branchAnchorId
       const lastKnownId = Math.max(0, ...run.messages.map(message => Number(message.id) || 0))
-      const files = this.attachments
+      const original = continuation && { ...continuation, tool_trace_json: continuation.tool_trace_json.slice() }
       const draft = { input: quick ? turn.content : this.input, handoff: !quick && this.handoffDraft, key: this.editingKey, editContent: this.editContent }
       const detailVersion = this.requests.detail
       const isLive = () => this.loginUnchanged() && this.activeRuns[sessionId] === run
+      this.clearPendingSyncTimer(sessionId)
       this.$set(this.activeRuns, sessionId, run)
       if (run.changingBranch) {
         // 编辑和重新生成可能在压缩终点之前分叉，不能沿用原分支的标识。
         this.requests.compression++
         this.$set(run.session, 'context_compression', null)
       }
-      if (!turn.regenerate) {
+      if (!continuation && !turn.regenerate) {
         const branchIndex = Math.max(0, ...run.messages.filter(message => message.role === 'user' && message.parent_id === parent).map(message => message.branch_index || 1)) + 1
         const defaultPrompt = files.some(file => file.metadata.kind === 'archive') ? '请逐个分析压缩包内的文件及本轮其他资料，并标明出处。'
           : files.some(usesVision) ? '请分析本轮所附图片和资料。' : '请分析所附文档。'
@@ -2408,20 +2455,25 @@ export default {
         run.messages.push(run.user)
         this.$set(run.branches, branchKey, run.user.id)
       }
-      const parentId = turn.regenerate ? turn.parent_id : run.user.id
-      const branchIndex = Math.max(0, ...run.messages.filter(message => message.role === 'assistant' && message.parent_id === parentId).map(message => message.branch_index || 1)) + 1
-      run.assistant = this.normalizeMessage({ id: 'local-assistant-' + ++this.localSequence, role: 'assistant', parent_id: parentId, branch_index: branchIndex,
-        _reasoningStartedAt: 0, _reasoningMs: 0,
-        streaming: true, status: 'generating', agent_code: run.agentCode, agent_name_snapshot: run.agentName, created_at: new Date().toISOString() })
+      if (continuation) {
+        // 保留消息对象与 _key，切回后台生成中的会话也继续使用同一行。卡片由完整正文重新解析。
+        Object.assign(continuation, { streaming: true, status: 'generating', error_message: '', structured_card_json: null,
+          _reasoningStartedAt: 0, _reasoningMs: 0, _truncated: false })
+      } else {
+        const parentId = turn.regenerate ? turn.parent_id : run.user.id
+        const branchIndex = Math.max(0, ...run.messages.filter(message => message.role === 'assistant' && message.parent_id === parentId).map(message => message.branch_index || 1)) + 1
+        run.assistant = this.normalizeMessage({ id: 'local-assistant-' + ++this.localSequence, role: 'assistant', parent_id: parentId, branch_index: branchIndex,
+          streaming: true, status: 'generating', agent_code: run.agentCode, agent_name_snapshot: run.agentName, created_at: new Date().toISOString() })
+        run.messages.push(run.assistant)
+        this.$set(run.branches, this.branchKey(run.assistant), run.assistant.id)
+        run.branchAnchorId = run.assistant.id
+      }
       const { user, assistant, controller } = run
-      run.messages.push(assistant)
-      this.$set(run.branches, this.branchKey(assistant), assistant.id)
-      run.branchAnchorId = assistant.id
       run.preparing = false
       this.upsertSessionPreview(run.session, user?.content)
       this.syncRunPosition(run)
       // 在发出请求前移交附件，不能等 meta 回来再清理另一个会话的草稿。开流被拒时仍可复用预览。
-      if (this.activeSessionId === sessionId) {
+      if (!continuation && this.activeSessionId === sessionId) {
         // 首问取得 ID 后移交到正式会话，直到 meta 或落库确认再清稿，不能误删下一个新对话。
         if (sourceDraftKey === '__new__' && run.submittedDraft && this.sessionDrafts[sourceDraftKey] === run.submittedDraft) {
           this.setSessionDraft(String(sessionId), run.submittedDraft, sourceDraftKey)
@@ -2439,7 +2491,7 @@ export default {
       let requestError = null
       try {
         await streamAiMessage(sessionId, {
-          ...turn, agent_code: run.agentCode, attachment_ids: files.map(file => file.extraction_id),
+          ...turn, agent_code: run.agentCode, ...(!continuation && { attachment_ids: files.map(file => file.extraction_id) }),
           service_code: run.serviceCode, model_override: run.modelName
         }, {
           signal: controller.signal,
@@ -2448,7 +2500,19 @@ export default {
             if (controller.signal.aborted || gotDone) return
             if (event === 'meta') {
               gotMeta = true
-              this.bindRunMessages(run, payload)
+              if (!continuation) this.bindRunMessages(run, payload)
+              else if (payload.continue_message_id === assistant.id && typeof payload.existing_content === 'string') {
+                // 其他标签页可能已接续过这条消息，后续增量必须拼在服务端锁定的最新正文之后。
+                assistant.content = payload.existing_content
+                original.content = payload.existing_content
+              }
+            } else if (event === 'continuation') {
+              run.segment = Number(payload.segment) || 1
+            } else if (event === 'proposal_review' && payload.status === 'repairing') {
+              run.phase = 'proposal_review'
+            } else if (event === 'content_replace' && typeof payload.content === 'string') {
+              // 修图返回整条消息，沿用 messageHtml 的正文缓存校验和方案块过滤，避免重复追加摘要。
+              assistant.content = payload.content
             } else if (event === 'delta') {
               this.finishReasoning(assistant)
               run.phase = 'streaming'
@@ -2480,13 +2544,19 @@ export default {
               assistant.streaming = false
               assistant.status = payload.status
               assistant.model_name = payload.model_name || ''
-              rejected = !payload.message_id
+              assistant._truncated = !!payload.truncated
+              rejected = !payload.message_id || !!continuation && (payload.message_id !== assistant.id || payload.status === 'failed')
               if (!rejected) {
-                assistant.id = payload.message_id
-                this.bindRunMessages(run, payload)
-                run.branchAnchorId = assistant.id
-                run.messageTotal += turn.regenerate ? 1 : 2
-                this.syncRunPosition(run)
+                assistant.prompt_tokens = payload.usage?.prompt_tokens
+                assistant.completion_tokens = payload.usage?.completion_tokens
+                assistant.latency_ms = payload.latency_ms
+                if (!continuation) {
+                  assistant.id = payload.message_id
+                  this.bindRunMessages(run, payload)
+                  run.branchAnchorId = assistant.id
+                  run.messageTotal += turn.regenerate ? 1 : 2
+                  this.syncRunPosition(run)
+                }
               }
             }
             if (this.activeSessionId === sessionId) this.scrollToBottom()
@@ -2495,7 +2565,8 @@ export default {
       } catch (error) {
         if (!isLive() || gotDone) return
         assistant.status = error.name === 'AbortError' ? 'stopped' : 'failed'
-        if (error.name !== 'AbortError') assistant.error_message = this.errorText(error)
+        // 已收到 meta 时先静默确认落库，避免连接错误催促手动刷新或覆盖服务端发来的错误。
+        if (!gotMeta && error.name !== 'AbortError') assistant.error_message = this.errorText(error)
         // HTTP 校验失败发生在建消息前；网络中断或停止则可能已经落库，不能自动重发。
         rejected = !!error.status && !gotMeta
         requestError = error
@@ -2503,11 +2574,15 @@ export default {
         if (isLive()) {
           const visible = this.activeSessionId === sessionId
           const preflightDenied = rejected && [403, 409, 429].includes(requestError?.status)
+          const denial = rejected ? assistant.error_message || '本轮未保存，请检查后重试。' : ''
           if (gotDone || preflightDenied) this.refreshModelUsage()
           this.finishReasoning(assistant)
           assistant.streaming = false
           assistant.tool_trace_json = assistant.tool_trace_json.map(trace => trace.running ? { ...trace, running: false, interrupted: true } : trace)
-          if (rejected) {
+          if (rejected && continuation) {
+            Object.assign(assistant, original)
+            if (visible) this.notify(denial, true)
+          } else if (rejected) {
             // 原地回滚，保证切回过该会话的视图仍持有正确的数组引用。
             run.messages.splice(run.messages.indexOf(user || assistant), user ? 2 : 1)
             if (user) this.$delete(run.branches, this.branchKey(assistant))
@@ -2530,17 +2605,26 @@ export default {
             if (visible && requestError) this.notifyAttachmentError(requestError, files.some(usesVision))
             else if (visible) this.notify(assistant.error_message || '本轮未保存，请检查后重试。', true)
           } else if (!gotDone) {
-            if (assistant.status === 'generating') assistant.status = 'failed'
+            // 中断时仍有一条已保存的原回复，不能产生待认领的新分支，也不能把原回复改成失败。
+            if (continuation) {
+              assistant.status = 'stopped'
+              assistant._truncated = true
+              assistant.structured_card_json = original.structured_card_json
+            } else if (assistant.status === 'generating') assistant.status = 'failed'
             this.$set(this.pendingTurns, sessionId, {
               user, assistant, preview: run.preview, userId: gotMeta ? assistant.parent_id : turn.regenerate ? turn.parent_id : null,
+              continuationPage: continuation ? Math.floor(run.messages.filter(row => row.id > assistant.id).length / 10) + 1 : null,
+              original,
               branchIndex: assistant.branch_index, lastKnownId, previousParentId: turn.parent_id, gotMeta, submittedDraft: run.submittedDraft
             })
           } else {
             run.session.title = run.preview.title
           }
           // 新增消息会改变倒序分页偏移，重新从第一页扩展时按 ID 去重。
-          run.messageLastPage = Math.max(1, Math.ceil(run.messageTotal / 10))
-          run.messagePage = run.messages.filter(message => this.isServerId(message.id)).length >= run.messageTotal ? run.messageLastPage : 1
+          if (!continuation) {
+            run.messageLastPage = Math.max(1, Math.ceil(run.messageTotal / 10))
+            run.messagePage = run.messages.filter(message => this.isServerId(message.id)).length >= run.messageTotal ? run.messageLastPage : 1
+          }
           this.$delete(this.activeRuns, sessionId)
           if (visible) {
             if (rejected && !gotMeta && sourceDraftKey && detailVersion !== this.requests.detail) this.restoreSessionDraft()
@@ -2550,11 +2634,11 @@ export default {
             this.scrollToBottom()
           }
           if (gotDone || rejected) this.recordTurnResult(sessionId, !rejected && assistant.status === 'completed' ? 'completed' : 'failed',
-            run.preview.security_level, preflightDenied ? assistant.error_message : '')
+            run.preview.security_level, preflightDenied || continuation ? denial : '')
           if (this.pendingTurns[sessionId]) this.syncPendingTurn(sessionId)
           this.loadSessions({ silent: true })
         }
-        if (this.attachments !== files) this.releaseAttachmentPreviews(files)
+        if (!continuation && this.attachments !== files) this.releaseAttachmentPreviews(files)
       }
     },
     bindRunMessages(run, payload) {
@@ -2581,22 +2665,55 @@ export default {
         && message.content === pending.user.content && (pending.previousParentId === 0 ? message.parent_id == null : !pending.previousParentId || message.parent_id === pending.previousParentId))
       return candidates.length === 1 ? candidates[0].id : null
     },
-    pendingAnswer(pending, messages) {
+    pendingAnswer(pending, messages, manualRefresh = false) {
+      if (pending.original) {
+        // 停止时服务端可能还没有提交事务。自动回读不能用旧内容覆盖已经显示的增量。
+        const saved = messages.find(row => row.id === pending.original.id && row.role === 'assistant')
+        if (!manualRefresh && saved && saved.content === pending.original.content && saved.status === pending.original.status
+          && saved.latency_ms === pending.original.latency_ms && pending.assistant.content !== saved.content) return null
+        return saved
+      }
       const userId = this.pendingUserId(pending, messages)
       if (!userId) return null
       const answers = messages.filter(message => message.role === 'assistant' && message.id > pending.lastKnownId
         && message.parent_id === userId && (!pending.gotMeta || message.branch_index === pending.branchIndex))
       return answers.length === 1 ? answers[0] : null
     },
+    clearPendingSyncTimer(sessionId) {
+      const timer = this.pendingSyncTimers[sessionId]
+      if (timer == null) return
+      clearTimeout(timer)
+      this.$delete(this.pendingSyncTimers, sessionId)
+    },
+    clearPendingTurn(sessionId) {
+      this.clearPendingSyncTimer(sessionId)
+      this.$delete(this.pendingTurns, sessionId)
+      this.$delete(this.syncingTurns, sessionId)
+    },
+    resetPendingTurns() {
+      Object.keys(this.pendingSyncTimers).forEach(this.clearPendingSyncTimer)
+      this.pendingTurns = {}
+      this.syncingTurns = {}
+    },
+    confirmPendingTurn(sessionId, pending) {
+      this.confirmSessionDraft(sessionId, pending.submittedDraft)
+      this.clearPendingTurn(sessionId)
+      this.refreshModelUsage()
+      this.loadSessions({ silent: true })
+    },
     restorePendingTurn(sessionId) {
       const pending = this.pendingTurns[sessionId]
       const saved = this.pendingAnswer(pending, this.messages)
       if (saved) {
-        this.confirmSessionDraft(sessionId, pending.submittedDraft)
-        this.$delete(this.pendingTurns, sessionId)
-        this.$delete(this.syncingTurns, sessionId)
+        this.confirmPendingTurn(sessionId, pending)
         this.initializeBranches(false, saved)
-        this.loadSessions({ silent: true })
+        return
+      }
+      if (pending.original) {
+        // 倒序第一页未必包含续写的旧消息，不能把它再插入该页。
+        const local = this.messages.find(row => row.id === pending.original.id)
+        if (local) Object.assign(local, pending.assistant)
+        this.initializeBranches(false, local)
         return
       }
       // 重开时详情可能只有问题，保留本地半截回复和停止标记，不能重复插入已落库的问题。
@@ -2611,23 +2728,48 @@ export default {
       this.prepareDraft(pending.assistant)
       this.initializeBranches(false, pending.assistant)
     },
-    async syncPendingTurn(targetSessionId = this.activeSessionId) {
+    async syncPendingTurn(targetSessionId = this.activeSessionId, manualRefresh = false, attempt = 0) {
       const sessionId = targetSessionId
+      if (manualRefresh) this.clearPendingSyncTimer(sessionId)
       const pending = this.pendingTurns[sessionId]
       if (!pending || this.syncingTurns[sessionId] || !this.loginUnchanged()) return
-      this.$set(this.syncingTurns, sessionId, pending)
-      try {
-        const data = unwrap(await getAiSession(sessionId, { per_page: 10 }))
+      const retryDelays = [1000, 1500, 2500, 3500]
+      const retryOrNotify = error => {
         if (!this.loginUnchanged() || this.pendingTurns[sessionId] !== pending) return
-        const saved = this.pendingAnswer(pending, data.messages.data)
-        if (!saved) {
-          if (this.activeSessionId === sessionId) this.notify('服务端尚未确认本轮保存，请稍后再刷新对话。', true)
+        const status = error?.response?.status
+        const retryable = !status || status === 408 || status >= 500
+        // 断流时服务端可能仍在提交事务。只补查本轮详情，重发生成请求会重复生成和计费。
+        if (!manualRefresh && retryable && attempt < retryDelays.length) {
+          const timer = setTimeout(() => {
+            if (this.pendingSyncTimers[sessionId] !== timer) return
+            this.$delete(this.pendingSyncTimers, sessionId)
+            if (this.pendingTurns[sessionId] === pending) this.syncPendingTurn(sessionId, false, attempt + 1)
+          }, retryDelays[attempt])
+          this.$set(this.pendingSyncTimers, sessionId, timer)
           return
         }
-        this.confirmSessionDraft(sessionId, pending.submittedDraft)
-        this.$delete(this.pendingTurns, sessionId)
+        if (this.activeSessionId === sessionId && this.chatVisible && !document.hidden && !this.loadingSession) {
+          this.notify(error && (manualRefresh || !retryable) ? this.errorText(error) : pendingSyncNotice, true)
+        }
+      }
+      this.$set(this.syncingTurns, sessionId, pending)
+      try {
+        const data = unwrap(await getAiSession(sessionId, { per_page: 10, page: pending.continuationPage || 1 }))
+        if (!this.loginUnchanged() || this.pendingTurns[sessionId] !== pending) return
+        const saved = this.pendingAnswer(pending, data.messages.data, manualRefresh)
+        if (!saved) return retryOrNotify()
+        this.confirmPendingTurn(sessionId, pending)
         this.recordTurnResult(sessionId, saved.status === 'failed' ? 'failed' : 'completed', pending.preview.security_level)
         if (this.activeSessionId !== sessionId) return
+        if (this.notice.text === pendingSyncNotice) this.notice.text = ''
+        if (pending.original) {
+          const local = this.messages.find(row => row.id === saved.id)
+          const restored = saved.content === pending.original.content && saved.content !== pending.assistant.content
+          if (local) Object.assign(local, this.normalizeMessage({ ...saved, _key: local._key }))
+          this.scrollToBottom()
+          if (restored) this.notify('暂未读取到续写结果，已恢复原回复。', true)
+          return
+        }
         // 确认期间允许输入下一条草稿，只合并这一轮消息，保留手选模型、输入框及已加载的早期消息。
         const savedUser = data.messages.data.find(message => message.id === saved.parent_id)
         const localUser = this.messages.find(message => message._key === pending.user?._key || message.id === saved.parent_id)
@@ -2649,19 +2791,16 @@ export default {
         this.scrollToBottom()
         if (!this.loadingSession) this.notify('已确认本轮保存，可以继续对话。')
       } catch (error) {
-        if (this.loginUnchanged() && this.activeSessionId === sessionId && this.pendingTurns[sessionId] === pending) this.notify(this.errorText(error), true)
+        retryOrNotify(error)
       } finally {
-        if (this.loginUnchanged() && this.syncingTurns[sessionId] === pending) {
-          this.$delete(this.syncingTurns, sessionId)
-          if (!this.pendingTurns[sessionId]) this.loadSessions({ silent: true })
-        }
+        if (this.syncingTurns[sessionId] === pending) this.$delete(this.syncingTurns, sessionId)
       }
     },
-    messageText(message) { return message.role === 'assistant' ? stripAgentDraft(message.content) : message.content },
+    messageText(message) { return message.role === 'assistant' ? stripAgentDraft(message.content, message.agent_code === 'proposal_writer') : message.content },
     messageHtml(message) {
       const cached = this.markdownCache.get(message._key)
       if (cached?.source === message.content) return cached.html
-      const html = renderAiMarkdown(message.content, { stripDraft: true })
+      const html = renderAiMarkdown(this.messageText(message))
       this.markdownCache.set(message._key, { source: message.content, html })
       return html
     },
@@ -2863,8 +3002,7 @@ export default {
         if (type === 'deleteSession') {
           await deleteAiSession(target.id)
           if (!this.loginUnchanged()) return
-          this.$delete(this.pendingTurns, target.id)
-          this.$delete(this.syncingTurns, target.id)
+          this.clearPendingTurn(target.id)
           this.$delete(this.unreadSessionStatus, target.id)
           this.sessions = this.sessions.filter(row => row.id !== target.id)
           this.sessionTotal = Math.max(0, this.sessionTotal - 1)
@@ -4611,6 +4749,35 @@ export default {
   background: var(--chat-green);
   vertical-align: -2px;
   animation: ai-blink 1s step-end infinite;
+}
+.proposal-progress,
+.continuation-notice {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--chat-soft);
+  color: var(--chat-hover);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.proposal-progress > span,
+.continuation-notice > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.continuation-notice {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  color: #475569;
+}
+.continuation-notice .ai-button {
+  flex: none;
+  padding: 4px 12px;
 }
 @keyframes ai-blink {
   50% {

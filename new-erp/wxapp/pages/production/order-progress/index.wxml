@@ -22,6 +22,14 @@
     <view wx:for="{{detail.all_lines}}" wx:for-item="line" wx:key="id" class="f-card">
       <view class="f-between"><view class="progress-product"><text class="f-bold">{{line.name}}</text><text wx:if="{{line.spec}}" class="f-muted"> {{line.spec}}</text></view><text class="f-tag {{line.sourceTone}}">{{line.src_label}}</text></view>
       <view>{{line.qty_text}} · <text class="f-{{line.stateTone}}">{{line.state_label}}</text><text wx:if="{{line.work_order_no}}" class="{{line.canOpenWorkOrder ? 'f-link' : 'f-muted'}} mono" data-id="{{line.work_order_id}}" bindtap="openWorkOrder"> · {{line.work_order_no}}{{line.canOpenWorkOrder ? ' ›' : ''}}</text></view>
+      <view wx:for="{{line.block_alerts}}" wx:for-item="alert" wx:key="work_order_id" class="production-alert {{alert.type}}">
+        <view wx:if="{{alert.sourceText}}" class="alert-source">{{alert.sourceText}}</view>
+        <view class="alert-title">
+          <text class="alert-icon">{{alert.type === 'paused' ? 'Ⅱ' : '⚠︎'}}</text>
+          <view>{{alert.title}}<text wx:if="{{alert.type === 'paused'}}" class="alert-reason">：{{alert.reason}}</text></view>
+        </view>
+        <view wx:if="{{alert.type === 'blocked'}}" class="alert-reason">{{alert.reasonText}}<text>补齐后点“下达”。</text></view>
+      </view>
       <view wx:if="{{line.fulfillmentParts.length > 1}}" wx:for="{{line.fulfillmentParts}}" wx:for-item="part" wx:key="fulfillment_type" class="f-row">
         <text class="f-key {{part.fulfillment_type === 'unconfirmed' ? 'f-amber' : ''}}">{{part.src_label}}</text>
         <text class="f-value {{part.fulfillment_type === 'unconfirmed' ? 'f-amber f-bold' : ''}}">{{part.qty_text}} · {{part.state_label}}</text>

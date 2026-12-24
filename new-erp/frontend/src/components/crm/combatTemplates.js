@@ -17,7 +17,7 @@ export function fillAiBlanks(target, suggestions) {
 }
 
 export function applyCombatDictionaries(metadata = {}) {
-  const dictionary = metadata.dictionaries || metadata
+  const dictionary = { ...metadata, ...metadata.dictionaries }
   Vue.set(combatDictionaries, 'stage_catalog', dictionary.stage_catalog || combatDictionaries.stage_catalog || {})
   Vue.set(combatDictionaries, 'stage_templates', dictionary.stage_templates || [])
   Vue.set(combatDictionaries, 'default_stage_template', dictionary.default_stage_template || null)

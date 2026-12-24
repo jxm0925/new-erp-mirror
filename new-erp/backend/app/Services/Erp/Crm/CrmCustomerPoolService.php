@@ -24,7 +24,7 @@ final class CrmCustomerPoolService
         return $value;
     }
 
-    public function assertSelectable(?string $value, ?string $scope = null, ?string $current = null): ?string
+    public function assertSelectable(?string $value, ?string $scope = null, ?string $current = null, ?int $departmentLegacyId = null): ?string
     {
         $name = $this->normalize($value);
         if ($name === null) {
@@ -33,10 +33,32 @@ final class CrmCustomerPoolService
         if ($current !== null && $name === $this->normalize($current)) {
             return $current;
         }
-        $pool = CrmCustomerPool::query()->where('pool_name', $name)->lockForUpdate()->first();
-        abort_unless($pool && $pool->status === 'enabled' && (! $scope || in_array($scope, $pool->applicable_scopes, true)), 422, '请选择当前阶段适用且启用的客户池。');
+        $pool = $this->selectable($name, $scope, $departmentLegacyId);
+        abort_unless($pool, 422, '请选择当前部门和阶段适用且启用的客户池。');
 
         return $pool->pool_name;
+    }
+
+    public function defaultFor(string $scope, ?int $departmentLegacyId): ?string
+    {
+        $name = match ($scope) {
+            'lead' => '新线索4小时快转池',
+            'opportunity' => '48小时推进池',
+            'customer' => '交付跟踪/发货池',
+            default => null,
+        };
+
+        // 默认池已改名时沿用历史别名映射；停用或部门不适用则不自动填入。
+        return $name === null ? null : $this->selectable($this->normalize($name), $scope, $departmentLegacyId)?->pool_name;
+    }
+
+    private function selectable(string $name, ?string $scope, ?int $departmentLegacyId): ?CrmCustomerPool
+    {
+        $query = CrmCustomerPool::query()->where('pool_name', $name)->where('status', 'enabled');
+        if ($scope !== null) $query->whereJsonContains('applicable_scopes', $scope);
+        CrmDepartmentScope::constrain($query, $departmentLegacyId);
+
+        return $query->lockForUpdate()->first();
     }
 
     public function sqlName(string $column): string
@@ -56,20 +78,28 @@ final class CrmCustomerPoolService
         return $pool ? array_values(array_unique(array_merge([$pool->pool_name, $pool->pool_code], $pool->legacy_aliases ?? []))) : [(string) $value];
     }
 
-    public function options(?string $scope = null): array
+    public function options(?string $scope = null, ?int $departmentLegacyId = null): array
     {
-        return CrmCustomerPool::query()->where('status', 'enabled')->when($scope, fn ($q) => $q->whereJsonContains('applicable_scopes', $scope))
-            ->orderBy('sort_order')->orderBy('id')->get()->map(fn ($p) => $this->present($p))->all();
+        $query = CrmCustomerPool::query()->where('status', 'enabled')->when($scope, fn ($q) => $q->whereJsonContains('applicable_scopes', $scope));
+        if ($departmentLegacyId !== null) CrmDepartmentScope::constrain($query, $departmentLegacyId);
+
+        return $query->orderBy('sort_order')->orderBy('id')->get()->map(fn ($p) => $this->present($p))->all();
     }
 
     public function present(CrmCustomerPool $pool): array
     {
-        return $pool->toArray() + ['business_version' => $this->version($pool), 'name' => $pool->pool_name, 'code' => $pool->pool_code];
+        return [
+            ...$pool->toArray(), 'department_legacy_ids' => CrmDepartmentScope::ids($pool->department_legacy_ids),
+            'business_version' => $this->version($pool), 'name' => $pool->pool_name, 'code' => $pool->pool_code,
+        ];
     }
 
     private function version(CrmCustomerPool $pool): string
     {
-        return hash('sha256', json_encode($pool->getAttributes(), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+        $attributes = $pool->getAttributes();
+        $attributes['department_legacy_ids'] = CrmDepartmentScope::ids($pool->department_legacy_ids);
+
+        return hash('sha256', json_encode($attributes, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
     }
 
     public function save(?int $id, array $data, object $actor): array
@@ -84,6 +114,11 @@ final class CrmCustomerPoolService
             }
             $before = $id ? $pool->attributesToArray() : null;
             $values = array_intersect_key($data, array_flip(['pool_code', 'pool_name', 'group_code', 'applicable_scopes', 'legacy_aliases', 'sort_order', 'status']));
+            if (array_key_exists('department_legacy_ids', $data)) {
+                $ids = CrmDepartmentScope::ids($data['department_legacy_ids']);
+                CrmDepartmentScope::validateNewBindings($ids, $pool->department_legacy_ids);
+                $values['department_legacy_ids'] = $ids ?: null;
+            }
             $values['pool_code'] = trim($values['pool_code'] ?? $pool->pool_code ?? '');
             $values['pool_name'] = trim($values['pool_name'] ?? $pool->pool_name ?? '');
             $values['applicable_scopes'] = array_values(array_unique($values['applicable_scopes'] ?? $pool->applicable_scopes ?? []));
@@ -98,6 +133,7 @@ final class CrmCustomerPoolService
                 if ((int) $other->id !== (int) $id && array_intersect($tokens, array_merge([$other->pool_code, $other->pool_name], $other->legacy_aliases ?? []))) {
                     if (! $id && $other->pool_code === $values['pool_code'] && $other->pool_name === $values['pool_name']
                     && $other->group_code === ($values['group_code'] ?? 'lead')
+                    && CrmDepartmentScope::ids($other->department_legacy_ids) === ($values['department_legacy_ids'] ?? [])
                     && $other->applicable_scopes === $values['applicable_scopes'] && $other->legacy_aliases === $values['legacy_aliases']
                     && $other->sort_order === (int) ($values['sort_order'] ?? 0) && $other->status === ($values['status'] ?? 'enabled')) {
                         return $this->present($other);
@@ -109,12 +145,12 @@ final class CrmCustomerPoolService
             if (! $id) {
                 $pool->created_by = $actor->legacy_id;
             }
-            if (! $pool->isDirty()) {
-                return $this->present($pool);
+            if ($pool->isDirty()) {
+                $pool->save();
+                $this->log($id ? 'update' : 'create', $pool, $before, $actor);
             }
-            $pool->save();
-            $this->log($id ? 'update' : 'create', $pool, $before, $actor);
 
+            // 无实质变更时也从数据库原值计算版本，避免 JSON 序列化空格导致下一次误报冲突。
             return $this->present($pool->fresh());
         }, 3);
     }

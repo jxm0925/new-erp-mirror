@@ -321,7 +321,7 @@
     </div>
 
     <template v-if="visible">
-      <crm-lead-action-dialog ref="action" @busy="quickActionId = $event" :key="`action-${session}`" @changed="changed" />
+      <crm-lead-action-dialog ref="action" @busy="quickActionId = $event" :key="`action-${session}`" @stale="close" @changed="changed" />
       <crm-followup-dialog ref="follow" :key="`follow-${session}`" @saved="changed" />
       <crm-lead-form-dialog ref="form" :key="`form-${session}`" @saved="changed" />
       <crm-identity-review-dialog ref="review" :key="`review-${session}`" @saved="changed" />

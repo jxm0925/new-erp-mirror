@@ -52,15 +52,52 @@ final class TechnicalDrawingApplicationService
     {
         $this->queryAccess($filters, $actor);
         $query = TechnicalDrawing::query();
-        $this->visibleDrawings($query, $actor);
+        $sources = $this->visibleDrawings($query, $actor);
         if (!empty($filters['ids'])) $query->whereIn('id', $filters['ids']);
-        if ($keyword = trim((string) ($filters['keyword'] ?? ''))) {
-            $query->where(fn ($q) => $q->where('drawing_no', 'like', '%'.$keyword.'%')->orWhere('drawing_name', 'like', '%'.$keyword.'%'));
+        $keyword = trim((string) ($filters['keyword'] ?? ''));
+        if ($keyword !== '') {
+            $matches = $this->candidateSources(clone $sources);
+            $this->sources->applyCommercialKeyword($matches, $actor, $keyword);
+            // 显式按图纸关联；开发库 MySQL 8.0.35 对 UNION 派生表用 IN 时，指定单个 ID 或翻页会误命中。
+            $matches->whereColumn('drawing_sources.drawing_id', 'erp_technical_drawings.id')->selectRaw('1');
+            $query->where(fn ($q) => $q->where('drawing_no', 'like', '%'.$keyword.'%')->orWhere('drawing_name', 'like', '%'.$keyword.'%')
+                ->orWhereExists($matches));
         }
-        return $query->withMax('revisions', 'version_no')->orderByDesc('id')->paginate($filters['per_page'] ?? 10)
-            ->through(fn ($drawing) => ['id' => $drawing->id, 'drawing_no' => $drawing->drawing_no, 'drawing_name' => $drawing->drawing_name,
-                'drawing_type' => $drawing->drawing_type, 'drawing_type_label' => self::TYPES[$drawing->drawing_type] ?? $drawing->drawing_type,
-                'current_version' => (int) $drawing->revisions_max_version_no, 'current_revision_id' => $drawing->current_revision_id])->toArray();
+        $page = $query->withMax('revisions', 'version_no')->orderByDesc('id')
+            ->paginate($filters['per_page'] ?? 10, ['*'], 'page', $filters['page'] ?? null);
+        if ($page->isEmpty()) return $page->toArray();
+
+        $rows = $this->candidateSources($sources, $page->getCollection()->modelKeys())
+            ->orderByDesc('active')->orderByDesc('usage_id')->toBase()->get();
+        $contexts = $this->sources->contexts($rows, $actor);
+        $primary = [];
+        foreach ($rows as $row) {
+            if (isset($primary[$row->drawing_id])) continue;
+            $context = $contexts[$row->source_type.':'.$row->source_id];
+            // 只取同一条关联的归属，不能把不同客户、销售和商机拼成一组。
+            if ($context['customer_name'] !== null || $context['sales_user_name'] !== null || $context['opportunity_no'] !== null) {
+                $primary[$row->drawing_id] = $context;
+            }
+        }
+        return $page->through(fn ($drawing) => ['id' => $drawing->id, 'drawing_no' => $drawing->drawing_no, 'drawing_name' => $drawing->drawing_name,
+            'drawing_type' => $drawing->drawing_type, 'drawing_type_label' => self::TYPES[$drawing->drawing_type] ?? $drawing->drawing_type,
+            'sales_user_name' => $primary[$drawing->id]['sales_user_name'] ?? null, 'customer_name' => $primary[$drawing->id]['customer_name'] ?? null,
+            'opportunity_no' => $primary[$drawing->id]['opportunity_no'] ?? null,
+            'current_version' => (int) $drawing->revisions_max_version_no, 'current_revision_id' => $drawing->current_revision_id])->toArray();
+    }
+
+    private function candidateSources(Builder $visible, ?array $drawingIds = null): Builder
+    {
+        $usages = TechnicalDrawingUsage::query()->select(['drawing_id', 'source_type', 'source_id', 'active', 'id as usage_id']);
+        // NULL 排在两种引用状态之后。只允许本图纸的当前版兜底，不带入历史版来源。
+        $current = TechnicalDrawingRevision::query()->join('erp_technical_drawings as d', function ($join) {
+            $join->on('d.current_revision_id', '=', 'erp_technical_drawing_revisions.id')->on('d.id', '=', 'drawing_id');
+        })->selectRaw('drawing_id, source_type, source_id, NULL as active, NULL as usage_id');
+        if ($drawingIds !== null) {
+            $usages->whereIn('drawing_id', $drawingIds);
+            $current->whereIn('drawing_id', $drawingIds);
+        }
+        return $visible->fromSub($usages->unionAll($current), 'drawing_sources');
     }
 
     public function revisions(int $drawingId, array $filters, object $actor): array
@@ -543,9 +580,15 @@ final class TechnicalDrawingApplicationService
             'files' => $files, 'file_count' => count($files)];
     }
 
-    private function visibleDrawings(Builder $query, object $actor): void
+    private function visibleDrawings(Builder $query, object $actor): Builder
     {
-        if (!$this->canStatistics($actor)) $query->whereHas('usages', fn ($usage) => $this->sources->applyVisible($usage, $actor));
+        // 可选范围仍由可见引用决定。返回相同的来源限制供搜索和回显复用，当前版不能单独放开图纸。
+        $sources = TechnicalDrawingUsage::query();
+        if (!$this->canStatistics($actor)) {
+            $this->sources->applyVisible($sources, $actor);
+            $query->whereExists((clone $sources)->whereColumn('drawing_id', 'erp_technical_drawings.id')->selectRaw('1'));
+        }
+        return $sources;
     }
 
     private function visibleDrawing(int $id, object $actor): TechnicalDrawing

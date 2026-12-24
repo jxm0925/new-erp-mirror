@@ -358,7 +358,8 @@ final class CrmTeamApplicationService
 
     private function channels(): array
     {
-        return collect(CrmLeadApplicationService::CHANNELS)->map(fn ($label, $value) => compact('value', 'label'))->values()->all();
+        return array_map(fn ($channel) => ['value' => $channel['name'], 'label' => $channel['name']],
+            app(CrmSourceChannelService::class)->options());
     }
 
     private function permission(object $actor, string $permission): void { abort_unless($this->access->hasPermission($actor, $permission), 403, '没有该操作权限。'); }

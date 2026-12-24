@@ -27,6 +27,8 @@ class ErpStandardUnitSeeder extends Seeder
             'JIN' => ['斤', '斤', 'weight', true, 3, false, 60],
             'EA' => ['个', '个', 'quantity', false, 0, false, 70],
             'ROOT' => ['根', '根', 'quantity', false, 0, false, 80],
+            // 打包选择余板回库时，按裁切面积折算耗用张数。
+            'SHEET' => ['张', '张', 'quantity', true, 2, false, 90],
         ];
 
         foreach ($units as $code => [$name, $symbol, $type, $allowDecimal, $decimalPlaces, $isBase, $sort]) {

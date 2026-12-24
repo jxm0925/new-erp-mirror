@@ -49,6 +49,14 @@ class SalesOrderFulfillmentApplicationService
             // confirmation revalidates and freezes the selected records while
             // this order row is locked, so later master edits cannot rewrite history.
             $order = $this->snapshots->freezeFinancialTermsForConfirmation($order);
+            // 表单、列表和详情都能确认草稿。按锁内重新冻结的应收核对，避免沿用保存后已失效的勾选。
+            if ($order->channel_type_snapshot === 'online_platform'
+                && SalesOrderPlatformPaymentService::isRecorder($order, (int) ($actor->legacy_id ?? 0))
+                && $this->fundingGates->status($order)['platform_payment'] === null) {
+                throw ValidationException::withMessages([
+                    'platform_payment_confirmed' => '线上平台订单确认前请先核对并勾选“已核对买家在平台付清”',
+                ]);
+            }
             $order->load(['lines.sku.salesUnit.standardUnit', 'lines.item.unit.standardUnit']);
 
             foreach ($order->lines as $line) {
@@ -234,7 +242,8 @@ class SalesOrderFulfillmentApplicationService
                 ...$quantities,
                 'routing_summary' => $routing,
                 'editable_operations' => app(OperationNoteService::class)->lineOperations($order, $line),
-                'bom_summary' => ($bom['detail'] ?? null) ? array_intersect_key($bom['detail'], ['bom_no' => true, 'version' => true]) : null,
+                // 无标准 BOM 也可能返回可选工序和空明细，只有命中标准 BOM 才能提供版本摘要。
+                'bom_summary' => ($bom['has_bom'] ?? false) ? array_intersect_key($bom['detail'], ['bom_no' => true, 'version' => true]) : null,
                 'bom_detail' => $bom['detail'] ?? null,
                 'has_bom' => $bom['has_bom'] ?? false,
                 'bom_block_reason' => $bom['block_reason'] ?? null,
@@ -244,7 +253,9 @@ class SalesOrderFulfillmentApplicationService
                 'blocking_reason' => implode('；', $blocking),
                 'generated_result' => $this->resultTextFromQuantities($quantities),
                 'data_readiness' => [
-                    'bom' => $productionQty <= 0 || ! $bom || (! $bom['has_bom'] && ! $bom['block_reason']) ? 'not_required' : ($bom['block_reason'] ? 'missing' : 'ready'),
+                    // 定制外购行初始生产量可能为零，切换为生产时仍须如实展示缺少标准 BOM。
+                    'bom' => $bom && ! $bom['has_bom'] ? 'missing'
+                        : ($productionQty <= 0 || ! $bom ? 'not_required' : ($bom['block_reason'] ? 'missing' : 'ready')),
                     'routing' => $productionQty <= 0 ? 'not_required' : ($routing && $routing['production_operations'] ? 'ready' : 'missing'),
                     'drawing' => $drawing,
                     'inspection' => 'ready',
@@ -396,7 +407,7 @@ class SalesOrderFulfillmentApplicationService
                         : [];
                     $this->addPlannedAllocations($plannedByBalance, $inventoryAllocations);
                     $productionQty = (float) $quantities['production_qty'];
-                    $production = $productionQty > 0 || ! empty($row['bom_replacements']) || ! empty($row['bom_removals'])
+                    $production = $productionQty > 0 || ! empty($row['bom_replacements']) || ! empty($row['bom_removals']) || ! empty($row['bom_additions'])
                         ? $this->productionBom->confirm($line, $productionQty > 0 ? $this->salesToBaseQuantity($line, $productionQty) : 0, $row)
                         : null;
                     $bom = $production['snapshot'] ?? null;

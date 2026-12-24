@@ -4,11 +4,11 @@ const nav = require('../../../utils/production-nav');
 const display = require('../../../utils/production-display');
 
 function stateTone(cls) {
-  return ({ grn: 'green', amb: 'amber' })[cls] || cls || 'muted';
+  return ({ grn: 'done', amb: 'amber' })[cls] || cls || 'muted';
 }
 function shipmentCard(shipment) {
   return Object.assign({}, shipment, {
-    statusTone: ['已发运', '待发运', '已在待发区'].includes(shipment.status_label) ? 'green' : (shipment.status_label === '发货返修中' ? 'red' : 'amber'),
+    statusTone: ['已发运', '待发运', '已在待发区'].includes(shipment.status_label) ? 'gray' : (shipment.status_label === '发货返修中' ? 'red' : 'amber'),
     steps: display.steps(shipment.steps),
     items: (shipment.items || []).map(item => Object.assign({}, item, { stateTone: stateTone(item.state_cls) })),
   });
@@ -51,6 +51,8 @@ Page({
       const orders = workOrders(detail.lines);
       const allLines = this.data.scope === 'stock' ? orders.map(wo => ({
         id: wo.id, name: wo.name, qty_text: wo.planned_text, src_label: '备货', state_label: wo.status_label,
+        state_cls: ({ blocked: 'red', paused: 'amb' })[wo.block_type],
+        block_type: wo.block_type, block_title: wo.block_title, block_reason: wo.block_reason, block_alerts: wo.block_alerts,
         spec: wo.config_summary || display.configText(wo),
         work_order_id: wo.id, work_order_no: wo.work_order_no, can_open_work_order: wo.can_open_work_order,
         steps: (wo.operations || []).filter(op => op.lane === 'normal'), units: wo.units || [], operation_progress: wo.operation_progress,
@@ -62,6 +64,10 @@ Page({
         sourceTone: line.unconfirmed_qty > 0 ? 'amber'
           : ({ '自产': 'soft-red', '现货': 'gray', '外购': 'amber', '服务': 'gray', '备货': 'gray' })[line.src_label] || 'gray',
         stateTone: stateTone(line.state_cls),
+        block_alerts: display.progressBlocks(line).map(alert => ({
+          ...alert,
+          reasonText: alert.reason && !/[。！？.!?;；]\s*$/.test(alert.reason) ? alert.reason.trimEnd() + '。' : alert.reason,
+        })),
         steps: this.data.scope === 'stock' ? [] : display.steps(line.steps),
         stockOperations: this.data.scope === 'stock' ? line.steps : [],
         units: (line.units || []).map(unit => unitLink(unit, orders, line.work_order_id, detail.can_open_work_order === true && line.can_open_work_order === true)),

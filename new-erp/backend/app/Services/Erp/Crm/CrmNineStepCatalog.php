@@ -136,12 +136,24 @@ final class CrmNineStepCatalog
 
     public static function metadata(string $scope): array
     {
-        $pools = app(CrmCustomerPoolService::class)->options($scope === 'all' ? null : $scope);
+        $allPools = app(CrmCustomerPoolService::class)->options();
+        $poolCatalog = [];
+        foreach (['lead', 'opportunity', 'customer'] as $type) {
+            $poolCatalog[$type] = array_values(array_filter($allPools, fn ($pool) => in_array($type, $pool['applicable_scopes'], true)));
+        }
+        $pools = $poolCatalog[$scope] ?? $allPools;
+        $registered = app(CrmSourceChannelService::class)->options(includeDisabled: true);
+        $channels = array_values(array_filter($registered, fn ($channel) => $channel['status'] === 'enabled'));
+        $lines = CrmBusinessLineOptions::catalog();
 
         return ['pools' => array_column($pools, 'pool_name'), 'customer_pools' => $pools, 'nine_step_stages' => self::stages($scope),
             'stage_catalog' => ['lead' => self::stages('lead'), 'opportunity' => self::stages('opportunity'), 'customer' => self::stages('customer')],
-            'all_customer_pools' => app(CrmCustomerPoolService::class)->options(),
-            'pool_catalog' => ['lead' => app(CrmCustomerPoolService::class)->options('lead'), 'opportunity' => app(CrmCustomerPoolService::class)->options('opportunity'), 'customer' => app(CrmCustomerPoolService::class)->options('customer')],
+            'all_customer_pools' => $allPools, 'pool_catalog' => $poolCatalog,
+            'source_channel_catalog' => $channels, 'source_channels' => array_column($channels, 'name'),
+            // 历史草稿仍按原渠道判定是否需要线上身份，停用项不回到新增选项中。
+            'registered_source_channels' => array_column($registered, 'name'),
+            'platform_identity_channels' => array_column(array_filter($registered, fn ($channel) => $channel['requires_platform_identity']), 'name'),
+            'business_line_catalog' => $lines, 'dictionaries' => ['business_lines' => array_column($lines, 'name')],
             'followup_actions' => self::actions(), 'blockers' => self::blockers(), 'probabilities' => array_values(array_unique(array_merge(self::PROBABILITIES, array_filter(array_column(array_merge(self::stages('lead'), self::stages('opportunity'), self::stages('customer')), 'probability')))))]
             + app(CrmStageTemplateService::class)->stageCatalogPayload();
     }

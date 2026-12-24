@@ -32,10 +32,6 @@
           <span>今日工单</span>
           <strong class="code-mono">{{ stats ? stats.today_orders : '—' }} 单</strong>
         </div>
-        <div class="stat-pill" title="今日当前分类新建工单所关联订单的整单应收金额（按订单去重）">
-          <span>关联销售额</span>
-          <strong class="code-mono">{{ stats ? money(stats.sales_amount) : '—' }}</strong>
-        </div>
         <button
           v-if="pendingChanges.length"
           class="pending-changes-btn"
@@ -72,6 +68,13 @@
       </div>
     </header>
 
+    <screen-notice-bar
+      screen-key="assembly-display"
+      :sound-enabled="soundEnabled"
+      @select-work-order="openDetailById"
+      @notice-changed="onScreenNoticeChanged"
+    />
+
     <!-- 2. 当天交期 / 待接单语音催办提醒条 -->
     <div v-if="urgentOrders.length" class="urgent-alert-strip" role="status">
       <div class="urgent-left">
@@ -102,10 +105,11 @@
             :key="item.value"
             type="button"
             class="status-pill"
-            :class="{ active: filters.status === item.value }"
+            :class="[item.value, { active: filters.status === item.value }]"
             @click="changeFilter('status', item.value)"
           >
             {{ item.label }}
+            <template v-if="stats && ['blocked', 'paused'].includes(item.value)"> ({{ stats[item.value] || 0 }})</template>
           </button>
         </nav>
 
@@ -203,7 +207,7 @@
         v-for="row in rows"
         :key="row.order_group_key || row.id"
         class="order-group-card"
-        :class="{ 'is-new-order': isOrderNew(row) }"
+        :class="[orderAlertClass(row), { 'is-new-order': isOrderNew(row) }]"
       >
         <!-- 4.1 订单卡片顶栏 -->
         <div class="order-card-header" @click="openDetail(row, firstWorkOrder(row))">
@@ -364,7 +368,7 @@
               v-for="wo in rowWorkOrders(row)"
               :key="wo.id"
               class="wo-node-card"
-              :class="{ 'is-child': wo.is_sub }"
+              :class="[wo.block_type, { 'is-child': wo.is_sub }]"
               @click="openDetail(row, wo)"
             >
               <div class="wo-top-row">
@@ -381,7 +385,7 @@
                 </div>
 
                 <div class="wo-status-group">
-                  <span class="wo-state-badge" :class="stageClass(wo.status_label)">
+                  <span class="wo-state-badge" :class="wo.block_type || stageClass(wo.status_label)">
                     {{ wo.status_label }}
                     <template v-if="wo.todo_qty != null">
                       (待做 {{ wo.todo_qty }} / 已完成 {{ wo.completed_qty }})
@@ -392,6 +396,8 @@
                   </span>
                 </div>
               </div>
+
+              <div v-if="alertReason(wo)" class="wo-alert" :class="wo.block_type">{{ alertReason(wo) }}</div>
 
               <div class="wo-ops-row">
                 <div class="ops-chain">
@@ -405,7 +411,7 @@
                       </span>
                     </template>
                   </template>
-                  <span v-else class="op-step wait">{{ row.stage_name || wo.status_label }}</span>
+                  <span v-else-if="!wo.block_type" class="op-step wait">{{ row.stage_name || wo.status_label }}</span>
                 </div>
 
                 <div class="wo-meta-right">
@@ -681,6 +687,7 @@
                   </span>
                 </div>
                 <div class="kv-list">
+                  <div v-if="alertReason(activeModalWo)" class="wo-alert" :class="activeModalWo.block_type">{{ alertReason(activeModalWo) }}</div>
                   <div class="kv-row">
                     <span class="kv-lbl">产品与数量</span>
                     <span class="kv-val">
@@ -849,9 +856,9 @@
 </template>
 
 <script>
-import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { getAssemblyChange, getAssemblyHistory, getAssemblyWorkOrder, listAssemblyWorkOrders, readAssemblyPdf, safeAssemblyFileUrl } from '@/api/erp/assemblyDisplay'
 import { connectAssemblyDisplay } from '@/services/assemblyDisplayRealtime'
+import ScreenNoticeBar from '@/components/common/ScreenNoticeBar.vue'
 import AssemblyAttachments from './AssemblyAttachments.vue'
 import AssemblySnapshot from './AssemblySnapshot.vue'
 
@@ -871,7 +878,7 @@ const defaultFilters = () => ({
 
 export default {
   name: 'AssemblyDisplay',
-  components: { AssemblyAttachments, AssemblySnapshot },
+  components: { AssemblyAttachments, AssemblySnapshot, ScreenNoticeBar },
   data() {
     return {
       filters: defaultFilters(),
@@ -890,9 +897,11 @@ export default {
         { value: 'ordinary', label: '普通订单' }
       ],
       statuses: [
-        { value: 'all', label: '全部在制/待接' },
+        { value: 'all', label: '全部' },
+        { value: 'blocked', label: '生产受阻' },
         { value: 'wait', label: '待接单' },
         { value: 'accept', label: '进行中' },
+        { value: 'paused', label: '已暂停' },
         { value: 'complete', label: '已完成' },
         { value: 'cancel', label: '已取消' }
       ],
@@ -1083,8 +1092,15 @@ export default {
     text(value) {
       return value === null || value === undefined || value === '' ? '—' : value
     },
-    money(value) {
-      return value == null ? '—' : `¥${displayMoney(value)}`
+    orderAlertClass(row) {
+      const wos = this.rowWorkOrders(row)
+      if (wos.some(wo => wo.block_type === 'blocked')) return 'has-blocked'
+      return wos.some(wo => wo.block_type === 'paused') ? 'has-paused' : ''
+    },
+    alertReason(wo) {
+      if (wo.block_type === 'blocked' && wo.block_reason) return '阻断原因：' + wo.block_reason
+      if (wo.block_type === 'paused' && wo.pause_reason) return '暂停原因：' + wo.pause_reason
+      return ''
     },
     formatDateTime(value) {
       if (!value) return '—'
@@ -1108,6 +1124,9 @@ export default {
           todo_qty: row.quantity != null ? row.quantity : 1,
           unit_name: row.unit || '台',
           status_label: row.status_label || row.stage_name || '待处理',
+          block_type: row.block_type,
+          block_reason: row.block_reason,
+          pause_reason: row.pause_reason,
           kitting_text: '',
           kitting_type: 'ready',
           operations: [],
@@ -1248,7 +1267,7 @@ export default {
       const targetWo = this.rowWorkOrders(orderRow).find(w => Number(w.id) === Number(drawing.work_order_id)) || this.firstWorkOrder(orderRow)
       this.openDetail(orderRow, targetWo, drawing)
     },
-    async loadDetail(preferredDrawing = null) {
+    async loadDetail(preferredDrawing = null, selectedId = null) {
       const id = this.detailId
       const request = ++this.detailRequest
       this.detailLoading = true
@@ -1258,7 +1277,7 @@ export default {
         if (request !== this.detailRequest || !this.detailVisible) return
         this.detail = response.data.data
         const wos = this.detailWorkOrders
-        const selected = wos.find(w => String(w.id) === String(id))
+        const selected = wos.find(w => String(w.id) === String(selectedId || id))
         if (!selected) {
           this.clearDrawingPreview()
           this.detailError = '当前工单不在返回的工单清单中，请重新加载'
@@ -1425,10 +1444,22 @@ export default {
         this.connectionState = 'polling'
       }
     },
+    onScreenNoticeChanged(id) {
+      // 告警与旧改单事件可能来自同一次提交，合并刷新且不打断当前筛选和翻页。
+      if (this.detailVisible && (!id || this.detailWorkOrders.some(wo => String(wo.id) === String(id)))) {
+        this.refreshOpenDetail = true
+      }
+      this.scheduleRefresh()
+    },
     scheduleRefresh() {
       window.clearTimeout(this.refreshTimer)
       this.refreshTimer = window.setTimeout(() => {
-        if (!this.destroyed) this.loadList()
+        if (this.destroyed) return
+        this.loadList()
+        if (this.refreshOpenDetail && this.detailVisible) {
+          this.loadDetail(this.activeDrawing, this.activeModalWo && this.activeModalWo.id)
+        }
+        this.refreshOpenDetail = false
       }, 250)
     },
     onRealtimeEvent(event) {
@@ -1592,9 +1623,9 @@ export default {
 
 /* 1. 顶部导航栏 */
 .kanban-topbar {
-  background: #0f172a;
-  color: #ffffff;
-  padding: 10px 20px;
+  background: #fff;
+  color: #0f172a;
+  padding: 14px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1603,11 +1634,12 @@ export default {
   position: sticky;
   top: 0;
   z-index: 100;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  border-bottom: 1px solid #e2e8f0;
 }
 
 .brand-box {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 12px;
 }
@@ -1629,6 +1661,7 @@ export default {
 .brand-title {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1636,7 +1669,7 @@ export default {
   margin: 0;
   font-size: 17px;
   font-weight: 700;
-  color: #fff;
+  color: #0f172a;
 }
 
 .public-badge {
@@ -1644,51 +1677,49 @@ export default {
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(16, 185, 129, 0.2);
-  color: #34d399;
-  border: 1px solid rgba(52, 211, 153, 0.35);
+  background: #f0fdf4;
+  color: #006334;
+  border: 1px solid #bbf7d0;
 }
 
 .brand-sub {
   font-size: 11px;
-  color: #94a3b8;
+  color: #64748b;
   margin-top: 2px;
 }
 
 .stage-tabs {
   display: flex;
-  background: rgba(255, 255, 255, 0.08);
-  padding: 4px;
-  border-radius: 8px;
-  gap: 4px;
+  border: 1px solid #e2e8f0;
+  padding: 2px;
+  border-radius: 18px;
+  gap: 2px;
   flex-wrap: wrap;
 }
 
 .stage-tab {
   border: none;
   background: transparent;
-  color: #cbd5e1;
-  padding: 6px 14px;
-  border-radius: 6px;
-  font-size: 13px;
+  color: #475569;
+  padding: 6px 9px;
+  border-radius: 16px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.16s;
 }
 
-.stage-tab:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.08);
-}
-
+.stage-tab:hover,
 .stage-tab.active {
-  background: #008b4b;
-  color: #ffffff;
+  background: #f0fdf4;
+  color: #006334;
+  box-shadow: inset 0 0 0 1px #bbf7d0;
 }
 
 .topbar-right {
   display: flex;
   flex: 1 1 auto;
+  justify-content: flex-end;
   min-width: 0;
   align-items: center;
   gap: 8px 12px;
@@ -1696,23 +1727,23 @@ export default {
 }
 
 .stat-pill {
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  padding: 5px 12px;
-  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  padding: 5px 10px;
+  border-radius: 16px;
   display: flex;
   align-items: baseline;
   gap: 6px;
 }
 
 .stat-pill span {
-  font-size: 11px;
-  color: #94a3b8;
+  font-size: 12px;
+  color: #475569;
 }
 
 .stat-pill strong {
-  font-size: 15px;
-  color: #6ee7b7;
+  font-size: 13px;
+  color: #0f172a;
 }
 
 .pending-changes-btn {
@@ -1727,9 +1758,9 @@ export default {
 }
 
 .voice-btn {
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.06);
-  color: #e2e8f0;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #334155;
   padding: 5px 11px;
   border-radius: 6px;
   font-size: 12px;
@@ -1741,14 +1772,20 @@ export default {
 }
 
 .voice-btn.on {
-  border-color: #34d399;
-  color: #34d399;
-  background: rgba(16, 185, 129, 0.16);
+  border-color: #008b4b;
+  color: #fff;
+  background: #008b4b;
+}
+
+.voice-btn:hover {
+  border-color: #00763f;
+  color: #fff;
+  background: #00763f;
 }
 
 .sync-status {
-  font-size: 12px;
-  color: #cbd5e1;
+  font-size: 11px;
+  color: #64748b;
 }
 
 .sync-channel {
@@ -1756,17 +1793,16 @@ export default {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  color: #fff;
+  color: #006334;
 }
 
 .sync-channel strong {
-  color: #fcd34d;
+  color: #b45309;
 }
 
 .live-clock {
-  margin-left: auto;
   font-size: 12px;
-  color: #cbd5e1;
+  color: #0f172a;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1774,7 +1810,7 @@ export default {
 
 .live-clock b {
   font-size: 14px;
-  color: #fff;
+  color: #0f172a;
 }
 
 .pulse-dot {
@@ -1845,8 +1881,12 @@ export default {
 /* 3. 筛选与工具栏 */
 .toolbar-wrap {
   background: #fff;
-  border-bottom: 1px solid #e2e8f0;
-  padding: 10px 20px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  margin: 16px auto 0;
+  width: min(1680px, calc(100% - 40px));
+  box-sizing: border-box;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1877,21 +1917,39 @@ export default {
 .status-pill,
 .type-pill {
   border: 1px solid #e2e8f0;
-  background: #f8fafc;
+  background: #fff;
   color: #334155;
   padding: 5px 12px;
-  border-radius: 6px;
+  border-radius: 16px;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.15s;
 }
 
+.status-pill.blocked {
+  color: #b91c1c;
+  background: #fef2f2;
+  border-color: #fca5a5;
+}
+
+.status-pill.paused {
+  color: #b45309;
+  background: #fffbeb;
+  border-color: #fcd34d;
+}
+
+.status-pill:hover,
+.type-pill:hover {
+  border-color: #00763f;
+  color: #00763f;
+}
+
 .status-pill.active,
 .type-pill.active {
-  background: #e8f5e9;
+  background: #008b4b;
   border-color: #008b4b;
-  color: #008b4b;
+  color: #fff;
 }
 
 .search-form-row {
@@ -1987,6 +2045,14 @@ export default {
 .order-group-card.is-new-order {
   border-color: #10b981;
   box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.18);
+}
+
+.order-group-card.has-blocked {
+  border-left: 5px solid #dc4747;
+}
+
+.order-group-card.has-paused {
+  border-left: 5px solid #d97706;
 }
 
 .order-card-header {
@@ -2403,6 +2469,36 @@ export default {
   border-bottom-left-radius: 4px;
 }
 
+.wo-node-card.blocked,
+.wo-alert.blocked {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #b91c1c;
+}
+
+.wo-node-card.paused,
+.wo-alert.paused {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+
+.wo-alert {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+
+.wo-node-card .wo-alert {
+  padding: 0 0 6px;
+  border: 0;
+}
+
 .wo-top-row {
   display: flex;
   align-items: center;
@@ -2415,6 +2511,7 @@ export default {
 .wo-identity,
 .wo-status-group {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
@@ -2495,6 +2592,18 @@ export default {
   background: #fffbeb;
   color: #b45309;
   border-color: #fde68a;
+}
+
+.wo-state-badge.blocked,
+.wo-state-badge.paused {
+  background: #dc4747;
+  color: #fff;
+  border-color: transparent;
+  border-radius: 12px;
+}
+
+.wo-state-badge.paused {
+  background: #c36509;
 }
 
 .kitting-badge {
@@ -2646,6 +2755,8 @@ export default {
 /* 底部分页 */
 .display-pagination {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
   padding: 12px 16px;
@@ -2664,6 +2775,10 @@ export default {
 }
 
 /* 5. 详情与设计图纸居中大弹窗样式 */
+.assembly-display ::v-deep .assembly-dialog {
+  max-width: calc(100vw - 48px);
+}
+
 .modal-wo-switcher {
   display: flex;
   align-items: center;
@@ -3025,6 +3140,10 @@ export default {
 }
 
 @media (max-width: 1180px) {
+  .topbar-right {
+    justify-content: flex-start;
+  }
+
   .stage-tab {
     padding: 5px 8px;
     font-size: 12px;
@@ -3037,6 +3156,24 @@ export default {
   .order-brief-banner,
   .modal-grid-2 {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 780px) {
+  .kanban-topbar {
+    position: static;
+  }
+
+  .search-form-row > *,
+  .filter-input {
+    min-width: 0;
+    max-width: 100%;
+    flex: 1 1 100%;
+  }
+
+  .date-range-box,
+  .nested-wo-header {
+    flex-wrap: wrap;
   }
 }
 </style>

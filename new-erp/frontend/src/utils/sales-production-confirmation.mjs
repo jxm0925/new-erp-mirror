@@ -29,17 +29,41 @@ export function confirmationIsAdjusted(row) {
   return confirmationQuantityKeys.some(key => Math.abs(Number(row[key] || 0) - suggestion[key]) > 0.00000001)
 }
 
+export function bomAdditionPrecision(item) {
+  return Math.min(4, Math.max(0, Number(item.unit_precision ?? 4)))
+}
+
+export function productionVersionLabel(version) {
+  const value = String(version ?? '').trim()
+  return value ? `V${value.replace(/^v/i, '')}` : ''
+}
+
 export function bomAdjustmentProblem(row) {
   const draft = row.bom_draft
   const replacements = Object.keys(draft?.replacements || {})
   const removals = new Set(draft?.removals || [])
-  if (!replacements.length && !removals.size) return ''
+  const additions = draft?.additions || []
+  if (!replacements.length && !removals.size && !additions.length) return ''
   if (row.plan_locked) return '本行已确认，不能调整本单 BOM'
   if (!(Number(row.production_qty) > 0)) return '本次生产量须大于 0，请撤销本单 BOM 调整或修改生产数量'
-  if (!draft.revision || draft.revision !== row.bom_detail?.revision) return '标准 BOM 已变化，请重新核对本单调整'
+  if (!draft.revision || draft.revision !== row.bom_detail?.revision) return 'BOM 或工艺路线已变化，请重新核对本单调整'
   if (replacements.some(key => removals.has(key))) return '同一 BOM 位置不能同时替换和移除'
-  if (removals.size && removals.size >= (row.bom_detail.items?.length || 0)) return '本单 BOM 至少保留 1 项物料，不能全部移除'
+  if ((row.bom_detail.items?.length || 0) - removals.size + additions.length < 1) return '本单 BOM 至少保留 1 项物料，请撤销移除或添加物料'
   if (removals.size > 100) return '每行本单 BOM 最多移除 100 项物料'
+  if (additions.length > 100) return '每行本单 BOM 最多新增 100 项物料'
+  const seen = new Set()
+  for (const addition of additions) {
+    const { item, operation_id } = addition
+    const qty = Number(addition.qty)
+    if (!item?.id) return '请重新选择本单新增物料'
+    const precision = bomAdditionPrecision(item)
+    if (!(qty > 0)) return `${item.item_name}的单位用量须大于 0`
+    if (qty > 9999999999.9999) return '本单新增物料的单位用量不能超过 9999999999.9999'
+    if (Number(qty.toFixed(precision)) !== qty) return `${item.item_name}的单位用量最多允许 ${precision} 位小数`
+    const pair = `${item.id}:${operation_id || 0}`
+    if (seen.has(pair)) return '同一工序的新增物料重复，请合并用量'
+    seen.add(pair)
+  }
   if (!draft.reason?.trim()) return '请填写本单 BOM 的调整原因'
   return ''
 }
@@ -62,11 +86,15 @@ export function buildSalesProductionConfirmation(order, rows, reason, commandId)
     if (problem) throw new Error(problem)
     const replacements = Object.entries(draft?.replacements || {})
     const removals = [...new Set(draft?.removals || [])]
-    if (replacements.length || removals.length) {
+    const additions = draft?.additions || []
+    if (replacements.length || removals.length || additions.length) {
       line.bom_revision = draft.revision
       line.bom_adjustment_reason = draft.reason.trim()
       if (replacements.length) line.bom_replacements = replacements.map(([position_key, item]) => ({ position_key, replacement_item_id: item.id }))
       if (removals.length) line.bom_removals = removals
+      if (additions.length) line.bom_additions = additions.map(({ item, qty, operation_id }) => ({
+        component_item_id: item.id, qty: Number(qty), operation_id: operation_id || null
+      }))
     }
     return line
   })

@@ -18,9 +18,16 @@ class SalesOrderAmountService
             ->selectRaw("COALESCE(SUM(CASE WHEN line_type = 'deduction' THEN 0 ELSE order_qty END), 0) AS qty, COALESCE(SUM(COALESCE(amount_incl_tax, amount)), 0) AS amount")
             ->first();
 
-        $receivable = Money::settle(Money::add((string) $totals->amount, (string) ($order->freight_amount ?? 0)));
+        $order->update(['total_qty' => (float) $totals->qty] + $this->receivableFields($order, (string) $totals->amount));
+
+        return $order->fresh();
+    }
+
+    /** 改单试算与正式刷新共用结算精度，并同步冻结条款中优先读取的应收。 */
+    public function receivableFields(SalesOrder $order, string $goodsAmount): array
+    {
+        $receivable = Money::settle(Money::add($goodsAmount, (string) ($order->freight_amount ?? 0)));
         $updates = [
-            'total_qty' => (float) $totals->qty,
             'total_amount' => $receivable,
             'final_receivable_amount' => $receivable,
             // 本币金额 = 应收 × 订单业务汇率（本币订单汇率为 1），供财务汇总和分析按本币口径统计。
@@ -32,8 +39,6 @@ class SalesOrderAmountService
                 $updates[$field] = array_replace($snapshot, ['receivable_amount' => $receivable]);
             }
         }
-        $order->update($updates);
-
-        return $order->fresh();
+        return $updates;
     }
 }

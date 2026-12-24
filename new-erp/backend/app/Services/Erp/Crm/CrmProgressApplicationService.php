@@ -63,14 +63,14 @@ final class CrmProgressApplicationService
         if ($type === 'customer') {
             abort_if(in_array($target->status, ['disabled', 'blacklisted'], true), 422, '客户已停用或列入黑名单。');
         }
+        $department = $type === 'customer' ? $target->owner_department_legacy_id : $target->department_legacy_id;
         if (array_key_exists('customer_pool', $data)) {
-            $target->customer_pool = app(CrmCustomerPoolService::class)->assertSelectable($data['customer_pool'], $type, $target->customer_pool);
+            $target->customer_pool = app(CrmCustomerPoolService::class)->assertSelectable($data['customer_pool'], $type, $target->customer_pool, $department);
         }
         $field = match ($type) {
             'lead' => 'nine_step_stage', 'opportunity' => 'stage', default => 'lifecycle_stage'
         };
         $stage = $data[$field] ?? $data['nine_step_stage'] ?? $data['stage'] ?? null;
-        $department = $type === 'customer' ? $target->owner_department_legacy_id : $target->department_legacy_id;
         if ($stage !== null && $stage !== '') {
             $stage = CrmNineStepCatalog::assertSelectable($type, $stage, $target->$field, $department);
             if ($type === 'opportunity' && $target->status === 'won') {
@@ -171,7 +171,8 @@ final class CrmProgressApplicationService
         }
         $before = $customer->attributesToArray();
         if (! $customer->lifecycle_stage && $stage) $customer->lifecycle_stage = $stage['key'];
-        $customer->customer_pool = $customer->customer_pool ?: '交付跟踪/发货池';
+        $customer->customer_pool = $customer->customer_pool ?: app(CrmCustomerPoolService::class)->defaultFor('customer', $customer->owner_department_legacy_id);
+        if (!$customer->isDirty(['lifecycle_stage', 'customer_pool'])) return;
         $customer->crm_version++;
         $customer->save();
         app(CrmCustomerLogService::class)->write($customer->id, 'first_order_effective', $stage ? '正式订单确认，进入'.$stage['label'] : '正式订单确认，进入成交客户维系',

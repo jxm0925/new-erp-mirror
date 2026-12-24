@@ -15,7 +15,10 @@ use Illuminate\Support\Facades\Validator;
 /** 销售提交客户要求，承接技术交图；确认事实属于本需求，订单只消费明确选中的确认版本。 */
 final class CrmDrawingRequestService
 {
-    public function __construct(private readonly CrmCustomerAccessService $customers) {}
+    public function __construct(
+        private readonly CrmCustomerAccessService $customers,
+        private readonly CrmDrawingRequestNotificationService $notifications,
+    ) {}
 
     public function isTechnician(object $actor): bool
     {
@@ -32,7 +35,7 @@ final class CrmDrawingRequestService
         return ['current_user' => ['id' => (int) $actor->legacy_id, 'name' => $this->name($actor)],
             'abilities' => ['create' => $create, 'deliver' => $this->isTechnician($actor)],
             'statuses' => [['value' => 'todo', 'label' => '待我处理'], ['value' => 'pending', 'label' => '待交图'], ['value' => 'changes_requested', 'label' => '待技术修改'],
-                ['value' => 'delivered', 'label' => '待客户确认'], ['value' => 'confirmed', 'label' => '客户已确认']]];
+                ['value' => 'delivered', 'label' => '待客户确认'], ['value' => 'confirmed', 'label' => '客户已确认'], ['value' => 'cancelled', 'label' => '已取消']]];
     }
 
     public function technicians(array $filters, object $actor): array
@@ -182,6 +185,7 @@ final class CrmDrawingRequestService
                     'opportunity_id' => $data['subject_type'] === 'opportunity' ? $subject->id : null, 'status' => 'pending', 'version' => 1,
                     'created_by_legacy_id' => $actor->legacy_id, 'created_by_name' => $this->name($actor)];
                 else $values['version'] = $request->version + 1;
+                $oldTechnicianId = $id ? (int) $request->technician_legacy_id : null;
                 $request->fill($values)->save();
                 if ($subject instanceof CrmOpportunity) {
                     $version = (int) $subject->version;
@@ -198,6 +202,7 @@ final class CrmDrawingRequestService
                 // 需求只维护引用；移除选择不能停用商机、线索或其他需求仍在使用的原资料。
                 $this->log($request, $id ? 'drawing_request_edit' : 'drawing_request_create', $id ? '修改绘图需求' : '提交绘图需求', $actor,
                     ['request_id' => $request->id, 'before' => $before, 'after' => $request->only(['title', 'requirement', 'technician_legacy_id', 'reference_attachment_ids', 'version'])]);
+                $this->notifications->notifySaved($request, $oldTechnicianId, $this->name($actor));
                 return $request;
             }, 3);
         } catch (QueryException $error) {
@@ -230,8 +235,79 @@ final class CrmDrawingRequestService
             // 只删除需求，客户资料可能被商机和其他需求共享，不能停用或删除原文件。
             $this->log($request, 'drawing_request_delete', '删除绘图需求', $actor,
                 ['request_id' => $request->id, 'before' => $before, 'after' => $request->only(array_keys($before))]);
+            $this->notifications->resolve($request);
             return $request;
         }, 3);
+    }
+
+    public function cancel(int $id, array $data, object $actor): CrmDrawingRequest
+    {
+        $data = Validator::make($data, ['version' => 'required|integer|min:1', 'reason' => 'required|string'])->validate();
+        $reason = trim($data['reason']);
+        abort_if($reason === '' || mb_strlen($reason) > 500, 422, '请填写取消原因，限1至500字。');
+        $origin = $this->visible($id, $actor, includeDeleted: true);
+        $type = $origin->opportunity_id ? 'opportunity' : 'lead';
+        $subjectId = (int) ($origin->opportunity_id ?: $origin->lead_id);
+        $customerId = $origin->customer_id;
+        return DB::transaction(function () use ($id, $data, $actor, $type, $subjectId, $customerId, $reason) {
+            // 权限查询会建立 MySQL 一致性快照。依照删除路径，商机先锁客户，再锁来源和需求，
+            // 避免等待选图事务时漏读刚提交的订单，也不必对全库订单行的 JSON 扫描加锁。
+            if ($type === 'opportunity') SalesCustomer::query()->lockForUpdate()->findOrFail($customerId, ['id']);
+            ($type === 'lead' ? CrmLead::query() : CrmOpportunity::query())->lockForUpdate()->findOrFail($subjectId, ['id']);
+            CrmDrawingRequest::query()->lockForUpdate()->findOrFail($id, ['id']);
+            $subject = $this->subject($type, $subjectId, $actor, true);
+            $request = $this->visible($id, $actor, true, true);
+            abort_unless($type === ($request->opportunity_id ? 'opportunity' : 'lead')
+                && $subjectId === (int) ($request->opportunity_id ?: $request->lead_id), 409, '需求所属业务已变化，请刷新后重试。');
+            abort_unless($this->canManageSubject($subject, $actor, true), 403, '无权取消该业务的图纸需求。');
+            if ($request->status === 'cancelled') return $request;
+            $this->version($request, $data);
+            abort_unless(in_array($request->status, ['delivered', 'changes_requested', 'confirmed'], true), 422,
+                $request->status === 'pending' ? '未交图的需求请使用删除。' : '当前状态不能取消图纸需求。');
+
+            $orderNo = $this->referencingOrderNo($request);
+            abort_if($orderNo !== null, 422, '该需求的确认图纸已被有效销售订单 '.$orderNo.' 引用，不能取消；如需新方案请另提图纸需求。');
+            $before = $request->only(['request_no', 'title', 'status', 'version', 'updated_by_legacy_id', 'updated_by_name']);
+            $request->update(['status' => 'cancelled', 'version' => $request->version + 1,
+                'updated_by_legacy_id' => $actor->legacy_id, 'updated_by_name' => $this->name($actor)]);
+            $this->log($request, 'drawing_request_cancel', '取消图纸需求', $actor, [
+                'request_id' => $request->id, 'before' => $before, 'after' => $request->only(array_keys($before)),
+                'reason' => $reason, 'cancelled_at' => now()->toDateTimeString(),
+                'cancelled_by_legacy_id' => $actor->legacy_id, 'cancelled_by_name' => $this->name($actor),
+            ]);
+            $this->notifications->resolve($request);
+            return $request;
+        }, 3);
+    }
+
+    private function referencingOrderNo(CrmDrawingRequest $request): ?string
+    {
+        $ids = $request->revisions()->whereNotNull('confirmed_at')->pluck('id')->all();
+        if (!$ids) return null;
+        // 取消会使整个需求下的确认版本失效，须检查所有有效订单，不能套用选图列表的客户或可见性条件。
+        $lines = DB::table('erp_sales_order_lines as l')->join('erp_sales_orders as o', 'o.id', '=', 'l.sales_order_id')
+            ->where('o.order_status', '!=', 'cancelled')->where('l.line_status', '!=', 'removed')
+            ->where($this->matchingConfirmedVersions($ids))
+            ->select(['o.sales_order_no', 'l.drawing_snapshot->confirmed_versions as versions'])->orderBy('l.id')->cursor();
+        $confirmed = array_flip($ids);
+        foreach ($lines as $line) {
+            foreach ((array) json_decode($line->versions, true, 512, JSON_THROW_ON_ERROR) as $version) {
+                $revisionId = $version['request_revision_id'] ?? null;
+                if ((is_int($revisionId) || is_string($revisionId)) && isset($confirmed[$revisionId])) return $line->sales_order_no;
+            }
+        }
+        return null;
+    }
+
+    private function matchingConfirmedVersions(array $ids): \Closure
+    {
+        return static function ($matched) use ($ids) {
+            // JSON_CONTAINS 区分数字和字符串，新旧订单快照的版本 ID 均须命中。
+            foreach ($ids as $id) {
+                $matched->orWhereJsonContains('l.drawing_snapshot->confirmed_versions', ['request_revision_id' => (int) $id])
+                    ->orWhereJsonContains('l.drawing_snapshot->confirmed_versions', ['request_revision_id' => (string) $id]);
+            }
+        };
     }
 
     public function abilities(CrmDrawingRequest $request, object $actor, ?bool $hasRevisions = null): array
@@ -241,8 +317,9 @@ final class CrmDrawingRequestService
         catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface|\Illuminate\Database\Eloquent\ModelNotFoundException $error) {}
         return ['create' => $request->opportunity_id !== null && $manage, 'edit' => $manage && $request->status === 'pending',
             'delete' => $manage && $request->status === 'pending' && !($hasRevisions ?? $request->revisions()->exists()),
-            'deliver' => $this->isTechnician($actor) && (int) $request->technician_legacy_id === (int) $actor->legacy_id,
-            'confirm' => $manage];
+            'deliver' => !in_array($request->status, ['deleted', 'cancelled'], true) && $this->isTechnician($actor) && (int) $request->technician_legacy_id === (int) $actor->legacy_id,
+            'confirm' => $manage && !in_array($request->status, ['deleted', 'cancelled'], true),
+            'cancel' => $manage && in_array($request->status, ['delivered', 'changes_requested', 'confirmed'], true)];
     }
 
     public function present(CrmDrawingRequest $request, object $actor, bool $detail = true, ?array $sourceContext = null, ?array $review = null): array
@@ -253,8 +330,13 @@ final class CrmDrawingRequestService
         $row += ['customer_name' => SalesCustomer::query()->whereKey($request->customer_id)->value('customer_name'),
             'subject_type' => $request->opportunity_id ? 'opportunity' : 'lead', 'subject_id' => $request->opportunity_id ?: $request->lead_id,
             'subject_label' => $request->opportunity_id ? '商机' : '线索', 'abilities' => $review['abilities'],
-            'status_label' => ['pending' => '待交图', 'changes_requested' => '待技术修改', 'delivered' => '待客户确认', 'confirmed' => '客户已确认'][$request->status] ?? $request->status,
+            'status_label' => ['pending' => '待交图', 'changes_requested' => '待技术修改', 'delivered' => '待客户确认', 'confirmed' => '客户已确认', 'cancelled' => '已取消'][$request->status] ?? $request->status,
             'source_context' => $sourceContext];
+        if ($request->status === 'cancelled') {
+            $row['cancel_reason'] = $review['cancellation']['reason'] ?? null;
+            $row['cancelled_by_name'] = $review['cancellation']['cancelled_by_name'] ?? null;
+            $row['cancelled_at'] = $review['cancellation']['cancelled_at'] ?? null;
+        }
         $confirmed = $review['rows']->whereNotNull('confirmed_at')->sortByDesc(fn ($revision) => $revision->confirmed_at->format('Y-m-d H:i:s').str_pad((string) $revision->id, 20, '0', STR_PAD_LEFT))->first();
         $row['confirmed_revision'] = $confirmed ? $this->revisionRow($confirmed, $request, $actor, $sourceContext, $review) : null;
         $row['pending_modifications'] = $review['rows']->filter(fn ($revision) => isset($review['returns'][$revision->id]) && !isset($review['resolutions'][$revision->id]))
@@ -283,6 +365,7 @@ final class CrmDrawingRequestService
     {
         $request = $this->visible($id, $actor, $lock);
         if ($write) {
+            abort_if($request->status === 'cancelled', 422, '该图纸需求已取消，不能继续操作。');
             abort_unless($this->abilities($request, $actor)['deliver'], 403, '只有本需求的承接技术人员可以交图。');
             $this->version($request, $source);
         }
@@ -293,6 +376,7 @@ final class CrmDrawingRequestService
     public function bindDelivery(TechnicalDrawingUsage $usage, TechnicalDrawingRevision $revision, object $actor, array $data): void
     {
         $request = $this->visible((int) $usage->source_id, $actor, true);
+        abort_if($request->status === 'cancelled', 422, '该图纸需求已取消，不能继续操作。');
         $review = $this->reviewStates([$request], $actor)[$request->id];
         abort_unless($review['abilities']['deliver'], 403, '只有本需求的承接技术人员可以交图。');
         abort_unless(in_array($data['action'] ?? null, ['new', 'modify', 'reuse'], true), 422, '请从正式交图入口提交图纸。');
@@ -311,12 +395,15 @@ final class CrmDrawingRequestService
             ['request_id' => $request->id, 'request_revision_id' => $row->id, 'revision_id' => $revision->id, 'usage_id' => $usage->id,
                 'return_request_revision_id' => $returnId ?: null, 'returned_revision_id' => $review['returns'][$returnId]['revision_id'] ?? null,
                 'base_revision_id' => $revision->previous_revision_id]);
+        // 同一需求下多个图号共用一条提醒，最后一项修改意见处理完才能消警。
+        if (!$pending) $this->notifications->resolve($request);
     }
 
     public function confirm(int $id, int $requestRevisionId, array $data, object $actor): CrmDrawingRequestRevision
     {
         return DB::transaction(function () use ($id, $requestRevisionId, $data, $actor) {
             $request = $this->visible($id, $actor, true);
+            abort_if($request->status === 'cancelled', 422, '该图纸需求已取消，不能继续操作。');
             abort_unless($this->abilities($request, $actor)['confirm'], 403, '无权登记本需求的客户确认。');
             $reason = trim((string) ($data['reason'] ?? ''));
             abort_if($reason === '' || mb_strlen($reason) > 1000, 422, '请填写客户确认说明。');
@@ -331,6 +418,7 @@ final class CrmDrawingRequestService
             app(TechnicalDrawingApplicationService::class)->confirmLinked('drawing_request', $id, 0, $actor, $reason, (int) $row->revision_id);
             $request->update(['status' => $review['pending_by_drawing'] ? 'changes_requested' : 'confirmed', 'version' => $request->version + 1, 'updated_by_legacy_id' => $actor->legacy_id, 'updated_by_name' => $this->name($actor)]);
             $this->log($request, 'drawing_confirm', '客户确认图纸版本', $actor, ['request_id' => $request->id, 'request_revision_id' => $row->id, 'revision_id' => $row->revision_id, 'reason' => $reason]);
+            if (!$review['pending_by_drawing']) $this->notifications->resolve($request);
             return $row;
         }, 3);
     }
@@ -339,6 +427,7 @@ final class CrmDrawingRequestService
     {
         return DB::transaction(function () use ($id, $requestRevisionId, $data, $actor) {
             $request = $this->visible($id, $actor, true);
+            abort_if($request->status === 'cancelled', 422, '该图纸需求已取消，不能继续操作。');
             $review = $this->reviewStates([$request], $actor)[$request->id];
             abort_unless($review['abilities']['confirm'], 403, '无权要求修改本需求的图纸。');
             $reason = trim((string) ($data['reason'] ?? ''));
@@ -356,6 +445,7 @@ final class CrmDrawingRequestService
             $this->log($request, 'drawing_return', '要求修改图纸 '.$row->revision->drawing->drawing_no.' V'.$row->revision->version_no, $actor,
                 ['request_id' => $request->id, 'request_revision_id' => $row->id, 'revision_id' => $row->revision_id, 'drawing_id' => $row->revision->drawing_id,
                     'reason' => $reason, 'returned_at' => now()->toDateTimeString(), 'returned_by_legacy_id' => $actor->legacy_id, 'returned_by_name' => $this->name($actor)]);
+            $this->notifications->notifyReturned($request, $row->revision, $this->name($actor), $reason);
             return $row;
         }, 3);
     }
@@ -364,6 +454,7 @@ final class CrmDrawingRequestService
     {
         $row = CrmDrawingRequestRevision::query()->findOrFail($requestRevisionId);
         $request = $this->visible((int) $row->request_id, $actor, $lock);
+        abort_if($request->status === 'cancelled', 422, '该图纸需求已取消，不能用于订单，请选择其他已确认版本。');
         $row = $request->revisions()->with('revision.drawing')->when($lock, fn ($q) => $q->lockForUpdate())->findOrFail($requestRevisionId);
         $review = $this->reviewStates([$request], $actor)[$request->id];
         abort_if(isset($review['returns'][$row->id]), 422, '已要求修改的交图版本不能用于订单，请选择已确认的其他版本。');
@@ -385,6 +476,7 @@ final class CrmDrawingRequestService
     {
         $query = CrmDrawingRequestRevision::query()->with('revision.drawing', 'request')->whereNotNull('confirmed_at')->whereHas('request', function ($q) use ($filters, $actor) {
             $this->applyVisible($q, $actor); $q->where('customer_id', $filters['customer_id']);
+            $q->where('status', '!=', 'cancelled');
             if (!empty($filters['opportunity_id'])) $q->where('opportunity_id', $filters['opportunity_id']);
             if (!empty($filters['lead_id'])) $q->where('lead_id', $filters['lead_id']);
         });
@@ -433,13 +525,7 @@ final class CrmDrawingRequestService
         app(SalesOrderVisibilityService::class)->apply($orders, $actor, true);
         $lines = DB::table('erp_sales_order_lines as l')->joinSub($orders, 'o', 'o.id', '=', 'l.sales_order_id')
             ->where('l.line_status', '!=', 'removed')
-            ->where(function ($matched) use ($files) {
-                // JSON_CONTAINS 区分数字和字符串。只取命中本页版本的订单行，同时兼容旧快照中的字符串 ID。
-                foreach (array_keys($files) as $id) {
-                    $matched->orWhereJsonContains('l.drawing_snapshot->confirmed_versions', ['request_revision_id' => (int) $id])
-                        ->orWhereJsonContains('l.drawing_snapshot->confirmed_versions', ['request_revision_id' => (string) $id]);
-                }
-            })
+            ->where($this->matchingConfirmedVersions(array_keys($files)))
             ->select(['l.sales_order_id', 'o.sales_order_no', 'o.order_status', 'l.id as line_id', 'l.line_no',
                 'l.product_name', 'l.sku_name', 'l.drawing_snapshot->confirmed_versions as versions'])
             ->orderByDesc('l.sales_order_id')->orderBy('l.line_no')->cursor();
@@ -527,6 +613,7 @@ final class CrmDrawingRequestService
         $states = [];
         // 订单候选只读已确认版本，不逐需求查询线索或商机的办理权限。
         foreach ($requests as $request) $states[$request->id] = ['rows' => $rows->where('request_id', $request->id)->values(),
+            'request_status' => $request->status,
             'abilities' => $confirmedOnly ? ['confirm' => false, 'deliver' => false] : $this->abilities($request, $actor, $deliveredRequestIds->has($request->id)),
             'returns' => [], 'resolutions' => [], 'pending_by_drawing' => [], 'latest_by_drawing' => [], 'current_versions' => $currentVersions];
         foreach ($rows as $row) $states[$row->request_id]['latest_by_drawing'][$row->revision->drawing_id] ??= (int) $row->id;
@@ -536,11 +623,22 @@ final class CrmDrawingRequestService
         foreach (['erp_crm_lead_logs' => 'lead_id', 'erp_crm_opportunity_stage_logs' => 'opportunity_id'] as $table => $subject) {
             $ids = $requests->pluck($subject)->filter()->unique();
             if ($ids->isEmpty()) continue;
-            $logs = DB::table($table)->whereIn($subject, $ids)->whereIn('action', ['drawing_return', 'drawing_deliver'])
+            $logs = DB::table($table)->whereIn($subject, $ids)->whereIn('action', ['drawing_return', 'drawing_deliver', 'drawing_request_cancel'])
                 ->whereIn('after_snapshot->request_id', $requests->keys())->orderBy('id')->get(['action', 'after_snapshot', 'operator_legacy_id', 'operator_name', 'created_at']);
             foreach ($logs as $log) {
                 $facts = json_decode($log->after_snapshot, true, 512, JSON_THROW_ON_ERROR);
                 $requestId = (int) ($facts['request_id'] ?? 0);
+                if ($log->action === 'drawing_request_cancel') {
+                    // 两种日志表的 ID 不可跨表比较。同秒按表内 ID 取最后一条，转商机后的记录优先。
+                    if ($log->created_at >= ($states[$requestId]['cancellation']['created_at'] ?? '')) {
+                        $states[$requestId]['cancellation'] = [
+                            'created_at' => $log->created_at, 'reason' => $facts['reason'] ?? null,
+                            'cancelled_at' => $facts['cancelled_at'] ?? $log->created_at,
+                            'cancelled_by_name' => $facts['cancelled_by_name'] ?? $log->operator_name,
+                        ];
+                    }
+                    continue;
+                }
                 $row = $byId->get((int) ($facts['request_revision_id'] ?? 0));
                 if (!$row || (int) $row->request_id !== $requestId || (int) $row->revision_id !== (int) ($facts['revision_id'] ?? 0)) continue;
                 if ($log->action === 'drawing_return') {
@@ -575,7 +673,8 @@ final class CrmDrawingRequestService
         $latest = ($review['latest_by_drawing'][$revision->drawing_id] ?? null) === (int) $row->id;
         $pending = isset($review['pending_by_drawing'][$revision->drawing_id]);
         $status = $returned ? 'returned' : ($row->confirmed_at ? 'confirmed' : ($latest ? 'pending' : 'history'));
-        $canConfirm = !$returned && !$row->confirmed_at && !$pending && $review['abilities']['confirm'];
+        $cancelled = $review['request_status'] === 'cancelled';
+        $canConfirm = !$cancelled && !$returned && !$row->confirmed_at && !$pending && $review['abilities']['confirm'];
         return ['review_status' => $status,
             'is_latest_in_request' => (bool) $latest,
             'review_status_label' => $returned ? ($resolved ? '已提交修改版' : '待技术修改') : ['confirmed' => '客户已确认', 'pending' => '待客户确认', 'history' => '历史交版'][$status],
@@ -588,7 +687,7 @@ final class CrmDrawingRequestService
             'current_revision_id' => (int) $revision->drawing->current_revision_id,
             'current_version' => (int) ($review['current_versions'][$revision->drawing->current_revision_id] ?? $revision->version_no),
             'can_confirm' => $canConfirm, 'can_request_changes' => $canConfirm && $latest,
-            'can_modify' => (bool) ($returned && !$resolved && $review['abilities']['deliver'])];
+            'can_modify' => (bool) (!$cancelled && $returned && !$resolved && $review['abilities']['deliver'])];
     }
 
     private function revisionRow(CrmDrawingRequestRevision $row, CrmDrawingRequest $request, object $actor, ?array $sourceContext = null, ?array $review = null, ?array $files = null): array

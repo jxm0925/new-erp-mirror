@@ -79,7 +79,7 @@ export default {
     canChangePool() { return this.subject.subject_type === 'customer' ? !!this.targetAbilities.edit : this.subject.subject_type === 'opportunity' ? !!this.targetAbilities.stage : !!this.targetAbilities.pool },
     canChangeStage() { return this.subject.subject_type === 'opportunity' ? !!this.targetAbilities.stage : this.subject.subject_type === 'lead' && !!this.targetAbilities.progress },
     canChangeDetails() { return this.subject.subject_type === 'customer' ? !!this.targetAbilities.edit : !!(this.targetAbilities.edit || this.targetAbilities.follow) },
-    pools() { return poolNames(this.metadata, this.subject.subject_type, this.form.customer_pool) },
+    pools() { return poolNames(this.metadata, this.subject.subject_type, this.target.customer_pool, this.target) },
     stages() { return stageOptions(this.metadata, this.subject.subject_type, this.target, this.form.nine_step_stage, this.target.stage_label || this.target.lifecycle_stage_label) },
     currentStageLabel() { return stageLabel(this.metadata, this.subject.subject_type, this.target, this.form.nine_step_stage, this.target.stage_label || this.target.lifecycle_stage_label) },
     probabilityOptions() { return [...new Set([...this.stages.map(item => item.probability), ...this.probabilities, this.form.win_probability].filter(Boolean))] },

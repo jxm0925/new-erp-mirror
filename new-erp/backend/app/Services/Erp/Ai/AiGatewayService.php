@@ -365,7 +365,8 @@ final class AiGatewayService
                     422, '所选模型无法接收当前图片，请检查识图配置。');
             }
         }
-        $payload = ['model' => $model, 'messages' => $messages, 'stream' => true, 'max_tokens' => 4096];
+        $payload = ['model' => $model, 'messages' => $messages, 'stream' => true];
+        if (isset($options['max_tokens'])) $payload['max_tokens'] = $options['max_tokens'];
         if ($model !== 'deepseek-reasoner') $payload['temperature'] = max(0, min(2, (float) ($options['temperature'] ?? 0.3)));
         if ($tools) {
             $payload['tools'] = $tools;
@@ -381,12 +382,22 @@ final class AiGatewayService
         }
         $result = $this->request($service, $payload, $onEvent);
         // 只重试已明确拒绝参数、且未输出任何内容的请求，避免把已输出半段答案重复发给用户。
-        if (isset($payload['stream_options']) && in_array($result['http_status'], [400, 422], true)
-            && !$result['stopped'] && $result['content'] === '' && $result['reasoning_content'] === '' && !$result['tool_calls']) {
+        if (isset($payload['stream_options']) && $this->canRetryParameters($result)) {
             unset($payload['stream_options']);
             $result = $this->request($service, $payload, $onEvent);
         }
+        // 个别旧接口强制指定上限。先排除 stream_options 不兼容，不能因此限制正常接口的输出。
+        if (!isset($payload['max_tokens']) && $this->canRetryParameters($result)) {
+            $payload['max_tokens'] = 8192;
+            $result = $this->request($service, $payload, $onEvent);
+        }
         return $result + ['service_code' => $service['service_code'], 'model_name' => $model];
+    }
+
+    private function canRetryParameters(array $result): bool
+    {
+        return in_array($result['http_status'], [400, 422], true) && !$result['stopped'] && !connection_aborted()
+            && $result['content'] === '' && $result['reasoning_content'] === '' && !$result['tool_calls'];
     }
 
     private function isImageDataUrl(mixed $url): bool
@@ -525,13 +536,13 @@ final class AiGatewayService
         $calls = [];
         $lastCallIndex = 0;
         $done = false;
-        $finished = false;
+        $finishReason = null;
         $invalid = false;
         $lastPing = microtime(true);
         $started = microtime(true);
         $key = $service['api_key'];
         $pending = ['reasoning_content' => '', 'content' => ''];
-        $dispatch = function () use (&$dataLines, &$result, &$calls, &$lastCallIndex, &$done, &$finished, &$invalid, $onEvent, $key, &$pending): void {
+        $dispatch = function () use (&$dataLines, &$result, &$calls, &$lastCallIndex, &$done, &$finishReason, &$invalid, $onEvent, $key, &$pending): void {
             if (!$dataLines) return;
             $data = implode("\n", $dataLines);
             $dataLines = [];
@@ -543,14 +554,24 @@ final class AiGatewayService
                 if (isset($frame['usage'][$field])) $result[$field] = min(1000000000, max(0, (int) $frame['usage'][$field]));
             }
             $choice = $frame['choices'][0] ?? [];
-            if (($choice['finish_reason'] ?? null) !== null) $finished = true;
+            if (is_string($choice['finish_reason'] ?? null) && trim($choice['finish_reason']) !== '') {
+                $finishReason = strtolower(trim($choice['finish_reason']));
+            }
             $delta = $choice['delta'] ?? [];
             if (!is_array($delta) || (isset($delta['tool_calls']) && !is_array($delta['tool_calls']))) { $invalid = true; return; }
             foreach (['reasoning_content' => 'reasoning', 'content' => 'delta'] as $field => $event) {
                 if (!is_string($delta[$field] ?? null) || $delta[$field] === '') continue;
                 // 即使上游在成功响应中跨帧回显鉴权值，也不能先把前半段推给浏览器再尝试撤回。
                 $text = $pending[$field].$delta[$field];
-                if (strlen($result[$field]) + strlen($text) > 262144 || str_contains($text, $key)) { $invalid = true; return; }
+                if (str_contains($text, $key)) { $invalid = true; return; }
+                $remaining = 262144 - strlen($result[$field]);
+                if (strlen($text) > $remaining) {
+                    // 单帧也可能跨过保护边界。保留安全的完整字符，不能把超长正文混同于上游协议损坏。
+                    $invalid = true;
+                    if ($field !== 'content') return;
+                    $result['error_code'] = 'content_limit';
+                    $text = mb_strcut($text, 0, $remaining, 'UTF-8');
+                }
                 $pending[$field] = '';
                 $offset = max(0, strlen($text) - strlen($key) + 1);
                 while (($pos = strpos($text, $key[0], $offset)) !== false) {
@@ -646,9 +667,9 @@ final class AiGatewayService
                 if (str_starts_with($buffer, 'data:')) $dataLines[] = trim(substr($buffer, 5));
                 $dispatch();
             }
-            if (!$result['stopped'] && (($ok === false && !$done) || $http < 200 || $http >= 300 || $invalid || (!$done && !$finished))) {
+            if (!$result['stopped'] && (($ok === false && !$done) || $http < 200 || $http >= 300 || $invalid || (!$done && $finishReason === null))) {
                 $result['failed'] = true;
-                $result['error_code'] = $http >= 300 ? 'provider_http_'.$http : 'provider_stream_error';
+                $result['error_code'] ??= $http >= 300 ? 'provider_http_'.$http : 'provider_stream_error';
                 $result['error_message'] = $http >= 300 ? '模型服务暂不可用（HTTP '.$http.'），请检查配置、余额或稍后重试。' : '模型连接中断或返回格式异常，已保留收到的内容。';
             }
         } finally {
@@ -663,6 +684,7 @@ final class AiGatewayService
         }
         ksort($calls);
         $result['tool_calls'] = array_values($calls);
+        $result['finish_reason'] = $finishReason;
         $result['http_status'] = $http;
         $result['latency_ms'] = (int) round((microtime(true) - $started) * 1000);
         return $result;

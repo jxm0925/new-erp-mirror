@@ -2,6 +2,7 @@
 
 namespace App\Services\Erp;
 
+use App\Services\Erp\Crm\CrmDepartmentScope;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -14,7 +15,7 @@ final class BusinessLineApplicationService
     {
         return hash('sha256', json_encode([
             (int) $row->id, $row->code, $row->name, (int) $row->sort_order, $row->status,
-            $row->remark, $row->updated_at,
+            $row->remark, $row->updated_at, CrmDepartmentScope::ids($row->department_legacy_ids),
         ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
     }
 
@@ -22,6 +23,7 @@ final class BusinessLineApplicationService
     {
         return [
             'id' => (int) $row->id, 'code' => $row->code, 'name' => $row->name,
+            'department_legacy_ids' => CrmDepartmentScope::ids($row->department_legacy_ids),
             'sort_order' => (int) $row->sort_order, 'sort' => (int) $row->sort_order,
             'status' => $row->status, 'enabled' => $row->status === 'enabled', 'remark' => $row->remark,
             'business_version' => self::version($row), 'created_by' => $row->created_by, 'updated_by' => $row->updated_by,
@@ -33,13 +35,16 @@ final class BusinessLineApplicationService
     {
         $requestedCode = trim((string) ($data['code'] ?? ''));
         $requestId = $id === null ? ($data['client_request_id'] ?? null) : null;
+        $departmentIds = CrmDepartmentScope::ids($data['department_legacy_ids'] ?? null);
         $fingerprint = hash('sha256', json_encode([
             'code' => $requestedCode, 'name' => trim($data['name']),
             'sort_order' => (int) ($data['sort_order'] ?? $data['sort'] ?? 0),
             'status' => $data['status'] ?? 'enabled', 'remark' => $data['remark'] ?? null,
+            // 通用项保留原有请求指纹，避免升级前的重试被误判为修改了创建内容。
+            ...($departmentIds ? ['department_legacy_ids' => $departmentIds] : []),
         ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
         try {
-            return DB::transaction(function () use ($id, $data, $operator, $requestedCode, $requestId, $fingerprint): array {
+            return DB::transaction(function () use ($id, $data, $operator, $requestedCode, $requestId, $fingerprint, $departmentIds): array {
                 $old = $id !== null ? DB::table(self::TABLE)->where('id', $id)->lockForUpdate()->first() : null;
                 abort_if($id !== null && ! $old, 404, '业务线不存在。');
                 if ($old) $this->checkVersion($old, (string) ($data['expected_version'] ?? ''));
@@ -47,6 +52,7 @@ final class BusinessLineApplicationService
                     $existing = DB::table(self::TABLE)->where('create_request_id', $requestId)->first();
                     if ($existing) return $this->replay($existing, $fingerprint);
                 }
+                CrmDepartmentScope::validateNewBindings($departmentIds, $old->department_legacy_ids ?? null);
                 $automaticCode = $old === null && $requestedCode === '';
                 $values = [
                     'name' => trim($data['name']),
@@ -56,6 +62,9 @@ final class BusinessLineApplicationService
                     'remark' => array_key_exists('remark', $data) ? $data['remark'] : ($old->remark ?? null),
                     'updated_by' => $operator->legacy_id ?? $operator->id, 'updated_at' => now()->format('Y-m-d H:i:s.u'),
                 ];
+                if (array_key_exists('department_legacy_ids', $data)) {
+                    $values['department_legacy_ids'] = $departmentIds ? json_encode($departmentIds, JSON_THROW_ON_ERROR) : null;
+                }
                 if ($values['name'] === '') $this->fail('name', '请填写业务线名称。');
                 foreach (['code' => '业务线编码已被使用。', 'name' => '已存在同名业务线。'] as $field => $message) {
                     if (DB::table(self::TABLE)->where($field, $values[$field])->when($id, fn ($query) => $query->where('id', '<>', $id))->exists()) {

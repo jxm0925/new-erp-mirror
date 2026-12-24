@@ -9,13 +9,23 @@
       </div>
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
       <el-table v-loading="loading" :data="rows" size="small" row-key="id" class="template-table">
-        <el-table-column prop="name" label="模板名称" min-width="145"><template slot-scope="{ row }"><strong>{{ row.name }}</strong></template></el-table-column>
-        <el-table-column prop="code" label="模板编码" min-width="105" />
-        <el-table-column label="绑定部门" min-width="180"><template slot-scope="{ row }"><div class="template-capsules"><el-tag v-for="id in row.department_legacy_ids || []" :key="id" type="success" size="mini">{{ departmentName(id) }}</el-tag><span v-if="!(row.department_legacy_ids || []).length" class="template-muted">未绑定</span></div></template></el-table-column>
-        <el-table-column label="阶段预览" min-width="320"><template slot-scope="{ row }"><div class="stage-preview"><template v-for="(stage, index) in sortedStages(row)"><i v-if="index" :key="stage.key + '-arrow'" class="el-icon-arrow-right" /><span :key="stage.key" class="stage-preview-item">{{ stage.label }}</span></template></div></template></el-table-column>
-        <el-table-column label="默认" width="70" align="center"><template slot-scope="{ row }"><el-tag v-if="row.is_default" type="success" size="mini">默认</el-tag><span v-else class="template-muted">—</span></template></el-table-column>
-        <el-table-column label="状态" width="80" align="center"><template slot-scope="{ row }"><el-tag :type="row.status === 'enabled' ? 'success' : 'info'" size="mini">{{ row.status === 'enabled' ? '启用' : '停用' }}</el-tag></template></el-table-column>
-        <el-table-column v-if="canManage" label="操作" width="145" align="center"><template slot-scope="{ row }"><div class="template-row-actions"><el-button type="text" size="mini" icon="el-icon-edit" @click="openEdit(row)">编辑</el-button><el-button type="text" size="mini" :class="{ 'danger-link': row.status === 'enabled' }" :disabled="!!row.is_default || toggling === row.id" :icon="row.status === 'enabled' ? 'el-icon-video-pause' : 'el-icon-video-play'" @click="toggle(row)">{{ row.status === 'enabled' ? '停用' : '启用' }}</el-button></div></template></el-table-column>
+        <el-table-column prop="name" :label="narrow ? '名称 / 编码' : '模板名称'" :min-width="narrow ? 120 : 145">
+          <template slot-scope="{ row }">
+            <strong>{{ row.name }}</strong>
+            <div v-if="narrow" class="template-muted">{{ row.code }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="!narrow" key="code" prop="code" label="模板编码" min-width="105" />
+        <el-table-column key="departments" label="绑定部门" :min-width="narrow ? 116 : 180"><template slot-scope="{ row }"><div class="template-capsules"><el-tag v-for="id in row.department_legacy_ids || []" :key="id" type="success" size="mini">{{ departmentName(id) }}</el-tag><span v-if="!(row.department_legacy_ids || []).length" class="template-muted">未绑定</span></div></template></el-table-column>
+        <el-table-column key="stages" label="阶段预览" :min-width="narrow ? 190 : 320"><template slot-scope="{ row }"><div class="stage-preview"><template v-for="(stage, index) in sortedStages(row)"><i v-if="index" :key="stage.key + '-arrow'" class="el-icon-arrow-right" /><span :key="stage.key" class="stage-preview-item">{{ stage.label }}</span></template></div></template></el-table-column>
+        <el-table-column v-if="!narrow" key="default" label="默认" width="70" align="center"><template slot-scope="{ row }"><el-tag v-if="row.is_default" type="success" size="mini">默认</el-tag><span v-else class="template-muted">—</span></template></el-table-column>
+        <el-table-column key="status" label="状态" width="80" align="center">
+          <template slot-scope="{ row }">
+            <div v-if="narrow && row.is_default"><el-tag type="success" size="mini">默认</el-tag></div>
+            <el-tag :type="row.status === 'enabled' ? 'success' : 'info'" size="mini">{{ row.status === 'enabled' ? '启用' : '停用' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="canManage" key="actions" label="操作" fixed="right" width="145" align="center"><template slot-scope="{ row }"><div class="template-row-actions"><el-button type="text" size="mini" icon="el-icon-edit" @click="openEdit(row)">编辑</el-button><el-button type="text" size="mini" :class="{ 'danger-link': row.status === 'enabled' }" :disabled="!!row.is_default || toggling === row.id" :icon="row.status === 'enabled' ? 'el-icon-video-pause' : 'el-icon-video-play'" @click="toggle(row)">{{ row.status === 'enabled' ? '停用' : '启用' }}</el-button></div></template></el-table-column>
       </el-table>
       <footer v-if="total !== null" class="template-pager"><el-pagination background layout="total, sizes, prev, pager, next, jumper" :total="total" :current-page.sync="query.page" :page-size.sync="query.per_page" :page-sizes="[10, 20, 50]" @size-change="search" @current-change="load" /></footer>
     </template>
@@ -66,10 +76,10 @@ const blank = () => ({ id: null, name: '', code: '', status: 'enabled', is_defau
 export default {
   name: 'CrmStageTemplatePanel',
   props: { active: Boolean },
-  data: () => ({ rows: [], total: null, departments: [], query: { keyword: '', status: '', page: 1, per_page: 10 }, loading: false, error: '', sequence: 0, toggling: null, visible: false, saving: false, wasDefault: false, form: blank(), scopes: { lead: '线索', opportunity: '商机', customer: '客户' }, milestones: { recorded: '已录入', contacted: '已联系', confirmed: '需求确认', proposal: '方案报价', negotiation: '商务洽谈', won: '已成交' } }),
+  data: () => ({ narrow: window.matchMedia('(max-width: 1280px)').matches, rows: [], total: null, departments: [], query: { keyword: '', status: '', page: 1, per_page: 10 }, loading: false, error: '', sequence: 0, toggling: null, visible: false, saving: false, wasDefault: false, form: blank(), scopes: { lead: '线索', opportunity: '商机', customer: '客户' }, milestones: { recorded: '已录入', contacted: '已联系', confirmed: '需求确认', proposal: '方案报价', negotiation: '商务洽谈', won: '已成交' } }),
   computed: {
     canManage() { return this.$can('master.base_archive.create') },
-    canRead() { return this.canManage || this.$can('master.base_archive') || this.$can('master.base_archive.view') },
+    canRead() { return this.canManage || this.$can(['crm.settings', 'master.base_archive', 'master.base_archive.view']) },
     departmentOptions() {
       const rows = this.departments.map(item => ({ ...item, id: Number(item.legacy_id || item.id), parent_id: Number(item.parent_legacy_id || item.parent_id) }))
       return crmDepartmentTree(rows).filter(item => item.selectable === true)
@@ -80,10 +90,18 @@ export default {
       set(ids) { this.form.department_legacy_ids = [...this.historicalDepartmentIds, ...ids] }
     }
   },
-  created() { this.load() },
-  beforeDestroy() { this.sequence += 1 },
+  created() {
+    this.widthQuery = window.matchMedia('(max-width: 1280px)')
+    this.widthQuery.addEventListener('change', this.updateWidth)
+    this.load()
+  },
+  beforeDestroy() {
+    this.widthQuery.removeEventListener('change', this.updateWidth)
+    this.sequence += 1
+  },
   watch: { 'form.is_default'(value) { if (value) this.form.status = 'enabled' } },
   methods: {
+    updateWidth(event) { this.narrow = event.matches },
     departmentName(id) { return (this.departments.find(item => Number(item.legacy_id || item.id) === Number(id)) || {}).name || `部门 ${id}` },
     sortedStages(row) { return [...(row.stages || [])].sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0)) },
     async load() {
@@ -189,6 +207,15 @@ export default {
 }
 .template-table ::v-deep .cell {
   word-break: break-word;
+}
+.template-capsules .el-tag,
+.stage-preview-item {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  white-space: normal;
+  height: auto;
+  overflow-wrap: anywhere;
 }
 .template-capsules,
 .stage-preview {

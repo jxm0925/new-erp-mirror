@@ -5,12 +5,12 @@
       <!-- 页面全局头部：图标、标题、当前模块与主要操作 -->
       <header class="page-head">
         <div class="head-left">
-          <span class="head-icon"><i class="el-icon-files" /></span>
+          <span class="head-icon"><i :class="crmTabs ? 'el-icon-setting' : 'el-icon-files'" /></span>
           <div class="head-title-wrap">
             <div class="title-row">
-              <h1 class="page-title">基础档案</h1>
+              <h1 class="page-title">{{ crmTabs ? 'CRM 业务配置' : '基础档案' }}</h1>
               <el-tag size="small" type="success" effect="plain" class="head-tag">
-                当前模块：{{ currentTabName }} ({{ currentTabCount }})
+                当前模块：{{ currentTab.name }} ({{ currentTabCount }})
               </el-tag>
             </div>
           </div>
@@ -25,7 +25,7 @@
             class="btn-theme-create"
             @click="createInActiveTab"
           >
-            {{ currentCreateBtnText }}
+            新增{{ currentTab.createName || currentTab.name }}
           </el-button>
         </div>
       </header>
@@ -33,117 +33,39 @@
       <!-- 全局统一页面提示条 -->
       <div class="erp-page-tip">
         <i class="el-icon-info" />
-        <span>统一维护系统底层公共基础业务字典与标准档案。涵盖计量单位、商品分类、付款结算方式、成交平台、承运商及业务线，为商品规格、物料管理、采购结算、销售履约及财务凭证流转提供标准化映射支撑。</span>
+        <slot name="tip"><span>统一维护系统底层公共基础业务字典与标准档案。涵盖计量单位、商品分类、付款结算方式、成交平台、承运商及业务线，为商品规格、物料管理、采购结算、销售履约及财务凭证流转提供标准化映射支撑。</span></slot>
       </div>
 
       <!-- 模块选项卡容器 -->
       <div class="tabs-card">
         <el-tabs v-model="activeTab" class="archive-tabs" @tab-click="visit">
-          <el-tab-pane name="units">
+          <el-tab-pane v-for="tab in tabs" :key="tab.kind" :name="tab.kind">
             <span slot="label" class="custom-tab-item">
-              <i class="el-icon-c-scale-to-original" />
-              <span>单位管理</span>
-              <span class="tab-badge code-mono">{{ counts.units }}</span>
+              <i :class="tab.icon" />
+              <span>{{ tab.name }}</span>
+              <span class="tab-badge code-mono">{{ counts[tab.kind] }}</span>
             </span>
-            <div class="tab-pane-content">
+            <div v-if="visited[tab.kind]" class="tab-pane-content">
               <unit-list
-                v-if="visited.units"
-                ref="unitList"
+                v-if="tab.kind === 'units'"
+                :ref="tab.kind"
                 embedded
-                :active="activeTab === 'units'"
-                @count-updated="c => updateCount('units', c)"
+                :active="activeTab === tab.kind"
+                @count-updated="updateCount(tab.kind, $event)"
               />
-            </div>
-          </el-tab-pane>
-
-          <el-tab-pane name="categories">
-            <span slot="label" class="custom-tab-item">
-              <i class="el-icon-price-tag" />
-              <span>商品分类</span>
-              <span class="tab-badge code-mono">{{ counts.categories }}</span>
-            </span>
-            <div class="tab-pane-content">
+              <crm-stage-template-panel
+                v-else-if="tab.kind === 'crm-stage-templates'"
+                :ref="tab.kind"
+                :active="activeTab === tab.kind"
+                @count-updated="updateCount(tab.kind, $event)"
+              />
               <archive-dictionary
-                v-if="visited.categories"
-                ref="categoryList"
-                kind="categories"
-                :active="activeTab === 'categories'"
-                @count-updated="c => updateCount('categories', c)"
+                v-else
+                :ref="tab.kind"
+                :kind="tab.kind"
+                :active="activeTab === tab.kind"
+                @count-updated="updateCount(tab.kind, $event)"
               />
-            </div>
-          </el-tab-pane>
-
-          <el-tab-pane name="payments">
-            <span slot="label" class="custom-tab-item">
-              <i class="el-icon-bank-card" />
-              <span>付款方式</span>
-              <span class="tab-badge code-mono">{{ counts.payments }}</span>
-            </span>
-            <div class="tab-pane-content">
-              <archive-dictionary
-                v-if="visited.payments"
-                ref="paymentList"
-                kind="payments"
-                :active="activeTab === 'payments'"
-                @count-updated="c => updateCount('payments', c)"
-              />
-            </div>
-          </el-tab-pane>
-
-          <el-tab-pane name="platforms">
-            <span slot="label" class="custom-tab-item">
-              <i class="el-icon-shopping-cart-2" />
-              <span>成交平台</span>
-              <span class="tab-badge code-mono">{{ counts.platforms }}</span>
-            </span>
-            <div class="tab-pane-content">
-              <archive-dictionary
-                v-if="visited.platforms"
-                ref="platformList"
-                kind="platforms"
-                :active="activeTab === 'platforms'"
-                @count-updated="c => updateCount('platforms', c)"
-              />
-            </div>
-          </el-tab-pane>
-          <el-tab-pane name="carriers">
-            <span slot="label" class="custom-tab-item">
-              <i class="el-icon-truck" />
-              <span>承运商</span>
-              <span class="tab-badge code-mono">{{ counts.carriers }}</span>
-            </span>
-            <div class="tab-pane-content">
-              <archive-dictionary v-if="visited.carriers" ref="carrierList" kind="carriers" :active="activeTab === 'carriers'" @count-updated="c => updateCount('carriers', c)" />
-            </div>
-          </el-tab-pane>
-          <el-tab-pane name="business-lines">
-            <span slot="label" class="custom-tab-item">
-              <i class="el-icon-connection" />
-              <span>业务线</span>
-              <span class="tab-badge code-mono">{{ counts['business-lines'] }}</span>
-            </span>
-            <div class="tab-pane-content">
-              <archive-dictionary v-if="visited['business-lines']" ref="businessLineList" kind="business-lines" :active="activeTab === 'business-lines'" @count-updated="c => updateCount('business-lines', c)" />
-            </div>
-          </el-tab-pane>
-          <el-tab-pane name="customer-pools">
-            <span slot="label" class="custom-tab-item">
-              <i class="el-icon-connection" />
-              <span>客户池</span>
-              <span class="tab-badge code-mono">{{ counts['customer-pools'] }}</span>
-            </span>
-            <div class="tab-pane-content">
-              <archive-dictionary v-if="visited['customer-pools']" ref="customerPoolList" kind="customer-pools" :active="activeTab === 'customer-pools'" @count-updated="c => updateCount('customer-pools', c)" />
-            </div>
-          </el-tab-pane>
-          <el-tab-pane name="crm-stage-templates">
-            <span slot="label" class="custom-tab-item">
-              <i class="el-icon-s-promotion" />
-              <span>销售推进阶段</span>
-              <span class="tab-badge code-mono">{{ counts['crm-stage-templates'] }}</span>
-            </span>
-            <div class="tab-pane-content">
-              <crm-stage-template-panel v-if="visited['crm-stage-templates']" ref="stageTemplateList" :active="activeTab === 'crm-stage-templates'" @count-updated="c => updateCount('crm-stage-templates', c)" />
             </div>
           </el-tab-pane>
         </el-tabs>
@@ -161,10 +83,18 @@ import { listCrmStageTemplates } from '@/api/erp/crmStageTemplates'
 import { listEntity } from '../../../api/erp/master'
 import { listArchives } from '../../../api/erp/base-archives'
 
-const emptyCounts = () => ({
-  units: '—', categories: '—', payments: '—', platforms: '—', carriers: '—',
-  'business-lines': '—', 'customer-pools': '—', 'crm-stage-templates': '—'
-})
+const baseTabs = [
+  { kind: 'units', name: '单位管理', createName: '单位', icon: 'el-icon-c-scale-to-original' },
+  { kind: 'categories', name: '商品分类', createName: '分类', icon: 'el-icon-price-tag' },
+  { kind: 'payments', name: '付款方式', icon: 'el-icon-bank-card' },
+  { kind: 'platforms', name: '成交平台', createName: '平台', icon: 'el-icon-shopping-cart-2' },
+  { kind: 'carriers', name: '承运商', icon: 'el-icon-truck' },
+  { kind: 'business-lines', name: '业务线', icon: 'el-icon-connection' },
+  { kind: 'customer-pools', name: '客户池', icon: 'el-icon-connection' },
+  { kind: 'crm-stage-templates', name: '销售推进阶段', createName: '推进模板', icon: 'el-icon-s-promotion' }
+]
+
+const emptyCounts = tabs => Object.fromEntries(tabs.map(tab => [tab.kind, '—']))
 
 function archiveSessionKey () {
   const token = localStorage.getItem('erp_token')
@@ -179,41 +109,27 @@ export default {
   })],
   name: 'BaseArchives',
   components: { UnitList, ArchiveDictionary, CrmStageTemplatePanel },
+  props: {
+    crmTabs: { type: Array, default: null }
+  },
   data () {
+    const tabs = this.crmTabs || baseTabs
     return {
-      activeTab: 'units',
+      tabs,
+      activeTab: tabs[0].kind,
       visited: {},
-      counts: emptyCounts(),
+      counts: emptyCounts(tabs),
       sessionVersion: 0,
       access: null
     }
   },
   computed: {
-    currentTabName () {
-      const map = {
-        units: '单位管理',
-        categories: '商品分类',
-        payments: '付款方式',
-        platforms: '成交平台',
-        carriers: '承运商',
-        'business-lines': '业务线', 'customer-pools': '客户池', 'crm-stage-templates': '销售推进阶段'
-      }
-      return map[this.activeTab] || '基础档案'
+    currentTab () {
+      return this.tabs.find(tab => tab.kind === this.activeTab)
     },
     currentTabCount () {
       const c = this.counts[this.activeTab]
       return typeof c === 'number' ? `${c} 项` : c
-    },
-    currentCreateBtnText () {
-      const map = {
-        units: '新增单位',
-        categories: '新增分类',
-        payments: '新增付款方式',
-        platforms: '新增平台',
-        carriers: '新增承运商',
-        'business-lines': '新增业务线', 'customer-pools': '新增客户池', 'crm-stage-templates': '新增推进模板'
-      }
-      return map[this.activeTab] || '新增档案'
     },
     canCreateCurrent () {
       return this.access && (this.activeTab === 'payments' ? this.access.managePayments : this.access.manageArchives)
@@ -239,9 +155,10 @@ export default {
       // 只在当前页面实例内缓存。切号时连同已访问子表一起重建，旧会话的响应不能覆盖新计数。
       this.archiveSession = key
       this.sessionVersion++
-      this.counts = emptyCounts()
+      this.counts = emptyCounts(this.tabs)
       this.visited = { [this.activeTab]: true }
-      this.access = key && this.$can(['master.base_archive', 'master.base_archive.view']) ? {
+      const canRead = this.$can(['master.base_archive', 'master.base_archive.view']) || (this.crmTabs && this.$can('crm.settings'))
+      this.access = key && canRead ? {
         manageArchives: this.$can('master.base_archive.create'),
         managePayments: this.$can('finance.payment_method.manage')
       } : null
@@ -276,12 +193,7 @@ export default {
       if (version === this.sessionVersion && !this.visited[tab]) this.updateCount(tab, count)
     },
     activeTabPanel () {
-      const names = {
-        units: 'unitList', categories: 'categoryList', payments: 'paymentList',
-        platforms: 'platformList', carriers: 'carrierList', 'business-lines': 'businessLineList',
-        'customer-pools': 'customerPoolList', 'crm-stage-templates': 'stageTemplateList'
-      }
-      const ref = this.$refs[names[this.activeTab]]
+      const ref = this.$refs[this.activeTab]
       return Array.isArray(ref) ? ref[0] : ref
     },
     refreshActiveTab () {
@@ -364,6 +276,8 @@ export default {
 
 .head-actions {
   display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }

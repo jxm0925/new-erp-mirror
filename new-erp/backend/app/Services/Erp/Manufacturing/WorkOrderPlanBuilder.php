@@ -30,7 +30,7 @@ final class WorkOrderPlanBuilder
     /**
      * @return array{bom: ?array, routing: ?array, operations: array, materials: array, block_reasons: array, non_material_block_reasons: array, bom_selection_error: ?string}
      */
-    public function build(Item $item, ?int $productId, ?int $skuId, ?array $configuration, float $qty, ?int $bomId = null, ?int $routingId = null, ?array $bomSnapshot = null, ?array $routingSnapshot = null, bool $allowAnyActiveRouting = false, bool $skipAutoMatch = false, bool $standardOnly = false): array
+    public function build(Item $item, ?int $productId, ?int $skuId, ?array $configuration, float $qty, ?int $bomId = null, ?int $routingId = null, ?array $bomSnapshot = null, ?array $routingSnapshot = null, bool $allowAnyActiveRouting = false, bool $skipAutoMatch = false, bool $standardOnly = false, bool $lockRouting = true): array
     {
         $blocks = [];
         // 已保存工单的用量依据来自自身快照，换路线不能重新解析已修改的 BOM 主档。
@@ -53,7 +53,7 @@ final class WorkOrderPlanBuilder
                 ->whereHas('operations', fn ($q) => $q->where('execution_context', 'production')->orWhereNull('execution_context'))
                 ->whereKey($bomRouting)->exists()) $routingId = $bomRouting;
         }
-        $routing = $routingSnapshot ?? $this->routing($item, $productId, $skuId, $routingId, $blocks, $allowAnyActiveRouting);
+        $routing = $routingSnapshot ?? $this->routing($item, $productId, $skuId, $routingId, $blocks, $allowAnyActiveRouting, $lockRouting);
         // 仅自动重试传入已核验有效的原路线；补上新 BOM 时须计算其标准，不能沿用无 BOM 时的计酬。
         if ($routing && ($routingSnapshot === null || (int) ($routing['standards_bom_id'] ?? 0) !== (int) $bomId))
             $routing = $this->applyBomStandards($routing, $bomId, $item, $productId, is_array($bom) ? ($bom['custom_operation_standards'] ?? null) : null);
@@ -238,20 +238,24 @@ final class WorkOrderPlanBuilder
         return $routing;
     }
 
-    private function routing(Item $item, ?int $productId, ?int $skuId, ?int $routingId, array &$blocks, bool $allowAnyActiveRouting = false): ?array
+    private function routing(Item $item, ?int $productId, ?int $skuId, ?int $routingId, array &$blocks, bool $allowAnyActiveRouting, bool $lock): ?array
     {
         if ($routingId) {
             $routing = ProductionRouting::query()->where('status', 'active')
-                ->when(! $allowAnyActiveRouting, fn ($q) => $q->applicableToItem((int) $item->id))->lockForUpdate()->find($routingId);
+                ->when(! $allowAnyActiveRouting, fn ($q) => $q->applicableToItem((int) $item->id))
+                ->when($lock, fn ($q) => $q->lockForUpdate())->find($routingId);
             if (! $routing) { $blocks[] = '所选工艺路线已失效或不是这个产品的路线'; return null; }
         } else {
-            $matches = $this->masterData->defaultRoutingMatches((int) $item->id, $productId, $skuId);
+            $matches = $this->masterData->defaultRoutingMatches((int) $item->id, $productId, $skuId, $lock);
             if ($matches->isEmpty()) { $blocks[] = '没有适用的生效工艺路线，请先建路线'; return null; }
             if ($matches->count() > 1) { $blocks[] = '适用工艺路线不唯一且没有唯一默认，请指定路线'; return null; }
             $routing = $matches->first();
         }
-        $routing->load(['operations' => fn ($q) => $q->lockForUpdate(), 'operations.operation' => fn ($q) => $q->lockForUpdate(),
-            'operations.materialSupplyRules' => fn ($q) => $q->lockForUpdate()]);
+        // 预览和选料由 snapshot 按需读取，真正确认时重读并锁住路线节点及其供料规则。
+        if ($lock) {
+            $routing->load(['operations' => fn ($q) => $q->lockForUpdate(), 'operations.operation' => fn ($q) => $q->lockForUpdate(),
+                'operations.materialSupplyRules' => fn ($q) => $q->lockForUpdate()]);
+        }
         $snapshot = $this->masterData->snapshot($routing, (int) $item->id);
         $snapshot['is_default'] = (bool) $routing->is_default;
         $snapshot['operations'] = array_map(fn ($op) => $op + ['key' => 'r'.$op['routing_operation_id']], $snapshot['operations']);
@@ -281,6 +285,11 @@ final class WorkOrderPlanBuilder
             $total = self::requiredQuantity($line, $qty);
             // 销售替换只改变此位置领用的物料，供料规则仍按该位置的标准物料匹配。
             $componentRules = $rules->where('component_item_id', (int) ($line['original_component']['id'] ?? $componentId));
+            // 新增用料选“按路线默认”时会采用全部供料比例。若其中一部分落到发货节点，车间齐套将漏算这部分需求。
+            if (! empty($line['added']) && empty($line['target_routing_operation_id']) && empty($line['operation_id'])
+                && $componentRules->contains(fn ($rule) => ($byRouting->get($rule['target_routing_operation_id'])['execution_context'] ?? null) !== 'production')) {
+                throw new WorkOrderDomainException('operation_invalid', '新增物料 '.($line['component_item_name'] ?? '').' 的供料规则未指向有效车间工序，请指定用料工序。');
+            }
             // 定制 BOM 行可直接指定用在哪道工序。
             $lineTarget = (int) ($line['target_routing_operation_id'] ?? 0);
             if ($lineTarget && (! $byRouting->has($lineTarget) || $byRouting->get($lineTarget)['execution_context'] !== 'production')) {

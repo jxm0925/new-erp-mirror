@@ -13,7 +13,7 @@
     </div>
     <div v-else class="progress-layout">
       <aside class="product-tree progress-card">
-        <h3>订单产品</h3>
+        <h3>订单产品<template v-if="hasTreeBlocks">（{{ nodes.length }}）</template></h3>
         <div v-if="treeError" class="progress-empty">
           <p>{{ treeError }}</p>
           <el-button size="mini" @click="loadTree">重新加载</el-button>
@@ -35,12 +35,10 @@
             class="product-node"
             :class="{
               selected: selectedNode && selectedNode.key === entry.node.key,
+              'has-alerts': hasTreeBlocks,
               'product-node--root': entry.depth === 0
             }"
-            :style="{
-              marginLeft: `${entry.depth * 18}px`,
-              width: `calc(100% - ${entry.depth * 18}px)`
-            }"
+            :style="{ '--node-indent': `${entry.depth * 18}px` }"
             @click="selectNode(entry.node)"
           >
             <el-image
@@ -75,7 +73,7 @@
         </div>
       </aside>
 
-      <section v-loading="detailLoading" class="progress-detail progress-card" :class="{ 'has-preview': detail && detail.preview_mode }">
+      <section v-loading="detailLoading" class="progress-detail progress-card" :class="{ 'has-preview': detail && detail.preview_mode, 'has-production-blocks': productionBlocks.length }">
         <div v-if="detailError" class="progress-empty">
           <p>{{ detailError }}</p>
           <el-button size="mini" @click="selectNode(selectedNode)"
@@ -231,27 +229,12 @@
               <span v-if="subject.planned_finish_date"
                 >计划完工 {{ date(subject.planned_finish_date, 10) }}</span
               ><el-button
-                v-if="
-                  isWorkOrder &&
-                  subject.document_no &&
-                  permissions.work_order_links
-                "
+                v-if="(isWorkOrder || productionBlocks.length) && subject.work_order_id && subject.document_no && permissions.work_order_links"
                 type="text"
                 size="mini"
-                @click="
-                  $router.push(
-                    `/production/work-orders/${
-                      selectedNode.work_order_id || selectedNode.id
-                    }`
-                  )
-                "
+                @click="openWorkOrder(subject.work_order_id)"
                 >{{ subject.document_no }}</el-button
-              ><span
-                v-else-if="
-                  !isWorkOrder &&
-                  subject.document_no &&
-                  permissions.work_order_links
-                "
+              ><span v-else-if="subject.document_no && permissions.work_order_links"
                 >{{ subject.document_no }}</span
               ><span v-if="subject.parent_name"
                 >上级：{{ subject.parent_name }}</span
@@ -333,34 +316,77 @@
             <span>{{ detail.preview_notice }}</span>
           </div>
           <template v-else-if="!quantitySummary || quantitySummary.requires_delivery">
-            <div v-if="overviewGroups.length" class="tl-overview" :class="{ 'is-preview': detail.preview_mode }">
+            <div
+              v-for="row in overviewRows"
+              :key="row.key"
+              :class="[
+                row.key === 'banner' ? 'production-block-banner' : 'tl-overview',
+                { 'is-preview': detail.preview_mode, 'has-blocks': productionBlocks.length, 'is-stacked': row.stacked }
+              ]"
+            >
               <div v-if="detail.preview_mode" class="routing-heading">
                 <i class="el-icon-time" aria-hidden="true" />
                 <span>{{ detail.preview_notice }}</span>
               </div>
-              <template v-for="(group, gi) in overviewGroups">
+              <template v-for="(group, gi) in row.groups">
                 <div
                   v-if="gi"
                   :key="group.key + '-sep'"
                   class="tl-sep"
-                  :class="{ 'is-gray': !overviewGroups[gi - 1].done }"
+                  :class="{ 'is-gray': !row.groups[gi - 1].done }"
                 />
-                <div :key="group.key" class="tl-grp" :style="detail.preview_mode ? { flexGrow: group.steps.length } : null">
-                  <span class="tl-grp-label" :class="'is-' + group.key">{{
+                <div
+                  :key="group.key"
+                  class="tl-grp"
+                  :class="{ 'is-blocked-only': group.isBlockedOnly }"
+                  :style="detail.preview_mode ? { flexGrow: group.steps.length } : null"
+                >
+                  <span v-if="group.label" class="tl-grp-label" :class="['is-' + group.key, group.tone]">{{
                     group.label
                   }}</span>
-                  <div
-                    v-for="step in group.steps"
-                    :key="step.key"
-                    class="tl-step"
-                    :class="step.state"
-                  >
-                    <span class="tl-dot"
-                      ><i v-if="step.state === 'is-done'" class="el-icon-check"
-                    /></span>
-                    <b>{{ step.label }}</b>
-                    <small>{{ step.text }}</small>
-                    <em v-if="step.badge" class="tl-badge">{{ step.badge }}</em>
+                  <div v-if="group.blocks" class="production-block-list">
+                    <div
+                      v-for="block in group.blocks"
+                      :key="block.work_order_id"
+                      class="production-block-card"
+                      :class="'is-' + block.type"
+                    >
+                      <div class="production-block-copy">
+                        <b>
+                          <i :class="block.type === 'paused' ? 'el-icon-video-pause' : 'el-icon-warning'" aria-hidden="true" />
+                          {{ block.title }}
+                        </b>
+                        <div v-if="block.is_sub_work_order || group.blocks.length > 1" class="production-block-source">
+                          {{ block.is_sub_work_order ? '子工单' : '主工单' }} · {{ block.work_order_name }}
+                          <span v-if="permissions.work_order_links && block.work_order_no">{{ block.work_order_no }}</span>
+                        </div>
+                        <span class="production-block-reason">{{ blockReasonText(block) }}</span>
+                        <span v-if="block.action_hint">{{ block.action_hint }}</span>
+                      </div>
+                      <button
+                        v-if="block.url && permissions.work_order_links"
+                        type="button"
+                        class="production-block-action"
+                        @click="$router.push(block.url)"
+                      >去工单处理 →</button>
+                    </div>
+                  </div>
+                  <div v-else class="tl-steps">
+                    <div
+                      v-for="step in group.steps"
+                      :key="step.key"
+                      class="tl-step"
+                      :class="step.state"
+                    >
+                      <span class="tl-dot">
+                        <i v-if="step.state === 'is-done'" class="el-icon-check" />
+                        <i v-else-if="step.state === 'is-blocked'" class="el-icon-warning" />
+                        <i v-else-if="step.state === 'is-paused'" class="el-icon-video-pause" />
+                      </span>
+                      <b>{{ step.label }}</b>
+                      <small>{{ step.text }}</small>
+                      <em v-if="step.badge" class="tl-badge">{{ step.badge }}</em>
+                    </div>
                   </div>
                 </div>
               </template>
@@ -371,14 +397,17 @@
               class="tl-pin"
               :class="'is-' + progress.state"
             >
-              <b>当前进度：{{ progress.title }}</b>
-              <span v-if="progress.detail" class="tl-pin-detail">{{
-                progress.detail
-              }}</span>
-              <template v-if="progress.upcoming && progress.upcoming.length"
-                ><span class="tl-arrow">→</span
-                ><span>后续：{{ progress.upcoming.join(' → ') }}</span></template
-              >
+              <b v-if="progress.state === 'blocked' || progress.state === 'paused'">
+                <i :class="progress.state === 'blocked' ? 'el-icon-warning' : 'el-icon-video-pause'" aria-hidden="true" />
+                当前进度：{{ progress.title }} · <span class="tl-pin-detail">{{ progress.detail }}</span>
+              </b>
+              <template v-else>
+                <b>当前进度：{{ progress.title }}</b>
+                <span v-if="progress.detail" class="tl-pin-detail">{{ progress.detail }}</span>
+              </template>
+              <span v-if="progress.upcoming && progress.upcoming.length">
+                <span class="tl-arrow">→</span> 后续：{{ progress.upcoming.join(' → ') }}
+              </span>
             </div>
 
             <div v-if="!detail.preview_mode" class="tl-filter">
@@ -598,7 +627,12 @@
               </div>
             </div>
             <div v-else-if="!detail.preview_mode" class="progress-empty">
-              {{ timelineAll.length ? '没有符合条件的记录' : '暂无处理记录，接单后这里按时间显示每一步。' }}
+              <template v-if="timelineAll.length">没有符合条件的记录</template>
+              <template v-else-if="productionBlocks.length">
+                <i class="el-icon-document" aria-hidden="true" />
+                工单尚未下达或已暂停，补齐资料并下达/恢复后这里按时间显示每一步处理记录。
+              </template>
+              <template v-else>暂无处理记录，接单后这里按时间显示每一步。</template>
             </div>
             <p v-if="!detail.preview_mode && detail.notice" class="progress-notice">
               {{ detail.notice }}
@@ -681,6 +715,9 @@ export default {
       visit(this.nodes, 0)
       return rows
     },
+    hasTreeBlocks() {
+      return this.flatNodes.some(({ node }) => ['blocked', 'paused'].includes(node.status))
+    },
     subject() {
       return this.detail.subject || {}
     },
@@ -699,6 +736,9 @@ export default {
     },
     progress() {
       return (this.detail && this.detail.progress) || null
+    },
+    productionBlocks() {
+      return (this.detail && this.detail.production_blocks) || []
     },
     timelineAll() {
       return (this.detail && this.detail.timeline) || []
@@ -730,16 +770,11 @@ export default {
       if (!this.detail) return []
       // 当前该做的那一步即使还没人接单，也按“进行中”高亮，和置顶的当前进度一致。
       const currentKey = this.progress && this.progress.state === 'doing' ? this.progress.node_key : null
-      const stateOf = (status, key) =>
-        key && key === currentKey
-          ? 'is-doing'
-          : status === 'completed'
-          ? 'is-done'
-          : status === 'in_progress'
-          ? 'is-doing'
-          : status === 'cancelled'
-          ? 'is-cancelled'
-          : ''
+      const stateOf = (status, key) => {
+        if (status === 'blocked' || status === 'paused') return 'is-' + status
+        if ((key && key === currentKey) || status === 'in_progress') return 'is-doing'
+        return { completed: 'is-done', cancelled: 'is-cancelled' }[status] || ''
+      }
       const groups = []
       const subs = this.timelineAll.filter((item) => item.kind === 'sub_group')
       if (subs.length)
@@ -751,7 +786,9 @@ export default {
             key: item.key,
             label: item.name,
             state: stateOf(item.status, item.key),
-            text: item.status === 'completed' ? item.progress_label + ' 已完成' : item.progress_label + ' 进行中',
+            text: item.status === 'blocked' || item.status === 'paused'
+              ? item.summary
+              : item.progress_label + (item.status === 'completed' ? ' 已完成' : ' 进行中'),
             badge: item.fail_count ? `不合格 ${item.fail_count} 次` : ''
           }))
         })
@@ -772,9 +809,31 @@ export default {
           }))
         })
       }
-      make('production', purchase ? '备货' : '生产', this.detail.production_nodes, '返修')
+      // 停在计划的工单还没有工序，须在发货之前保留真实的生产阶段，不能凭空补造待办工序。
+      if (this.productionBlocks.length && !this.detail.production_nodes?.length) {
+        groups.push({
+          key: 'production',
+          label: '生产',
+          isBlockedOnly: true,
+          tone: this.productionBlocks.some(block => block.type === 'blocked') ? 'is-blocked' : 'is-paused',
+          blocks: this.productionBlocks,
+          steps: [],
+          done: false
+        })
+      } else {
+        make('production', purchase ? '备货' : '生产', this.detail.production_nodes, '返修')
+      }
       make('shipment', '发货', this.detail.shipment_nodes, '不合格')
       return groups
+    },
+    overviewRows() {
+      const groups = this.overviewGroups
+      if (!groups.length) return []
+      const rows = [{ key: 'overview', groups, stacked: groups.length > 2 || groups.some(group => group.steps.length > 4) }]
+      if (this.productionBlocks.length && this.detail.production_nodes?.length) {
+        rows.unshift({ key: 'banner', groups: [{ key: 'alerts', blocks: this.productionBlocks, steps: [] }] })
+      }
+      return rows
     }
   },
   watch: {
@@ -791,6 +850,9 @@ export default {
     this.unitsSequence++
   },
   methods: {
+    blockReasonText ({ reason, action_hint: hint }) {
+      return reason && hint === '补齐后点“下达”。' && !/[。！？.!?;；]\s*$/.test(reason) ? reason.trimEnd() + '。' : reason
+    },
     ossImageThumbUrl,
     date(value, length = 16) {
       return erpDateTime(value, length)
@@ -865,9 +927,10 @@ export default {
       return { sub: '子工单', production: '生产', shipment: '发货' }[stage] || ''
     },
     isAbnormal(item) {
-      return item.status === 'failed' || (item.kind === 'sub_group' && item.fail_count > 0)
+      return ['failed', 'blocked', 'paused'].includes(item.status) || (item.kind === 'sub_group' && item.fail_count > 0)
     },
     eventClass(item) {
+      if (item.status === 'blocked' || item.status === 'paused') return 'is-' + item.status
       if (item.kind === 'sub_group')
         return item.fail_count > 0
           ? 'is-failed'
@@ -880,7 +943,7 @@ export default {
     },
     eventIcon(item) {
       const cls = this.eventClass(item)
-      return cls === 'is-done' ? '✓' : cls === 'is-failed' ? '!' : cls === 'is-doing' ? '●' : ''
+      return { 'is-done': '✓', 'is-failed': '!', 'is-blocked': '!', 'is-paused': 'Ⅱ', 'is-doing': '●' }[cls] || ''
     },
     clock(value) {
       return value ? erpDateTime(value, 19).slice(11, 16) : '—'
@@ -1149,12 +1212,13 @@ export default {
   padding: 10px;
 }
 .product-node {
+  --indent: var(--node-indent);
   display: flex;
   position: relative;
-  width: 100%;
+  width: calc(100% - var(--indent));
   gap: 8px;
   align-items: center;
-  margin: 0 0 6px;
+  margin: 0 0 6px var(--indent);
   padding: 8px 10px;
   background: #fff;
   color: inherit;
@@ -1176,14 +1240,22 @@ export default {
 .product-node--root:not(:first-child) {
   margin-top: 8px;
 }
-.product-node--root {
+.product-node.has-alerts {
+  --indent: min(var(--node-indent), 20%);
+}
+.product-node--root,
+.product-node.has-alerts {
   flex-wrap: wrap;
   row-gap: 4px;
 }
 .product-node--root .node-copy {
   flex: 1 1 120px;
 }
-.product-node--root .progress-tag {
+.product-node.has-alerts .node-copy {
+  flex: 1 1 min(120px, 55%);
+}
+.product-node--root .progress-tag,
+.product-node.has-alerts .progress-tag {
   margin-left: auto;
   max-width: 100%;
   white-space: normal;
@@ -1246,6 +1318,16 @@ export default {
   background: #fff0ed;
   color: #ed654f;
 }
+.progress-tag.blocked {
+  background: #fef2f2;
+  color: #dc2626;
+  border: 1px solid #fecaca;
+}
+.progress-tag.paused {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fde68a;
+}
 .progress-tag.cancelled {
   background: #f0f1f3;
   color: #9da6b3;
@@ -1253,6 +1335,27 @@ export default {
 .progress-detail {
   min-height: 560px;
   padding: 16px 18px;
+}
+.has-production-blocks {
+  overflow-wrap: anywhere;
+}
+.has-production-blocks .material-quantities {
+  gap: 6px 16px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  color: #475569;
+}
+.has-production-blocks .materials-title,
+.has-production-blocks .materials-bar-header {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.has-production-blocks .materials-toggle-btn {
+  flex: none;
+  margin-left: auto;
 }
 .subject-header {
   display: flex;
@@ -1492,6 +1595,9 @@ export default {
 .tl-sep.is-gray {
   background: #cbd5e1;
 }
+.tl-steps {
+  display: contents;
+}
 .tl-step {
   position: relative;
   flex: none;
@@ -1673,6 +1779,168 @@ export default {
 }
 .tl-pin .tl-arrow {
   color: #94a3b8;
+}
+.tl-overview.has-blocks {
+  --connector-angle: 0deg;
+  align-items: stretch;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+.tl-overview.has-blocks .tl-grp {
+  flex: 1 1 0;
+  align-items: center;
+  padding: 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+.tl-overview.has-blocks .tl-grp.is-blocked-only {
+  flex-grow: 1.5;
+}
+.has-blocks .tl-grp-label {
+  flex: none;
+  align-self: center;
+  padding: 8px 4px;
+  border-radius: 14px;
+}
+.has-blocks .tl-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(62px, 100%), 1fr));
+  row-gap: 10px;
+  flex: 1;
+  overflow: hidden;
+  padding: 3px 0;
+}
+.has-blocks .tl-step {
+  width: auto;
+}
+.has-blocks .tl-sep {
+  position: relative;
+  align-self: center;
+  margin: 0;
+  transform: rotate(var(--connector-angle));
+}
+.has-blocks .tl-sep::after {
+  content: '';
+  position: absolute;
+  right: 2px;
+  top: -3px;
+  width: 6px;
+  height: 6px;
+  transform: rotate(45deg);
+  border: solid #cbd5e1;
+  border-width: 2px 2px 0 0;
+}
+.tl-overview.has-blocks.is-stacked {
+  --connector-angle: 90deg;
+  flex-direction: column;
+}
+.has-blocks.is-stacked .tl-sep {
+  margin: 12px 0;
+}
+.production-block-banner {
+  margin-top: 12px;
+}
+.production-block-list {
+  flex: 1;
+  display: grid;
+  gap: 8px;
+}
+.production-block-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid;
+  border-radius: 8px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.production-block-banner .production-block-card {
+  padding-block: 7px;
+}
+.production-block-copy {
+  flex: 1 1 166px;
+  color: #334155;
+}
+.production-block-copy b {
+  display: block;
+  font-size: 13px;
+  margin-bottom: 3px;
+}
+.production-block-source {
+  font-weight: 600;
+}
+.production-block-reason,
+.tl-pin.is-blocked .tl-pin-detail,
+.tl-pin.is-paused .tl-pin-detail {
+  white-space: pre-wrap;
+}
+.production-block-action {
+  flex: none;
+  margin-left: auto;
+  border: 0;
+  border-radius: 5px;
+  padding: 7px 11px;
+  font: inherit;
+  white-space: nowrap;
+  background: #008b4b;
+  color: #fff;
+  cursor: pointer;
+}
+.production-block-action:hover {
+  background: #00763f;
+}
+.tl-pin.is-blocked,
+.tl-pin.is-paused {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.tl-pin.is-blocked,
+.production-block-card.is-blocked,
+.tl-grp-label.is-blocked,
+.tl-step.is-blocked .tl-dot,
+.tl-ev.is-blocked .tl-rail i,
+.tl-res.is-blocked {
+  background: #fef2f2;
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+.tl-pin.is-paused,
+.production-block-card.is-paused,
+.tl-grp-label.is-paused,
+.tl-step.is-paused .tl-dot,
+.tl-ev.is-paused .tl-rail i,
+.tl-res.is-paused {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fde68a;
+}
+.production-block-card.is-blocked {
+  border-left: 4px solid #ef4444;
+}
+.production-block-card.is-paused {
+  border-left: 4px solid #d97706;
+}
+.tl-pin.is-blocked .tl-pin-detail,
+.production-block-card.is-blocked b {
+  color: #b91c1c;
+}
+.production-block-card.is-paused b {
+  color: #b45309;
+}
+.tl-pin .el-icon-warning,
+.production-block-card .el-icon-warning {
+  color: #dc2626;
+}
+.progress-empty .el-icon-document {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 38px;
+  color: #cbd5e1;
 }
 .tl-filter {
   display: flex;
@@ -2040,6 +2308,23 @@ button:focus-visible {
   }
 }
 @media (max-width: 780px) {
+  .tl-overview.has-blocks {
+    --connector-angle: 90deg;
+    flex-direction: column;
+  }
+  .has-blocks .tl-sep {
+    margin: 12px 0;
+  }
+  .has-blocks .tl-grp-label {
+    margin-right: 6px;
+  }
+  .tl-overview.has-blocks .tl-grp {
+    padding: 8px;
+  }
+  .has-production-blocks .subject-meta .el-button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .is-preview .tl-grp {
     flex-basis: 100%;
   }

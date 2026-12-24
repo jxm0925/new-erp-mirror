@@ -65,7 +65,33 @@
           <div class="crm-note">阶段变化自动记入历史，关联订单生效后自动标记已成交。</div>
         </template>
         <template v-if="action.mode === 'lose'"><el-form-item label="丢单原因" required><el-select v-model="action.form.lost_reason" filterable allow-create default-first-option popper-class="crm-select-popper"><el-option v-for="item in ['选择竞品','价格原因','需求取消','暂缓采购','其他']" :key="item" :value="item" :label="item" /></el-select></el-form-item><el-form-item label="竞品 / 去向"><el-input v-model.trim="action.form.lost_destination" maxlength="200" /></el-form-item><el-form-item label="说明" required><el-input v-model.trim="action.form.lost_note" type="textarea" :rows="3" maxlength="2000" /></el-form-item><div class="crm-note warning">丢单后进入“已丢单”，阶段历史和跟进记录保留；已有生效关联订单的商机不能丢单。</div></template>
-        <template v-if="action.mode === 'file'"><el-form-item label="类型" required><el-select v-model="action.form.category" popper-class="crm-select-popper"><el-option v-for="(label,key) in salesFileCategories" :key="key" :value="key" :label="label" /></el-select></el-form-item><el-form-item v-if="action.form.category !== 'requirement'" label="状态"><el-radio-group v-model="action.form.status"><el-radio label="current">当前版</el-radio><el-radio label="pending">待客户确认</el-radio></el-radio-group></el-form-item><el-form-item label="附件" required><crm-attachments v-if="action.visible" :key="'upload-' + actionSession" v-model="action.attachments" @busy="action.uploading = $event" /></el-form-item><el-form-item label="说明"><el-input v-model.trim="action.form.note" type="textarea" :rows="2" maxlength="1000" /></el-form-item></template>
+        <template v-if="action.mode === 'file'">
+          <el-form-item label="类型" required>
+            <el-select v-model="action.form.category" :disabled="action.uploading" popper-class="crm-select-popper">
+              <el-option v-for="(label,key) in salesFileCategories" :key="key" :value="key" :label="label" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-if="!isRequirement" label="状态">
+            <el-radio-group v-model="action.form.status">
+              <el-radio label="current">当前版</el-radio>
+              <el-radio label="pending">待客户确认</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item label="附件" required>
+            <el-alert v-if="fileLimitError" type="warning" :title="fileLimitError" :closable="false" show-icon class="file-limit-warning" />
+            <crm-attachments
+              v-if="action.visible"
+              :key="'upload-' + actionSession"
+              v-model="action.attachments"
+              :max="isRequirement ? 10 : 1"
+              :multiple="isRequirement"
+              :limit-hint="isRequirement ? '已选满 10 份需求资料' : '报价/合同每次仅支持 1 份新版本，如需替换请先移除已选附件'"
+              @busy="action.uploading = $event"
+            />
+            <small v-if="isRequirement" class="crm-sub">客户需求/来图支持一次上传多份（最多 10 份），全部作为有效资料保留</small>
+          </el-form-item>
+          <el-form-item label="说明"><el-input v-model.trim="action.form.note" type="textarea" :rows="2" maxlength="1000" /></el-form-item>
+        </template>
         <el-form-item v-if="action.mode === 'confirm'" label="确认说明" required><el-input v-model.trim="action.form.reason" type="textarea" :rows="2" maxlength="2000" /></el-form-item>
         <div v-if="action.mode === 'deleteFile'" class="crm-note warning crm-opportunity-content">
           <div>确认从本商机的业务附件列表删除“{{ fileLabel(action.file) }}”吗？</div>
@@ -109,6 +135,11 @@ export default {
     canOpenAi() { return this.opportunity.id && this.allowed.view && !this.error && this.$can('ai.workspace.use') },
     actionTitle() { return ({stage:'推进阶段',lose:'丢单',file:'上传业务附件',confirm:'确认当前版本',deleteFile:'删除业务附件'})[this.action.mode] || '' },
     salesFileCategories() { return Object.fromEntries(Object.entries(this.metadata.file_categories || {}).filter(([key]) => key !== 'solution')) },
+    isRequirement() { return this.action.form.category === 'requirement' },
+    fileLimitError() {
+      if (this.isRequirement) return this.action.attachments.length > 10 ? '客户需求/来图每次最多上传 10 份' : ''
+      return this.action.attachments.length > 1 ? '报价/合同每次仅支持 1 份新版本，请移除多余附件后保存' : ''
+    },
     drawingRequestRefs() { return { pending_removal: [], retained_history: [], ...((this.action.file || {}).drawing_request_refs || {}) } },
   },
   beforeDestroy() { this.session += 1; this.actionSession += 1 },
@@ -200,10 +231,16 @@ export default {
     async submitAction() {
       const action = this.action; if (action.saving || action.uploading) return
       const form = {...action.form}; const id = action.subject.id; const session = this.session; const actionSession = this.actionSession
-      if (action.mode === 'file' && form.category === 'requirement') form.status = 'current'
+      if (action.mode === 'file') {
+        if (!action.attachments.length) return this.$message.warning('请选择附件')
+        if (this.fileLimitError) return this.$message.warning(this.fileLimitError)
+        if (this.isRequirement) {
+          form.status = 'current'
+          form.attachment_ids = action.attachments.map(file => file.id)
+        } else form.attachment_id = action.attachments[0].id
+      }
       if (action.mode === 'confirm' && !form.reason) return this.$message.warning('请填写说明')
       if (action.mode === 'lose' && (!form.lost_reason || !form.lost_note)) return this.$message.warning('请填写丢单原因及说明')
-      if (action.mode === 'file' && action.attachments.length !== 1) return this.$message.warning('每次请选择一个新版本附件')
       let stagePayload
       if (action.mode === 'stage') {
         stagePayload = { version: form.version, stage: form.target_stage, reason: form.reason, expected_close_date: form.expected_close_date }
@@ -216,13 +253,17 @@ export default {
       }
       action.saving = true
       try {
-        if (action.mode === 'file') await saveCrmOpportunityFile(id,{...form,attachment_id:action.attachments[0].id})
-        else if (action.mode === 'confirm') await confirmCrmOpportunityFile(id,action.file.id,{version:form.version,reason:form.reason})
+        let message = action.mode === 'deleteFile' ? '业务附件已删除' : '商机已更新'
+        if (action.mode === 'file') {
+          const { data } = await saveCrmOpportunityFile(id, form)
+          message = data.message || '文件版本已保存'
+        } else if (action.mode === 'confirm') await confirmCrmOpportunityFile(id,action.file.id,{version:form.version,reason:form.reason})
         else if (action.mode === 'deleteFile') await deleteCrmOpportunityFile(id,action.file.id,{version:form.version})
         else if (action.mode === 'stage') await actCrmOpportunity(id, 'stage', stagePayload)
         else await actCrmOpportunity(id,action.mode,form)
         if (session !== this.session || actionSession !== this.actionSession) return
-        action.visible = false; this.$message.success(action.mode === 'deleteFile' ? '业务附件已删除' : '商机已更新'); await this.changed()
+        if (action.mode === 'file') this.files.page = 1
+        action.visible = false; this.$message.success(message); await this.changed()
       } catch (error) {
         if (session !== this.session || actionSession !== this.actionSession) return
         this.$message.error(crmError(error,'操作失败'))
@@ -236,6 +277,10 @@ export default {
 </script>
 
 <style scoped>
+.file-limit-warning {
+  margin-bottom: 8px;
+  line-height: 1.5;
+}
 .opportunity-title {
   padding-right: 30px;
   overflow-wrap: anywhere;

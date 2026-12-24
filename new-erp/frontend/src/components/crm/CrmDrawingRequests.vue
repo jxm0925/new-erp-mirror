@@ -16,16 +16,17 @@
         <div class="crm-drawing-group">
           <el-alert v-if="group.requests.error" :title="group.requests.error" type="error" :closable="false" show-icon />
           <el-table v-loading="group.requests.loading" :data="group.requests.rows" size="small" border>
-            <el-table-column label="图纸需求" min-width="180"><template slot-scope="{row}">{{ row.title }}<span class="crm-sub">{{ row.request_no }}</span></template></el-table-column>
-            <el-table-column prop="technician_name" label="负责技术" min-width="100" />
-            <el-table-column label="状态" min-width="120"><template slot-scope="{row}"><el-tag size="mini" class="crm-drawing-status" :type="requestStatusType(row.status)">{{ row.status_label }}</el-tag></template></el-table-column>
+            <el-table-column label="图纸需求" min-width="160"><template slot-scope="{row}">{{ row.title }}<span class="crm-sub">{{ row.request_no }}</span></template></el-table-column>
+            <el-table-column prop="technician_name" label="负责技术" min-width="88" />
+            <el-table-column label="状态" min-width="108"><template slot-scope="{row}"><el-tag size="mini" class="crm-drawing-status" :type="requestStatusType(row.status)">{{ row.status_label }}</el-tag></template></el-table-column>
             <el-table-column label="修改意见" min-width="230"><template slot-scope="{row}"><div v-for="item in row.pending_modifications || []" :key="item.return_request_revision_id || item.id" class="crm-drawing-return"><b>{{ item.drawing_no }} · V{{ item.version_no }}</b><div>{{ item.return_reason }}</div></div></template></el-table-column>
-            <el-table-column label="客户确认版" min-width="160"><template slot-scope="{row}">{{ confirmedLabel(row) }}</template></el-table-column>
-            <el-table-column label="操作" width="195" fixed="right"><template slot-scope="{row}"><div class="crm-actions">
-              <el-button type="text" size="mini" icon="el-icon-view" @click="open(row.id)">查看</el-button>
-              <el-button v-if="(row.abilities || {}).edit" type="text" size="mini" icon="el-icon-edit" @click="edit(row.id)">编辑指派</el-button>
-              <el-button v-if="(row.abilities || {}).deliver" type="text" size="mini" icon="el-icon-upload2" @click="open(row.id, true)">{{ deliveryText(row) }}</el-button>
-              <el-button v-if="(row.abilities || {}).delete" type="text" size="mini" icon="el-icon-delete" class="crm-danger-link" :loading="deleting === row.id" :disabled="!!deleting || loading || group.requests.loading || saving" @click="remove(row)">删除</el-button>
+            <el-table-column label="客户确认版" min-width="144"><template slot-scope="{row}">{{ confirmedLabel(row) }}</template></el-table-column>
+            <el-table-column label="操作" width="254" fixed="right"><template slot-scope="{row}"><div class="crm-actions crm-drawing-actions">
+              <el-button type="text" size="mini" icon="el-icon-view" :disabled="cancelling === row.id" @click="open(row.id)">查看</el-button>
+              <el-button v-if="(row.abilities || {}).edit" type="text" size="mini" icon="el-icon-edit" :disabled="writing" @click="edit(row.id)">编辑指派</el-button>
+              <el-button v-if="(row.abilities || {}).deliver" type="text" size="mini" icon="el-icon-upload2" :disabled="writing" @click="open(row.id, true)">{{ deliveryText(row) }}</el-button>
+              <el-button v-if="(row.abilities || {}).delete" type="text" size="mini" icon="el-icon-delete" class="crm-danger-link" :loading="deleting === row.id" :disabled="writing || loading || group.requests.loading" @click="remove(row)">删除</el-button>
+              <el-button v-if="(row.abilities || {}).cancel" type="text" size="mini" icon="el-icon-circle-close" class="crm-danger-link" :loading="cancelling === row.id" :disabled="writing || loading || group.requests.loading" @click="cancel(row)">取消需求</el-button>
             </div></template></el-table-column>
           </el-table>
           <div class="crm-pager"><el-pagination background layout="total, prev, pager, next" :total="group.requests.total" :current-page.sync="group.requests.page" :page-size="10" @current-change="loadGroup(group)" /></div>
@@ -38,15 +39,16 @@
       <el-table-column prop="request_count" label="需求数" width="90" align="center" />
     </el-table>
     <el-table v-else key="requests" v-loading="loading" :data="rows" size="small" border>
-      <el-table-column prop="title" label="图纸需求" min-width="180" />
-      <el-table-column prop="technician_name" label="负责技术" min-width="100" />
-      <el-table-column label="状态" min-width="120"><template slot-scope="{row}"><el-tag size="mini" class="crm-drawing-status" :type="requestStatusType(row.status)">{{ row.status_label }}</el-tag></template></el-table-column>
-      <el-table-column label="客户确认版" min-width="160"><template slot-scope="{row}">{{ confirmedLabel(row) }}</template></el-table-column>
-      <el-table-column label="操作" min-width="195"><template slot-scope="{row}"><div class="crm-inline">
-        <el-button type="text" size="mini" icon="el-icon-view" @click="open(row.id)">查看</el-button>
-        <el-button v-if="(row.abilities || {}).edit" type="text" size="mini" icon="el-icon-edit" @click="edit(row.id)">编辑指派</el-button>
-        <el-button v-if="(row.abilities || {}).deliver" type="text" size="mini" icon="el-icon-upload2" @click="open(row.id, true)">{{ deliveryText(row) }}</el-button>
-        <el-button v-if="(row.abilities || {}).delete" type="text" size="mini" icon="el-icon-delete" class="crm-danger-link" :loading="deleting === row.id" :disabled="!!deleting || loading || saving" @click="remove(row)">删除</el-button>
+      <el-table-column prop="title" label="图纸需求" min-width="160" />
+      <el-table-column prop="technician_name" label="负责技术" min-width="88" />
+      <el-table-column label="状态" min-width="108"><template slot-scope="{row}"><el-tag size="mini" class="crm-drawing-status" :type="requestStatusType(row.status)">{{ row.status_label }}</el-tag></template></el-table-column>
+      <el-table-column label="客户确认版" min-width="144"><template slot-scope="{row}">{{ confirmedLabel(row) }}</template></el-table-column>
+      <el-table-column label="操作" min-width="254"><template slot-scope="{row}"><div class="crm-inline crm-drawing-actions">
+        <el-button type="text" size="mini" icon="el-icon-view" :disabled="cancelling === row.id" @click="open(row.id)">查看</el-button>
+        <el-button v-if="(row.abilities || {}).edit" type="text" size="mini" icon="el-icon-edit" :disabled="writing" @click="edit(row.id)">编辑指派</el-button>
+        <el-button v-if="(row.abilities || {}).deliver" type="text" size="mini" icon="el-icon-upload2" :disabled="writing" @click="open(row.id, true)">{{ deliveryText(row) }}</el-button>
+        <el-button v-if="(row.abilities || {}).delete" type="text" size="mini" icon="el-icon-delete" class="crm-danger-link" :loading="deleting === row.id" :disabled="writing || loading" @click="remove(row)">删除</el-button>
+        <el-button v-if="(row.abilities || {}).cancel" type="text" size="mini" icon="el-icon-circle-close" class="crm-danger-link" :loading="cancelling === row.id" :disabled="writing || loading" @click="cancel(row)">取消需求</el-button>
       </div></template></el-table-column>
     </el-table>
     <div class="crm-pager"><el-pagination background layout="total, prev, pager, next" :total="total" :current-page.sync="page" :page-size="10" @current-change="load" /></div>
@@ -75,7 +77,14 @@
           <el-descriptions-item label="详细要求" :span="2"><span class="crm-drawing-requirement">{{ detail.requirement }}</span></el-descriptions-item>
           <el-descriptions-item label="客户参考资料" :span="2"><crm-drawing-references v-if="detailVisible" :value="detail.reference_attachments || []" readonly /></el-descriptions-item>
         </el-descriptions>
-        <div class="crm-inline crm-opportunity-section"><h3 class="crm-section-title">技术交图版本</h3><el-button v-if="(detail.abilities || {}).deliver" size="small" type="success" icon="el-icon-upload2" class="crm-actions" @click="deliver">{{ (detail.pending_modifications || []).length ? '上传独立方案图' : '上传方案图' }}</el-button></div>
+        <div v-if="detail.status === 'cancelled'" class="crm-drawing-cancellation">
+          <div><b>取消原因：</b><span class="crm-drawing-requirement">{{ detail.cancel_reason || '—' }}</span></div>
+          <div class="crm-inline crm-drawing-version-meta">
+            <span>取消人：{{ detail.cancelled_by_name || '—' }}</span>
+            <span>取消时间：{{ date(detail.cancelled_at) }}</span>
+          </div>
+        </div>
+        <div class="crm-inline crm-opportunity-section"><h3 class="crm-section-title">技术交图版本</h3><el-button v-if="(detail.abilities || {}).deliver" size="small" type="success" icon="el-icon-upload2" class="crm-actions" :disabled="writing" @click="deliver">{{ (detail.pending_modifications || []).length ? '上传独立方案图' : '上传方案图' }}</el-button></div>
         <div class="crm-drawing-versions">
           <article v-for="row in detail.revisions || []" :key="row.id" class="crm-box crm-drawing-version" :class="'is-' + revisionStatus(row).type">
             <div class="crm-inline crm-drawing-version-head">
@@ -108,15 +117,19 @@
               <div v-if="row.returned_by_name || row.returned_at" class="crm-inline crm-drawing-version-meta"><span v-if="row.returned_by_name">提出人：{{ row.returned_by_name }}</span><span v-if="row.returned_at">提出时间：{{ date(row.returned_at) }}</span></div>
             </div>
             <div v-if="row.can_modify || row.can_request_changes || (row.can_confirm && !row.confirmed_at)" class="crm-inline crm-drawing-version-actions">
-              <el-button v-if="row.can_modify" type="text" size="mini" icon="el-icon-edit" @click="modify(row)">按意见修改</el-button>
-              <el-button v-if="row.can_request_changes" type="text" size="mini" :loading="requestingChanges === row.id" :disabled="!!confirming" @click="requestChanges(row)">要求修改</el-button>
-              <el-button v-if="row.can_confirm && !row.confirmed_at" type="text" size="mini" :loading="confirming === row.id" :disabled="!!requestingChanges" @click="confirm(row)">客户确认此版</el-button>
+              <el-button v-if="row.can_modify" type="text" size="mini" icon="el-icon-edit" :disabled="writing" @click="modify(row)">按意见修改</el-button>
+              <el-button v-if="row.can_request_changes" type="text" size="mini" :loading="requestingChanges === row.id" :disabled="writing" @click="requestChanges(row)">要求修改</el-button>
+              <el-button v-if="row.can_confirm && !row.confirmed_at" type="text" size="mini" :loading="confirming === row.id" :disabled="writing" @click="confirm(row)">客户确认此版</el-button>
             </div>
           </article>
           <el-empty v-if="!(detail.revisions || []).length" description="暂无交图版本" :image-size="60" />
         </div>
       </div>
-      <span slot="footer"><el-button v-if="(detail.abilities || {}).delete" type="text" size="small" icon="el-icon-delete" class="crm-danger-link" :loading="deleting === detail.id" :disabled="!!deleting || detailLoading || saving" @click="remove(detail)">删除需求</el-button><el-button size="small" @click="detailVisible = false">关闭</el-button></span>
+      <span slot="footer">
+        <el-button v-if="(detail.abilities || {}).delete" type="text" size="small" icon="el-icon-delete" class="crm-danger-link" :loading="deleting === detail.id" :disabled="writing || detailLoading" @click="remove(detail)">删除需求</el-button>
+        <el-button v-if="(detail.abilities || {}).cancel" type="text" size="small" icon="el-icon-circle-close" class="crm-danger-link" :loading="cancelling === detail.id" :disabled="writing || detailLoading" @click="cancel(detail)">取消需求</el-button>
+        <el-button size="small" @click="detailVisible = false">关闭</el-button>
+      </span>
     </el-dialog>
     <technical-drawing-register-dialog ref="register" @saved="delivered" />
     <sales-order-attachment-preview-dialog :visible.sync="previewVisible" :file="previewFile" :preview-request="previewRequest" :download-request="downloadRequest" />
@@ -131,7 +144,7 @@ import SalesOrderAttachmentPreviewDialog from '@/components/sales/SalesOrderAtta
 
 import CrmDrawingReferences from './CrmDrawingReferences.vue'
 
-import { listCrmDrawingRequests, getCrmDrawingRequestMetadata, listCrmDrawingTechnicians, getCrmDrawingRequest, saveCrmDrawingRequest, deleteCrmDrawingRequest, confirmCrmDrawingRequestRevision, returnCrmDrawingRequestRevision } from '@/api/erp/crmDrawingRequests'
+import { listCrmDrawingRequests, getCrmDrawingRequestMetadata, listCrmDrawingTechnicians, getCrmDrawingRequest, saveCrmDrawingRequest, deleteCrmDrawingRequest, cancelCrmDrawingRequest, confirmCrmDrawingRequestRevision, returnCrmDrawingRequestRevision } from '@/api/erp/crmDrawingRequests'
 import { crmDate, crmError } from '@/api/erp/crm'
 import { previewTechnicalDrawing, downloadTechnicalDrawing, drawingError } from '@/api/erp/technicalDrawings'
 import { systemFormCommand } from '@/utils/systemManagement'
@@ -142,8 +155,9 @@ export default {
   name: 'CrmDrawingRequests',
   components: { PagedRecordSelect, CrmDrawingReferences, TechnicalDrawingRegisterDialog, SalesOrderAttachmentPreviewDialog },
   props: { subject: { type: Object, default: () => ({}) }, mine: Boolean, editable: Boolean, dialogOnly: Boolean, compact: Boolean },
-  data: () => ({ rows: [], expandedGroups: [], metadata: {}, page: 1, total: 0, loading: false, error: '', keyword: '', status: '', sequence: 0, formVisible: false, formLoading: false, formSession: 0, formError: '', form: blank(), uploading: false, saving: false, deleting: null, command: null, technicianRows: [], referenceRows: [], detailVisible: false, detailLoading: false, detailError: '', detail: {}, detailSequence: 0, previewVisible: false, previewFile: null, downloadingFile: null, confirming: null, requestingChanges: null, employeeColumns: [{ prop: 'name', label: '技术人员' }, { prop: 'department_name', label: '部门' }] }),
+  data: () => ({ rows: [], expandedGroups: [], metadata: {}, page: 1, total: 0, loading: false, error: '', keyword: '', status: '', sequence: 0, formVisible: false, formLoading: false, formSession: 0, formError: '', form: blank(), uploading: false, saving: false, deleting: null, cancelling: null, command: null, technicianRows: [], referenceRows: [], detailVisible: false, detailLoading: false, detailError: '', detail: {}, detailSequence: 0, previewVisible: false, previewFile: null, downloadingFile: null, confirming: null, requestingChanges: null, employeeColumns: [{ prop: 'name', label: '技术人员' }, { prop: 'department_name', label: '部门' }] }),
   computed: {
+    writing() { return !!(this.saving || this.deleting || this.cancelling || this.confirming || this.requestingChanges) },
     context() { return JSON.stringify([this.subject.type, this.subject.id, this.mine]) },
     subjectParams() { return this.mine ? { tab: 'mine' } : { subject_type: this.subject.type, subject_id: this.subject.id } },
     formSubject() { return { subject_type: this.form.subject_type || this.subject.type, subject_id: this.form.subject_id || this.subject.id } },
@@ -183,9 +197,10 @@ export default {
     technicians: listCrmDrawingTechnicians,
     employeeLabel: row => [row.name, row.department_name].filter(Boolean).join(' / '),
     date: crmDate,
-    requestStatusType(status) { return { pending: 'warning', changes_requested: 'danger', delivered: 'warning', confirmed: 'success' }[status] || 'info' },
+    requestStatusType(status) { return { pending: 'warning', changes_requested: 'danger', delivered: 'warning', confirmed: 'success', cancelled: 'info' }[status] || 'info' },
     revisionStatus(row) {
       if (row.confirmed_at || row.review_status === 'confirmed') return { type: 'success', label: '客户已确认' }
+      if (this.detail.status === 'cancelled') return { type: 'info', label: row.review_status === 'returned' ? '已退回' : '历史交图' }
       if (row.review_status === 'returned') {
         if (!row.return_resolved_revision_id) return { type: 'danger', label: '待技术修改' }
         return { type: 'info', label: row.resolved_version_no ? `已退回（已由 V${row.resolved_version_no} 替代）` : '已退回（已有修改版）' }
@@ -270,8 +285,43 @@ export default {
       finally { if (session === this.formSession) this.formLoading = false }
     },
     closeForm() { if (this.saving) return; this.formVisible = false; this.formSession += 1; this.uploading = false },
+    async cancel(row) {
+      if (this.writing || !(row.abilities || {}).cancel) return
+      const { id, version } = row
+      const context = this.context
+      const sequence = this.detailSequence
+      const isCurrent = () => !this._isDestroyed && context === this.context
+      this.cancelling = id
+      try {
+        let result
+        try {
+          result = await this.$prompt('取消后原交图记录与绘图统计仍保留，该需求不能再交图、确认或被新订单选用；如需新方案可重新提图纸需求。请填写取消原因（1至500字）。', '取消图纸需求', {
+            inputType: 'textarea',
+            inputValidator: value => !!(value && value.trim()) && Array.from(value.trim()).length <= 500 || '请填写 1 至 500 字的取消原因',
+            confirmButtonText: '取消需求',
+            cancelButtonText: '返回'
+          })
+        } catch (_) { return }
+        if (!isCurrent() || sequence !== this.detailSequence) return
+        try {
+          await cancelCrmDrawingRequest(id, { version, reason: result.value.trim() })
+          if (!isCurrent()) return
+          this.$message.success('图纸需求已取消')
+        } catch (error) {
+          if (!isCurrent()) return
+          if (!error.response || error.response.status !== 409) {
+            this.$message.error(crmError(error, '取消图纸需求失败'))
+            return
+          }
+          this.$message.warning('图纸需求已变化，正在刷新，请核对后重试')
+        }
+        // 列表与详情都可能持有旧版本。提交期间已关闭或切换的详情不能被旧请求重新打开。
+        this.changed()
+        if (this.detailVisible && this.detail.id === id) await this.open(id)
+      } finally { this.cancelling = null }
+    },
     async remove(row) {
-      if (this.deleting || this.saving || !(row.abilities || {}).delete) return
+      if (this.writing || !(row.abilities || {}).delete) return
       const { id, version, title } = row; const context = this.context
       this.deleting = id
       try {
@@ -310,15 +360,18 @@ export default {
       catch (error) { if (sequence === this.detailSequence) this.detailError = crmError(error, '图纸需求详情加载失败') }
       finally { if (sequence === this.detailSequence) this.detailLoading = false }
     },
-    deliver() { this.$refs.register.open({ source: { type: 'drawing_request', id: this.detail.id, version: this.detail.version }, sourceLabel: this.detail.title, designer: this.metadata.current_user }) },
+    deliver() {
+      if (this.writing || !(this.detail.abilities || {}).deliver) return
+      this.$refs.register.open({ source: { type: 'drawing_request', id: this.detail.id, version: this.detail.version }, sourceLabel: this.detail.title, designer: this.metadata.current_user })
+    },
     modify(row) {
-      if (!row.can_modify || this.detailLoading) return
+      if (this.writing || !row.can_modify || this.detailLoading) return
       this.$refs.register.open({ action: 'modify', source: { type: 'drawing_request', id: this.detail.id, version: this.detail.version }, sourceLabel: this.detail.title, designer: this.metadata.current_user, drawing: { ...row, id: row.drawing_id, current_revision_id: row.current_revision_id, current_version: row.current_version }, lockedDrawing: true, modificationOpinion: row.return_reason, modificationVersion: row.version_no, returnRequestRevisionId: row.return_request_revision_id || row.id })
     },
     delivered() { this.changed(); if (this.detailVisible) this.open(this.detail.id) },
     changed() { if (!this.dialogOnly) this.load(); this.$emit('changed') },
     async requestChanges(row) {
-      if (this.requestingChanges || this.confirming || !row.can_request_changes) return
+      if (this.writing || !row.can_request_changes) return
       const requestId = this.detail.id; const version = this.detail.version; const sequence = this.detailSequence
       this.requestingChanges = row.id
       try {
@@ -332,7 +385,7 @@ export default {
       finally { this.requestingChanges = null }
     },
     async confirm(row) {
-      if (this.confirming || this.requestingChanges || !this.detailVisible || !row.can_confirm || row.confirmed_at) return
+      if (this.writing || !this.detailVisible || !row.can_confirm || row.confirmed_at) return
       const { id: requestId, version } = this.detail
       const context = this.context
       const sequence = this.detailSequence
@@ -406,7 +459,10 @@ export default {
   padding: 12px 16px;
   box-sizing: border-box;
 }
-.crm-drawing-group .crm-actions .el-button + .el-button {
+.crm-drawing-actions {
+  gap: 12px;
+}
+.crm-drawing-actions .el-button + .el-button {
   margin-left: 0;
 }
 .crm-drawing-group .crm-pager {
@@ -422,6 +478,20 @@ export default {
 .crm-drawing-requirement {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.crm-drawing-cancellation {
+  margin-top: 12px;
+  padding: 10px 14px;
+  min-width: 0;
+  box-sizing: border-box;
+  background: #f8fafc;
+  border-radius: 6px;
+  color: #475569;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.crm-drawing-cancellation .crm-inline > span {
+  min-width: 0;
 }
 .crm-drawing-return {
   white-space: pre-wrap;

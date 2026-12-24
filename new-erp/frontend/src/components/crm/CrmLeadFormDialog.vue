@@ -133,7 +133,7 @@
             </el-form-item>
             <el-form-item label="来源渠道" required>
               <el-select popper-class="crm-select-popper" v-model="form.source_channel" :disabled="channelLocked" filterable placeholder="请选择来源渠道" @change="sourceChanged">
-                <el-option v-for="item in metadata.source_channels || []" :key="item" :value="item" :label="item" />
+                <el-option v-for="item in sourceChannelOptions" :key="item" :value="item" :label="item" />
               </el-select>
             </el-form-item>
 
@@ -149,7 +149,7 @@
             </el-form-item>
 
             <el-form-item label="客户池">
-              <el-select popper-class="crm-select-popper" v-model="form.customer_pool" clearable placeholder="选择线索所在客户池">
+              <el-select popper-class="crm-select-popper" v-model="form.customer_pool" clearable placeholder="选择线索所在客户池" @change="poolEdited = true">
                 <el-option v-for="item in pools" :key="item" :value="item" :label="item" />
               </el-select>
             </el-form-item>
@@ -331,7 +331,7 @@
 <script>
 import { getCrmLeadMetadata, getCrmLead, listCrmLeads, saveCrmLead, crmDate, crmError } from '@/api/erp/crm'
 import { checkCustomerDuplicates } from '@/api/erp/sales'
-import { poolNames, inferTradeType } from '@/utils/crmProgress'
+import { poolNames, sourceChannelOptions, isOnlineSourceChannel, businessLineOptions, inferTradeType } from '@/utils/crmProgress'
 import { erpDateTime } from '@/utils/dateTime'
 import { customerProfileOptions } from '@/utils/customerProfileOptions'
 import { crmDepartmentTree } from '@/utils/crmDepartmentTree'
@@ -407,7 +407,8 @@ export default {
     pendingDuplicateIdentity: '',
     form: blank(),
     metadata: {},
-    metadataLoaded: false,
+    savedSelection: {},
+    poolEdited: false,
     initialDepartmentId: null,
     profileOptions: customerProfileOptions,
     profileEdited: {},
@@ -425,7 +426,12 @@ export default {
     duplicateIdentity() {
       return JSON.stringify([this.form.customer_kind, this.form.customer_name, this.form.mobile, this.form.wechat, this.form.customer_id])
     },
-    pools() { return poolNames(this.metadata, 'lead', this.form.customer_pool) },
+    preservedSelection() {
+      // 既有草稿和原部门编辑保留历史值，正式线索主动改归属时按新部门重新检查。
+      return this.isFormal && this.form.department_legacy_id !== this.initialDepartmentId ? {} : this.savedSelection
+    },
+    pools() { return poolNames(this.metadata, 'lead', this.preservedSelection.customer_pool, this.form) },
+    sourceChannelOptions() { return sourceChannelOptions(this.metadata, this.form, this.preservedSelection.source_channel) },
     customerProfileFilledCount() {
       const filled = value => value !== null && value !== undefined && String(value).trim() !== ''
       const fields = ['contact_role', 'contact_value2', 'email', 'detail_address', 'customer_grade', 'industry', 'purchasing_power']
@@ -433,14 +439,11 @@ export default {
       const regionFilled = [this.form.region_id, this.form.province, this.form.city, this.form.district].some(filled)
       return fields.filter(key => filled(this.form[key])).length + Number(regionFilled)
     },
-    businessLineOptions() {
-      const dictionary = this.metadataLoaded ? ((this.metadata.dictionaries || {}).business_lines || []) : this.profileOptions.business_lines
-      return [...new Set([...dictionary, ...(this.form.customer_business_lines || [])].filter(Boolean))]
-    },
+    businessLineOptions() { return businessLineOptions(this.metadata, this.form, this.preservedSelection.customer_business_lines) },
     currentUser() { return this.metadata.current_user || {} },
     isSales() { return !!this.currentUser.is_sales && (!this.isFormal || !JSON.parse(localStorage.getItem('erp_me') || '{}').is_super_admin) },
     selfEntry() { return this.form.entry_method ? this.form.entry_method === 'self' : this.isSales },
-    online() { return this.form.source_channel === '线上平台' || !!this.form.platform_legacy_id || !!String(this.form.platform_buyer_id || '').trim() },
+    online() { return isOnlineSourceChannel(this.metadata, this.form.source_channel) || !!this.form.platform_legacy_id || !!String(this.form.platform_buyer_id || '').trim() },
     platformOptions() {
       const options = this.platforms.filter(item => item.payment_mode === 'online')
       const id = this.form.platform_legacy_id
@@ -478,10 +481,24 @@ export default {
     'form.customer_name'() { this.scheduleDuplicate() },
     'form.mobile'() { this.scheduleDuplicate() },
     'form.wechat'() { this.scheduleDuplicate() },
-    'form.department_legacy_id'() { if (!this.loading) this.inferTrade() }
+    'form.department_legacy_id'(id, previousId) {
+      if (this.loading || !this.visible || (previousId == null && id === this.initialDepartmentId)) return
+      this.inferTrade()
+      this.syncDepartmentOptions()
+    }
   },
   beforeDestroy() { this.session += 1; this.duplicateSequence += 1; clearTimeout(this.duplicateTimer) },
   methods: {
+    syncDepartmentOptions() {
+      if (!this.channelLocked && this.form.source_channel && !this.sourceChannelOptions.includes(this.form.source_channel)) {
+        this.form.source_channel = ''
+        this.sourceChanged()
+      }
+      if (!this.pools.includes(this.form.customer_pool)) {
+        this.form.customer_pool = !this.form.id && !this.poolEdited && this.pools.includes('新线索4小时快转池') ? '新线索4小时快转池' : ''
+      }
+      this.form.customer_business_lines = (this.form.customer_business_lines || []).filter(name => this.businessLineOptions.includes(name))
+    },
     inferTrade() {
       const department = this.departmentOptions.find(item => item.id === Number(this.form.department_legacy_id)) || {}
       const value = inferTradeType(department, this.metadata.trade_types || [])
@@ -545,7 +562,9 @@ export default {
       this.liveDuplicates = []
       this.profileExpanded = []
       this.form = blank()
-      this.metadataLoaded = false
+      this.metadata = {}
+      this.savedSelection = {}
+      this.poolEdited = false
       this.initialDepartmentId = null
       this.profileEdited = {}
       this.attachments = []
@@ -561,11 +580,15 @@ export default {
         const [meta, lead] = await Promise.all([getCrmLeadMetadata(), id ? getCrmLead(id) : Promise.resolve(null)])
         if (session !== this.session) return
         this.metadata = meta.data.data || meta.data
-        this.metadataLoaded = true
         this.metadata.departments = (this.metadata.departments || []).map(item => ({ ...item, id: Number(item.id) }))
         this.platforms = this.metadata.platforms || []
         if (lead) {
           this.form = { ...blank(), ...(lead.data.data || lead.data) }
+          this.savedSelection = {
+            source_channel: this.form.source_channel,
+            customer_pool: this.form.customer_pool,
+            customer_business_lines: [...(this.form.customer_business_lines || [])]
+          }
           if (!this.form.customer_id) {
             Object.keys(customerProfileSourceFields).forEach(field => {
               if (Array.isArray(this.form[field]) ? this.form[field].length : this.form[field]) this.$set(this.profileEdited, field, true)
@@ -575,7 +598,7 @@ export default {
           this.attachments = [...(this.form.attachments || [])]
         } else {
           this.form.department_legacy_id = this.currentUser.department_legacy_id
-          this.form.customer_pool = this.pools.find(item => item === '新线索4小时快转池') || ''
+          this.syncDepartmentOptions()
           this.inferTrade()
         }
         this.form.department_legacy_id = this.form.department_legacy_id ? Number(this.form.department_legacy_id) : null
@@ -587,7 +610,7 @@ export default {
       }
     },
     sourceChanged() {
-      if (this.form.source_channel !== '线上平台') {
+      if (!isOnlineSourceChannel(this.metadata, this.form.source_channel)) {
         this.form.platform_legacy_id = null
         this.form.platform_buyer_id = ''
       }
@@ -633,7 +656,7 @@ export default {
         // 本次咨询手填的画像不随客户切换覆盖；仅替换自动带入的资料。
         if (!this.profileEdited[field]) {
           const value = row[customerProfileSourceFields[field]]
-          this.form[field] = field === 'customer_business_lines' ? [...(value || [])] : (value || '')
+          this.form[field] = field === 'customer_business_lines' ? (value || []).filter(name => this.businessLineOptions.includes(name)) : (value || '')
         }
       })
     },

@@ -435,6 +435,7 @@ import { getCrmLeadMetadata, listCrmLeads, crmError, crmDate } from '@/api/erp/c
 import { poolNames, stageLabel } from '@/utils/crmProgress'
 import { crmDepartmentTree } from '@/utils/crmDepartmentTree'
 import cachedPageRoute from '@/utils/cachedPageRoute'
+import { onSystemNotification } from '@/utils/notificationBus'
 import { copyPlainText } from '@/utils/clipboard'
 import CrmLeadFormDialog from '@/components/crm/CrmLeadFormDialog.vue'
 
@@ -491,7 +492,10 @@ const ACTION_META = [
 
 export default {
   mixins: [cachedPageRoute, createTabRefreshMixin(function () {
-    if (this.metadataReady && !this.loading) this.load({ preserveView: true })
+    if (!this.metadataReady || this.loading) return
+    // 首次加载元数据时若切到别页，回到相同 URL 也要消费尚未处理的通知。
+    if (this.pageRoute.query.lead_id) return this.loadFromRoute(true)
+    this.load({ preserveView: true })
   })],
   name: 'CrmLeadList',
   components: { EntityDetailDialogHost, CrmProgressControls, CrmListViewControls, CrmLeadFormDialog, CrmLeadActionDialog, CrmFollowupDialog, CrmIdentityReviewDialog, CrmOpportunityFormDialog },
@@ -612,6 +616,7 @@ export default {
     }
   },
   async created() {
+    this.stopNotifications = ['pushed', 'resolved'].map(event => onSystemNotification(event, this.onLeadNotification))
     this.readRouteQuery(true)
     try {
       await this.$nextTick()
@@ -623,25 +628,39 @@ export default {
       this.metadata = data.data || data
       this.metadataReady = true
       if (configuration) this.applyView(configuration, false)
-      this.readRouteQuery(true)
-      await this.load()
+      await this.loadFromRoute(true)
     } catch (error) {
       this.loading = false
       this.error = crmError(error, '线索中心加载失败')
     }
   },
-  beforeDestroy() { this.sequence += 1 },
+  beforeDestroy() {
+    this.sequence += 1
+    this.stopNotifications.forEach(stop => stop())
+  },
   watch: {
     'pageRoute.fullPath'() {
       if (!this.metadataReady || !this.isPageRouteActive) return
-      const previous = this.query
-      this.readRouteQuery()
-      if (Object.keys(this.query).every(key => String(previous[key] || '') === String(this.query[key] || ''))) return
-      this.load()
+      this.loadFromRoute()
     }
   },
   methods: {
     viewGroupSpan: listViewGroupSpan,
+    async loadFromRoute(initial = false) {
+      const previous = this.query
+      this.readRouteQuery(initial)
+      const rawId = this.pageRoute.query.lead_id
+      const leadId = typeof rawId === 'string' && /^[1-9]\d*$/.test(rawId) && Number.isSafeInteger(Number(rawId)) ? Number(rawId) : null
+      // lead_id 是一次性打开指令，即使已在“待接收”也要处理。load 先同步筛选参数，清掉该指令。
+      if (!initial && !leadId && Object.keys(this.query).every(key => String(previous[key] || '') === String(this.query[key] || ''))) return
+      const current = await this.load()
+      if (leadId && current && this.isPageRouteActive) this.$refs.detail?.open(leadId)
+    },
+    onLeadNotification(payload) {
+      if (!this.isPageRouteActive) return
+      if (payload?.category !== 'lead_assign' && !(Array.isArray(payload?.categories) && payload.categories.includes('lead_assign'))) return
+      if (this.metadataReady && !this.loading) this.load({ preserveView: true })
+    },
     tabCount(value) {
       if (!this.loadedOnce || this.error) return null
       const count = this.counts[value]
@@ -869,6 +888,7 @@ export default {
       } finally {
         if (sequence === this.sequence) this.loading = false
       }
+      return sequence === this.sequence
     },
     search() {
       this.query.page = 1

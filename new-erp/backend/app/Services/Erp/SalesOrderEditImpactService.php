@@ -2,6 +2,7 @@
 
 namespace App\Services\Erp;
 
+use App\Domain\Finance\Money;
 use App\Models\Erp\SalesOrder;
 use App\Models\Erp\InventoryReservation;
 use App\Models\Erp\SalesCustomer;
@@ -123,7 +124,28 @@ class SalesOrderEditImpactService
     public function preview(SalesOrder $order, array $payload, ?object $actor = null): array
     {
         $this->assertChangeable($order);
-        return $this->analyse($order, $this->candidatePayload($payload, $order, $actor));
+        [, $impact] = $this->prepareChange($order, $payload, $actor);
+        return $impact;
+    }
+
+    private function prepareChange(SalesOrder $order, array $payload, ?object $actor, ?string $submittedBy = null): array
+    {
+        $candidate = $this->candidatePayload($payload, $order, $actor);
+        $impact = $this->analyse($order, $candidate, checkSelectionVersions: $submittedBy !== null);
+        $actorId = (int) ($actor->legacy_id ?? 0);
+        $target = (clone $order)->fill($candidate['header']);
+        // 确认只随真实业务修改生效，不参与差异和审批路由。代改者传入的勾选及身份一律不采纳。
+        if (SalesOrderPlatformPaymentService::canConfirm($target, $actorId)) {
+            $goods = $this->lines->changeGoodsAmount($target, $candidate['lines'],
+                $this->resetLineIds($impact['diffs']), $candidate['protected_line_splits']);
+            $target->fill($this->amounts->receivableFields($target, $goods));
+            $verification = app(SalesOrderPlatformPaymentService::class)->verificationForChange(
+                $order, $target, $actorId, $submittedBy,
+                ($payload['platform_payment_confirmed'] ?? false) === true, $payload['platform_payment_token'] ?? null
+            );
+            if ($verification !== null) $candidate['platform_payment_verification'] = $verification;
+        }
+        return [$candidate, $impact];
     }
 
     public function updateApprovalFields(int $orderId, array $updates, string $operator, int $taskId): void
@@ -185,8 +207,7 @@ class SalesOrderEditImpactService
         return DB::transaction(function () use ($orderId, $payload, $operator, $actor) {
             $order = $this->lockedOrder($orderId);
             $this->assertChangeable($order);
-            $candidatePayload = $this->candidatePayload($payload, $order, $actor);
-            $impact = $this->analyse($order, $candidatePayload, true);
+            [$candidatePayload, $impact] = $this->prepareChange($order, $payload, $actor, $operator);
             if (!($impact['can_submit'] ?? true)) throw ValidationException::withMessages(['production_unit_selections' =>
                 implode('；', $impact['production_selection_errors'] ?? []) ?: '请先选择本次要调整的主机和半成品编号，再重新预览确认。']);
             if ($impact['change_count'] === 0) {
@@ -347,9 +368,20 @@ class SalesOrderEditImpactService
                     $before .= ' #'.$stored;
                     $after .= ' #'.$submitted;
                 }
+            } elseif ($field === 'full_address' && isset($candidate['shipping_address']) && $before === $after
+                && (int) data_get($order->shipping_address_snapshot, 'region_id') !== (int) $candidate['shipping_address']['region_id']) {
+                // 旧单补齐地区时完整地址文字可能不变，但结构化地址仍需生效。
+                $before .= '（原地区编号 '.(data_get($order->shipping_address_snapshot, 'region_id') ?: '无').'）';
             } elseif ($before === $after) continue;
             $impacts = $this->headerImpacts($field, $before, $after, $facts);
             $diffs[] = $this->diff('header', null, $field, $before, $after, $impacts);
+        }
+        // 变更正式订单的收货地址时沿用确认门槛。未改地址的历史单不要求追溯补录。
+        if (isset($candidate['shipping_address']) && collect($diffs)->contains('semantic_key', 'full_address')) {
+            $requirements = SalesOrderFulfillmentPolicy::confirmationRequirements(
+                ['shipping_address_snapshot' => $candidate['shipping_address']], $candidate['lines']
+            );
+            if ($requirements['shipping_errors']) throw ValidationException::withMessages($requirements['shipping_errors']);
         }
         foreach (self::SNAPSHOT_EDIT_FIELDS as $snapshotField => $keys) {
             if (!array_key_exists($snapshotField, $candidate['header'])) continue;
@@ -507,6 +539,13 @@ class SalesOrderEditImpactService
         $sales->syncCarrier($order, $plan);
         $sales->saveLines($order, $plan, $operator, $actor);
         (new OrderChangeFinanceHandler($this->amounts))->refresh($order, $plan);
+        // 正式金额刷新后才可兑现提交人的核对。两条生效路径共用此处，随后资金门禁读取同一份事实。
+        $verification = $candidate['platform_payment_verification'] ?? [];
+        if (($verification['confirmed'] ?? false) === true) {
+            $freshOrder = $order->fresh(['lines', 'salesReturns']);
+            $settlement = app(SalesFinanceSettlementService::class)->status($freshOrder);
+            app(SalesOrderPlatformPaymentService::class)->applyFromOrderChange($freshOrder, $verification, $settlement);
+        }
         (new OrderChangeInventoryHandler($this->reservations))->releaseResetLines($order, $plan);
         $sales->updateExecutionState($order, $plan);
         $change = $audit->createChange($order, $plan, $operator, $candidateModel, $changeReason);
@@ -601,6 +640,16 @@ class SalesOrderEditImpactService
             'draft_token' => $payload['draft_token'] ?? null,
             'production_unit_selections' => array_values($payload['production_unit_selections'] ?? []),
         ];
+        if (array_key_exists('shipping_region_id', $payload) || array_key_exists('shipping_detail_address', $payload)) {
+            // 预览只生成候选事实，不写客户地址簿。地区与门牌随候选保存，不能作为订单表列更新。
+            $shipping = app(SalesCustomerOrderDetailsService::class)->shippingAddress(
+                $payload['shipping_region_id'] ?? null, (string) ($payload['shipping_detail_address'] ?? ''),
+                $payload['full_address'] ?? $payload['address'] ?? null
+            );
+            $candidate['shipping_address'] = $shipping;
+            $candidate['header']['full_address'] = $shipping['full_address'];
+            unset($candidate['header']['address']);
+        }
         if (array_key_exists('agreed_deposit_amount', $payload)) {
             $base = array_key_exists('expected_agreed_deposit_amount', $payload)
                 ? $payload['expected_agreed_deposit_amount'] : data_get($order->funding_policy_snapshot, 'agreed_deposit_amount');
@@ -732,6 +781,10 @@ class SalesOrderEditImpactService
             }
         }
         $header = array_replace($header, app(SalesTradePlatformService::class)->orderPaymentFields($header, $order));
+        // 运费列只保留分，预览与正式生效必须使用同一个入库值，避免与四位商品额相加后产生分差。
+        if (isset($header['freight_amount'])) {
+            $header['freight_amount'] = Money::settle($this->decimal($header['freight_amount']));
+        }
         $customerId = array_key_exists('customer_id', $header) && filled($header['customer_id']) ? (int) $header['customer_id'] : (int) $order->customer_id;
         if (array_key_exists('customer_id', $header)) {
             if (blank($header['customer_id'])) unset($header['customer_id']);
@@ -756,8 +809,8 @@ class SalesOrderEditImpactService
             && !SalesCustomerContact::query()->where('customer_id', $customerId)->whereKey($header['customer_contact_id'])->exists()) {
             throw ValidationException::withMessages(['customer_contact_id' => '所选联系人不属于当前客户，请重新选择客户。']);
         }
-        if (filled($header['customer_address_id'] ?? null) && (int) $header['customer_address_id'] !== (int) $order->customer_address_id
-            && !SalesCustomerAddress::query()->where('customer_id', $customerId)->whereKey($header['customer_address_id'])->exists()) {
+        if (filled($header['customer_address_id'] ?? null) && ((int) $header['customer_address_id'] !== (int) $order->customer_address_id || $customerId !== (int) $order->customer_id)
+            && !SalesCustomerAddress::query()->where('customer_id', $customerId)->where('status', 'enabled')->whereKey($header['customer_address_id'])->exists()) {
             throw ValidationException::withMessages(['customer_address_id' => '所选收货地址不属于当前客户，请重新选择客户。']);
         }
         if (array_key_exists('customer_phone', $header) || array_key_exists('contact_phone', $header)) {

@@ -59,7 +59,7 @@ export const SECTION_GROUPS = {
     { name: '盘点调拨与调整', paths: ['/inventory/stocktakes', '/inventory/transfers', '/inventory/adjustments'] }
   ],
   sales: [
-    { name: '工作台与看板', paths: ['/sales/workbench', '/sales/crm-dashboard'] },
+    { name: '工作台与看板', paths: ['/sales/workbench', '/sales/crm-dashboard', '/sales/crm-settings'] },
     { name: '客户与商机 (CRM)', paths: ['/sales/leads', '/sales/opportunities', '/sales/customers', '/sales/crm-team'] },
     { name: '订单与履约交付', paths: ['/sales/orders', '/sales/shipments', '/sales/returns', '/sales/aftersales'] }
   ],

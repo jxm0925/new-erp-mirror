@@ -156,8 +156,74 @@
   align-items: flex-start;
 }
 
-.product-state + .product-state {
+.progress-product-row + .progress-product-row {
   margin-top: 10rpx;
+  padding-top: 10rpx;
+  border-top: 1rpx solid #e2e8f0;
+}
+
+.progress-card .wo-mc-wo-no,
+.progress-card .task-copy,
+.progress-alert,
+.progress-alert-copy {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.progress-card .wo-mc-head .f-tag {
+  flex: none;
+}
+
+.progress-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10rpx;
+  margin-top: 12rpx;
+  padding: 10rpx 14rpx;
+  border: 1rpx solid #fecaca;
+  border-radius: 12rpx;
+  background: #fff1f2;
+  color: #d81e06;
+  font-size: 23rpx;
+  line-height: 1.5;
+}
+
+.progress-alert.paused {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #b45309;
+}
+
+.progress-alert-icon {
+  flex: none;
+  font-weight: 700;
+}
+
+.progress-alert.paused .progress-alert-icon {
+  width: 22rpx;
+  margin-top: 6rpx;
+  line-height: 22rpx;
+  border-radius: 50%;
+  background: #d97706;
+  color: #fff;
+  font-size: 15rpx;
+  text-align: center;
+}
+
+.progress-alert-copy {
+  flex: 1;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.progress-card .f-done {
+  color: #475569;
+}
+
+.progress-card .f-step-bar.done {
+  background: #64748b;
 }
 
 .state-label {

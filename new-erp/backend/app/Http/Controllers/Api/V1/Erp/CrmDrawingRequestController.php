@@ -18,7 +18,7 @@ final class CrmDrawingRequestController extends Controller
 
     public function index(Request $request)
     {
-        $data = $request->validate($this->selectorRules() + $this->subjectRules() + ['tab' => 'nullable|in:mine', 'grouped' => 'nullable|boolean', 'status' => 'nullable|in:todo,pending,changes_requested,delivered,confirmed']);
+        $data = $request->validate($this->selectorRules() + $this->subjectRules() + ['tab' => 'nullable|in:mine', 'grouped' => 'nullable|boolean', 'status' => 'nullable|in:todo,pending,changes_requested,delivered,confirmed,cancelled']);
         return response()->json($this->service->paginate($data, $this->actor($request)));
     }
 
@@ -56,6 +56,14 @@ final class CrmDrawingRequestController extends Controller
     {
         $row = $this->service->remove($id, $request->validate(['version' => 'required|integer|min:1']), $this->actor($request));
         return response()->json(['message' => '图纸需求已删除', 'data' => $row->only(['id', 'status', 'version'])]);
+    }
+
+    public function cancel(Request $request, int $id)
+    {
+        $data = $request->validate(['version' => 'required|integer|min:1', 'reason' => 'required|string|max:500']);
+        $actor = $this->actor($request);
+        $row = $this->service->cancel($id, $data, $actor);
+        return response()->json(['message' => '图纸需求已取消', 'data' => $this->service->present($row, $actor)]);
     }
 
     private function save(Request $request, ?int $id = null)

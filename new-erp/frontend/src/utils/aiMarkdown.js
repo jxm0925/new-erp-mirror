@@ -4,9 +4,28 @@ function escapeHtml(value) {
   }[character]))
 }
 
-export function stripAgentDraft(content) {
+export function stripAgentDraft(content, proposalWriter = false) {
   // SSE 的正文先于结构化卡片到达，围栏尚未闭合时也不能显示或复制其中的字段。
-  return String(content || '').replace(/```[ \t]*(?:agent_draft|sales_order_prefill|crm_followup_prefill)\b[\s\S]*?(?:```|$)/gi, '').trim()
+  let text = String(content || '').replace(/```[ \t]*(?:agent_draft|sales_order_prefill|crm_followup_prefill|proposal_doc|proposal_svg)\b[\s\S]*?(?:```|$)/gi, '')
+  // 旧版方案助手会附带整份打印源码。仅拦截方案助手的源码，保留普通问答中的示例代码。
+  if (proposalWriter) {
+    text = text.replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/(?:<[!?]|<\/?[a-z][\w:-]*\b|\{\s*(?:"|$))[\s\S]*$/i, '')
+      .replace(/(?:^|\n)[ \t]*[`~<]{1,2}$/, '')
+  }
+  return text.trim()
+}
+
+export function hasOpenProposal(content) {
+  const text = String(content || '')
+  const start = /```[ \t]*proposal_(?:doc|svg)\b/ig
+  while (start.exec(text)) {
+    const end = text.indexOf('```', start.lastIndex)
+    if (end < 0) return true
+    start.lastIndex = end + 3
+  }
+  return false
 }
 
 function inline(text, depth = 0) {

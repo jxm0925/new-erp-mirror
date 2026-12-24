@@ -49,16 +49,111 @@ class CustomerRegionService
     public function address(int $regionId, string $detail, ?int $existingRegionId = null): array
     {
         $path = $this->selectablePath($regionId, $existingRegionId);
-        $names = array_column($path, 'name');
-        $fullAddress = trim(implode(' ', [...$names, $detail]));
-        if (mb_strlen($fullAddress) > 500) {
+        $address = $this->addressFromPath($path, $detail);
+        if (mb_strlen($address['full_address']) > 500) {
             throw ValidationException::withMessages(['addresses' => '地区与详细地址合计不能超过500字。']);
         }
+        return $address;
+    }
+
+    public function assertCompleteForOrder(int $regionId, ?int $existingRegionId = null): array
+    {
+        $error = ['shipping_region_id' => '实物订单确认前请选择完整的收货省/市/区'];
+        try {
+            $path = $this->selectablePath($regionId, $existingRegionId);
+        } catch (ValidationException) {
+            throw ValidationException::withMessages($error);
+        }
+        // 国内部分城市的末级是镇或街道，也有二级节点已无下级，和选择器使用同一份现行子节点。
+        if ((int) $path[0]['id'] === 8 && $this->children($regionId)) {
+            throw ValidationException::withMessages($error);
+        }
+        return $path;
+    }
+
+    public function matchText(string $text, ?int $defaultCountryId = 8): array
+    {
+        $remaining = trim(preg_replace('/\s+/u', ' ', $text));
+        $remaining = preg_replace('/^中华人民共和国/u', '中国', $remaining);
+        $countries = array_column($this->children(0), null, 'id');
+        $country = $defaultCountryId === null
+            ? $this->takePrefix($remaining, $countries)
+            : ($countries[$defaultCountryId] ?? null);
+        if ($country && $defaultCountryId !== null) {
+            $this->takePrefix($remaining, [$country]);
+        }
+        $province = $country ? $this->takePrefix($remaining, $this->children($country->id)) : null;
+        // 默认国家仅限定查找范围，不能将一段未识别的门牌自动认作中国地址。
+        if (!$country || (!$province && ($defaultCountryId !== null || (int) $country->id === 8))) {
+            return ['matched' => false, 'path' => [], 'detail_address' => trim($text)]
+                + $this->addressFromPath([], trim($text));
+        }
+
+        $path = [(array) $country];
+        if ($province) {
+            $path[] = (array) $province;
+            $cities = $this->children($province->id);
+            $city = $this->takePrefix($remaining, $cities);
+            if ($city) {
+                $district = $this->takePrefix($remaining, $this->children($city->id));
+            } else {
+                // 北京、上海重复使用省名，天津、重庆、海南等有直辖分组。只有区县命中才补全中间层。
+                $groups = [];
+                $districts = [];
+                foreach ($cities as $group) {
+                    if (!in_array($group->name, [$province->name, '直辖区', '直辖县', '市辖区', '县', '省直辖县级行政区划'], true)) continue;
+                    $groups[$group->id] = $group;
+                    array_push($districts, ...$this->children($group->id));
+                }
+                $district = $this->takePrefix($remaining, $districts);
+                if ($district) $city = $groups[$district->parent_id];
+            }
+            if ($city) $path[] = (array) $city;
+            if ($district) $path[] = (array) $district;
+        }
+        return ['matched' => true, 'path' => $path, 'detail_address' => $remaining]
+            + $this->addressFromPath($path, $remaining);
+    }
+
+    private function takePrefix(string &$text, array $rows): ?object
+    {
+        if ($text === '') return null;
+        $best = null;
+        $rank = [0, false];
+        foreach ($rows as $row) {
+            $name = $row->name;
+            $prefix = $name;
+            $exact = str_starts_with($text, $name);
+            if (!$exact) {
+                if ((int) $row->level === 0) continue;
+                $prefix = preg_replace('/(?:特别行政区|维吾尔自治区|壮族自治区|回族自治区|自治区|自治州|自治县|地区|省|市|区|县|州|旗)$/u', '', $name);
+                if (str_ends_with($name, '新区') && !str_starts_with($text, $prefix)) {
+                    $prefix = mb_substr($name, 0, -2);
+                }
+                if (mb_strlen($prefix) < 2 || !str_starts_with($text, $prefix)) continue;
+                // “朝阳路”不算朝阳区，但“唐山路北区”里的“路”是下级地名的开头。
+                $tail = substr($text, strlen($prefix));
+                if (preg_match('/^(?:[东西南北中]?[路街巷弄道]|大道|大街|胡同|小区|社区|广场|大厦)/u', $tail)
+                    && ((int) $row->level >= 3 || !$this->takePrefix($tail, $this->children($row->id)))) continue;
+            }
+            // 前缀最长者优先，同长度取全称，仍有歧义则保留原文。
+            $candidate = [strlen($prefix), $exact];
+            if ($candidate < $rank) continue;
+            $best = $candidate === $rank ? null : $row;
+            $rank = $candidate;
+        }
+        if ($best) $text = preg_replace('/^[\s,，、\/]+/u', '', substr($text, $rank[0]));
+        return $best;
+    }
+
+    private function addressFromPath(array $path, string $detail): array
+    {
+        $names = array_column($path, 'name');
         return [
-            'region_id' => $regionId,
-            'country' => $names[0], 'province' => $names[1] ?? null,
+            'region_id' => $path[array_key_last($path)]['id'] ?? null,
+            'country' => $names[0] ?? null, 'province' => $names[1] ?? null,
             'city' => $names[2] ?? null, 'district' => $names[3] ?? null,
-            'full_address' => $fullAddress,
+            'full_address' => trim(implode(' ', [...$names, $detail])),
         ];
     }
 

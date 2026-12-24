@@ -86,10 +86,16 @@ final class WorkOrderService
             $this->applyPlan($wo, $item, null, null, false, false, $plan);
             // 先按确认后的物料冻结路线、图纸和计酬，再为本工单独立存档，不回写标准版本。
             if (SalesProductionBomService::hasConfirmedAdjustments($wo->bom_snapshot)) {
-                app(OrderTemporaryBomService::class)->createFromWorkOrderAdjustment($wo, $wo->bom_snapshot, $actor);
+                $temporary = app(OrderTemporaryBomService::class)->createFromWorkOrderAdjustment($wo, $wo->bom_snapshot, $actor);
+                // 历史批次保留销售确认时的原始位置与标准来源（可为空）。工单按工序拆行后只回填临时版本身份。
+                $match = $fulfillment->match_snapshot;
+                $match['production_bom']['sales_confirmation']['temporary_bom_id'] = $temporary['id'];
+                $match['production_bom']['sales_confirmation']['temporary_bom_no'] = $temporary['bom_no'];
+                $fulfillment->update(['match_snapshot' => $match]);
             }
             $this->log($wo, 'created', null, 'planned', "订单 {$order->sales_order_no} 第 {$line->line_no} 行生产确认后自动生成工单", $actor);
             if (! $wo->block_reason) $this->doRelease($wo, $actor, true);
+            else $this->syncAlert($wo, $actor);
             $created[] = $wo->id;
         }
         return $created;
@@ -128,14 +134,16 @@ final class WorkOrderService
             $this->log($wo, 'created', null, 'planned', '新建备货工单', $actor);
             if (! empty($data['release'])) {
                 if ($wo->block_reason) $this->fail('release_blocked', '不能下达：'.$wo->block_reason);
-                $this->doRelease($wo, $actor);
+                $wo = $this->doRelease($wo, $actor);
+            } else {
+                $wo = $this->syncAlert($wo, $actor);
             }
             // 与取号、建单和设备生成一起提交。只留结果身份，重放时仍按当前权限组装详情。
             DB::table('erp_warehouse_commands')->where('id', $command)->update([
                 'aggregate_id' => $wo->id, 'status' => 'SUCCEEDED', 'updated_at' => now(),
                 'response' => json_encode(['work_order_id' => $wo->id, 'work_order_no' => $wo->work_order_no], JSON_THROW_ON_ERROR),
             ]);
-            return $wo->fresh();
+            return $wo;
         });
     }
 
@@ -282,10 +290,10 @@ final class WorkOrderService
             $payload = ['parent_work_order_id' => $parentId, 'child_work_order_id' => $child->id, 'operation_id' => $targetOp->id,
                 'material_id' => $material->id, 'added_total_qty' => $delta, 'temporary_bom' => $temporary, 'drawing_names' => $names];
             $this->log($child, 'created', null, 'planned', $text, $actor, $payload);
-            if (! $child->block_reason) $this->doRelease($child, $actor, true);
+            $child = $child->block_reason ? $this->syncAlert($child, $actor) : $this->doRelease($child, $actor, true);
             $this->log($parent, 'semi_ordered', $parent->status, $parent->status, $text
                 .($child->block_reason ? '，停在计划：'.$child->block_reason : '，已自动下达'), $actor, $payload);
-            return $child->fresh();
+            return $child;
         });
     }
 
@@ -515,8 +523,7 @@ final class WorkOrderService
             // 缺失的资料可补齐；已有 BOM 内容始终沿用本工单快照，下达时另验当前资格。
             $this->applyPlan($wo, Item::query()->findOrFail($wo->item_id), $wo->bom_id, $wo->routing_id, true);
             if ($wo->block_reason) $this->fail('release_blocked', '不能下达：'.$wo->block_reason);
-            $this->doRelease($wo, $actor);
-            return $wo->fresh();
+            return $this->doRelease($wo, $actor);
         }, 5);
     }
 
@@ -594,6 +601,7 @@ final class WorkOrderService
                                 $reason = mb_substr('自动下达受阻：'.$reason, 0, 500);
                                 if ($wo->block_reason !== $reason) $wo->update(['block_reason' => $reason,
                                     'business_version' => (int) $wo->business_version + 1, 'updated_by_legacy_id' => $this->actorId($actor)]);
+                                $this->syncAlert($wo, $actor);
                                 return false;
                             }
                         }, 5);
@@ -728,7 +736,10 @@ final class WorkOrderService
         $wo->business_version = (int) $wo->business_version + 1;
         $wo->updated_by_legacy_id = $this->actorId($actor);
         $wo->save();
-        if ($wo->block_reason) return;
+        if ($wo->block_reason) {
+            $this->syncAlert($wo, $actor);
+            return;
+        }
         $this->doRelease($wo, $actor, true, 'BOM/工艺路线补齐生效，系统自动下达工单');
         // 已在 lockRetryDemandScope 按订单优先顺序加锁。重试成功后同步原履约的阻断状态。
         if ($wo->sales_order_id) app(\App\Services\Erp\InventoryReservationService::class)->refreshSalesOrderExecution((int) $wo->sales_order_id);
@@ -830,7 +841,7 @@ final class WorkOrderService
                 MfgTaskStateService::syncWorkStatus([(int) $wo->id]);
             }
             $this->log($wo, 'adjusted', $before, $wo->status, '调整工单：'.$this->changeText($changes), $actor, ['changes' => $changes]);
-            return $wo->fresh();
+            return $this->syncAlert($wo, $actor);
         }, 5);
     }
 
@@ -845,7 +856,7 @@ final class WorkOrderService
             }
             $wo->update(['status' => 'paused', 'pause_reason' => $reason, 'paused_at' => now(), 'business_version' => (int) $wo->business_version + 1, 'updated_by_legacy_id' => $this->actorId($actor)]);
             $this->log($wo, 'paused', $before, 'paused', '暂停工单：'.$reason, $actor);
-            return $wo->fresh();
+            return $this->syncAlert($wo, $actor);
         }, 5);
     }
 
@@ -858,7 +869,7 @@ final class WorkOrderService
             $after = $wo->started_at ? 'in_progress' : 'released';
             $wo->update(['status' => $after, 'pause_reason' => null, 'paused_at' => null, 'business_version' => (int) $wo->business_version + 1, 'updated_by_legacy_id' => $this->actorId($actor)]);
             $this->log($wo, 'resumed', 'paused', $after, '恢复工单', $actor);
-            return $wo->fresh();
+            return $this->syncAlert($wo, $actor);
         }, 5);
     }
 
@@ -869,8 +880,7 @@ final class WorkOrderService
             CancellationProductionService::assertProductionAllowed((int) $wo->id);
             if ($wo->source_type === 'sales_order' && SalesOrder::query()->whereKey($wo->sales_order_id)->where('order_status', 'confirmed')->exists())
                 $this->fail('sales_order_open', '订单工单跟着订单走：订单不要做了请取消订单，数量变了请改订单。');
-            $this->doCancel($wo, $reason, $actor);
-            return $wo->fresh();
+            return $this->doCancel($wo, $reason, $actor);
         }, 5);
     }
 
@@ -1114,7 +1124,7 @@ final class WorkOrderService
         $blocked = $child->block_reason;
         if (! $blocked) {
             try {
-                $this->doRelease($child, $actor, true);
+                $child = $this->doRelease($child, $actor, true);
             } catch (WorkOrderDomainException $e) {
                 $blocked = $e->getMessage();
                 $child->update(['block_reason' => $blocked]);
@@ -1122,7 +1132,7 @@ final class WorkOrderService
         }
         $this->log($wo, 'scrap_replaced', $wo->status, $wo->status, "订单还差 {$num} 台设备，已自动开补做工单 {$child->work_order_no}"
             .($blocked ? '，停在计划等处理：'.$blocked : '，已下达车间'), $actor, ['replacement_work_order_id' => $child->id]);
-        return $child->fresh();
+        return $blocked ? $this->syncAlert($child, $actor) : $child;
     }
 
     /** 订单有已开工工单时，订单修改要走审核。 */
@@ -1159,10 +1169,12 @@ final class WorkOrderService
             $wo->update(['status' => 'cancelled', 'cancelled_at' => now(), 'cancel_reason' => '本工单全部编号已分别取消',
                 'pause_reason' => null, 'paused_at' => null, 'business_version' => (int) $wo->business_version + 1]);
             $this->log($wo, 'cancelled', $before, 'cancelled', '全部台号已取消，配料、计时及物料事项已办结', $actor);
+            $this->syncAlert($wo, $actor);
             return;
         }
         $wo->update(['status' => 'completed', 'completed_at' => now(), 'pause_reason' => null, 'paused_at' => null, 'business_version' => (int) $wo->business_version + 1]);
         $this->log($wo, 'completed', $before, 'completed', '每台都已入库或报废，工单完工（入库 '.(int) ($units['stored'] ?? 0).' 台，报废 '.(int) ($units['scrapped'] ?? 0).' 台）', $actor);
+        $this->syncAlert($wo, $actor);
     }
 
     /**
@@ -1238,6 +1250,7 @@ final class WorkOrderService
         $this->applyPlan($wo, Item::query()->findOrFail($wo->item_id), $bomId, $routingId, true, allowAnyActiveRouting: true);
         $wo->update(['bom_id' => $bomId, 'bom_snapshot' => $bomSnapshot,
             'business_version' => (int) $wo->business_version + 1, 'updated_by_legacy_id' => $this->actorId($actor)]);
+        $this->syncAlert($wo, $actor);
     }
 
     /** 定制技术下发车间：用定制 BOM 快照重算用料，再下达生成序列号。调用方已锁工单。 */
@@ -1254,7 +1267,7 @@ final class WorkOrderService
         $this->doRelease($wo, $actor);
     }
 
-    private function doCancel(MfgWorkOrder $wo, string $reason, ?object $actor, bool $includeDescendants = true): void
+    private function doCancel(MfgWorkOrder $wo, string $reason, ?object $actor, bool $includeDescendants = true): MfgWorkOrder
     {
         if (! in_array($wo->status, self::OPEN, true) || app(OrderChangeLaborService::class)->hasActualWork([(int) $wo->id])) $this->fail('status_invalid', '工单已有实际工时或已结束，请办理生产处置。');
         $cuttingOrders = [(int) $wo->id];
@@ -1299,9 +1312,10 @@ final class WorkOrderService
             'business_version' => (int) $wo->business_version + 1, 'updated_by_legacy_id' => $actor ? $this->actorId($actor) : null]);
         MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->whereIn('status', ['waiting'])->update(['status' => 'cancelled']);
         $this->log($wo, 'cancelled', $before, 'cancelled', '取消工单：'.$reason, $actor);
+        return $this->syncAlert($wo, $actor);
     }
 
-    private function doRelease(MfgWorkOrder $wo, object $actor, bool $automatic = false, ?string $releaseText = null): void
+    private function doRelease(MfgWorkOrder $wo, object $actor, bool $automatic = false, ?string $releaseText = null): MfgWorkOrder
     {
         // 计划子单允许撤下旧图；补路线后手动下达或系统自动重试时，也不能留下无图的车间任务。
         if ($wo->source_type === 'work_order' && ! $wo->rework_of_work_order_id
@@ -1320,6 +1334,15 @@ final class WorkOrderService
             'block_reason' => null, 'business_version' => (int) $wo->business_version + 1]);
         $this->log($wo, 'released', 'planned', 'released', ($releaseText ?? ($automatic ? '自动下达' : '下达工单')).$range, $actor, ['serials' => $serials]);
         MfgTaskStateService::syncWorkStatus([(int) $wo->id]);
+        return $this->syncAlert($wo, $actor);
+    }
+
+    /** 仅在最终状态确定后同步，避免 applyPlan 和紧接着的下达对同一张工单重复推送。 */
+    private function syncAlert(MfgWorkOrder $wo, ?object $actor): MfgWorkOrder
+    {
+        $current = $wo->fresh();
+        app(WorkOrderNotificationService::class)->syncWorkOrderAlert($current, $actor);
+        return $current;
     }
 
     private function newWorkOrder(array $attributes, Item $item, float $qty, object $actor): MfgWorkOrder

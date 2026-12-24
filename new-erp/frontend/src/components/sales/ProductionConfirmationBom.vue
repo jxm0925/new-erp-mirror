@@ -6,15 +6,14 @@
           <h3 class="bom-title">{{ historical ? '已确认生产BOM' : '本单生产BOM' }}</h3>
           <template v-if="bom">
             <span>共 {{ itemCount }} 项物料</span>
-            <strong v-if="(draft || historical) && (replaced || removed)" class="bom-changes">
-              <template v-if="pending">待核实：替换 {{ replaced }} · 移除 {{ removed }}</template>
-              <template v-else>已替换 {{ replaced }} · 已移除 {{ removed }}</template>
-            </strong>
-            <span v-else-if="canAdjust">· 可替换/移除本单用料</span>
+            <strong v-if="(draft || historical) && (replaced || removed || added)" class="bom-changes">{{ adjustmentSummary }}</strong>
+            <span v-else-if="canAdjust && bom.has_standard_bom !== false">· 可{{ operations.length ? '新增、' : '' }}替换或移除本单用料</span>
           </template>
         </div>
         <div class="bom-meta">
-          <span v-if="bom" class="bom-version">标准BOM V{{ bom.version }}<small v-if="bom.bom_no"> · {{ bom.bom_no }}</small></span>
+          <span v-if="bom && bom.has_standard_bom === false" class="bom-version">暂无标准 BOM{{ canEdit && quantity > 0 ? ' · 可直接添加本单用料' : '' }}</span>
+          <span v-else-if="bom" class="bom-version">标准BOM {{ productionVersionLabel(bom.version) }}<small v-if="bom.bom_no"> · {{ bom.bom_no }}</small></span>
+          <span v-if="bom && bom.temporary_bom_no" class="bom-version">临时 BOM · {{ bom.temporary_bom_no }}</span>
           <span v-if="batch" class="bom-batch">批次 {{ batch.fulfillment_id }} · {{ batch.confirmed_at || '—' }}</span>
           <span v-if="batch && batch.demand_status === 'superseded'" class="bom-batch">已被后续安排替代</span>
           <strong>{{ historical ? '已确认生产' : '本次生产' }} {{ number(quantity) }} {{ unit }}</strong>
@@ -46,12 +45,25 @@
     </div>
     <template v-if="expanded && bom">
       <div v-if="bom.block_reason" class="bom-note">{{ bom.block_reason }}</div>
+      <div v-if="canEdit && quantity > 0" class="bom-toolbar">
+        <el-button
+          class="bom-entry"
+          type="success"
+          plain
+          size="mini"
+          icon="el-icon-plus"
+          :disabled="!!addLimit"
+          :title="addLimit"
+          @click="$emit('add')"
+        >添加物料</el-button>
+        <span v-if="addLimit" class="bom-note">{{ addLimit }}</span>
+      </div>
       <div v-if="items.length" class="bom-table-wrap">
-        <table class="bom-table">
+        <table class="bom-table" :class="{ 'has-additions': added }">
           <thead>
             <tr>
               <th scope="col">序号</th>
-              <th scope="col">标准物料 / 规格</th>
+              <th scope="col">{{ added ? '物料 / 规格' : '标准物料 / 规格' }}</th>
               <th scope="col" class="material-qty">{{ baseUnit ? `每${baseUnit}用量` : '单位用量' }}</th>
               <th scope="col" class="material-qty">本次用量</th>
               <th scope="col">用料工序</th>
@@ -62,19 +74,56 @@
             <tr v-for="(item, index) in items" :key="item.position_key" :class="{ 'is-removed': item.removed }">
               <td>{{ String(index + 1).padStart(2, '0') }}</td>
               <td>
-                <b>{{ item.standard.item_name }}</b><span v-if="item.standard.spec"> / {{ item.standard.spec }}</span>
+                <b>{{ item.standard.item_name }}</b><span v-if="item.standard.spec && !item.standard.item_name?.includes(item.standard.spec)"> / {{ item.standard.spec }}</span>
+                <span v-if="item.added" class="added-chip">本单新增</span>
                 <small v-if="item.standard.item_code" class="bom-code">{{ item.standard.item_code }}</small>
                 <small v-if="item.rule_source" class="bom-source">{{ item.rule_source.action_label || '规则' }} · {{ item.rule_source.rule_name }}</small>
               </td>
-              <td class="material-qty" :data-label="baseUnit ? `每${baseUnit}用量` : '单位用量'">{{ number(item.qty) }} {{ item.standard.unit_name }}</td>
+              <td class="material-qty" :data-label="baseUnit ? `每${baseUnit}用量` : '单位用量'">
+                <el-input-number
+                  v-if="item.added && canEdit && quantity > 0"
+                  :ref="'addition-' + item.addition_key"
+                  class="addition-qty"
+                  size="mini"
+                  :label="item.standard.item_name + '单位用量'"
+                  :value="item.qty"
+                  :min="0.0001"
+                  :max="9999999999.9999"
+                  :precision="item.unit_precision"
+                  :controls="false"
+                  @input.native="previewQuantity(item, $event.target.value)"
+                  @blur="quantityPreview = null"
+                  @change="commitQuantity(item, $event)"
+                />
+                <template v-else>{{ number(item.qty) }}</template>
+                {{ item.standard.unit_name }}
+              </td>
               <td class="material-qty" data-label="本次用量" :title="quantityTitle(item)">
                 {{ item.removed ? '0' : number(item.total) }} {{ item.standard.unit_name }}
                 <small v-if="item.removed && item.total > 0" class="bom-code">原需 {{ number(item.total) }} {{ item.standard.unit_name }}</small>
               </td>
-              <td data-label="用料工序">{{ item.operation_name || '—' }}</td>
+              <td data-label="用料工序">
+                <el-select
+                  v-if="item.added && canEdit && quantity > 0"
+                  class="addition-operation"
+                  size="mini"
+                  :aria-label="item.standard.item_name + '用料工序'"
+                  :value="item.operation_id"
+                  clearable
+                  placeholder="按路线默认"
+                  @change="$emit('update-addition-operation', { key: item.addition_key, operationId: $event })"
+                >
+                  <el-option v-for="op in operations" :key="op.routing_operation_id" :label="op.operation_name" :value="op.operation_id" />
+                </el-select>
+                <template v-else>{{ item.operation_name || (item.added ? '按路线默认' : '—') }}</template>
+              </td>
               <td>
                 <div class="bom-choice">
-                  <template v-if="item.removed">
+                  <template v-if="item.added">
+                    <span class="added-chip">{{ pending ? '待核实新增' : '本单新增' }}</span>
+                    <button v-if="canEdit" type="button" class="remove-material" @click="$emit('remove-addition', item.addition_key)">移除</button>
+                  </template>
+                  <template v-else-if="item.removed">
                     <span class="removed-chip">{{ pending ? '待核实移除' : '已移除' }}</span>
                     <el-button v-if="canEdit" type="text" size="mini" @click="$emit('undo-removal', item.position_key)">撤销移除</el-button>
                   </template>
@@ -94,7 +143,7 @@
                     <span>沿用标准</span>
                     <small v-if="canEdit && item.replacement_block_reason" class="bom-note">{{ item.removal_block_reason || `不可替换：${item.replacement_block_reason}` }}</small>
                   </template>
-                  <div v-if="canEdit && !item.removed" class="bom-actions">
+                  <div v-if="canEdit && !item.removed && !item.added" class="bom-actions">
                     <el-button v-if="canChoose(item)" type="success" plain size="mini" @click="$emit('choose', item.position_key)">{{ item.replacement ? '重新选择' : '选择替换' }}</el-button>
                     <el-button v-if="item.replacement" class="undo-replacement" type="text" size="mini" @click="$emit('undo', item.position_key)">撤销替换</el-button>
                     <button
@@ -113,12 +162,12 @@
           </tbody>
         </table>
       </div>
-      <div v-else-if="!bom.block_reason" class="bom-note">暂无BOM物料</div>
+      <div v-else-if="!bom.block_reason" class="bom-note">{{ canEdit && quantity <= 0 ? '请先填写工单生产数量' : '暂无BOM物料' }}</div>
       <div v-if="items.length" class="bom-footer">
-        <strong>已替换 {{ replaced }} 项 · 已移除 {{ removed }} 项</strong>
+        <strong>{{ adjustmentSummary }}</strong>
         <span v-if="quantity > 0">{{ historical ? '该批' : '本次' }} {{ number(quantity) }} {{ unit }}按同一份BOM生产</span>
         <span v-else>本次生产量为 0，调整不生效</span>
-        <template v-if="replaced || removed">
+        <template v-if="replaced || removed || added">
           <el-input
             v-if="canEdit"
             size="mini"
@@ -139,6 +188,8 @@
 </template>
 
 <script>
+import { bomAdditionPrecision, productionVersionLabel } from '@/utils/sales-production-confirmation.mjs'
+
 export default {
   name: 'ProductionConfirmationBom',
   props: {
@@ -155,7 +206,7 @@ export default {
     conflict: { type: String, default: '' }
   },
   data () {
-    return { expanded: !!this.draft || this.pending }
+    return { expanded: !!this.draft || this.pending, quantityPreview: null }
   },
   computed: {
     options () {
@@ -167,15 +218,22 @@ export default {
     rules () {
       return this.bom?.applied_rules || []
     },
+    operations () {
+      return this.bom?.available_operations || []
+    },
     canEdit () {
       return this.editable && !this.historical && !this.pending && !this.conflict
     },
     canAdjust () {
-      return this.canEdit && this.itemCount > 0
+      return this.canEdit && (this.itemCount > 0 || this.operations.length > 0)
     },
     itemCount () {
       // 普通折叠行直接取数量，历史批次还要计入单独存放的已移除位置。
-      return (this.bom?.items?.length || 0) + (this.historical ? this.removed : 0)
+      return this.standardItemCount + this.added
+    },
+    standardItemCount () {
+      const items = this.bom?.items || []
+      return this.historical ? items.filter(item => !item.added).length + this.removed : items.length
     },
     items () {
       const rows = [...(this.bom?.items || [])]
@@ -185,7 +243,7 @@ export default {
         rows.sort((a, b) => a.position_index - b.position_index)
       }
       const removals = new Set(this.draft?.removals)
-      return rows.map(item => {
+      const positions = rows.map(item => {
         const effective = { id: item.component_item_id, item_name: item.component_item_name, item_code: item.component_item_code, spec: item.spec, unit_name: item.unit_name }
         const removed = this.historical ? !!item.removed : removals.has(item.position_key)
         return {
@@ -196,6 +254,18 @@ export default {
           total: this.totalQuantity(item)
         }
       })
+      if (!this.historical) {
+        for (const addition of this.draft?.additions || []) {
+          const { key, item, qty, operation_id, operation_name } = addition
+          const value = this.quantityPreview?.key === key ? this.quantityPreview.value : qty
+          positions.push({
+            position_key: 'added:' + key, addition_key: key, added: true, standard: item,
+            qty, operation_id, operation_name, unit_precision: bomAdditionPrecision(item),
+            total: (this.productionBaseQty * Number(value || 0)).toFixed(4)
+          })
+        }
+      }
+      return positions
     },
     replaced () {
       return this.items.filter(item => item.replacement).length
@@ -204,8 +274,20 @@ export default {
       if (this.historical) return this.bom?.removed_items?.length || 0
       return this.items.filter(item => item.removed).length
     },
+    added () {
+      return this.historical ? this.items.filter(item => item.added).length : this.draft?.additions?.length || 0
+    },
+    adjustmentSummary () {
+      return this.pending
+        ? `待核实：替换 ${this.replaced} · 移除 ${this.removed} · 新增 ${this.added}`
+        : `已替换 ${this.replaced} · 已移除 ${this.removed} · 已新增 ${this.added}`
+    },
+    addLimit () {
+      if (!this.operations.length) return '请先配置有效的车间工序'
+      return this.added >= 100 ? '最多新增 100 项物料' : ''
+    },
     removeLimit () {
-      if (this.items.length - this.removed <= 1) return '至少保留 1 项物料'
+      if (this.standardItemCount - this.removed + this.added <= 1) return '至少保留 1 项物料'
       return this.removed >= 100 ? '最多移除 100 项物料' : ''
     },
     reason () {
@@ -213,17 +295,34 @@ export default {
     }
   },
   methods: {
+    productionVersionLabel,
+    focusAddition (key) {
+      const input = this.$refs['addition-' + key]?.[0]
+      input?.$el.scrollIntoView({ block: 'center' })
+      input?.select()
+    },
+    previewQuantity (item, value) {
+      // 输入框失焦才提交舍入后的值，键入期间只联动本次用量，不覆盖尚未输完的小数。
+      const qty = Number(value)
+      this.quantityPreview = { key: item.addition_key, value: Number.isFinite(qty) && qty > 0 ? qty : 0 }
+    },
+    commitQuantity (item, qty) {
+      this.quantityPreview = null
+      // 整件输入 0 时 Element 会将内部值截到 min=0.0001，按显示精度还原后再联动总量和提交校验。
+      const value = qty == null ? undefined : Number(qty.toFixed(item.unit_precision))
+      this.$emit('update-addition-qty', { key: item.addition_key, qty: value })
+    },
     toggle () {
       if (this.bom) this.expanded = !this.expanded
     },
     expandAndScroll () {
       this.expanded = true
       this.$nextTick(() => {
-        this.$el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        this.$el.scrollIntoView({ behavior: 'smooth', block: 'start' })
       })
     },
     materialLabel (item) {
-      return [item.item_name, item.spec].filter(Boolean).join(' / ')
+      return item.spec && !item.item_name?.includes(item.spec) ? `${item.item_name} / ${item.spec}` : item.item_name
     },
     canChoose (item) {
       return this.canEdit && this.quantity > 0 && item.can_replace
@@ -247,6 +346,8 @@ export default {
 <style scoped>
 .batch-bom {
   grid-column: 1 / -1;
+  /* 快捷定位时为固定页头、标签栏和间距留出空间，长清单也能直接看到添加按钮。 */
+  scroll-margin-top: 102px;
   box-sizing: border-box;
   min-width: 0;
   padding: 8px;
@@ -362,6 +463,51 @@ button.replacement-chip:hover {
   container-type: inline-size;
   overflow-x: auto;
 }
+.bom-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 5px 5px 8px;
+}
+.bom-toolbar .bom-entry.el-button.is-plain.is-disabled {
+  border-color: #e2e8f0;
+  background: #f8fafc;
+  color: #64748b;
+}
+.added-chip {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 10px;
+  color: #00763f;
+  background: #dcfce7;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.bom-table b ~ .added-chip {
+  margin-left: 4px;
+}
+.bom-table .addition-qty {
+  width: 70px;
+  max-width: 100%;
+}
+.bom-table .addition-qty ::v-deep .el-input__inner {
+  padding: 0 5px;
+  text-align: right;
+}
+.bom-table .addition-operation {
+  width: 106px;
+  max-width: 100%;
+}
+.addition-operation ::v-deep .el-input__inner {
+  padding-left: 8px;
+  padding-right: 28px;
+}
+.bom-table ::v-deep .el-input__inner:focus,
+.bom-table ::v-deep .el-select .el-input.is-focus .el-input__inner {
+  border-color: #008b4b;
+}
 .bom-table {
   width: 100%;
   border-collapse: separate;
@@ -402,6 +548,9 @@ button.replacement-chip:hover {
 }
 .bom-actions:empty {
   display: none;
+}
+.bom-actions {
+  column-gap: 5px;
 }
 .bom-actions > * {
   flex: none;
@@ -450,6 +599,9 @@ button.replacement-chip:hover {
 .bom-choice .el-button--mini {
   padding: 5px 8px;
 }
+.bom-choice .bom-actions .el-button--text {
+  padding-inline: 0;
+}
 .original-chip {
   padding: 3px 7px;
   border-radius: 4px;
@@ -494,6 +646,29 @@ div.bom-note,
 }
 .bom-reason {
   overflow-wrap: anywhere;
+}
+@container (min-width: 681px) {
+  .bom-table.has-additions {
+    table-layout: fixed;
+  }
+  .has-additions th:first-child {
+    width: 42px;
+  }
+  .has-additions th:nth-child(3) {
+    width: 108px;
+  }
+  .has-additions th:nth-child(4) {
+    width: 72px;
+  }
+  .has-additions th:nth-child(5) {
+    width: 122px;
+  }
+  .bom-table.has-additions th:last-child {
+    width: 222px;
+  }
+  .has-additions td.material-qty {
+    white-space: normal;
+  }
 }
 @container (max-width: 680px) {
   .bom-table,

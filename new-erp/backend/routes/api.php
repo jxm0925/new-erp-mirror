@@ -69,6 +69,7 @@ require __DIR__.'/erp_purchase_payments.php';
 require __DIR__.'/erp_supplier_finance.php';
 require __DIR__.'/erp_finance_dashboard.php';
 require __DIR__.'/erp_assembly_display.php';
+require __DIR__.'/erp_notifications.php';
 
 Route::get('v1/erp/console/dashboard', [\App\Http\Controllers\Api\V1\Erp\ConsoleDashboardController::class, 'show']);
 Route::get('v1/erp/global-search', [GlobalSearchController::class, 'index'])->name('erp.global-search');
@@ -454,6 +455,7 @@ Route::prefix('v1/erp/crm')->group(function () {
     Route::get('drawing-requests/{id}', [\App\Http\Controllers\Api\V1\Erp\CrmDrawingRequestController::class, 'show'])->whereNumber('id');
     Route::put('drawing-requests/{id}', [\App\Http\Controllers\Api\V1\Erp\CrmDrawingRequestController::class, 'update'])->whereNumber('id');
     Route::delete('drawing-requests/{id}', [\App\Http\Controllers\Api\V1\Erp\CrmDrawingRequestController::class, 'destroy'])->whereNumber('id');
+    Route::post('drawing-requests/{id}/cancel', [\App\Http\Controllers\Api\V1\Erp\CrmDrawingRequestController::class, 'cancel'])->whereNumber('id');
     Route::post('drawing-requests/{id}/deliver', [\App\Http\Controllers\Api\V1\Erp\CrmDrawingRequestController::class, 'deliver'])->whereNumber('id');
     Route::post('drawing-requests/{id}/revisions/{revisionId}/confirm', [\App\Http\Controllers\Api\V1\Erp\CrmDrawingRequestController::class, 'confirm'])->whereNumber(['id', 'revisionId']);
     Route::post('drawing-requests/{id}/revisions/{revisionId}/return', [\App\Http\Controllers\Api\V1\Erp\CrmDrawingRequestController::class, 'returnRevision'])->whereNumber(['id', 'revisionId']);
@@ -547,6 +549,7 @@ Route::prefix('v1/erp/sales')->group(function () {
     Route::get('customers', [SalesCustomerController::class, 'index']);
     Route::get('customers/regions', [SalesCustomerController::class, 'regions']);
     Route::get('customers/regions/{id}/path', [SalesCustomerController::class, 'regionPath'])->whereNumber('id');
+    Route::post('regions/match', [SalesCustomerController::class, 'matchRegion']);
     Route::post('customers', [SalesCustomerController::class, 'store']);
     Route::get('customers/{id}', [SalesCustomerController::class, 'show'])->whereNumber('id');
     Route::get('customers/{id}/order-amounts', [\App\Http\Controllers\Api\V1\Erp\CrmOrderAmountController::class, 'customer'])->whereNumber('id');
@@ -578,6 +581,9 @@ Route::prefix('v1/erp/sales')->group(function () {
     Route::get('orders/interface-contract', [SalesOrderController::class, 'interfaceContract']);
     Route::get('orders/options', [SalesOrderController::class, 'options']);
     Route::post('orders/attachments/upload', [SalesOrderController::class, 'uploadDraftAttachment']);
+    Route::get('orders/opportunity-attachments', [SalesOrderController::class, 'opportunityAttachments']);
+    Route::get('orders/opportunity-attachments/{crmAttachmentId}/file', [SalesOrderController::class, 'opportunityAttachmentFile'])->whereNumber('crmAttachmentId');
+    Route::post('orders/attachments/from-opportunity', [SalesOrderController::class, 'importOpportunityAttachments']);
     Route::get('orders/attachments/{id}/preview', [SalesOrderController::class, 'previewAttachment'])->whereNumber('id');
     Route::get('orders/attachments/{id}/download', [SalesOrderController::class, 'downloadAttachment'])->whereNumber('id');
     Route::delete('orders/attachments/{id}', [SalesOrderController::class, 'deleteDraftAttachment'])->whereNumber('id');
@@ -995,6 +1001,11 @@ Route::prefix('v1/erp/master')->group(function () {
     Route::post('crm-stage-templates', [\App\Http\Controllers\Api\V1\Erp\CrmStageTemplateController::class, 'store']);
     Route::put('crm-stage-templates/{id}', [\App\Http\Controllers\Api\V1\Erp\CrmStageTemplateController::class, 'update'])->whereNumber('id');
     Route::post('crm-stage-templates/{id}/toggle', [\App\Http\Controllers\Api\V1\Erp\CrmStageTemplateController::class, 'toggle'])->whereNumber('id');
+    Route::get('crm-source-channels', [\App\Http\Controllers\Api\V1\Erp\CrmSourceChannelController::class, 'index']);
+    Route::post('crm-source-channels', [\App\Http\Controllers\Api\V1\Erp\CrmSourceChannelController::class, 'store']);
+    Route::put('crm-source-channels/{id}', [\App\Http\Controllers\Api\V1\Erp\CrmSourceChannelController::class, 'update'])->whereNumber('id');
+    Route::post('crm-source-channels/{id}/status', [\App\Http\Controllers\Api\V1\Erp\CrmSourceChannelController::class, 'status'])->whereNumber('id');
+    Route::delete('crm-source-channels/{id}', [\App\Http\Controllers\Api\V1\Erp\CrmSourceChannelController::class, 'destroy'])->whereNumber('id');
     Route::get('customer-pools/catalog', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'catalog']);
     Route::get('customer-pools', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'index']);
     Route::post('customer-pools', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'store']);

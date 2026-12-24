@@ -1,5 +1,5 @@
 <template>
-  <div class="archive-dictionary" :class="{ 'carrier-dictionary': compactArchive }">
+  <div class="archive-dictionary" :class="{ 'carrier-dictionary': compactArchive, 'crm-archive': departmentScoped }">
     <el-empty v-if="!canRead" description="暂无查看权限" />
     <template v-else>
       <!-- 概览指标卡片网格 -->
@@ -123,6 +123,17 @@
                 <el-option label="已停用" value="disabled" />
               </el-select>
             </div>
+            <div v-if="departmentScoped" class="filter-item department-filter">
+              <span class="filter-label">适用部门</span>
+              <el-select v-model="query.department_legacy_id" size="small" clearable filterable placeholder="全部部门" popper-class="crm-select-popper" @change="search">
+                <el-option v-for="item in departmentOptions" :key="item.id" :label="item.pathLabel" :value="item.id">
+                  <span :style="{ paddingLeft: item.depth * 12 + 'px' }">{{ item.branchPrefix }}{{ item.name }}</span>
+                </el-option>
+              </el-select>
+              <el-tooltip content="包含当前部门和上级部门绑定的档案，以及全部门通用项" placement="top">
+                <i class="el-icon-question filter-label" tabindex="0" aria-label="适用部门筛选说明" />
+              </el-tooltip>
+            </div>
             <div v-if="kind === 'payments'" class="filter-item">
               <span class="filter-label">适用业务</span>
               <el-select v-model="query.usage" size="small" clearable placeholder="全部业务" @change="search">
@@ -146,17 +157,38 @@
               </template>
             </el-table-column>
 
-            <el-table-column :prop="nameField" :label="kind === 'carriers' ? '名称' : label + '名称'" min-width="150">
+            <el-table-column :prop="nameField" :label="narrowTable ? '名称 / 编码' : kind === 'carriers' ? '名称' : label + '名称'" :min-width="departmentScoped ? 108 : 150">
               <template slot-scope="{ row }">
                 <span class="archive-name-text">{{ row[nameField] }}</span>
+                <div v-if="narrowTable" class="code-mono remark-text">{{ row[codeField] || '—' }}</div>
               </template>
             </el-table-column>
-            <el-table-column v-if="compactArchive" :prop="codeField" label="业务编码" min-width="150"><template slot-scope="{ row }">{{ row[codeField] || '—' }}</template></el-table-column>
-            <el-table-column v-if="kind === 'customer-pools'" label="所属阶段分组" min-width="150"><template slot-scope="{row}">{{ poolGroups[row.group_code] || row.group_code }}</template></el-table-column>
-            <el-table-column v-if="kind === 'customer-pools'" label="适用范围" min-width="180"><template slot-scope="{row}"><el-tag v-for="scope in row.applicable_scopes || []" :key="scope" size="mini" type="success" class="usage-tag">{{ scopeLabels[scope] || scope }}</el-tag></template></el-table-column>
-            <el-table-column v-if="compactArchive" :prop="sortField" label="排序" width="90" align="center" />
+            <el-table-column v-if="compactArchive && !narrowTable" key="code" :prop="codeField" label="业务编码" :min-width="departmentScoped ? 92 : 150"><template slot-scope="{ row }">{{ row[codeField] || '—' }}</template></el-table-column>
+            <el-table-column v-if="departmentScoped" key="departments" label="绑定部门" :min-width="narrowTable ? 116 : 148">
+              <template slot-scope="{ row }">
+                <div v-if="(row.department_legacy_ids || []).length" class="usage-tags-row">
+                  <el-tag v-for="id in row.department_legacy_ids" :key="id" size="mini" type="info" class="department-tag">{{ departmentName(id) }}</el-tag>
+                </div>
+                <el-tag v-else size="mini" type="success" class="department-tag">全部门通用</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="isChannel" key="platform" label="线上平台" width="84" align="center">
+              <template slot-scope="{ row }">
+                <el-tag v-if="row.requires_platform_identity" type="success" size="mini">是</el-tag>
+                <span v-else class="remark-text">否</span>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="kind === 'customer-pools'" key="scopes" :label="narrowTable ? '分组 / 范围' : '阶段分组 / 适用范围'" :min-width="narrowTable ? 108 : 160">
+              <template slot-scope="{ row }">
+                <div>{{ poolGroups[row.group_code] || row.group_code }}</div>
+                <div class="usage-tags-row">
+                  <el-tag v-for="scope in row.applicable_scopes || []" :key="scope" size="mini" type="success" class="usage-tag">{{ scopeLabels[scope] || scope }}</el-tag>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="compactArchive && !narrowTable" key="sort" :prop="sortField" label="排序" :width="departmentScoped ? 62 : 90" align="center" />
 
-            <el-table-column v-if="!['payments', 'carriers', 'business-lines', 'customer-pools'].includes(kind)" label="所属层级" min-width="130">
+            <el-table-column v-if="!compactArchive && kind !== 'payments'" label="所属层级" min-width="130">
               <template slot-scope="{ row }">
                 <span v-if="isRoot(row)" class="root-badge"><i class="el-icon-folder" /> 一级（根）</span>
                 <span v-else class="sub-badge"><i class="el-icon-caret-right" /> {{ parentName(row) }}</span>
@@ -204,12 +236,13 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="状态" width="90" align="center">
+            <el-table-column key="status" :label="narrowTable ? '状态 / 排序' : '状态'" width="90" align="center">
               <template slot-scope="{ row }">
                 <el-tag size="mini" :type="isEnabled(row) ? 'success' : 'info'" effect="light" class="status-tag">
                   <i :class="isEnabled(row) ? 'el-icon-circle-check' : 'el-icon-circle-close'" />
                   {{ isEnabled(row) ? '启用' : '停用' }}
                 </el-tag>
+                <div v-if="narrowTable" class="sort-val">{{ row[sortField] }}</div>
               </template>
             </el-table-column>
 
@@ -219,19 +252,20 @@
               </template>
             </el-table-column>
 
-            <el-table-column v-if="!['platforms', 'carriers'].includes(kind)" prop="remark" label="备注说明" min-width="140">
+            <el-table-column v-if="showRemark && !narrowTable" key="remark" prop="remark" label="备注说明" :min-width="departmentScoped ? 112 : 140">
               <template slot-scope="{ row }">
                 <span class="remark-text">{{ row.remark || '-' }}</span>
               </template>
             </el-table-column>
 
-            <el-table-column label="更新时间" min-width="140">
+            <el-table-column key="updated_at" :label="showRemark && narrowTable ? '备注 / 时间' : '更新时间'" :min-width="narrowTable ? 98 : 140">
               <template slot-scope="{ row }">
+                <div v-if="showRemark && narrowTable" class="remark-text">{{ row.remark || '—' }}</div>
                 <span class="code-mono text-muted date-text">{{ dateText(row.updated_at) }}</span>
               </template>
             </el-table-column>
 
-            <el-table-column v-if="canManage || canDeleteCategory" label="操作" :width="actionWidth" :fixed="compact ? false : 'right'" align="center">
+            <el-table-column v-if="canManage || canDeleteCategory" key="actions" label="操作" :width="actionWidth" :fixed="compact && !departmentScoped ? false : 'right'" align="center">
               <template slot-scope="{ row }">
                 <div class="row-actions">
                   <el-button v-if="canCreateChild(row)" type="text" size="mini" class="btn-action-child" icon="el-icon-plus" @click="openCreate(row)">新增下级</el-button>
@@ -283,15 +317,15 @@
     <el-dialog
       :title="(form.id ? '编辑' : '新增') + label"
       :visible.sync="dialogVisible"
-      :width="compactArchive ? '568px' : '620px'"
+      :width="departmentScoped ? '680px' : compactArchive ? '568px' : '620px'"
       top="7vh"
       append-to-body
       :close-on-click-modal="false"
       :close-on-press-escape="!saving"
       :show-close="!saving"
       :before-close="beforeClose"
-      :custom-class="compactArchive ? 'base-archive-dialog carrier-archive-dialog' : 'base-archive-dialog'"
-      :class="{ 'carrier-dialog-shell': compactArchive }"
+      :custom-class="departmentScoped ? 'base-archive-dialog crm-archive-dialog' : compactArchive ? 'base-archive-dialog carrier-archive-dialog' : 'base-archive-dialog'"
+      :class="{ 'carrier-dialog-shell': kind === 'carriers' }"
       @closed="clearValidation"
     >
       <div class="dialog-header-banner">
@@ -304,18 +338,33 @@
 
       <el-form ref="form" :model="form" label-position="top" size="small" :disabled="saving" class="archive-dialog-form" @submit.native.prevent>
         <template v-if="compactArchive">
-          <el-form-item :label="label + '名称'" :prop="nameField" :rules="[{ required: true, message: '请输入' + label + '名称', trigger: 'blur' }]"><el-input v-model.trim="form[nameField]" :maxlength="kind === 'business-lines' ? 80 : 160" /></el-form-item>
-          <el-form-item :label="kind === 'customer-pools' ? '业务编码' : '业务编码（选填）'" :prop="codeField" :required="kind === 'customer-pools'"><el-input v-model.trim="form[codeField]" :maxlength="kind === 'business-lines' ? 64 : 80" /><div class="field-help">{{ kind === 'customer-pools' ? '填写唯一的客户池业务编码。' : kind === 'business-lines' ? (form.id ? '留空时保留原编码。' : '留空时自动生成。') : '用于业务识别，可留空。' }}</div></el-form-item>
+          <div :class="{ 'form-grid-2col': departmentScoped }">
+            <el-form-item :label="label + '名称'" :prop="nameField" :rules="[{ required: true, message: '请输入' + label + '名称', trigger: 'blur' }]">
+              <el-input v-model.trim="form[nameField]" :maxlength="departmentScoped ? 80 : 160" />
+            </el-form-item>
+            <el-form-item :label="codeRequired ? '业务编码' : '业务编码（选填）'" :prop="codeField" :rules="[{ required: codeRequired, message: '请输入业务编码', trigger: 'blur' }]">
+              <el-input v-model.trim="form[codeField]" :maxlength="departmentScoped ? 64 : 80" />
+              <div v-if="!codeRequired" class="field-help">{{ kind === 'business-lines' ? (form.id ? '留空时保留原编码。' : '留空时自动生成。') : '用于业务识别，可留空。' }}</div>
+            </el-form-item>
+          </div>
           <template v-if="kind === 'customer-pools'">
-            <el-form-item label="所属阶段分组" required><el-select v-model="form.group_code"><el-option v-for="(name,code) in poolGroups" :key="code" :value="code" :label="name" /></el-select></el-form-item>
-            <el-form-item label="适用范围" required><el-checkbox-group v-model="form.applicable_scopes"><el-checkbox v-for="(name,scope) in scopeLabels" :key="scope" :label="scope">{{ name }}</el-checkbox></el-checkbox-group></el-form-item>
-            <el-form-item label="历史别名"><el-select v-model="form.legacy_aliases" multiple filterable allow-create default-first-option><el-option v-for="name in form.legacy_aliases || []" :key="name" :value="name" :label="name" /></el-select></el-form-item>
+            <div class="form-grid-2col">
+              <el-form-item label="所属阶段分组" required><el-select v-model="form.group_code" class="full"><el-option v-for="(name,code) in poolGroups" :key="code" :value="code" :label="name" /></el-select></el-form-item>
+              <el-form-item label="适用范围" required><el-checkbox-group v-model="form.applicable_scopes"><el-checkbox v-for="(name,scope) in scopeLabels" :key="scope" :label="scope">{{ name }}</el-checkbox></el-checkbox-group></el-form-item>
+            </div>
+            <el-form-item label="历史别名"><el-select v-model="form.legacy_aliases" class="full" multiple filterable allow-create default-first-option><el-option v-for="name in form.legacy_aliases || []" :key="name" :value="name" :label="name" /></el-select></el-form-item>
           </template>
+          <el-form-item v-if="departmentScoped && dialogVisible" label="绑定部门">
+            <archive-department-picker v-model="form.department_legacy_ids" :departments="departments" :disabled="saving" />
+          </el-form-item>
+          <el-form-item v-if="isChannel" label="线上平台（需填接待店铺与买家 ID）">
+            <el-switch v-model="form.requires_platform_identity" active-color="#008b4b" />
+          </el-form-item>
           <div class="form-grid-2col carrier-last-fields">
             <el-form-item label="显示排序"><el-input-number v-model="form[sortField]" :min="0" :max="9999" :precision="0" controls-position="right" class="full" /></el-form-item>
             <el-form-item label="启用状态"><el-radio-group v-model="form.status" class="status-radio-group"><el-radio label="enabled"><span class="radio-label-text text-success">正常启用</span></el-radio><el-radio label="disabled"><span class="radio-label-text text-muted">停用</span></el-radio></el-radio-group></el-form-item>
           </div>
-          <el-form-item v-if="kind === 'business-lines'" label="备注说明"><el-input v-model.trim="form.remark" type="textarea" :rows="3" maxlength="500" show-word-limit /></el-form-item>
+          <el-form-item v-if="kind === 'business-lines' || isChannel" label="备注说明"><el-input v-model.trim="form.remark" type="textarea" :rows="3" maxlength="500" show-word-limit /></el-form-item>
         </template>
         <template v-else>
         <div class="form-grid-2col">
@@ -417,15 +466,18 @@
 </template>
 
 <script>
-import { deleteCrmCustomerPool } from '@/api/erp/crm'
+import ArchiveDepartmentPicker from './ArchiveDepartmentPicker.vue'
+import { crmDepartmentTree } from '@/utils/crmDepartmentTree'
 import { erpDateTime } from '../../../utils/dateTime'
 import { safeUuid } from '../../../utils/id'
-import { listArchives, saveArchive, setArchiveStatus, deleteProductCategory } from '../../../api/erp/base-archives'
+import { listArchives, saveArchive, setArchiveStatus, deleteArchive } from '../../../api/erp/base-archives'
 
-const labels = { categories: '商品分类', payments: '付款方式', platforms: '成交平台', carriers: '承运商', 'business-lines': '业务线', 'customer-pools': '客户池' }
+const labels = { categories: '商品分类', payments: '付款方式', platforms: '成交平台', carriers: '承运商', 'business-lines': '业务线', 'customer-pools': '客户池', 'crm-source-channels': '来源渠道' }
+const initialQuery = () => ({ keyword: '', status: '', usage: '', department_legacy_id: null, page: 1, per_page: 10 })
 
 export default {
   name: 'ArchiveDictionary',
+  components: { ArchiveDepartmentPicker },
   props: {
     kind: { type: String, required: true },
     active: { type: Boolean, default: true }
@@ -440,17 +492,27 @@ export default {
       dialogVisible: false,
       form: {},
       formParentName: '',
-      query: { keyword: '', status: '', usage: '', page: 1, per_page: 10 },
+      query: initialQuery(),
+      departments: [],
+      windowWidth: window.innerWidth,
       loadSequence: 0,
-      poolGroups: { lead: '线索快转与培育', opportunity: '商机重点攻坚', customer: '交付与老客经营' }, scopeLabels: { lead: '线索', opportunity: '商机', customer: '客户' }, compact: window.innerWidth <= 900
+      poolGroups: { lead: '线索快转与培育', opportunity: '商机重点攻坚', customer: '交付与老客经营' }, scopeLabels: { lead: '线索', opportunity: '商机', customer: '客户' }
     }
   },
   computed: {
     label () { return labels[this.kind] },
-    compactArchive () { return ['carriers', 'business-lines', 'customer-pools'].includes(this.kind) },
+    isChannel () { return this.kind === 'crm-source-channels' },
+    departmentScoped () { return this.isChannel || ['business-lines', 'customer-pools'].includes(this.kind) },
+    departmentOptions () { return this.departments.filter(item => item.selectable) },
+    departmentNames () { return new Map(this.departments.map(item => [item.id, item.name])) },
+    compactArchive () { return this.departmentScoped || this.kind === 'carriers' },
+    compact () { return this.windowWidth <= 900 },
+    narrowTable () { return this.departmentScoped && this.windowWidth <= 1280 },
+    codeRequired () { return this.isChannel || this.kind === 'customer-pools' },
+    showRemark () { return !['platforms', 'carriers', 'customer-pools'].includes(this.kind) },
     codeField () { if (this.kind === 'customer-pools') return 'pool_code'; return this.compactArchive ? 'code' : (this.kind === 'payments' ? 'method_code' : this.kind === 'categories' ? 'category_code' : 'legacy_id') },
     nameField () { if (this.kind === 'customer-pools') return 'pool_name'; return this.kind === 'payments' ? 'method_name' : this.kind === 'categories' ? 'category_name' : 'name' },
-    sortField () { return ['categories', 'business-lines', 'customer-pools'].includes(this.kind) ? 'sort_order' : 'sort' },
+    sortField () { return this.departmentScoped || this.kind === 'categories' ? 'sort_order' : 'sort' },
     canManage () {
       if (this.kind === 'payments') return this.$can('finance.payment_method.manage')
       return this.$can('master.base_archive.create')
@@ -460,11 +522,12 @@ export default {
     },
     actionWidth () {
       if (!this.canManage) return 90
-      if (this.kind === 'customer-pools') return 220
+      if (this.departmentScoped) return this.kind === 'business-lines' ? 132 : 180
       return ['payments', 'carriers', 'business-lines'].includes(this.kind) ? 160 : 260
     },
     canRead () {
       if (this.kind === 'payments') return this.canManage || this.$can('finance.payment_method.view')
+      if (this.departmentScoped && this.$can('crm.settings')) return true
       return this.canManage || this.$can('master.base_archive') || this.$can('master.base_archive.view')
     },
     bannerIconClass () {
@@ -472,6 +535,8 @@ export default {
       if (this.kind === 'payments') return 'el-icon-bank-card'
       if (this.kind === 'carriers') return 'el-icon-truck'
       if (this.kind === 'business-lines') return 'el-icon-connection'
+      if (this.kind === 'customer-pools') return 'el-icon-user'
+      if (this.isChannel) return 'el-icon-position'
       return 'el-icon-shopping-cart-2'
     },
     enabledCount () {
@@ -507,7 +572,7 @@ export default {
   },
   methods: {
     resizeTable () {
-      this.compact = window.innerWidth <= 900
+      this.windowWidth = window.innerWidth
       if (this.active) this.layoutTable()
     },
     layoutTable () {
@@ -526,6 +591,14 @@ export default {
         this.rows = data.data || []
         this.total = data.total
         this.stats = data.stats || {}
+        if (this.departmentScoped) {
+          this.departments = crmDepartmentTree((data.departments || []).map(item => ({
+            ...item,
+            id: item.legacy_id ?? item.id,
+            parent_id: item.parent_legacy_id ?? item.parent_id,
+            selectable: item.selectable ?? (item.status === 'normal' && !item.deleted_at)
+          })))
+        }
         this.$emit('count-updated', this.compactArchive ? Number(this.stats.total ?? this.total) : this.total)
         if (!this.rows.length && this.query.page > 1 && this.total <= (this.query.page - 1) * this.query.per_page) {
           this.query.page = Math.max(1, Math.ceil(this.total / this.query.per_page))
@@ -547,7 +620,7 @@ export default {
       this.load()
     },
     reset () {
-      this.query = { keyword: '', status: '', usage: '', page: 1, per_page: this.query.per_page }
+      this.query = initialQuery()
       this.load()
     },
     filterStatus (status) {
@@ -576,8 +649,11 @@ export default {
       return this.canManage && this.isEnabled(row) && (this.kind === 'categories' || (this.kind === 'platforms' && !Number(row.parent_legacy_id)))
     },
     canRemove (row) {
-      // 客户池删除由后端按档案维护权办理，商品分类删除独立授权且仅限已停用记录。
-      return this.kind === 'customer-pools' ? this.canManage : this.canDeleteCategory && !this.isEnabled(row)
+      if (this.kind === 'customer-pools' || this.isChannel) return this.canManage
+      return this.canDeleteCategory && !this.isEnabled(row)
+    },
+    departmentName (id) {
+      return this.departmentNames.get(Number(id)) || `部门 ${id}`
     },
     tradeTypeText (value) {
       return { domestic: '国内交易', foreign: '国外交易' }[value] || value
@@ -587,11 +663,13 @@ export default {
     },
     openCreate (parent) {
       if (!this.canManage) return
+      if (this.departmentScoped && this.total === null) return this.$message.warning(this.loading ? '正在加载部门，请稍候' : '请先刷新档案和部门列表')
       this.form = {
         [this.codeField]: '',
         [this.nameField]: '',
         [this.sortField]: 0,
         status: 'enabled', group_code: 'lead', applicable_scopes: ['lead'], legacy_aliases: [],
+        department_legacy_ids: [], requires_platform_identity: false,
         remark: '',
         parent_id: parent ? parent.id : null,
         parent_legacy_id: parent ? parent.legacy_id : 0,
@@ -613,6 +691,8 @@ export default {
       if (!this.canManage) return
       this.form = {
         ...row,
+        department_legacy_ids: (row.department_legacy_ids || []).map(Number),
+        requires_platform_identity: !!row.requires_platform_identity,
         payment_mode: row.payment_mode || '',
         buyer_identity_scope: row.buyer_identity_scope || '',
         buyer_platform_group: row.buyer_platform_group || '',
@@ -649,9 +729,11 @@ export default {
             if (!f.pool_code || !f.pool_name || !f.group_code || !f.applicable_scopes.length) return this.$message.warning('请填写客户池编码、名称、分组与适用范围')
             payload = { id: f.id, pool_code: f.pool_code, pool_name: f.pool_name, group_code: f.group_code, applicable_scopes: f.applicable_scopes, legacy_aliases: f.legacy_aliases || [], sort_order: f.sort_order, status: f.status }
           }
-          if (this.kind === 'business-lines') payload.remark = f.remark
+          if (this.departmentScoped) payload.department_legacy_ids = f.department_legacy_ids
+          if (this.kind === 'business-lines' || this.isChannel) payload.remark = f.remark
+          if (this.isChannel) payload.requires_platform_identity = f.requires_platform_identity
           if (f.id) payload.expected_version = f.business_version
-          else payload.client_request_id = f.client_request_id
+          else if (f.client_request_id) payload.client_request_id = f.client_request_id
         } else if (this.kind === 'categories') {
           payload = {
             id: f.id,
@@ -719,19 +801,11 @@ export default {
     },
     async remove (row) {
       if (!this.canRemove(row)) return
-      if (this.kind === 'customer-pools') {
-        try {
-          await this.$confirm(`确认删除客户池“${row.pool_name}”？已有业务引用的客户池请改为停用。`, '删除客户池', { type: 'warning' })
-          await deleteCrmCustomerPool(row)
-          this.$message.success('客户池已删除')
-          await this.load()
-        } catch (e) { if (e !== 'cancel' && e !== 'close') this.$message.error(e.userMessage || '删除失败') }
-        return
-      }
+      const hint = this.kind === 'categories' ? '已被引用或仍有下级的分类不能删除。' : `已有业务引用的${this.label}请改为停用。`
       try {
-        await this.$confirm(`确认删除商品分类“${row.category_name}”？已被引用或仍有下级的分类不能删除。`, '删除商品分类', { type: 'warning' })
-        await deleteProductCategory(row.id)
-        this.$message.success('商品分类已删除')
+        await this.$confirm(`确认删除${this.label}“${row[this.nameField]}”？${hint}`, '删除' + this.label, { type: 'warning' })
+        await deleteArchive(this.kind, row)
+        this.$message.success(this.label + '已删除')
         await this.load()
       } catch (e) {
         if (e !== 'cancel' && e !== 'close') this.$message.error(e.userMessage || '删除失败')
@@ -745,6 +819,51 @@ export default {
 .archive-dictionary {
   min-width: 0;
   color: #1f2937;
+}
+
+.crm-archive .filter-fields,
+.crm-archive .filter-item,
+.crm-archive .row-actions,
+.crm-archive .pager-row {
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.crm-archive .department-filter .el-select {
+  width: 204px;
+}
+
+.crm-archive .row-actions {
+  gap: 12px;
+  white-space: nowrap;
+}
+
+.crm-archive .row-actions .el-button + .el-button {
+  margin-left: 0;
+}
+
+.crm-archive .enterprise-table ::v-deep .cell {
+  padding-inline: 6px;
+  overflow-wrap: anywhere;
+}
+
+.crm-archive .department-tag {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-radius: 10px;
+}
+
+.crm-archive .pager-row .el-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 100%;
+  row-gap: 8px;
+  box-sizing: border-box;
 }
 
 /* 指标卡片网格 */
@@ -1169,8 +1288,13 @@ export default {
 
 .form-grid-2col {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+}
+
+.form-grid-2col > * {
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .full {
@@ -1231,6 +1355,26 @@ export default {
   .metric-overview-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .crm-archive .filter-fields,
+  .crm-archive .filter-item {
+    gap: 6px;
+  }
+  .crm-archive .filter-item .el-input {
+    width: 160px;
+  }
+  .crm-archive .filter-item .el-select {
+    width: 106px;
+  }
+  .crm-archive .department-filter .el-select {
+    width: 164px;
+  }
+}
+
+@media (max-width: 780px) {
+  .crm-archive-dialog .form-grid-2col {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
 }
 
 @media (max-width: 600px) {
@@ -1253,8 +1397,11 @@ export default {
   }
 
   .filter-item .el-input,
-  .filter-item .el-select {
+  .filter-item .el-select,
+  .crm-archive .filter-item .el-input,
+  .crm-archive .filter-item .el-select {
     width: 100%;
+    min-width: 0;
     flex: 1;
   }
 
@@ -1312,6 +1459,29 @@ export default {
 
 .base-archive-dialog .el-form-item {
   margin-bottom: 16px;
+}
+
+.el-dialog__wrapper .el-dialog.crm-archive-dialog:not(.is-fullscreen) {
+  max-height: min(85vh, calc(100vh - 48px));
+}
+
+.crm-archive-dialog .el-form-item__label {
+  line-height: 22px;
+}
+
+.crm-archive-dialog .el-checkbox {
+  margin-right: 18px;
+}
+
+.crm-archive-dialog .el-checkbox:last-child {
+  margin-right: 0;
+}
+
+.crm-archive-dialog .el-select__tags .el-tag {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .carrier-dialog-shell {

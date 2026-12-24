@@ -164,12 +164,28 @@ function notices(info, notes = {}, operationName = '', config = configText(info)
 function steps(rows) {
   return (rows || []).map((row, index) => Object.assign({}, row, {
     key: `${index}-${row.name}`, doneText: view.quantity(row.done), totalText: view.quantity(row.total),
-    tone: Number(row.total) > 0 && Number(row.done) >= Number(row.total) ? 'green' : (row.active || Number(row.done) > 0 ? 'red' : 'gray'),
+    tone: Number(row.total) > 0 && Number(row.done) >= Number(row.total) ? 'done' : (row.active || Number(row.done) > 0 ? 'red' : 'gray'),
   }));
 }
 
 function dueShort(info) {
   return (info?.is_delay && info.delay_short) || info?.due_short;
+}
+
+// 汇总原因只是首条告警的兼容字段。多工单时保留每一条原文，不能把子工单的原因算到主工单上。
+function progressBlocks(row) {
+  const alerts = row.block_alerts?.length ? row.block_alerts : (row.block_reason ? [{
+    work_order_id: row.work_order_id || row.id, type: row.block_type, title: row.block_title, reason: row.block_reason,
+  }] : []);
+  return alerts.map(alert => {
+    const type = alert.type || row.block_type || 'blocked';
+    return {
+      ...alert, type,
+      title: alert.title || (type === 'paused' ? '工单已暂停' : '资料不全，工单停在计划'),
+      sourceText: alert.is_sub ? ['子工单', alert.name, alert.work_order_no].filter(Boolean).join(' ')
+        : (alerts.length > 1 || (row.work_order_id && row.work_order_id !== alert.work_order_id) ? alert.work_order_no : ''),
+    };
+  });
 }
 
 // 总装与发货的进度卡共用同一份展示数据，整单分页只取设备汇总，不逐单拉取详情。
@@ -181,6 +197,15 @@ function progressRow(row) {
   // 待确认量还没有工单，单独提示，不混入已下达设备的四段统计。
   const unitParts = !progressSteps.length && row.unit_text ? row.unit_text.split(' · ') : [];
   const unconfirmedText = row.unconfirmed_text ? unitParts.pop() || row.unconfirmed_text : '';
+  const contentItems = (row.content_items || []).map((item, index) => Object.assign({}, item, {
+    key: index,
+    configText: showLineConfigs ? item.config_summary || configText(item) : '',
+    tone: ({ grn: 'done', amb: item.block_type === 'paused' ? 'amber' : 'red' })[item.state_cls] || item.state_cls || 'muted',
+    block_alerts: progressBlocks(item),
+  }));
+  const blockAlerts = progressBlocks(row);
+  const hasBlocked = row.has_blocked || row.block_type === 'blocked' || blockAlerts.some(alert => alert.type === 'blocked')
+    || contentItems.some(item => item.block_type === 'blocked' || item.block_alerts.some(alert => alert.type === 'blocked'));
   return Object.assign({}, row, {
     order_info: info, flags: tags, steps: progressSteps,
     badges: tags.filter(tag => tag.tone !== 'config'),
@@ -191,11 +216,9 @@ function progressRow(row) {
     pendingChange: pendingChange(info),
     appliedChange: appliedChangeLine(info),
     config_summary: info?.config_summary || row.config_summary || configText(row) || null,
-    content_items: (row.content_items || []).map((item, index) => Object.assign({}, item, {
-      key: index,
-      configText: showLineConfigs ? item.config_summary || configText(item) : '',
-      tone: ({ grn: 'green', amb: 'amber' })[item.state_cls] || item.state_cls || 'muted',
-    })),
+    content_items: contentItems,
+    block_alerts: blockAlerts,
+    has_blocked: hasBlocked,
   });
 }
 
@@ -265,4 +288,4 @@ function stationRow(row, station) {
   });
 }
 
-module.exports = { orderCard, configTags, configText, lineConfigText, flags, orderInfo, pendingChange, appliedChangeLine, notices, steps, dueShort, progressRow, stations, stationExecute, stationRow, clock, laborSeconds };
+module.exports = { orderCard, configTags, configText, lineConfigText, flags, orderInfo, pendingChange, appliedChangeLine, notices, steps, dueShort, progressBlocks, progressRow, stations, stationExecute, stationRow, clock, laborSeconds };

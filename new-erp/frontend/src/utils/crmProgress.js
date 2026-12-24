@@ -1,8 +1,52 @@
-export function poolNames(metadata = {}, scope, current) {
+function departmentChain(metadata, department) {
+  let id = Number(department && typeof department === 'object'
+    ? department.department_legacy_id || department.owner_department_legacy_id
+    : department)
+  const departments = metadata.stage_template_departments || metadata.departments || []
+  const parents = new Map(departments.map(item => [Number(item.legacy_id || item.id), Number(item.parent_legacy_id || item.parent_id)]))
+  const chain = new Set()
+  while (id > 0 && !chain.has(id)) {
+    chain.add(id)
+    id = parents.get(id)
+  }
+  return chain
+}
+
+export function matchesDepartmentScope(metadata = {}, department, departmentIds) {
+  if (!departmentIds?.length) return true
+  const chain = department instanceof Set ? department : departmentChain(metadata, department)
+  return departmentIds.some(id => chain.has(Number(id)))
+}
+
+function optionNames(metadata, source, current, department, field = 'name') {
+  // 列表筛选不传部门，保留全部可见选项。表单即使暂无归属也只能新选通用项。
+  const chain = department === undefined ? null : departmentChain(metadata, department)
+  const names = source.filter(item => typeof item === 'string' || (
+    (!item.status || item.status === 'enabled') && (!chain || matchesDepartmentScope(metadata, chain, item.department_legacy_ids))
+  )).map(item => typeof item === 'string' ? item : item[field])
+  return [...new Set(names.concat(current || []).filter(Boolean))]
+}
+
+export function poolNames(metadata = {}, scope, current, department) {
   const source = (metadata.pool_catalog || {})[scope] || metadata.all_customer_pools || metadata.customer_pools || metadata.pools || []
-  const names = source.filter(item => typeof item === 'string' || ((!item.status || item.status === 'enabled') && (!scope || !(item.applicable_scopes || []).length || item.applicable_scopes.includes(scope))))
-    .map(item => typeof item === 'string' ? item : item.pool_name)
-  return [...new Set([...names, current].filter(Boolean))]
+  const pools = source.filter(item => !scope || !item.applicable_scopes?.length || item.applicable_scopes.includes(scope))
+  return optionNames(metadata, pools, current, department, 'pool_name')
+}
+
+export function sourceChannelOptions(metadata = {}, department, current) {
+  return optionNames(metadata, metadata.source_channel_catalog || metadata.source_channels || [], current, department)
+}
+
+export function isOnlineSourceChannel(metadata = {}, channelName) {
+  const channel = (metadata.source_channel_catalog || []).find(item => item.name === channelName)
+  if (channel) return !!channel.requires_platform_identity
+  // 旧草稿可能引用已停用的渠道，仍按档案的线上标记补填身份。
+  if (metadata.registered_source_channels?.includes(channelName)) return !!metadata.platform_identity_channels?.includes(channelName)
+  return channelName === '线上平台'
+}
+
+export function businessLineOptions(metadata = {}, department, current) {
+  return optionNames(metadata, metadata.business_line_catalog || metadata.dictionaries?.business_lines || metadata.business_lines || [], current, department)
 }
 
 function normalizeStages(stages) {
@@ -13,16 +57,10 @@ function normalizeStages(stages) {
 
 export function resolveStageTemplate(metadata = {}, department) {
   const templates = (metadata.stage_templates || []).filter(item => !item.status || item.status === 'enabled')
-  let departmentId = Number(typeof department === 'object' && department ? department.department_legacy_id || department.owner_department_legacy_id : department)
-  const departments = metadata.stage_template_departments || metadata.departments || []
-  const parents = new Map(departments.map(item => [Number(item.legacy_id || item.id), Number(item.parent_legacy_id || item.parent_id)]))
-  const visited = new Set()
   // 部门绑定向父级逐层查找，子部门专属模板优先；失父或成环时回到默认模板。
-  while (departmentId > 0 && !visited.has(departmentId)) {
-    visited.add(departmentId)
+  for (const departmentId of departmentChain(metadata, department)) {
     const template = templates.find(item => (item.department_legacy_ids || []).some(id => Number(id) === departmentId))
     if (template) return template
-    departmentId = parents.get(departmentId)
   }
   return metadata.default_stage_template || templates.find(item => item.is_default) || null
 }

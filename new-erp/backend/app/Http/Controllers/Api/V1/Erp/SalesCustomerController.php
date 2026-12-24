@@ -30,19 +30,38 @@ class SalesCustomerController extends Controller
 
     public function regions(Request $request, CustomerRegionService $regions)
     {
-        $user = app(AuthContextService::class)->currentUser($request);
-        abort_unless($user, 401, '未登录');
-        abort_unless($this->access->can($user, 'sales.customer') || $this->access->can($user, 'sales.customer.view') || $this->access->can($user, 'crm.lead.view'), 403, '无地区选择权限。');
+        $this->authorizeRegionAccess($request);
         $data = $request->validate(['parent_id' => 'required|integer|min:0']);
         return response()->json($regions->children((int) $data['parent_id']));
     }
 
     public function regionPath(Request $request, int $id, CustomerRegionService $regions)
     {
-        $user = app(AuthContextService::class)->currentUser($request);
-        abort_unless($user, 401, '未登录');
-        abort_unless($this->access->can($user, 'sales.customer') || $this->access->can($user, 'sales.customer.view') || $this->access->can($user, 'crm.lead.view'), 403, '无地区选择权限。');
+        $this->authorizeRegionAccess($request);
         return response()->json($regions->path($id));
+    }
+
+    public function matchRegion(Request $request, CustomerRegionService $regions)
+    {
+        $this->authorizeRegionAccess($request);
+        $data = $request->validate([
+            'text' => 'required|string|max:500',
+            'trade_type' => 'nullable|in:domestic,foreign',
+        ], [], ['text' => '收货地址', 'trade_type' => '贸易类型']);
+        $countryId = ($data['trade_type'] ?? 'domestic') === 'foreign' ? null : 8;
+        return response()->json(['data' => $regions->matchText($data['text'], $countryId)]);
+    }
+
+    private function authorizeRegionAccess(Request $request): void
+    {
+        $auth = app(AuthContextService::class);
+        $user = $auth->currentUser($request);
+        abort_unless($user, 401, '未登录');
+        $permissions = [
+            'sales_order.create', 'sales_order.edit_draft', 'sales.customer', 'sales.customer.view',
+            'sales.customer.edit', 'crm.lead.view', 'crm.lead.create',
+        ];
+        abort_unless($auth->isSuperAdmin($user) || array_intersect($permissions, $auth->permissionCodes($user)), 403, '无地区选择权限。');
     }
 
     public function index(Request $request)

@@ -4,6 +4,8 @@ namespace App\Http\Controllers\Api\V1\Erp;
 
 use App\Http\Controllers\Controller;
 use App\Services\Erp\BusinessLineApplicationService;
+use App\Services\Erp\Crm\CrmDepartmentScope;
+use App\Services\Erp\Crm\CrmStageTemplateService;
 use App\Services\Erp\MasterDataAccessService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -15,6 +17,7 @@ final class BusinessLineController extends Controller
         app(MasterDataAccessService::class)->authorizeRead($request, 'business-lines');
         $data = $request->validate([
             'keyword' => 'nullable|string|max:160', 'status' => 'nullable|in:enabled,disabled',
+            'department_legacy_id' => 'nullable|integer|min:1',
             'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100',
             'include_stats' => 'sometimes|boolean',
         ]);
@@ -23,6 +26,7 @@ final class BusinessLineController extends Controller
             'total' => (clone $query)->count(), 'enabled' => (clone $query)->where('status', 'enabled')->count(),
             'disabled' => (clone $query)->where('status', 'disabled')->count(),
         ] : null;
+        if (isset($data['department_legacy_id'])) CrmDepartmentScope::constrain($query, $data['department_legacy_id']);
         if (! empty($data['status'])) $query->where('status', $data['status']);
         $keyword = trim((string) ($data['keyword'] ?? ''));
         if ($keyword !== '') {
@@ -30,7 +34,10 @@ final class BusinessLineController extends Controller
         }
         $rows = $query->orderBy('sort_order')->orderBy('id')->paginate($data['per_page'] ?? 10);
         $rows->setCollection($rows->getCollection()->map(fn ($row) => BusinessLineApplicationService::present($row)));
-        return response()->json([...$rows->toArray(), ...($stats === null ? [] : ['stats' => $stats])]);
+        return response()->json([
+            ...$rows->toArray(), ...($stats === null ? [] : ['stats' => $stats]),
+            'departments' => app(CrmStageTemplateService::class)->departments(),
+        ]);
     }
 
     public function store(Request $request, BusinessLineApplicationService $service)
@@ -56,6 +63,7 @@ final class BusinessLineController extends Controller
     {
         return $request->validate([
             'code' => 'nullable|string|max:64', 'name' => 'required|string|max:80',
+            'department_legacy_ids' => 'nullable|array|max:1000', 'department_legacy_ids.*' => 'required|integer|min:1|distinct',
             'sort_order' => 'sometimes|integer|min:0|max:2147483647', 'sort' => 'sometimes|integer|min:0|max:2147483647',
             'status' => 'sometimes|in:enabled,disabled', 'remark' => 'nullable|string|max:500',
             'expected_version' => $editing ? 'required|string|size:64' : 'prohibited',

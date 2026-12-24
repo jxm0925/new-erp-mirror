@@ -93,7 +93,7 @@ export default {
   methods: {
     fieldOptions(col, row) {
       let options = col.options || []
-      if (col.key === 'pool') options = poolNames(combatDictionaries, row.kind, row[col.key])
+      if (col.key === 'pool') options = poolNames(combatDictionaries, row.kind || row.subject_type, row[col.key], row)
       if (['nine_step', 'next_step'].includes(col.key) && (row.kind || row.subject_type)) options = stageOptions(combatDictionaries, row.kind || row.subject_type, row).map(item => item.value)
       if (col.key === 'probability' && (row.kind || row.subject_type)) options = stageOptions(combatDictionaries, row.kind || row.subject_type, row).map(item => item.probability).filter(Boolean)
       return [...new Set([...options, row[col.key]].filter(value => value !== null && value !== undefined && value !== ''))]

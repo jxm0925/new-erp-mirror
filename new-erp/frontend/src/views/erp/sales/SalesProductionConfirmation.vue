@@ -121,7 +121,7 @@
                     <span v-if="row.production_qty > 0" :class="['chip', bomReadiness(row).ready ? 'chip-ready' : 'chip-muted']">
                       {{ bomReadiness(row).text }}
                     </span>
-                    <template v-if="!row.plan_locked && !confirmed && row.bom_detail && (row.bom_detail.items || []).length && bomEditable(row)">
+                    <template v-if="row.bom_detail && bomEditable(row)">
                       <el-button
                         class="bom-entry"
                         type="success"
@@ -129,13 +129,13 @@
                         size="mini"
                         icon="el-icon-edit"
                         @click="openCurrentBom(row)"
-                      >调整本单 BOM ({{ row.bom_detail.items.length }}项)</el-button>
+                      >调整本单 BOM ({{ row.bom_detail.items.length + (row.bom_draft && !bomConflict(row) ? row.bom_draft.additions.length : 0) }}项)</el-button>
                       <span v-if="row.bom_draft && !bomConflict(row)" class="chip chip-adjusted">
-                        已调整 {{ Object.keys(row.bom_draft.replacements).length + row.bom_draft.removals.length }} 项
+                        已调整 {{ Object.keys(row.bom_draft.replacements).length + row.bom_draft.removals.length + row.bom_draft.additions.length }} 项
                       </span>
                     </template>
                     <span v-if="row.routing_summary && (!row.production_qty || hasProductionRoute(row))" class="chip chip-ready">
-                      {{ row.routing_summary.routing_name }} V{{ row.routing_summary.version }} ✓
+                      {{ row.routing_summary.routing_name }} {{ productionVersionLabel(row.routing_summary.version) }} ✓
                     </span>
                     <template v-else>
                       <span class="chip chip-missing">{{ row.routing_summary ? '路线缺少车间工序' : '未配置工艺路线' }}</span>
@@ -286,6 +286,10 @@
                 @undo="undoBomReplacement(row, $event)"
                 @remove="removeBomMaterial(row, $event)"
                 @undo-removal="undoBomRemoval(row, $event)"
+                @add="openBomAddCandidate(row)"
+                @update-addition-qty="updateBomAdditionQty(row, $event.key, $event.qty)"
+                @update-addition-operation="updateBomAdditionOperation(row, $event.key, $event.operationId)"
+                @remove-addition="removeBomAddition(row, $event)"
                 @reset="resetBomDraft(row)"
                 @update-reason="updateBomReason(row, $event)"
               />
@@ -403,10 +407,14 @@ import cachedPageRoute from '@/utils/cachedPageRoute'
 import { confirmProduction, getProductionPreview, getProductionBomMaterials } from '@/api/erp/sales'
 import ProductionConfirmationBom from '@/components/sales/ProductionConfirmationBom.vue'
 import PurchaseItemPicker from '@/components/purchase/PurchaseItemPicker.vue'
-import { confirmationAllocationSum, currentConfirmationSuggestion, confirmationIsAdjusted, bomAdjustmentProblem, buildSalesProductionConfirmation } from '../../../utils/sales-production-confirmation.mjs'
+import { confirmationAllocationSum, currentConfirmationSuggestion, confirmationIsAdjusted, bomAdjustmentProblem, buildSalesProductionConfirmation, productionVersionLabel } from '../../../utils/sales-production-confirmation.mjs'
 
 function hasBomAdjustments (line) {
-  return !!(line.bom_replacements?.length || line.bom_removals?.length)
+  return !!(line.bom_replacements?.length || line.bom_removals?.length || line.bom_additions?.length)
+}
+
+function sameAddition (addition, itemId, operationId) {
+  return Number(addition.item.id) === Number(itemId) && Number(addition.operation_id || 0) === Number(operationId || 0)
 }
 
 export default {
@@ -594,6 +602,7 @@ export default {
       // 切换外购定制的履约方式后，初次预览的 data_readiness 可能仍是无需生产。仅发货路线不能下达车间工单。
       return !!row.routing_summary?.production_operations?.length
     },
+    productionVersionLabel,
     bomReadiness (row) {
       if (row.plan_locked) {
         const recorded = (row.confirmed_production_batches || []).filter(batch => batch.demand_status !== 'superseded')
@@ -601,7 +610,7 @@ export default {
         return { ready, text: ready ? '本批BOM已冻结 ✓' : '未记录本批BOM' }
       }
       if (row.bom_block_reason) return { ready: false, text: 'BOM 待核对' }
-      return { ready: !!row.bom_summary, text: row.bom_summary ? `BOM V${row.bom_summary.version} ✓` : '暂无 BOM' }
+      return { ready: !!row.bom_summary, text: row.bom_summary ? `BOM ${productionVersionLabel(row.bom_summary.version)} ✓` : '暂无标准 BOM' }
     },
     bomEditable (row) {
       return !!this.editable && !this.loading && !this.submitting && !row.plan_locked
@@ -618,8 +627,9 @@ export default {
       if (!draft) return null
       const replacements = draft.replacements || {}
       const removals = Array.isArray(draft.removals) ? [...new Set(draft.removals)] : []
-      if (!Object.keys(replacements).length && !removals.length) return null
-      return { ...draft, replacements, removals, reason: draft.reason || '' }
+      const additions = Array.isArray(draft.additions) ? draft.additions : []
+      if (!Object.keys(replacements).length && !removals.length && !additions.length) return null
+      return { ...draft, replacements, removals, additions, reason: draft.reason || '' }
     },
     pendingBomLine (row) {
       return this.pending?.lines.find(line => Number(line.sales_order_line_id) === Number(row.sales_order_line_id) && hasBomAdjustments(line))
@@ -629,6 +639,9 @@ export default {
       const names = Object.values(draft.replacements).map(item => item.item_name)
       if (names.length) changes.push(`替换为${names.join('、')}`)
       if (draft.removals.length) changes.push(`移除 ${draft.removals.length} 项物料`)
+      if (draft.additions.length) changes.push('新增' + draft.additions.map(a =>
+        `${a.item.item_name} × ${a.qty ?? '未填'}${a.item.unit_name || ''}（${a.operation_name || '按路线默认'}）`
+      ).join('、'))
       return `${changes.join('，')}。调整原因：${draft.reason || '未填写'}。`
     },
     bomConflict (row) {
@@ -642,10 +655,12 @@ export default {
       const draft = row.bom_draft
       if (!draft || row.plan_locked) return ''
       const positions = new Map((row.bom_detail?.items || []).map(item => [item.position_key, item]))
+      const operations = row.bom_detail?.available_operations || []
       if (draft.revision !== row.bom_detail?.revision || draft.batchKey !== this.confirmedBatchKey(row)
         || Object.keys(draft.replacements).some(key => !positions.get(key)?.can_replace)
-        || draft.removals.some(key => !positions.get(key)?.can_remove || draft.replacements[key])) {
-        return `标准 BOM、生产批次或调整位置有冲突，请重新核对。原调整：${this.bomDraftSummary(draft)}`
+        || draft.removals.some(key => !positions.get(key)?.can_remove || draft.replacements[key])
+        || draft.additions.some(a => !operations.length || (a.operation_id && !operations.some(op => op.operation_id === a.operation_id)))) {
+        return `BOM、工艺路线、生产批次或调整位置有冲突，请重新核对。原调整：${this.bomDraftSummary(draft)}`
       }
       return ''
     },
@@ -655,6 +670,17 @@ export default {
         revision: line.bom_revision,
         reason: line.bom_adjustment_reason,
         removals: line.bom_removals || [],
+        additions: (line.bom_additions || []).map(({ component_item_id, qty, operation_id }, index) => {
+          const saved = row.bom_draft?.revision === line.bom_revision
+            ? row.bom_draft.additions.find(a => sameAddition(a, component_item_id, operation_id)) : null
+          const operation = row.bom_detail?.revision === line.bom_revision
+            ? row.bom_detail.available_operations?.find(op => op.operation_id === operation_id) : null
+          return {
+            key: `pending-${index}`, qty, operation_id,
+            item: saved?.item || { id: component_item_id, item_name: `物料编号 ${component_item_id}` },
+            operation_name: saved?.operation_name || operation?.operation_name || (operation_id ? `工序编号 ${operation_id}` : '')
+          }
+        }),
         replacements: Object.fromEntries((line.bom_replacements || []).map(({ position_key, replacement_item_id }) => {
           const saved = row.bom_draft?.replacements[position_key]
           const item = row.bom_draft?.revision === line.bom_revision && Number(saved?.id) === Number(replacement_item_id)
@@ -686,25 +712,76 @@ export default {
       if (this.$refs.bomPicker) this.$refs.bomPicker.visible = false
     },
     chooseBomMaterial (row, positionKey) {
-      if (!this.bomEditable(row) || !(row.production_qty > 0) || this.bomConflict(row) || row.bom_draft?.removals.includes(positionKey)) return
       const item = row.bom_detail?.items.find(item => item.position_key === positionKey && item.can_replace)
-      if (!item) return
-      const target = this.bomTarget = { row, positionKey, revision: row.bom_detail.revision }
+      if (!item || row.bom_draft?.removals.includes(positionKey)) return
+      this.openBomPicker(row, 'replace', item)
+    },
+    openBomAddCandidate (row) {
+      if (!row.bom_detail?.available_operations?.length || row.bom_draft?.additions.length >= 100) return
+      this.openBomPicker(row, 'add')
+    },
+    openBomPicker (row, mode, item) {
+      if (!this.bomEditable(row) || !(row.production_qty > 0) || this.bomConflict(row)) return
+      const positionKey = item?.position_key
+      const target = this.bomTarget = { row, mode, positionKey, revision: row.bom_detail.revision }
       const orderId = this.order.id
       this.$refs.bomPicker.open({
-        title: `选择替换物料 · ${item.component_item_name}`,
-        currentId: row.bom_draft?.replacements[positionKey]?.id,
+        title: mode === 'add' ? '添加本单 BOM 物料' : `选择替换物料 · ${item.component_item_name}`,
+        currentId: mode === 'add' ? null : row.bom_draft?.replacements[positionKey]?.id,
         requestPage: params => getProductionBomMaterials(orderId, {
-          ...params, sales_order_line_id: row.sales_order_line_id, bom_revision: target.revision, position_key: positionKey
+          ...params, mode, sales_order_line_id: row.sales_order_line_id, bom_revision: target.revision, position_key: positionKey
         })
       })
     },
     applyBomMaterial (item) {
       const target = this.bomTarget
       if (!target || !this.isPageRouteActive || !this.lines.includes(target.row)) return
-      const { row, positionKey, revision } = target
-      if (!(row.production_qty > 0) || row.bom_detail?.revision !== revision || row.bom_draft?.removals.includes(positionKey)) return
+      const { row, mode, positionKey, revision } = target
+      if (!this.bomEditable(row) || !(row.production_qty > 0) || this.bomConflict(row) || row.bom_detail?.revision !== revision) return
+      if (mode === 'add') {
+        const additions = row.bom_draft?.additions || []
+        if (additions.length >= 100) return this.$message.warning('每行本单 BOM 最多新增 100 项物料')
+        const existing = additions.find(a => sameAddition(a, item.id, null))
+        const key = existing?.key || `${Date.now()}-${Math.random().toString(36).slice(2)}`
+        if (existing) this.$message.warning('该物料已按路线默认工序添加，请修改已有用量或先指定工序')
+        else this.saveBomChange(row, { additions: [...additions, { key, item, qty: 1, operation_id: null, operation_name: '' }] })
+        // 清单较长时，直接定位到表尾新增项或重复项，避免用户找不到刚选的物料。
+        this.$nextTick(() => this.$refs['currentBom-' + row.sales_order_line_id]?.[0]?.focusAddition(key))
+        return
+      }
+      if (row.bom_draft?.removals.includes(positionKey)) return
       this.setBomPosition(row, positionKey, { replacement: item })
+    },
+    saveBomChange (row, change) {
+      row.bom_draft = this.restoreBomDraft({
+        revision: row.bom_detail.revision, batchKey: this.confirmedBatchKey(row), ...row.bom_draft, ...change
+      })
+      this.saveBomDrafts()
+    },
+    updateBomAdditionQty (row, key, qty) {
+      if (!this.bomEditable(row) || this.bomConflict(row)) return
+      const addition = row.bom_draft?.additions.find(a => a.key === key)
+      if (!addition) return
+      this.$set(addition, 'qty', qty)
+      this.saveBomDrafts()
+    },
+    updateBomAdditionOperation (row, key, operationId) {
+      if (!this.bomEditable(row) || this.bomConflict(row)) return
+      const additions = row.bom_draft?.additions || []
+      const addition = additions.find(a => a.key === key)
+      if (!addition) return
+      const operation = row.bom_detail.available_operations.find(op => op.operation_id === operationId)
+      if (operationId && !operation) return
+      if (additions.some(a => a.key !== key && sameAddition(a, addition.item.id, operationId))) {
+        return this.$message.warning('同一工序已添加该物料，请合并用量')
+      }
+      addition.operation_id = operation?.operation_id || null
+      addition.operation_name = operation?.operation_name || ''
+      this.saveBomDrafts()
+    },
+    removeBomAddition (row, key) {
+      if (!this.bomEditable(row) || this.bomConflict(row) || !row.bom_draft) return
+      this.saveBomChange(row, { additions: row.bom_draft.additions.filter(a => a.key !== key) })
     },
     setBomPosition (row, positionKey, { replacement, remove } = {}) {
       if (!this.bomEditable(row) || this.bomConflict(row)) return
@@ -715,18 +792,11 @@ export default {
       if (replacement) replacements[positionKey] = replacement
       else delete replacements[positionKey]
       if (remove) removals.push(positionKey)
-      row.bom_draft = Object.keys(replacements).length || removals.length ? {
-        revision: row.bom_detail.revision,
-        batchKey: this.confirmedBatchKey(row),
-        replacements,
-        removals,
-        reason: previous?.reason || ''
-      } : null
-      this.saveBomDrafts()
+      this.saveBomChange(row, { replacements, removals })
     },
     bomPickerError (error) {
       if (!this.bomTarget) return
-      this.$message.error(error.userMessage || '替换物料加载失败')
+      this.$message.error(error.userMessage || '候选物料加载失败')
       if (error.errorCode === 'bom_revision_conflict') this.load()
     },
     undoBomReplacement (row, positionKey) {
@@ -737,7 +807,7 @@ export default {
       const items = row.bom_detail?.items || []
       const removals = row.bom_draft?.removals || []
       if (!items.some(item => item.position_key === positionKey && item.can_remove) || removals.includes(positionKey)) return
-      if (removals.length + 1 >= items.length) return this.$message.warning('本单 BOM 至少保留 1 项物料，不能全部移除')
+      if (items.length - removals.length + (row.bom_draft?.additions.length || 0) <= 1) return this.$message.warning('本单 BOM 至少保留 1 项物料，不能全部移除')
       if (removals.length >= 100) return this.$message.warning('每行本单 BOM 最多移除 100 项物料')
       this.setBomPosition(row, positionKey, { remove: true })
     },
@@ -771,7 +841,9 @@ export default {
       const parts = []
       if (row.production_qty > 0) {
         parts.push(this.hasProductionRoute(row) && !row.bom_block_reason ? '安排生产工单 1 张（自动下达）' : '安排生产工单 1 张（资料待补齐）')
-        if (!row.bom_summary && !row.bom_block_reason) parts.push('暂无 BOM，可在生产配料时按订单选料自动生成临时 BOM')
+        if (!row.bom_summary && !row.bom_block_reason) {
+          parts.push(this.displayBomDraft(row)?.additions.length ? '按本单新增用料生成临时 BOM' : '暂无标准 BOM，可在生产配料时按订单选料生成临时 BOM')
+        }
       }
       if (row.inventory_qty > 0) parts.push(`调拨库存 ${this.number(row.inventory_qty)}`)
       if (row.purchase_qty > 0) parts.push(`采购外购 ${this.number(row.purchase_qty)}（到货后自动锁定）`)

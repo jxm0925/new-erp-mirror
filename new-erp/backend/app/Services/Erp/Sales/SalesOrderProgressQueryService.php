@@ -21,6 +21,16 @@ use Illuminate\Support\Facades\DB;
 /** 只读订单生产与发货进度；不调用会补台件、结束计时或刷新状态的执行服务。 */
 final class SalesOrderProgressQueryService
 {
+    /** 两端只认当前工单状态，不能把下达、恢复后残留的原因当作新阻断。 */
+    public static function productionBlock(MfgWorkOrder $wo): ?array
+    {
+        return match (true) {
+            $wo->status === 'planned' && filled($wo->block_reason) => ['type' => 'blocked', 'reason' => $wo->block_reason],
+            $wo->status === 'paused' => ['type' => 'paused', 'reason' => $wo->pause_reason ?: '未写原因'],
+            default => null,
+        };
+    }
+
     public function tree(SalesOrder $order, bool $workOrderLinks): array
     {
         $lines = SalesOrderLine::query()->where('sales_order_id', $order->id)->where('line_status', '!=', 'removed')->orderBy('line_no')->orderBy('id')->get();
@@ -55,19 +65,31 @@ final class SalesOrderProgressQueryService
         $confirmedByLine = $context ? $context['fulfillments']->map(fn ($rows) => round($rows->sum('confirmed_qty'), 8)) : [];
         $unstarted = $order->order_status === 'draft' ? $this->unstartedLineIds($order, $lines) : collect();
         $children = $graph['links']->groupBy('parent_work_order_id');
-        $build = function (MfgWorkOrder $wo, int $lineId, array $path = [], bool $historical = false) use (&$build, $graph, $orders, $children, $operations, $installed, $workOrderLinks, $allCounts, $currentCounts, $doneByOperation): array {
+        $currentOrder = $this->hasCurrentProduction($order);
+        $build = function (MfgWorkOrder $wo, int $lineId, array $path = []) use (&$build, $graph, $orders, $children, $operations, $installed, $workOrderLinks, $allCounts, $currentCounts, $doneByOperation, $currentOrder): array {
             $path[] = (int) $wo->id;
             $links = $children->get($wo->id, collect());
             $nested = [];
             foreach ($links as $link) {
                 $child = $orders->get($link->child_work_order_id);
-                if ($child && $child->status !== 'cancelled' && (!$allCounts->get($child->id) || $currentCounts->get($child->id)?->qty)
-                    && ! in_array((int) $child->id, $path, true)) $nested[] = $build($child, $lineId, $path, $historical);
+                if ($child && ! $graph['historical']->get($child->id) && $child->status !== 'cancelled' && (!$allCounts->get($child->id) || $currentCounts->get($child->id)?->qty)
+                    && ! in_array((int) $child->id, $path, true)) $nested[] = $build($child, $lineId, $path);
             }
             $qty = $allCounts->get($wo->id) ? (float) ($currentCounts->get($wo->id)?->qty ?? 0) : (float) $wo->planned_qty;
             $done = (float) ($currentCounts->get($wo->id)?->done_qty ?? 0);
             $pending = $operations->get($wo->id, collect())->first(fn ($op) => (float) ($doneByOperation[$op->id] ?? 0) + 0.00001 < $qty);
-            $status = $wo->status === 'cancelled' || $historical ? 'cancelled' : ((float) ($currentCounts->get($wo->id)?->stored_qty ?? 0) + 0.00001 >= $qty ? 'completed' : (($currentCounts->get($wo->id)?->started_qty ?? 0) ? 'in_progress' : 'pending'));
+            // 这里仅构造当前主单和有效子单，历史台件在行下另列，不能复用当前单的原因。
+            $block = $currentOrder ? self::productionBlock($wo) : null;
+            $status = $block['type'] ?? match (true) {
+                (float) ($currentCounts->get($wo->id)?->stored_qty ?? 0) + 0.00001 >= $qty => 'completed',
+                ($currentCounts->get($wo->id)?->started_qty ?? 0) > 0 => 'in_progress',
+                default => 'pending',
+            };
+            $statusLabel = match ($status) {
+                'blocked' => '停在计划',
+                'paused' => '已暂停',
+                default => $this->number($done).'/'.$this->number($qty),
+            };
             $parent = $graph['parents']->get($wo->id);
             $assembled = $parent ? (int) ($installed->get($parent->parent_work_order_id.':'.$wo->item_id)?->installed_qty ?? 0) : 0;
             return ['key' => 'work_order:'.$wo->id, 'id' => (int) $wo->id, 'type' => 'work_order', 'line_id' => $lineId, 'work_order_id' => (int) $wo->id,
@@ -75,7 +97,8 @@ final class SalesOrderProgressQueryService
                 'document_no' => $workOrderLinks ? $wo->work_order_no : null, 'work_order_no' => $workOrderLinks ? $wo->work_order_no : null,
                 'url' => $workOrderLinks ? '/production/work-orders/'.$wo->id : null, 'quantity' => $qty, 'unit_name' => $wo->unit_name,
                 'completed_qty' => $done, 'planned_qty' => $qty, 'status' => $status,
-                'status_label' => $historical ? '历史工单' : ($status === 'cancelled' ? '已取消' : $this->number($done).'/'.$this->number($qty)), 'is_historical' => $historical,
+                'status_label' => $statusLabel, 'is_historical' => false,
+                'block_type' => $block['type'] ?? null, 'block_reason' => $block['reason'] ?? null,
                 'current_node_label' => $pending?->operation_name, 'children' => $nested];
         };
         $nodes = [];
@@ -84,9 +107,12 @@ final class SalesOrderProgressQueryService
                 && $wo->status !== 'cancelled' && (!$allCounts->get($wo->id) || $currentCounts->get($wo->id)?->qty)
                 && ! $graph['historical']->get($wo->id) && ! $this->historical($wo, $line));
             $nested = $active->map(fn ($wo) => $build($wo, (int) $line->id))->values()->all();
+            $blockType = $this->lineBlockType($nested);
             $currentDone = collect($nested)->sum('completed_qty');
+            // 半成品本就与销售商品不同，换料历史须以它所属的主工单判断。
             foreach ($orders->filter(fn ($wo) => $graph['line_ids']->get($wo->id) === (int) $line->id
-                && (($historyCounts[$wo->id] ?? 0) > 0 || $wo->status === 'cancelled' || $graph['historical']->get($wo->id) || $this->historical($wo, $line))) as $historyWo) {
+                && (($historyCounts[$wo->id] ?? 0) > 0 || $wo->status === 'cancelled' || $graph['historical']->get($wo->id)
+                    || $this->historical($orders->get($graph['root_ids']->get($wo->id)), $line))) as $historyWo) {
                 $historyQty = (float) ($historyCounts[$historyWo->id] ?? $allCounts[$historyWo->id] ?? $historyWo->planned_qty);
                 $nested[] = ['key' => 'history-work_order:'.$historyWo->id, 'id' => (int) $historyWo->id, 'type' => 'work_order',
                     'line_id' => (int) $line->id, 'work_order_id' => (int) $historyWo->id, 'name' => $historyWo->item_name ?: $historyWo->product_name,
@@ -104,8 +130,21 @@ final class SalesOrderProgressQueryService
             // 工艺路线的工序名可自定义，树节点是否完成只认实际已发数量，不能反查展示文案。
             $fullyShipped = $this->quantityStatus($shippedQty, $planned) === 'completed';
             $noDelivery = in_array($line->line_type, ['service', 'deduction', 'no_delivery'], true) || in_array($line->fulfillment_type, ['service', 'no_delivery'], true);
-            $label = $cancelled ? '已取消' : ($fullyShipped ? '已完成'
-                : ($unfinished ? ($unfinished['current_node_label'] ?: '待生产') : ($shippingStates[$line->id] ?? ($active->isNotEmpty() ? '已入库' : ($ready > 0 ? '备货 '.$this->number($ready).'/'.$this->number($planned) : '待备货')))));
+            $status = match (true) {
+                $cancelled => 'cancelled',
+                $fullyShipped || $noDelivery => 'completed',
+                $blockType !== null => $blockType,
+                $ready > 0 || collect($nested)->contains('status', 'in_progress') => 'in_progress',
+                default => 'pending',
+            };
+            $label = match ($status) {
+                'cancelled' => '已取消',
+                'completed' => '已完成',
+                'blocked' => '生产受阻',
+                'paused' => '已暂停',
+                default => $unfinished ? ($unfinished['current_node_label'] ?: '待生产')
+                    : ($shippingStates[$line->id] ?? ($active->isNotEmpty() ? '已入库' : ($ready > 0 ? '备货 '.$this->number($ready).'/'.$this->number($planned) : '待备货'))),
+            };
             $unconfirmed = round($planned - ($confirmedByLine[$line->id] ?? 0), 8);
             if (! $cancelled && $active->isEmpty() && $unstarted->has($line->id)) {
                 $label = '待确认';
@@ -118,10 +157,28 @@ final class SalesOrderProgressQueryService
                 'name' => $line->sku_name ?: $line->product_name ?: $line->item_name, 'subtitle' => '第 '.$line->line_no.' 行 · '.$this->number($line->order_qty).($line->unit_name_snapshot ?: ''),
                 'image_url' => $line->image ?: null, 'document_no' => null, 'quantity' => (float) $line->order_qty, 'unit_name' => $line->unit_name_snapshot,
                 'completed_qty' => $currentDone, 'planned_qty' => $planned,
-                'status' => $cancelled ? 'cancelled' : ($fullyShipped || $noDelivery ? 'completed' : ($ready > 0 || collect($nested)->contains('status', 'in_progress') ? 'in_progress' : 'pending')),
+                'status' => $status,
                 'status_label' => $label, 'children' => $nested];
         }
         return ['data' => $nodes, 'meta' => ['order_id' => (int) $order->id, 'order_no' => $order->sales_order_no, 'permissions' => ['work_order_links' => $workOrderLinks]]];
+    }
+
+    private function hasCurrentProduction(SalesOrder $order): bool
+    {
+        return ! $order->isLegacyHistory() && ! $order->short_closed_at && $order->order_status !== 'cancelled';
+    }
+
+    private function lineBlockType(array $nodes): ?string
+    {
+        $type = null;
+        foreach ($nodes as $node) {
+            if (in_array($node['status'], ['cancelled', 'completed'], true)) continue;
+            if ($node['status'] === 'blocked') return 'blocked';
+            $childType = $this->lineBlockType($node['children']);
+            if ($childType === 'blocked') return 'blocked';
+            if ($childType === 'paused' || $node['status'] === 'paused') $type = 'paused';
+        }
+        return $type;
     }
 
     private function awaitingProductionConfirmation(SalesOrder $order): bool
@@ -233,7 +290,7 @@ final class SalesOrderProgressQueryService
             abort_unless($unitKey === 'quantity', 404, '该订单行没有逐台设备。');
             return ['view' => 'line', 'subject' => $this->subject($order, $line, null, $workOrderLinks), 'units_mode' => 'quantity', 'selected_unit' => null,
                 'unit_options' => [], 'unit_total' => 0, 'production_nodes' => [], 'shipment_nodes' => [], 'production_records' => [], 'shipment_records' => [],
-                'timeline' => [], 'progress' => null,
+                'timeline' => [], 'progress' => null, 'production_blocks' => [],
                 'quantity_summary' => $quantitySummary,
                 'notice' => '本订单行无需生产及实物发货。', 'permissions' => ['work_order_links' => $workOrderLinks]];
         }
@@ -280,15 +337,20 @@ final class SalesOrderProgressQueryService
             $shipment['records'] = array_map(fn ($record) => array_replace($record, ['is_cancelled' => true]), $shipment['records']);
         }
         $options = $total <= 8 ? $this->deviceRows($order, $line, (clone $query)->orderBy('device.serial_no')->get(), $workOrderLinks) : [];
+        $shipped = collect($shipment['nodes'])->contains(fn ($node) => $node['key'] === 'shipment:dispatch' && $node['status'] === 'completed');
+        $showBlocks = ! $shipped && ! in_array($unit?->status, ['stored', 'scrapped', 'cancelled'], true)
+            && $line->line_status !== 'cancelled' && $this->hasCurrentProduction($order);
+        $groups = $this->subGroups($subParents, $workOrderLinks, active: $showBlocks);
         $payload = ['view' => 'line', 'subject' => $this->subject($order, $line, $wo, $workOrderLinks, $production['destination_label'] ?? null) + ['shipment_no' => $shipment['shipment_no']], 'units_mode' => $unit ? 'unit' : 'quantity',
             'selected_unit' => $unit ? $this->deviceRows($order, $line, collect([$unit]), $workOrderLinks)[0] : null, 'unit_options' => $options, 'unit_total' => $total,
             'production_nodes' => $production['nodes'], 'shipment_nodes' => $shipment['nodes'], 'production_records' => $production['records'], 'shipment_records' => $shipment['records'],
+            'production_blocks' => $showBlocks ? $this->productionBlocks($subParents, $groups, $workOrderLinks) : [],
             'quantity_summary' => $quantitySummary,
             'materials' => $production['materials'] ?? [],
             'notice' => $anonymous ? (($quantitySummary['fulfillment_strategy'] ?? null) === 'purchase'
                 ? '外购商品按订单行数量显示备货和发货进度。' : '工厂产品按订单行数量显示备货、生产和发货进度。') : null,
             'permissions' => ['work_order_links' => $workOrderLinks]];
-        return $payload + app(OrderProgressTimeline::class)->attach($payload, $this->subGroups($subParents, $workOrderLinks));
+        return $payload + app(OrderProgressTimeline::class)->attach($payload, $groups);
     }
 
     /** 外购只匹配发货工序，自产按工单规划优先用有效标准 BOM 的适用路线。预览不加锁、不冻结。 */
@@ -323,6 +385,7 @@ final class SalesOrderProgressQueryService
             'view' => 'line', 'subject' => $this->subject($order, $line, null, $links) + ['shipment_no' => null],
             'units_mode' => 'quantity', 'selected_unit' => null, 'unit_options' => [], 'unit_total' => 0,
             'quantity_summary' => $summary, 'permissions' => ['work_order_links' => $links],
+            'production_blocks' => [],
             'production_records' => [], 'shipment_records' => [], 'materials' => [], 'timeline' => [], 'notice' => null,
         ];
         if ($matches->count() !== 1) {
@@ -384,28 +447,66 @@ final class SalesOrderProgressQueryService
         $query = $this->unitQuery($order, $line, (int) $wo->id, $historical, $wholeHistorical);
         $total = (clone $query)->count();
         $selected = $unitId ? (clone $query)->where('device.unit_id', $unitId)->first() : null;
+        $parents = $historical ? collect() : collect([$wo]);
+        $showBlocks = ! $historical && $scopeIds !== [] && ! in_array($selected?->status, ['stored', 'scrapped', 'cancelled'], true)
+            && $this->hasCurrentProduction($order)
+            && $line->line_status !== 'cancelled' && SalesOrderFulfillmentPolicy::isPhysical((string) $line->line_type)
+            && ! in_array($line->fulfillment_type, ['service', 'no_delivery'], true);
+        $groups = $this->subGroups($parents, $workOrderLinks, active: $showBlocks);
         $payload = ['view' => 'work_order', 'subject' => $this->subject($order, $line, $wo, $workOrderLinks, $production['destination_label']), 'units_mode' => $unitId ? 'unit' : ($total ? 'all' : 'quantity'),
             'selected_unit' => $selected ? $this->deviceRows($order, $line, collect([$selected]), $workOrderLinks, $historical)[0] : null,
             'unit_options' => $total <= 8 ? $this->deviceRows($order, $line, (clone $query)->orderBy('device.serial_no')->get(), $workOrderLinks, $historical) : [], 'unit_total' => $total,
             'production_nodes' => $production['nodes'], 'shipment_nodes' => [], 'production_records' => $production['records'], 'shipment_records' => [],
+            'production_blocks' => $showBlocks ? $this->productionBlocks($parents, $groups, $workOrderLinks) : [],
             'materials' => $production['materials'] ?? [],
             'notice' => $total ? null : '本工单没有逐台设备记录，按工序数量显示。', 'permissions' => ['work_order_links' => $workOrderLinks]];
         if ($scopeIds !== null) $payload['subject']['quantity'] = $total;
-        return $payload + app(OrderProgressTimeline::class)->attach($payload, $historical ? [] : $this->subGroups(collect([$wo]), $workOrderLinks));
+        return $payload + app(OrderProgressTimeline::class)->attach($payload, $groups);
+    }
+
+    private function blockCard(MfgWorkOrder $wo, bool $links, bool $isSub): ?array
+    {
+        $block = self::productionBlock($wo);
+        if (! $block) return null;
+        $blocked = $block['type'] === 'blocked';
+        return $block + [
+            'work_order_id' => (int) $wo->id, 'work_order_no' => $links ? $wo->work_order_no : null,
+            'work_order_name' => (string) ($wo->item_name ?: $wo->product_name), 'is_sub_work_order' => $isSub,
+            'title' => $blocked ? '生产受阻 · 工单停在计划' : '工单已暂停',
+            'action_hint' => $blocked ? '补齐后点“下达”。' : null,
+            'url' => $links ? '/production/work-orders/'.$wo->id : null,
+        ];
+    }
+
+    /** 复用时间线已按有效台件递归查出的子工单，不再查一遍整棵树。未下达的主单没有工序或台件，须直接从根工单取原因。 */
+    private function productionBlocks(Collection $roots, array $groups, bool $links): array
+    {
+        $blocks = [];
+        foreach ($roots as $wo) {
+            $block = $this->blockCard($wo, $links, $wo->source_type === 'work_order');
+            if ($block) $blocks[$wo->id] = $block;
+        }
+        foreach ($groups as $group) {
+            if ($group['block']) $blocks[$group['work_order_id']] = $group['block'];
+        }
+        return collect($blocks)->sortBy(fn ($block) => [
+            $block['is_sub_work_order'], $block['type'] === 'paused', $block['work_order_id'],
+        ])->values()->all();
     }
 
     /**
      * 子工单（自制半成品）各自的工序记录，随主工单一起展示；只读、递归、防环。
      * 子工单与整机序列号目前没有逐台绑定，所以只能按“本工单批次”挂在主工单级别，不能对应到某一台。
      */
-    private function subGroups(Collection $parents, bool $links, int $depth = 0, array $seen = []): array
+    private function subGroups(Collection $parents, bool $links, int $depth = 0, array $seen = [], bool $active = true): array
     {
         $groups = [];
         foreach ($parents as $parent) {
-            $childIds = DB::table('erp_mfg_work_order_links')->where('parent_work_order_id', $parent->id)->orderBy('id')->pluck('child_work_order_id');
-            $children = MfgWorkOrder::query()->whereIn('id', $childIds)->where('status', '!=', 'cancelled')->orderBy('id')->get();
+            $activeParent = $active && ! in_array($parent->status, ['completed', 'closed', 'cancelled'], true);
+            $childIds = DB::table('erp_mfg_work_order_links')->where('parent_work_order_id', $parent->id)->where('qty', '>', 0)->orderBy('id')->pluck('child_work_order_id');
+            $children = MfgWorkOrder::query()->whereIn('id', $childIds)->where('status', '!=', 'cancelled')->where('source_type', '!=', 'stock')->orderBy('id')->get();
             foreach ($children as $child) {
-                if (in_array((int) $child->id, $seen, true)) continue;
+                if ((int) $child->id === (int) $parent->id || in_array((int) $child->id, $seen, true)) continue;
                 $currentIds = CancellationProductionService::salesDemandUnitIds((int) $child->id);
                 if (!$currentIds && $child->units()->exists()) continue;
                 $production = $this->production($child, null, $links, $currentIds ?: null);
@@ -414,17 +515,22 @@ final class SalesOrderProgressQueryService
                 $stored = (float) $currentUnits->where('status', 'stored')->count();
                 $completed = (float) $currentUnits->whereIn('status', ['stored', 'completed'])->count();
                 $done = $stored + 0.00001 >= $planned;
+                $block = $activeParent && ! $done ? $this->blockCard($child, $links, true) : null;
                 $current = $child->operations()->where('execution_context', 'production')->get()->first(fn ($op) => MfgUnitReport::where('work_order_operation_id', $op->id)
                     ->whereIn('unit_id', $currentIds)->where('result', 'passed')->distinct()->count('unit_id') + 0.00001 < $planned)?->operation_name;
                 $progress = $this->number($done ? $stored : $completed).'/'.$this->number($planned);
                 $name = $child->item_name ?: $child->product_name;
                 $groups[] = ['work_order_id' => (int) $child->id, 'work_order_no' => $links ? $child->work_order_no : null, 'name' => $name, 'depth' => $depth,
-                    'status' => $done ? 'completed' : ($child->started_at ? 'in_progress' : 'pending'), 'progress_label' => $progress,
+                    'status' => $block['type'] ?? ($done ? 'completed' : ($child->started_at ? 'in_progress' : 'pending')), 'progress_label' => $progress,
+                    'block' => $block, 'active' => $activeParent,
                     'destination_label' => $production['destination_label'] ?? null, 'current_label' => $done ? null : $name.($current ? '（'.$current.'）' : ''),
-                    'summary' => $done ? $progress.' 已完成'.($production['destination_label'] ? ' · '.$production['destination_label'] : '')
-                        : $progress.' 进行中'.($current ? ' · '.$current : ''),
+                    'summary' => $progress . match (true) {
+                        $done => ' 已完成'.($production['destination_label'] ? ' · '.$production['destination_label'] : ''),
+                        $block !== null => $block['type'] === 'blocked' ? ' 停在计划' : ' 已暂停',
+                        default => ' 进行中'.($current ? ' · '.$current : ''),
+                    },
                     'nodes' => $production['nodes'], 'records' => $production['records']];
-                $groups = array_merge($groups, $this->subGroups(collect([$child]), $links, $depth + 1, array_merge($seen, [(int) $parent->id, (int) $child->id])));
+                $groups = array_merge($groups, $this->subGroups(collect([$child]), $links, $depth + 1, array_merge($seen, [(int) $parent->id, (int) $child->id]), $activeParent && ! $done));
             }
         }
         return $groups;
@@ -440,13 +546,15 @@ final class SalesOrderProgressQueryService
     {
         $rows = DB::select("WITH RECURSIVE wo_tree AS (
             SELECT wo.id, wo.id AS root_id, COALESCE(wo.sales_order_line_id, original_line.id) AS line_id,
-                CASE WHEN wo.sales_order_id IS NULL THEN 1 ELSE 0 END AS historical,
+                CASE WHEN wo.sales_order_id IS NULL OR wo.status = 'cancelled' THEN 1 ELSE 0 END AS historical,
                 CAST(CONCAT(',', wo.id, ',') AS CHAR(20000)) AS path FROM erp_mfg_work_orders wo
             LEFT JOIN erp_sales_order_lines original_line ON original_line.sales_order_id = ? AND original_line.line_no = wo.sales_order_line_no
             WHERE ((wo.sales_order_id = ? AND wo.sales_order_line_id IS NOT NULL)
                 OR (wo.sales_order_id IS NULL AND wo.source_type = 'stock' AND wo.stock_reason = 'order_released' AND wo.sales_order_no = ? AND original_line.id IS NOT NULL))
                 AND NOT EXISTS (SELECT 1 FROM erp_mfg_work_order_links parent_link WHERE parent_link.child_work_order_id = wo.id)
-            UNION ALL SELECT child.id, tree.root_id, tree.line_id, tree.historical, CONCAT(tree.path, child.id, ',') FROM wo_tree tree
+            UNION ALL SELECT child.id, tree.root_id, tree.line_id,
+                CASE WHEN link.qty <= 0 OR child.source_type = 'stock' OR child.status = 'cancelled' THEN 1 ELSE tree.historical END,
+                CONCAT(tree.path, child.id, ',') FROM wo_tree tree
             JOIN erp_mfg_work_order_links link ON link.parent_work_order_id = tree.id JOIN erp_mfg_work_orders child ON child.id = link.child_work_order_id
             WHERE LOCATE(CONCAT(',', child.id, ','), tree.path) = 0)
             SELECT DISTINCT id, root_id, line_id, historical FROM wo_tree", [$order->id, $order->id, $order->sales_order_no]);

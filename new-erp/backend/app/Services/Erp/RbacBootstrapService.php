@@ -8,6 +8,9 @@ use Illuminate\Support\Facades\Schema;
 
 class RbacBootstrapService
 {
+    public const CRM_SETTINGS = ['crm.settings', 'CRM 业务配置', 'menu', 'sales', '/sales/crm-settings', 'CrmSettings', 'el-icon-setting', 507];
+    public const CRM_SETTINGS_GROUP = '工作台与看板';
+
     // 仅可显式授权，避免首次安装、增量补权和重建管理员时采用不同的保护范围。
     private const EXPLICIT_GRANT_ONLY = [
         'inventory.amount.view', 'ai.cost.analyze', 'ai.mcp.token.manage',
@@ -137,6 +140,8 @@ class RbacBootstrapService
                     ? $permissions->filter(fn ($p) => str_starts_with($p->code, substr($pattern, 0, -1)) || $p->code === substr($pattern, 0, -2))
                     : collect([$byCode[$pattern] ?? null])->filter();
                 foreach ($matched as $permission) {
+                    // 配置入口随基础档案授权，销售业务角色的 crm.* 不自动获得维护入口。
+                    if ($permission->code === 'crm.settings') continue;
                     for ($node = $permission; $node && ! isset($ids[$node->id]); $node = $byId[$node->parent_id] ?? null) $ids[$node->id] = true;
                 }
             }
@@ -540,6 +545,7 @@ class RbacBootstrapService
             // 5. 销售管理 二级菜单
             ['crm.workbench', '销售工作台', 'menu', 'sales', '/sales/workbench', 'CrmWorkbench', 'el-icon-s-home', 501],
             ['crm.dashboard', '经营看板', 'menu', 'sales', '/sales/crm-dashboard', 'CrmDashboard', 'el-icon-data-analysis', 502],
+            self::CRM_SETTINGS,
             ['crm.lead', '线索中心', 'menu', 'sales', '/sales/leads', 'CrmLeadList', 'el-icon-connection', 503],
             ['crm.opportunity', '商机中心', 'menu', 'sales', '/sales/opportunities', 'CrmOpportunityList', 'el-icon-trophy', 504],
             ['sales.customer', '客户管理', 'menu', 'sales', '/sales/customers', 'SalesCustomerList', 'el-icon-user', 505],
@@ -842,6 +848,7 @@ class RbacBootstrapService
         // 销售管理
         'crm.workbench' => '工作台与看板',
         'crm.dashboard' => '工作台与看板',
+        'crm.settings' => self::CRM_SETTINGS_GROUP,
         'crm.lead' => '客户与商机 (CRM)',
         'crm.opportunity' => '客户与商机 (CRM)',
         'sales.customer' => '客户与商机 (CRM)',

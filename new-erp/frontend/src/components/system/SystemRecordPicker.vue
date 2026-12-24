@@ -211,6 +211,12 @@ export default {
   padding-top: 12px;
   border-top: 1px solid #e2e8f0;
 }
+.system-picker-shell ::v-deep .paged-record-picker .selected-records .el-tag {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .selected-records ::v-deep .el-tag__close {
   color: #008b4b;
 }

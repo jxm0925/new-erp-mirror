@@ -18,7 +18,9 @@ module.exports = {
 			},
 			'/api': {
 				target: 'http://127.0.0.1:8011',
-				changeOrigin: true
+				changeOrigin: true,
+				timeout: 0,
+				proxyTimeout: 0
 			}
 		}
 	}

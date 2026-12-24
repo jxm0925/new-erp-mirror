@@ -221,16 +221,35 @@ export default {
       const id = typeof lead === 'object' ? lead.id : lead
       this.$emit('busy', id)
       try {
-        const response = await getCrmLead(id)
-        const current = response.data.data || response.data
-        if (!(current.abilities || {})[action]) throw new Error('该线索状态或权限已变化，请刷新后重新选择')
+        // 列表和详情必须提交用户看到的版本，避免旧页面静默领取已再次回到公海的线索。
+        let current = lead
+        if (typeof lead !== 'object') {
+          const response = await getCrmLead(id)
+          current = response.data.data || response.data
+          if (!current.abilities?.[action]) throw new Error('该线索状态或权限已变化，请重新选择。')
+        }
+        if (current.version == null) throw new Error('缺少线索版本，请刷新后重试。')
         const acted = await actCrmLead(id, action, { version: current.version, business_version: current.business_version || current.version })
         const stageLabel = acted?.data?.data?.stage_label || acted?.data?.stage_label
         const prefix = action === 'claim' ? '已领取线索' : '已接收线索'
         this.$message.success(stageLabel ? `${prefix}，进入${stageLabel}` : prefix)
+      } catch (error) {
+        const status = error.response?.status
+        if (status === 404 || status === 409) {
+          this.$message.warning(action === 'claim'
+            ? '该线索已被其他销售领取或状态已变化，请在刷新后的列表中重新选择。'
+            : '该线索状态已变化，请在刷新后的列表中重新选择。')
+          this.$emit('stale')
+        } else if (status === 422) {
+          this.$message.warning(crmError(error, '线索信息已变化，请刷新后重试。'))
+        } else {
+          this.$message.error(crmError(error, error.userMessage || error.message || '操作未成功'))
+        }
+      } finally {
+        this.saving = false
+        this.$emit('busy', null)
         this.$emit('changed')
-      } catch (error) { this.$message.error(crmError(error, error.message || '操作未成功')); this.$emit('changed') }
-      finally { this.saving = false; this.$emit('busy', null) }
+      }
     },
     async open(action, lead) {
       if (['accept', 'claim'].includes(action)) return this.quickAction(action, lead)
@@ -255,7 +274,7 @@ export default {
         this.lead = response.data.data || response.data
         this.attachments = [...(this.lead.assignment_attachments || [])]
         this.currentUser = (meta.data.data || meta.data).current_user || {}
-        this.pools = poolNames(meta.data.data || meta.data, 'lead', this.lead.customer_pool)
+        this.pools = poolNames(meta.data.data || meta.data, 'lead', this.lead.customer_pool, this.lead)
         this.form.customer_pool = this.lead.customer_pool || ''
         this.form.target_department_legacy_id = Number(this.lead.default_recycle_department_id || this.lead.department_legacy_id) || null
         if (!this.allowed[action]) this.error = '该线索状态或权限已变化，请刷新后重新选择。'

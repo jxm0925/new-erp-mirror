@@ -2,6 +2,7 @@
 
 namespace App\Services\Erp\Crm;
 
+use App\Models\Erp\CrmLead;
 use App\Models\Erp\SalesCustomer;
 use App\Models\Erp\SalesCustomerAddress;
 use App\Models\Erp\SalesCustomerContact;
@@ -33,9 +34,9 @@ final class CrmCustomerApplicationService
         private readonly DocumentNumberService $numbers,
     ) {}
 
-    public function create(array $data, object $actor, ?string $reservationToken = null, ?string $creationSessionId = null, bool $assignToCreator = true, ?int $ownerLegacyId = null): SalesCustomer
+    public function create(array $data, object $actor, ?string $reservationToken = null, ?string $creationSessionId = null, bool $assignToCreator = true, ?int $ownerLegacyId = null, ?CrmLead $sourceLead = null): SalesCustomer
     {
-        return DB::transaction(function () use ($data, $actor, $reservationToken, $creationSessionId, $assignToCreator, $ownerLegacyId) {
+        return DB::transaction(function () use ($data, $actor, $reservationToken, $creationSessionId, $assignToCreator, $ownerLegacyId, $sourceLead) {
             abort_unless($this->access->can($actor, 'sales.customer.create') || $this->access->can($actor, 'crm.lead.create'), 403, '无新建客户权限。');
             if (!empty($data['region_id'])) app(CustomerRegionService::class)->selectablePath((int) $data['region_id']);
             $contacts = $data['contacts'] ?? null;
@@ -43,7 +44,6 @@ final class CrmCustomerApplicationService
             $this->guardDuplicates($data, $contacts, $addresses, null, $actor);
 
             $values = array_intersect_key($data, array_flip(self::EDITABLE));
-            if (array_key_exists('customer_pool', $values)) $values['customer_pool'] = app(CrmCustomerPoolService::class)->assertSelectable($values['customer_pool'], 'customer');
             if (!empty($values['referrer_customer_id'])) abort_unless(SalesCustomer::query()->whereKey($values['referrer_customer_id'])->exists(), 422, '转介绍来源客户不存在。');
             $values['customer_kind'] = $values['customer_kind'] ?? 'individual';
             $values['credit_code'] = $this->dedupe->normalizeCode($values['credit_code'] ?? null);
@@ -54,6 +54,14 @@ final class CrmCustomerApplicationService
                 $values['owner_legacy_id'] = $ownerId;
                 $values['owner_name'] = $this->staff->name($ownerId);
                 $values['owner_department_legacy_id'] = $this->staff->departmentOf($ownerId);
+            }
+            // 运营代录尚未分配负责人，按来源线索所属部门校验，不能使用录入人的部门或请求自报的部门。
+            $department = $values['owner_department_legacy_id'] ?? $sourceLead?->department_legacy_id;
+            if (array_key_exists('customer_pool', $values)) {
+                $values['customer_pool'] = app(CrmCustomerPoolService::class)->assertSelectable($values['customer_pool'], 'customer', null, $department);
+            }
+            if (array_key_exists('business_lines', $values)) {
+                $values['business_lines'] = CrmBusinessLineOptions::assertSelectable($values['business_lines'], $department, $sourceLead?->getOriginal('customer_business_lines'));
             }
             $values['customer_code'] = $reservationToken
                 ? $this->numbers->reservedNumber($reservationToken, 'customer', $actor->legacy_id, $creationSessionId)
@@ -78,7 +86,13 @@ final class CrmCustomerApplicationService
             $before = $this->snapshot($customer);
             if (!empty($data['region_id'])) app(CustomerRegionService::class)->selectablePath((int) $data['region_id'], (int) $customer->region_id);
             $values = array_intersect_key($data, array_flip(self::EDITABLE));
-            if (array_key_exists('customer_pool', $values)) $values['customer_pool'] = app(CrmCustomerPoolService::class)->assertSelectable($values['customer_pool'], 'customer', $customer->customer_pool);
+            $department = $customer->owner_department_legacy_id;
+            if (array_key_exists('customer_pool', $values)) {
+                $values['customer_pool'] = app(CrmCustomerPoolService::class)->assertSelectable($values['customer_pool'], 'customer', $customer->customer_pool, $department);
+            }
+            if (array_key_exists('business_lines', $values)) {
+                $values['business_lines'] = CrmBusinessLineOptions::assertSelectable($values['business_lines'], $department, $customer->business_lines);
+            }
             if (!empty($values['referrer_customer_id'])) abort_unless((int) $values['referrer_customer_id'] !== (int) $id && SalesCustomer::query()->whereKey($values['referrer_customer_id'])->exists(), 422, '转介绍来源客户无效。');
             if (array_key_exists('credit_code', $values)) $values['credit_code'] = $this->dedupe->normalizeCode($values['credit_code']);
             if (array_key_exists('customer_name', $values)) $values['dedupe_name_key'] = CrmCustomerDedupeService::dedupeKey($values['customer_name']);

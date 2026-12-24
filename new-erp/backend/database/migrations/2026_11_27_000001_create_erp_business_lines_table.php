@@ -21,6 +21,7 @@ CREATE TABLE `erp_business_lines` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,
   `code` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
   `name` varchar(80) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `department_legacy_ids` json DEFAULT NULL,
   `sort_order` int NOT NULL DEFAULT '0',
   `status` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'enabled',
   `remark` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,

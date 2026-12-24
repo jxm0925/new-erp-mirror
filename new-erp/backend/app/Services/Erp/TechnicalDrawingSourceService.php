@@ -2,11 +2,12 @@
 
 namespace App\Services\Erp;
 
-use App\Models\Erp\{Bom, CrmAttachment, CrmDrawingRequest, CrmLead, CrmOpportunity, CrmOpportunityFile, MfgDrawing, MfgWorkOrder, MfgWorkOrderTech, SalesCustomer, SalesOrderLine, TechnicalDrawingRevision, TechnicalDrawingUsage};
+use App\Models\Erp\{Bom, CrmAttachment, CrmDrawingRequest, CrmOpportunity, CrmOpportunityFile, MfgDrawing, MfgWorkOrder, MfgWorkOrderTech, SalesOrder, SalesOrderLine, TechnicalDrawingRevision, TechnicalDrawingUsage};
 use App\Services\Erp\Crm\CrmOpportunityApplicationService;
 use App\Services\Erp\Crm\CrmDrawingRequestService;
 use App\Services\Erp\Manufacturing\WorkOrderService;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -96,7 +97,7 @@ final class TechnicalDrawingSourceService
             }
             if ($this->can($actor, ['bom.manage.view'])) $visible->orWhere(fn ($q) => $q->where('source_type', 'bom')->whereIn('source_id', Bom::query()->select('id')));
             if ($this->can($actor, self::PRODUCTION_READ)) $visible->orWhere(fn ($q) => $q->where('source_type', 'work_order')->whereIn('source_id', MfgWorkOrder::query()->select('id')));
-            $requests = \App\Models\Erp\CrmDrawingRequest::query()->select('id');
+            $requests = CrmDrawingRequest::query()->select('id');
             app(CrmDrawingRequestService::class)->applyVisible($requests, $actor);
             $visible->orWhere(fn ($q) => $q->where('source_type', 'drawing_request')->whereIn('source_id', $requests));
         });
@@ -125,77 +126,105 @@ final class TechnicalDrawingSourceService
                 'lead_no' => null, 'lead_name' => null, 'customer_name' => null, 'sales_user_legacy_id' => null, 'sales_user_name' => null];
         }
 
-        $requestOpportunityIds = [];
-        if (!empty($ids['drawing_request'])) {
-            $query = CrmDrawingRequest::query()->whereIn('id', array_unique($ids['drawing_request']));
-            app(CrmDrawingRequestService::class)->applyVisible($query, $actor);
-            $requests = $query->get(['id', 'request_no', 'title', 'customer_id', 'lead_id', 'opportunity_id']);
-            if ($requests->isNotEmpty()) {
-                // 承接技术可读取已授权需求的基础关联信息；统计权限本身不授予商机或客户详情权限。
-                $opportunities = CrmOpportunity::query()->where(function ($related) use ($requests) {
-                    $related->whereIn('id', $requests->pluck('opportunity_id')->filter())
-                        ->orWhereIn('source_lead_id', $requests->whereNull('opportunity_id')->pluck('lead_id')->filter());
-                })->get(['id', 'opportunity_no', 'name', 'customer_id', 'customer_name', 'source_lead_id', 'owner_legacy_id', 'owner_name']);
-                $byId = $opportunities->keyBy('id');
-                $byLead = $opportunities->keyBy('source_lead_id');
-                $leads = CrmLead::query()->whereIn('id', $requests->pluck('lead_id')->filter())
-                    ->get(['id', 'lead_no', 'customer_id', 'customer_name', 'owner_legacy_id', 'owner_name'])->keyBy('id');
-                $customers = SalesCustomer::query()->whereIn('id', $requests->pluck('customer_id'))->pluck('customer_name', 'id');
-                foreach ($requests as $request) {
-                    $opportunity = $request->opportunity_id ? $byId->get($request->opportunity_id) : $byLead->get($request->lead_id);
-                    if ($opportunity && (int) $opportunity->customer_id !== (int) $request->customer_id) $opportunity = null;
-                    if ($opportunity) $requestOpportunityIds[$request->id] = $opportunity->id;
-                    $lead = $leads->get($request->lead_id);
-                    if ($lead && (int) $lead->customer_id !== (int) $request->customer_id) $lead = null;
-                    $contexts['drawing_request:'.$request->id] = array_replace($contexts['drawing_request:'.$request->id],
-                        $this->commercialContext($opportunity, $lead), ['request_id' => $request->id, 'request_no' => $request->request_no, 'request_name' => $request->title,
-                            'customer_name' => $customers->get($request->customer_id)]);
-                }
-            }
-        }
-
-        $workOrders = collect();
-        $links = collect();
-        if (!empty($ids['work_order']) && $this->can($actor, self::PRODUCTION_READ)) {
-            $workOrders = MfgWorkOrder::query()->whereIn('id', array_unique($ids['work_order']))->get(['id', 'sales_order_id']);
-            $links = DB::table('erp_crm_opportunity_orders')->whereIn('order_id', $workOrders->pluck('sales_order_id')->filter())->pluck('opportunity_id', 'order_id');
-        }
-        $opportunityIds = array_unique(array_merge($ids['opportunity'] ?? [], $links->values()->all(), array_values($requestOpportunityIds)));
-        if ($opportunityIds && $this->can($actor, ['crm.opportunity.view'])) {
-            $query = CrmOpportunity::query()->whereIn('id', $opportunityIds);
-            app(CrmOpportunityApplicationService::class)->applyVisible($query, $actor);
-            $opportunities = $query->with('customer:id,customer_name')->get(['id', 'opportunity_no', 'name', 'customer_id', 'customer_name', 'owner_legacy_id', 'owner_name'])->keyBy('id');
-            foreach ($opportunities as $opportunity) {
-                if (isset($contexts['opportunity:'.$opportunity->id])) $contexts['opportunity:'.$opportunity->id] = array_replace(
-                    $contexts['opportunity:'.$opportunity->id], $this->commercialContext($opportunity),
-                    ['opportunity_id' => $opportunity->id, 'customer_name' => $opportunity->customer?->customer_name ?: $opportunity->customer_name]);
-            }
-            foreach ($workOrders as $workOrder) {
-                if ($opportunity = $opportunities->get($links->get($workOrder->sales_order_id))) $contexts['work_order:'.$workOrder->id] = array_replace(
-                    $contexts['work_order:'.$workOrder->id], $this->commercialContext($opportunity),
-                    ['opportunity_id' => $opportunity->id, 'customer_name' => $opportunity->customer?->customer_name ?: $opportunity->customer_name]);
-            }
-            foreach ($requestOpportunityIds as $requestId => $opportunityId) {
-                if ($opportunities->has($opportunityId)) $contexts['drawing_request:'.$requestId]['opportunity_id'] = $opportunityId;
-            }
-        }
-        $missingNames = collect($contexts)->filter(fn ($context) => $context['sales_user_legacy_id'] && !$context['sales_user_name']);
-        if ($missingNames->isNotEmpty()) {
-            $users = DB::table('erp_legacy_admin_users')->whereIn('legacy_id', $missingNames->pluck('sales_user_legacy_id')->unique())->get(['legacy_id', 'nickname', 'username'])->keyBy('legacy_id');
-            foreach ($missingNames as $key => $context) {
-                $user = $users->get($context['sales_user_legacy_id']);
-                $contexts[$key]['sales_user_name'] = $user ? ($user->nickname ?: $user->username) : null;
+        foreach ($this->commercialQueries($actor, $ids) as [$type, $query]) {
+            $rows = $this->withSalesUser($query)->whereIn('src.source_id', array_unique($ids[$type]))
+                ->select('src.*')->selectRaw("COALESCE(NULLIF(TRIM(src.owner_name), ''), NULLIF(TRIM(sales.nickname), ''), NULLIF(TRIM(sales.username), '')) AS sales_user_name")
+                ->get();
+            foreach ($rows as $row) {
+                $key = $type.':'.$row->source_id;
+                unset($row->owner_name);
+                $contexts[$key] = array_replace($contexts[$key], (array) $row);
             }
         }
         return $contexts;
     }
 
-    private function commercialContext(?CrmOpportunity $opportunity, ?CrmLead $lead = null): array
+    public function applyCommercialKeyword(Builder $sources, object $actor, string $keyword): void
     {
-        $source = $opportunity ?: $lead;
-        return ['opportunity_no' => $opportunity?->opportunity_no, 'opportunity_name' => $opportunity?->name,
-            'lead_no' => $opportunity ? null : $lead?->lead_no, 'sales_user_legacy_id' => $source?->owner_legacy_id,
-            'sales_user_name' => $source?->owner_name];
+        $like = '%'.$keyword.'%';
+        $sources->where(function (Builder $matching) use ($actor, $like) {
+            $matching->whereRaw('1 = 0');
+            foreach ($this->commercialQueries($actor) as [$type, $query]) {
+                $ids = $this->withSalesUser($query)->select('src.source_id')->where(function ($fields) use ($like) {
+                    $fields->where('src.customer_name', 'like', $like)->orWhere('src.opportunity_no', 'like', $like)
+                        ->orWhere('src.owner_name', 'like', $like)->orWhere('sales.nickname', 'like', $like)->orWhere('sales.username', 'like', $like);
+                });
+                $matching->orWhere(fn ($q) => $q->where('source_type', $type)->whereIn('source_id', $ids));
+            }
+        });
+    }
+
+    private function withSalesUser(QueryBuilder $query): QueryBuilder
+    {
+        return DB::query()->fromSub($query, 'src')->leftJoin('erp_legacy_admin_users as sales', 'sales.legacy_id', '=', 'src.sales_user_legacy_id');
+    }
+
+    /** 搜索和回显共用有权读取的来源。分页后仅生成该页涉及的查询，统计权限不扩大商业资料范围。 */
+    private function commercialQueries(object $actor, ?array $ids = null): iterable
+    {
+        if ($ids !== null && !isset($ids['drawing_request']) && !isset($ids['opportunity']) && !isset($ids['work_order'])) return;
+        $opportunities = null;
+        if ($this->can($actor, ['crm.opportunity.view'])) {
+            $opportunities = CrmOpportunity::query()->select(['id', 'opportunity_no', 'name', 'customer_id', 'customer_name', 'owner_legacy_id', 'owner_name']);
+            app(CrmOpportunityApplicationService::class)->applyVisible($opportunities, $actor);
+        }
+
+        if ($ids === null || isset($ids['drawing_request'])) {
+            yield ['drawing_request', $this->drawingRequestQuery($actor, $ids === null ? null : $opportunities)];
+        }
+
+        $workOrders = ($ids === null || isset($ids['work_order'])) && $this->can($actor, self::PRODUCTION_READ);
+        if ($opportunities && ($workOrders || $ids === null || isset($ids['opportunity']))) {
+            $query = DB::query()->fromSub($opportunities, 'o')
+                ->leftJoin('erp_sales_customers as c', 'c.id', '=', 'o.customer_id')
+                ->select(['o.id as opportunity_id', 'o.opportunity_no', 'o.name as opportunity_name', 'o.owner_legacy_id as sales_user_legacy_id', 'o.owner_name'])
+                ->selectRaw("COALESCE(NULLIF(c.customer_name, ''), NULLIF(o.customer_name, '')) AS customer_name");
+            if ($ids === null || isset($ids['opportunity'])) {
+                yield ['opportunity', (clone $query)->addSelect('o.id as source_id')];
+            }
+            if ($workOrders) {
+                yield ['work_order', $query->join('erp_crm_opportunity_orders as link', 'link.opportunity_id', '=', 'o.id')
+                    ->join('erp_mfg_work_orders as w', 'w.sales_order_id', '=', 'link.order_id')->addSelect('w.id as source_id')];
+            }
+        }
+
+        if ($workOrders && $this->can($actor, ['sales_order.view'])) {
+            // 已挂商机但商机不可见时，不得当作直销订单绕过商机范围。
+            $orders = SalesOrder::query()->whereDoesntHave('crmOpportunityOrder')
+                ->select(['id', 'customer_name_snapshot', 'customer_name', 'sales_user_legacy_id']);
+            app(SalesOrderVisibilityService::class)->apply($orders, $actor, true);
+            yield ['work_order', DB::query()->fromSub($orders, 'so')->join('erp_mfg_work_orders as w', 'w.sales_order_id', '=', 'so.id')
+                ->select(['w.id as source_id', 'so.sales_user_legacy_id'])
+                ->selectRaw("COALESCE(NULLIF(so.customer_name_snapshot, ''), NULLIF(so.customer_name, '')) AS customer_name, NULL AS owner_name, NULL AS opportunity_no")];
+        }
+    }
+
+    private function drawingRequestQuery(object $actor, ?Builder $opportunities): QueryBuilder
+    {
+        $requests = CrmDrawingRequest::query()->select(['id', 'request_no', 'title', 'customer_id', 'lead_id', 'opportunity_id']);
+        app(CrmDrawingRequestService::class)->applyVisible($requests, $actor);
+        // 承接技术可读需求关联的基础信息。仅无直接商机时按同客户的线索追溯转化商机，不能按客户串到其他需求。
+        $query = DB::query()->fromSub($requests, 'r')
+            ->leftJoin('erp_sales_customers as c', 'c.id', '=', 'r.customer_id')
+            ->leftJoin('erp_crm_leads as l', fn ($join) => $join->on('l.id', '=', 'r.lead_id')->on('l.customer_id', '=', 'r.customer_id'))
+            ->leftJoin('erp_crm_opportunities as converted', fn ($join) => $join->on('converted.source_lead_id', '=', 'r.lead_id')
+                ->on('converted.customer_id', '=', 'r.customer_id')->whereNull('r.opportunity_id'))
+            ->leftJoin('erp_crm_opportunities as o', fn ($join) => $join->on('o.id', '=', DB::raw('COALESCE(r.opportunity_id, converted.id)'))
+                ->on('o.customer_id', '=', 'r.customer_id'))
+            ->select(['r.id as source_id', 'r.id as request_id', 'r.request_no', 'r.title as request_name', 'o.opportunity_no', 'o.name as opportunity_name'])
+            ->selectRaw('CASE WHEN o.id IS NULL THEN l.lead_no END AS lead_no')
+            ->selectRaw("COALESCE(NULLIF(c.customer_name, ''), NULLIF(o.customer_name, ''), NULLIF(l.customer_name, '')) AS customer_name")
+            ->selectRaw("CASE WHEN o.id IS NOT NULL THEN o.owner_legacy_id
+                WHEN l.owner_legacy_id IS NOT NULL OR NULLIF(TRIM(l.owner_name), '') IS NOT NULL THEN l.owner_legacy_id
+                ELSE c.owner_legacy_id END AS sales_user_legacy_id")
+            ->selectRaw("CASE WHEN o.id IS NOT NULL THEN o.owner_name
+                WHEN l.owner_legacy_id IS NOT NULL OR NULLIF(TRIM(l.owner_name), '') IS NOT NULL THEN l.owner_name
+                ELSE c.owner_name END AS owner_name");
+        // 只有可查看该商机时才返回用于跳转的 ID，搜索不需要这个字段。
+        if ($opportunities) {
+            $query->selectSub((clone $opportunities)->select('id')->whereColumn('erp_crm_opportunities.id', 'o.id'), 'opportunity_id');
+        }
+        return $query;
     }
 
     public function bind(TechnicalDrawingUsage $usage, TechnicalDrawingRevision $revision, array $resolved, object $actor, array $registration = []): void

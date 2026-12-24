@@ -234,7 +234,7 @@ final class CrmFollowupApplicationService
         abort_unless($probability === null || $probability === '' || (preg_match('/^(\d+(?:\.\d+)?)(?:%.*)?$/u', (string) $probability, $probabilityParts)
             && (float) $probabilityParts[1] <= 100), 422, '成交概率应为0到100。');
         return [
-            'customer_pool' => app(CrmCustomerPoolService::class)->assertSelectable(array_key_exists('customer_pool', $data) ? $data['customer_pool'] : $target->customer_pool, $type, $target->customer_pool),
+            'customer_pool' => app(CrmCustomerPoolService::class)->assertSelectable(array_key_exists('customer_pool', $data) ? $data['customer_pool'] : $target->customer_pool, $type, $target->customer_pool, $department),
             'nine_step_stage' => $stage, 'win_probability' => $probability !== null ? (string) $probability : null,
             'current_blocker' => array_key_exists('current_blocker', $data) ? $data['current_blocker'] : $target->current_blocker,
             'customer_promise' => array_key_exists('customer_promise', $data) ? $data['customer_promise'] : $target->customer_promise,

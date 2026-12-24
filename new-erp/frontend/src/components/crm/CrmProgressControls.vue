@@ -21,7 +21,7 @@ export default {
   data: () => ({ saving: false, localMetadata: {}, loading: false }),
   computed: {
     options() { return { ...this.localMetadata, ...this.metadata } },
-    pools() { return poolNames(this.options, this.scope, this.subject.customer_pool) },
+    pools() { return poolNames(this.options, this.scope, this.subject.customer_pool, this.subject) },
     stages() { return stageOptions(this.options, this.scope, this.subject, this.stage, this.subject.stage_label || this.subject.lifecycle_stage_label) },
     stage() { return this.scope === 'opportunity' ? this.subject.stage : this.scope === 'customer' ? this.subject.lifecycle_stage : this.subject.nine_step_stage },
     stageLabel() { return (this.stages.find(item => item.value === this.stage) || {}).label || this.subject.stage_label || this.stage || '' },

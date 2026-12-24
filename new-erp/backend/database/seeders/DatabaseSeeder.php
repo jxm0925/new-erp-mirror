@@ -24,6 +24,7 @@ class DatabaseSeeder extends Seeder
             ErpApprovedSalesReferenceSeeder::class,
             ErpBusinessLineSeeder::class,
             ErpCrmCustomerPoolSeeder::class,
+            ErpCrmSourceChannelSeeder::class,
             ErpCrmStageTemplateSeeder::class,
             ErpRegionSeeder::class,
             ErpFinanceReferenceSeeder::class,
@@ -31,6 +32,8 @@ class DatabaseSeeder extends Seeder
             ErpApprovedProductionOperationSeeder::class,
             ErpSalesReferenceSeeder::class,
             ErpStandardUnitSeeder::class,
+            ErpPackagingWoodMaterialSeeder::class,
+            ErpWeldingMaterialSeeder::class,
         ]);
 
         DB::afterCommit(function (): void {

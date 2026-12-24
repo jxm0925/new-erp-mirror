@@ -24,7 +24,7 @@ final class CrmStageTemplateService
     {
         return $this->departmentRows ??= DB::table('erp_departments')->whereNotNull('legacy_id')->orderBy('sort')->orderBy('legacy_id')
             ->get(['legacy_id', 'parent_legacy_id', 'name', 'status', 'deleted_at'])->map(fn ($row) => [
-                'legacy_id' => (int) $row->legacy_id, 'parent_legacy_id' => (int) $row->parent_legacy_id, 'name' => $row->name,
+                'legacy_id' => (int) $row->legacy_id, 'parent_legacy_id' => (int) $row->parent_legacy_id, 'name' => $row->name, 'status' => $row->status,
                 'selectable' => $row->status === 'normal' && $row->deleted_at === null,
             ])->all();
     }
@@ -40,19 +40,29 @@ final class CrmStageTemplateService
         abort(422, '请先配置一个启用的默认销售推进模板。');
     }
 
-    public function resolveForDepartment(?int $departmentLegacyId): array
+    /** 从当前部门到根部门，保留历史停用部门的链路；组织数据成环时只访问每个节点一次。 */
+    public function departmentPath(?int $departmentLegacyId): array
     {
-        $departments = array_column($this->departments(), null, 'legacy_id');
+        if (! $departmentLegacyId) return [];
+        $parents = array_column($this->departments(), 'parent_legacy_id', 'legacy_id');
         $visited = [];
-        // 真实父级最近命中优先；组织数据意外成环时不能无限查找。
         while ($departmentLegacyId && ! isset($visited[$departmentLegacyId])) {
             $visited[$departmentLegacyId] = true;
+            $departmentLegacyId = $parents[$departmentLegacyId] ?? null;
+        }
+
+        return array_keys($visited);
+    }
+
+    public function resolveForDepartment(?int $departmentLegacyId): array
+    {
+        // 推进模板只取最近命中，其他 CRM 字典则允许继承多个选项。
+        foreach ($this->departmentPath($departmentLegacyId) as $departmentId) {
             foreach ($this->enabledTemplates() as $template) {
-                if (in_array($departmentLegacyId, $template['department_legacy_ids'], true)) {
+                if (in_array($departmentId, $template['department_legacy_ids'], true)) {
                     return $template;
                 }
             }
-            $departmentLegacyId = $departments[$departmentLegacyId]['parent_legacy_id'] ?? null;
         }
 
         return $this->defaultTemplate();
@@ -136,9 +146,7 @@ final class CrmStageTemplateService
                     }
                 }
             }
-            $newDepartmentIds = array_values(array_diff($values['department_legacy_ids'], $template->department_legacy_ids ?? []));
-            $departmentCount = DB::table('erp_departments')->whereIn('legacy_id', $newDepartmentIds)->whereNull('deleted_at')->where('status', 'normal')->count();
-            abort_unless($departmentCount === count($newDepartmentIds), 422, '新绑定部门不存在、已删除或已停用。');
+            CrmDepartmentScope::validateNewBindings($values['department_legacy_ids'], $template->department_legacy_ids);
             $this->checkStageChanges($template->stages ?? [], $values['stages']);
             abort_if($values['is_default'] && $values['status'] !== 'enabled', 422, '默认销售推进模板必须保持启用。');
             $otherDefault = false;

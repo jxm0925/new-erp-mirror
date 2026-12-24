@@ -6,6 +6,7 @@ use App\Domain\Finance\Money;
 use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderLog;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 final class SalesOrderPlatformPaymentService
 {
@@ -33,16 +34,9 @@ final class SalesOrderPlatformPaymentService
 
     public function status(SalesOrder $order, array $settlement): array
     {
-        $basis = $this->basis($order, $settlement);
+        $basis = $this->basisFor($order, $settlement);
         $record = $order->order_flags[self::FLAG] ?? [];
-        $recordBasis = (array) ($record['basis'] ?? []);
-        // 同一已核对金额从四位展示改为两位，不应撤销平台放行。
-        foreach (['contract_amount', 'net_receivable_amount', 'refunded_amount'] as $key) {
-            if (isset($recordBasis[$key]) && preg_match('/^\d+(?:\.\d+)?$/D', (string) $recordBasis[$key])) {
-                $recordBasis[$key] = Money::settle((string) $recordBasis[$key]);
-            }
-        }
-        ksort($recordBasis);
+        $recordBasis = $this->normalizeBasis((array) ($record['basis'] ?? []));
         $valid = $basis !== null && $recordBasis === $basis
             && (int) $order->created_by_legacy_id > 0
             && (int) ($record['confirmed_by_legacy_id'] ?? 0) === (int) $order->created_by_legacy_id
@@ -79,30 +73,100 @@ final class SalesOrderPlatformPaymentService
         abort_if($token !== null && (!is_string($status['platform_payment_token']) || !hash_equals($status['platform_payment_token'], $token)), 409, '平台订单或收款确认已变化，请刷新后重新核对。');
         if ($confirmed ? $status['platform_payment'] !== null : $status['platform_payment_receipt'] === null) return;
 
-        $flags = (array) $order->order_flags;
         $operator = (string) ($actor->nickname ?: $actor->username);
-        $record = ['revision' => (string) Str::uuid()];
-        if ($confirmed) $record += [
-            'basis' => $this->basis($order, $settlement),
-            'confirmed_by_legacy_id' => (int) $actor->legacy_id,
-            'confirmed_by' => $operator,
+        $this->saveRecord($order, $confirmed ? $this->basisFor($order, $settlement) : null,
+            (int) $actor->legacy_id, $operator, now()->toISOString(),
+            $confirmed ? '录单人已核对平台全款。' : '录单人已撤销平台收款确认。');
+    }
+
+    /** 只在提交人编辑时生成，审批人不能补勾，也不能从客户端接收身份或金额快照。 */
+    public function verificationForChange(SalesOrder $order, SalesOrder $target, int $actorId, ?string $submittedBy, bool $confirmed, ?string $token): ?array
+    {
+        if (!self::canConfirm($target, $actorId)) return null;
+        $current = $this->settlements->status($order);
+        $status = $this->status($order, $current);
+        $expected = $this->basisFor($target, $this->settlements->status($target));
+        if ($token !== null && !hash_equals((string) $status['platform_payment_token'], $token)) {
+            throw ValidationException::withMessages([
+                'platform_payment_confirmed' => '平台订单或收款确认已变化，请刷新后重新核对。',
+            ]);
+        }
+        if ($status['platform_payment'] !== null && $expected === $this->basisFor($order, $current)) return null;
+        if (!$confirmed) {
+            throw ValidationException::withMessages([
+                'platform_payment_confirmed' => '订单金额或平台信息已变更，请先核对并勾选“已核对买家在平台付清”',
+            ]);
+        }
+
+        // 预览只校验，不生成带录单人和时间的核对事实。
+        if ($submittedBy === null) return null;
+        return [
+            'confirmed' => true,
+            'confirmed_by_legacy_id' => $actorId,
+            'confirmed_by' => $submittedBy,
             'confirmed_at' => now()->toISOString(),
+            'expected_basis' => $expected,
+            'expected_revision' => $order->order_flags[self::FLAG]['revision'] ?? null,
         ];
-        if ($confirmed) $record['receipt_snapshot'] = $record;
+    }
+
+    /** 调用方持有正式订单锁。待审期间的退款或主动撤销不能被旧勾选覆盖。 */
+    public function applyFromOrderChange(SalesOrder $order, array $verification, array $settlement): bool
+    {
+        $actorId = (int) ($verification['confirmed_by_legacy_id'] ?? 0);
+        if (($verification['confirmed'] ?? false) !== true || !self::canConfirm($order, $actorId)
+            || $order->order_status !== 'confirmed' || !isset($verification['confirmed_by'], $verification['confirmed_at'])) {
+            return false;
+        }
+        $basis = $this->basisFor($order, $settlement);
+        $expected = $this->normalizeBasis((array) ($verification['expected_basis'] ?? []));
+        $revisionChanged = array_key_exists('expected_revision', $verification)
+            && $verification['expected_revision'] !== ($order->order_flags[self::FLAG]['revision'] ?? null);
+        if ($basis === null || $basis !== $expected || $revisionChanged) {
+            // 旧放行不能因金额恰巧回到旧值而复活。期间另行核对的新记录交由资金门禁按最新事实判定。
+            if (!$revisionChanged && isset($order->order_flags[self::FLAG]['basis'])) {
+                $order->update(['order_flags' => $this->invalidate((array) $order->order_flags)]);
+            }
+            $this->log($order, 'platform_payment_stale', '系统',
+                '订单金额、平台信息或核对记录已变化，未沿用本次改单的勾选，请录单人重新核对。',
+                ['actor_legacy_id' => $actorId, 'expected_basis' => $expected, 'actual_basis' => $basis,
+                    'revision_changed' => $revisionChanged]);
+            return false;
+        }
+
+        $this->saveRecord($order, $basis, $actorId, $verification['confirmed_by'], $verification['confirmed_at'],
+            '录单人随订单修改已核对平台全款。');
+        return true;
+    }
+
+    private function saveRecord(SalesOrder $order, ?array $basis, int $actorId, string $operator, string $confirmedAt, string $content): void
+    {
+        $flags = (array) $order->order_flags;
+        $record = ['revision' => (string) Str::uuid()];
+        if ($basis !== null) $record += [
+            'basis' => $basis,
+            'confirmed_by_legacy_id' => $actorId,
+            'confirmed_by' => $operator,
+            'confirmed_at' => $confirmedAt,
+        ];
+        if ($basis !== null) $record['receipt_snapshot'] = $record;
         $flags[self::FLAG] = $record;
         $order->update(['order_flags' => $flags]);
+        $this->log($order, $basis !== null ? 'platform_payment_confirmed' : 'platform_payment_revoked', $operator, $content,
+            $record + ['actor_legacy_id' => $actorId, 'platform_order_no' => self::orderNumber($order)]);
+    }
+
+    private function log(SalesOrder $order, string $action, string $operator, string $content, array $payload): void
+    {
         SalesOrderLog::create([
             'sales_order_id' => $order->id,
             'order_no_snapshot' => $order->sales_order_no,
-            'action' => $confirmed ? 'platform_payment_confirmed' : 'platform_payment_revoked',
+            'action' => $action,
             'before_status' => $order->order_status,
             'after_status' => $order->order_status,
             'operator' => $operator,
-            'content' => $confirmed ? '录单人已核对平台全款。' : '录单人已撤销平台收款确认。',
-            'payload' => $record + [
-                'actor_legacy_id' => (int) $actor->legacy_id,
-                'platform_order_no' => self::orderNumber($order),
-            ],
+            'content' => $content,
+            'payload' => $payload,
         ]);
     }
 
@@ -121,22 +185,32 @@ final class SalesOrderPlatformPaymentService
         return is_array($receipt) && isset($receipt['basis'], $receipt['confirmed_at']) ? $receipt : null;
     }
 
-    private function basis(SalesOrder $order, array $settlement): ?array
+    public function basisFor(SalesOrder $order, array $settlement): ?array
     {
         $number = self::orderNumber($order);
         if ($number === null || $order->order_status === 'cancelled') return null;
 
-        $basis = [
+        return $this->normalizeBasis([
             'sales_channel_id' => (int) $order->sales_channel_id,
             'platform' => (string) $order->platform,
             'platform2' => (string) $order->platform2,
             'platform_order_no' => $number,
             'customer_id' => (int) $order->customer_id,
             'currency' => (string) $order->currency,
-            'contract_amount' => Money::settle($settlement['contract_amount']),
-            'net_receivable_amount' => Money::settle($settlement['net_receivable_amount']),
-            'refunded_amount' => Money::settle($settlement['refunded_amount']),
-        ];
+            'contract_amount' => $settlement['contract_amount'],
+            'net_receivable_amount' => $settlement['net_receivable_amount'],
+            'refunded_amount' => $settlement['refunded_amount'],
+        ]);
+    }
+
+    private function normalizeBasis(array $basis): array
+    {
+        // MySQL JSON 会重排键，历史金额也有四位小数。只统一顺序和结算精度，其他字段严格比较。
+        foreach (['contract_amount', 'net_receivable_amount', 'refunded_amount'] as $key) {
+            if (isset($basis[$key]) && is_numeric($basis[$key]) && preg_match('/^-?\d+(?:\.\d+)?$/D', (string) $basis[$key])) {
+                $basis[$key] = Money::settle((string) $basis[$key]);
+            }
+        }
         ksort($basis);
         return $basis;
     }

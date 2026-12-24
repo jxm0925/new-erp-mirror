@@ -2,6 +2,7 @@
 
 namespace App\Services\Erp;
 
+use App\Domain\Finance\Money;
 use App\Models\Erp\Item;
 use App\Models\Erp\Product;
 use App\Models\Erp\SalesOrder;
@@ -43,16 +44,7 @@ class SalesOrderLineService
             $existing = !empty($line['id'])
                 ? $order->lines()->lockForUpdate()->findOrFail($line['id'])
                 : null;
-            $splitSource = null;
-            if (!$existing) foreach ($protectedLineSplits as $sourceId => $split) {
-                if (($line['line_uuid'] ?? null) === $split['line_uuid']) $splitSource = $order->lines->firstWhere('id', (int) $sourceId);
-            }
-            // 新增其他商品或只改价/增量时，原商品的物料、单位和生产快照必须继续有效。
-            $data = $existing && in_array((int) $existing->id, $preservedLineIds, true)
-                ? app(SalesOrderChangeApplicationService::class)->normalizeLine($existing, $line) + ['line_no' => $index + 1, 'sort_order' => (int) ($line['sort_order'] ?? $index)]
-                : ($splitSource && (int) $splitSource->sku_id === (int) $line['sku_id'] && (int) $splitSource->product_id === (int) $line['product_id']
-                    ? $this->splitPayload($order, $line, $index, $splitSource)
-                    : $this->payload($order, $line, $index, $existing));
+            [$data, $splitSource] = $this->prepareLine($order, $line, $index, $existing, $preservedLineIds, $protectedLineSplits);
             $drawingSource = $existing ?: ($splitSource && (int) $splitSource->sku_id === (int) $line['sku_id'] ? $splitSource : null);
             // 所有行都在此按服务端解析结果冻结，不能让新行、拆行或保留行直接采信客户端提交的文件快照。
             $data['drawing_snapshot'] = $drawings->snapshot($order, $line, $drawingSource, $actor, $confirmedDrawingSelections, $index);
@@ -90,6 +82,38 @@ class SalesOrderLineService
                 $draftLineUuid
             );
         }
+    }
+
+    /** 拆分后的已发行仍按原价计算。预览复用正式行的计价和扣减方向，不采信客户端的小计或行类型。 */
+    public function changeGoodsAmount(SalesOrder $order, array $lines, array $resetLineIds, array $splits): string
+    {
+        $current = $order->lines->keyBy('id');
+        $preserved = array_diff($current->keys()->all(), $resetLineIds);
+        $total = '0.0000';
+        foreach ($lines as $index => $line) {
+            $existing = $current->get((int) ($line['id'] ?? 0));
+            [$data] = $this->prepareLine($order, $line, $index, $existing, $preserved, $splits);
+            $total = Money::add($total, number_format($data['amount_incl_tax'], 4, '.', ''));
+        }
+        return $total;
+    }
+
+    private function prepareLine(SalesOrder $order, array $line, int $index, ?SalesOrderLine $existing, array $preservedLineIds, array $splits): array
+    {
+        $splitSource = null;
+        if (!$existing) foreach ($splits as $sourceId => $split) {
+            if (($line['line_uuid'] ?? null) === $split['line_uuid']) $splitSource = $order->lines->firstWhere('id', (int) $sourceId);
+        }
+        // 新增其他商品或只改价/增量时，原商品的物料、单位和生产快照必须继续有效。
+        if ($existing && in_array((int) $existing->id, $preservedLineIds, true)) {
+            $data = app(SalesOrderChangeApplicationService::class)->normalizeLine($existing, $line)
+                + ['line_no' => $index + 1, 'sort_order' => (int) ($line['sort_order'] ?? $index)];
+        } elseif ($splitSource && (int) $splitSource->sku_id === (int) $line['sku_id'] && (int) $splitSource->product_id === (int) $line['product_id']) {
+            $data = $this->splitPayload($order, $line, $index, $splitSource);
+        } else {
+            $data = $this->payload($order, $line, $index, $existing);
+        }
+        return [$data, $splitSource];
     }
 
     /** 同一SKU的未发余额沿原物料及单位冻结；改价、改配置不能顺带重解释当前主档。 */

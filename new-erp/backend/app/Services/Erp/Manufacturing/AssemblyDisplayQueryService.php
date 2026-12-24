@@ -14,6 +14,8 @@ use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderAttachment;
 use App\Models\Erp\SalesOrderChange;
 use App\Services\Erp\ErpUserProjectionService;
+use App\Services\Erp\Notification\ScreenNoticePayload;
+use App\Services\Erp\Sales\SalesOrderProgressQueryService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Arr;
@@ -29,6 +31,7 @@ use Illuminate\Support\Facades\Storage;
 final class AssemblyDisplayQueryService
 {
     private const CONFIG_FIELDS = ['bom_option_items', 'bom_options_text', 'config_summary'];
+    private const ALERT_FIELDS = ['block_type', 'block_reason', 'pause_reason'];
 
     private const STATES = [
         'wait' => ['released'],
@@ -91,14 +94,13 @@ final class AssemblyDisplayQueryService
         $rows = $this->buildOrderGroupRows($groupRows);
         $groupPage->setCollection(collect($rows));
 
-        // 2. 顶部统计：今日工单数 & 关联订单应收金额（按订单去重）
+        // 免登录端仅统计生产数量。告警数按同一组检索条件下的工单计算，不能用本页订单组数代替。
         $type = $filters['type'] ?? 'all';
         $today = $this->base($type)->whereDate('erp_mfg_work_orders.created_at', now()->toDateString());
         $stats = [
-            'today_orders' => (clone $today)->count(),
-            'sales_amount' => (string) SalesOrder::query()
-                ->whereIn('id', (clone $today)->whereNotNull('erp_mfg_work_orders.sales_order_id')->select('erp_mfg_work_orders.sales_order_id'))
-                ->sum('final_receivable_amount'),
+            'today_orders' => $today->count(),
+            'blocked' => $this->filtered(['status' => 'blocked'] + $filters)->count(),
+            'paused' => $this->filtered(['status' => 'paused'] + $filters)->count(),
         ];
 
         // 3. 当天交期且仍有待接单工序的紧急催办工单
@@ -118,7 +120,7 @@ final class AssemblyDisplayQueryService
                 'id' => $wo->id,
                 'work_order_no' => $wo->work_order_no,
                 'sales_order_no' => $wo->sales_order_no,
-                'product_name' => $wo->product_name ?: $wo->item_name,
+                'product_name' => ScreenNoticePayload::safeText($wo->product_name ?: $wo->item_name),
                 'wait_seconds' => $wo->released_at ? max(0, (int) $wo->released_at->diffInSeconds(now(), false)) : null,
             ])->all(),
             'server_time' => now()->toIso8601String(),
@@ -157,7 +159,7 @@ final class AssemblyDisplayQueryService
             $groupRow['device_name'] = $selectedWo['product_name'];
             $groupRow['quantity'] = $selectedWo['planned_qty'];
             $groupRow['unit'] = $selectedWo['unit_name'];
-            $groupRow = array_replace($groupRow, Arr::only($selectedWo, self::CONFIG_FIELDS));
+            $groupRow = array_replace($groupRow, Arr::only($selectedWo, [...self::CONFIG_FIELDS, ...self::ALERT_FIELDS]));
         }
 
         return $groupRow;
@@ -421,7 +423,7 @@ final class AssemblyDisplayQueryService
                     $woDrawings[$wo->id] ?? [],
                     $order,
                     $orderAttachments[$order?->id ?? 0] ?? []
-                ) + ($configsByLine[$lineId] ?? BomOptionDisplay::fromSnapshot($wo->bom_snapshot));
+                ) + ($configsByLine[$lineId] ?? $this->publicConfig($wo->bom_snapshot));
 
                 foreach ($childModels as $childWo) {
                     $walk($childWo, $depth + 1, $wo, $lineId);
@@ -483,21 +485,21 @@ final class AssemblyDisplayQueryService
                     if (($line->line_status ?? null) === 'removed') {
                         continue;
                     }
-                    $lName = $line->product_name ?: $line->item_name ?: $line->sku_name ?: '商品';
+                    $lName = ScreenNoticePayload::safeText($line->product_name ?: $line->item_name ?: $line->sku_name) ?: '商品';
                     $lNo = $line->line_no ?: 1;
-                    $customDesc = trim((string) ($line->customization_description ?: data_get($line->configuration_snapshot, 'special_custom_description')));
-                    $lRemark = trim((string) $line->remark);
+                    $customDesc = ScreenNoticePayload::safeText((string) ($line->customization_description ?: data_get($line->configuration_snapshot, 'special_custom_description')));
+                    $lRemark = ScreenNoticePayload::safeText($line->remark);
                     // 看板已有独立电压、水泵标签，行说明只追加其余选配。
                     $options = array_column($configsByLine[$line->id]['bom_option_items'] ?? [], 'text', 'code');
                     $parts = array_filter([
-                        $lRemark !== '' ? $lRemark : null,
-                        $customDesc !== '' ? '定制：'.$customDesc : null,
+                        $lRemark,
+                        filled($customDesc) ? '定制：'.$customDesc : null,
                         ...array_values(Arr::except($options, ['electric', 'need_pump'])),
                     ]);
                     if ($parts) {
                         $lineRemarks[] = "第{$lNo}行 [{$lName}]：".implode('；', array_unique($parts));
                     }
-                    $electric = $options['electric'] ?? $line->electric;
+                    $electric = $options['electric'] ?? ScreenNoticePayload::safeText($line->electric);
                     if (filled($electric)) {
                         $electricLabels[] = trim((string) $electric);
                     }
@@ -531,9 +533,9 @@ final class AssemblyDisplayQueryService
                 'is_overdue' => $this->isOverdue($dueDate, collect($orderedWoNodes)),
                 'electric_label' => $electricLabels ? implode(' / ', array_values(array_unique($electricLabels))) : $baseRow['electric_label'],
                 'need_pump_label' => $pumpLabels ? implode(' / ', array_values(array_unique($pumpLabels))) : $baseRow['need_pump_label'],
-                'logistics_requirement' => $order?->logistics_requirement ?: ($baseRow['production_remarks']['logistics'] ?? null),
-                'order_remark' => ($order?->order_remark ?: $order?->remark) ?: $primaryWo->remark,
-                'customer_remark' => $order?->customer_remark,
+                'logistics_requirement' => ScreenNoticePayload::safeText($order?->logistics_requirement) ?: ($baseRow['production_remarks']['logistics'] ?? null),
+                'order_remark' => ScreenNoticePayload::safeText(($order?->order_remark ?: $order?->remark) ?: $primaryWo->remark),
+                'customer_remark' => ScreenNoticePayload::safeText($order?->customer_remark),
                 'line_remarks' => $lineRemarks,
                 'has_changed' => $changesForOrder->isNotEmpty(),
                 'change_count' => $changesForOrder->count(),
@@ -737,6 +739,7 @@ final class AssemblyDisplayQueryService
             }
         }
         $mergedDrawings = collect(array_merge($directDrawings, $lineDrawings))->unique('url')->values()->all();
+        $requirement = ScreenNoticePayload::safeText($wo->special_requirement);
 
         return [
             'id' => $wo->id,
@@ -747,11 +750,11 @@ final class AssemblyDisplayQueryService
             'parent_work_order_id' => $parentWo?->id,
             'parent_work_order_no' => $parentWo?->work_order_no,
             'role_label' => $roleLabel,
-            'product_name' => $wo->product_name ?: $wo->item_name,
-            'item_name' => $wo->item_name,
+            'product_name' => ScreenNoticePayload::safeText($wo->product_name ?: $wo->item_name),
+            'item_name' => ScreenNoticePayload::safeText($wo->item_name),
             'item_code' => $wo->item_code,
-            'sku_name' => $wo->sku_name,
-            'specification' => $specInfo['specification'],
+            'sku_name' => ScreenNoticePayload::safeText($wo->sku_name),
+            'specification' => ScreenNoticePayload::safeText($specInfo['specification']),
             'planned_qty' => $this->qty($plannedQty),
             'completed_qty' => $this->qty($completedQty),
             'stored_qty' => $this->qty($storedQty),
@@ -759,19 +762,18 @@ final class AssemblyDisplayQueryService
             'unit_name' => $unitName,
             'status' => $wo->status,
             'status_label' => $this->displayStatus($wo),
+            ...$this->alertFields($wo),
             'is_urgent' => (bool) $wo->is_urgent,
             'priority' => (int) ($wo->priority ?: 3),
             'required_date' => $wo->required_date?->toDateString() ?: $wo->planned_finish_date?->toDateString(),
-            'semi_text' => $semiText,
+            'semi_text' => ScreenNoticePayload::safeText($semiText),
             'semi_ready' => $semiReady,
             'kitting_text' => $kittingText,
             'kitting_type' => $kittingType,
             'shortage_count' => $shortCount,
             'wo_remark' => collect([
-                $wo->remark,
-                $wo->special_requirement ? '特殊工艺要求：'.$wo->special_requirement : null,
-                $wo->pause_reason ? '暂停原因：'.$wo->pause_reason : null,
-                $wo->block_reason ? '阻塞原因：'.$wo->block_reason : null,
+                ScreenNoticePayload::safeText($wo->remark),
+                $requirement ? '特殊工艺要求：'.$requirement : null,
             ])->filter()->unique()->implode('；') ?: null,
             'operations' => $operations,
             'units' => $units,
@@ -780,9 +782,26 @@ final class AssemblyDisplayQueryService
         ];
     }
 
+    private function alertFields(MfgWorkOrder $wo): array
+    {
+        // 原因独立于备注，仅发布当前状态对应的内容，恢复后不能从历史备注继续显示旧告警。
+        $alert = SalesOrderProgressQueryService::productionBlock($wo);
+        $type = $alert['type'] ?? null;
+        $reason = ScreenNoticePayload::safeText($alert['reason'] ?? null) ?? '请联系生产负责人查看原因';
+
+        return [
+            'block_type' => $type,
+            'block_reason' => $type === 'blocked' ? $reason : null,
+            'pause_reason' => $type === 'paused' ? $reason : null,
+        ];
+    }
+
     private function displayStatus(MfgWorkOrder $wo): string
     {
-        if ($wo->status === 'planned') return $wo->tech?->status === 'pending' ? '待技术确认' : '待下达';
+        if ($wo->status === 'planned') {
+            if (SalesOrderProgressQueryService::productionBlock($wo)) return '生产受阻（停在计划）';
+            return $wo->tech?->status === 'pending' ? '待技术确认' : '待下达';
+        }
         return WorkOrderQueryService::STATUS_LABELS[$wo->status] ?? $wo->status;
     }
 
@@ -818,7 +837,14 @@ final class AssemblyDisplayQueryService
 
         $status = $filters['status'] ?? 'all';
         if ($status === 'all') {
+            // 原有“全部”包含未下达的计划工单，仍保留待技术确认和普通计划。
             $query->where('erp_mfg_work_orders.status', '!=', 'cancelled');
+        } elseif ($status === 'blocked') {
+            $query->where('erp_mfg_work_orders.status', 'planned')
+                ->whereNotNull('erp_mfg_work_orders.block_reason')
+                ->where('erp_mfg_work_orders.block_reason', 'regexp', '[^[:space:]]');
+        } elseif ($status === 'paused') {
+            $query->where('erp_mfg_work_orders.status', 'paused');
         } elseif ($type === 'testing') {
             $jobs = $this->shippingStates()->select('work_order_id');
             if ($status === 'wait') {
@@ -1180,17 +1206,19 @@ final class AssemblyDisplayQueryService
         $snapshot = $this->snapshot($data);
         $products = $snapshot['products'];
         $matchedProduct = $line ? collect($products)->firstWhere('id', $line->id) : null;
-        $config = $matchedProduct ? Arr::only($matchedProduct, self::CONFIG_FIELDS) : BomOptionDisplay::fromSnapshot($wo->bom_snapshot);
+        $config = $matchedProduct ? Arr::only($matchedProduct, self::CONFIG_FIELDS) : $this->publicConfig($wo->bom_snapshot);
         $options = array_column($config['bom_option_items'], 'text', 'code');
+        $requirement = ScreenNoticePayload::safeText($wo->special_requirement);
+        $deviceName = ScreenNoticePayload::safeText($wo->product_name ?: $wo->item_name);
         if (! $order) {
             $products = [[
                 'id' => $wo->id,
-                'name' => $wo->product_name ?: $wo->item_name,
+                'name' => $deviceName,
                 'quantity' => $wo->planned_qty,
                 'unit' => $wo->unit_name,
                 'remark' => $config['bom_options_text']
-                    ? collect([$wo->special_requirement, $config['bom_options_text']])->filter(fn ($part) => filled($part))->unique()->implode("\n")
-                    : $wo->special_requirement,
+                    ? collect([$requirement, $config['bom_options_text']])->filter(fn ($part) => filled($part))->unique()->implode("\n")
+                    : $requirement,
                 'attachments' => $drawings,
             ] + $config];
         } else {
@@ -1212,25 +1240,26 @@ final class AssemblyDisplayQueryService
             'sales_order_id' => $order?->id ?: $wo->sales_order_id,
             'sales_order_no' => $order?->sales_order_no ?: $wo->sales_order_no,
             'status_label' => $this->displayStatus($wo),
+            ...$this->alertFields($wo),
             'tags' => $tags,
             'production_remarks' => [
                 'welding' => null,
-                'process' => $wo->special_requirement,
-                'logistics' => $order?->logistics_requirement,
+                'process' => $requirement,
+                'logistics' => ScreenNoticePayload::safeText($order?->logistics_requirement),
             ],
             'salesperson' => $salespeople[(int) $order?->sales_user_legacy_id]['display_name'] ?? null,
             'customer_name' => $snapshot['customer_name'] ?: $wo->customer_name,
             'customer_phone' => $snapshot['customer_phone'],
-            'device_name' => $wo->product_name ?: $wo->item_name,
+            'device_name' => $deviceName,
             'quantity' => $wo->planned_qty,
             'unit' => $wo->unit_name,
             'order_note' => collect([
                 $snapshot['order_note'],
-                $wo->remark,
-                $wo->special_requirement ? '工单特殊要求：'.$wo->special_requirement : null,
+                ScreenNoticePayload::safeText($wo->remark),
+                $requirement ? '工单特殊要求：'.$requirement : null,
             ])->filter()->unique()->implode("\n") ?: null,
             'need_pump_label' => $options['need_pump'] ?? $this->pumpLabel($wo->sales_order_line_id ? $line?->need_pump : $order?->need_pump),
-            'electric_label' => $options['electric'] ?? ($line?->electric ?: $order?->electric),
+            'electric_label' => $options['electric'] ?? ScreenNoticePayload::safeText($line?->electric ?: $order?->electric),
             'platform_name' => $order?->sales_channel_name_snapshot ?: $order?->platform,
             'address' => $snapshot['address'],
             'stage_name' => $shippingStage ?: implode('、', $stages),
@@ -1245,7 +1274,7 @@ final class AssemblyDisplayQueryService
             'customer_name' => ($data['customer_name_snapshot'] ?? null) ?: ($data['customer_name'] ?? null),
             'customer_phone' => ($data['contact_phone_snapshot'] ?? null) ?: (($data['contact_phone'] ?? null) ?: ($data['customer_phone'] ?? null)),
             'address' => ($data['full_address'] ?? null) ?: (($data['address'] ?? null) ?: data_get($data, 'shipping_address_snapshot.full_address')),
-            'order_note' => WorkshopOrderChangeDisplay::safeText((string) (($data['order_remark'] ?? null) ?: ($data['remark'] ?? ''))) ?: null,
+            'order_note' => ScreenNoticePayload::safeText((string) (($data['order_remark'] ?? null) ?: ($data['remark'] ?? ''))),
             'products' => collect($data['lines'] ?? [])
                 ->reject(fn ($line) => ($line['line_status'] ?? null) === 'removed')
                 ->map(fn ($line) => $this->product($line))->values()->all(),
@@ -1261,9 +1290,29 @@ final class AssemblyDisplayQueryService
         };
     }
 
+    private function publicConfig(mixed $snapshot, ?string $electric = null, ?bool $needPump = null): array
+    {
+        $config = BomOptionDisplay::fromSnapshot($snapshot, $electric, $needPump);
+        if (! $config['bom_option_items']) {
+            $config['config_summary'] = ScreenNoticePayload::safeText($config['config_summary']);
+            return $config;
+        }
+
+        // 动态选配的编码、名称和值都可能来自原订单。敏感选项必须整体丢弃，不能只隐藏标签、留下裸数值。
+        $items = array_values(array_filter($config['bom_option_items'], static function (array $item): bool {
+            foreach ($item as $part) {
+                if (ScreenNoticePayload::safeText($part) !== $part) return false;
+            }
+            return true;
+        }));
+        $summary = implode(' · ', array_column($items, 'text')) ?: null;
+
+        return ['bom_option_items' => $items, 'bom_options_text' => $summary, 'config_summary' => $summary];
+    }
+
     private function product(array $line): array
     {
-        $config = BomOptionDisplay::fromSnapshot($line['configuration_snapshot'] ?? null, $line['electric'] ?? null, $line['need_pump'] ?? null);
+        $config = $this->publicConfig($line['configuration_snapshot'] ?? null, $line['electric'] ?? null, $line['need_pump'] ?? null);
         $parts = array_column($config['bom_option_items'], 'text') ?: [
             filled($line['electric'] ?? null) ? '电压：'.$line['electric'] : null,
             $this->pumpLabel($line['need_pump'] ?? null),
@@ -1276,10 +1325,10 @@ final class AssemblyDisplayQueryService
 
         return [
             'id' => $line['id'] ?? null,
-            'name' => $line['product_name'] ?? $line['item_name'] ?? $line['sku_name'] ?? null,
+            'name' => ScreenNoticePayload::safeText($line['product_name'] ?? $line['item_name'] ?? $line['sku_name'] ?? null),
             'quantity' => $line['order_qty'] ?? null,
             'unit' => $line['unit_name_snapshot'] ?? null,
-            'remark' => WorkshopOrderChangeDisplay::safeText((string) $remark) ?: null,
+            'remark' => ScreenNoticePayload::safeText($remark),
             'attachments' => $this->attachments($line),
         ] + $config;
     }

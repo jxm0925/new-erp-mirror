@@ -11,7 +11,7 @@
         <el-form-item label="部门"><el-input :value="owner.department_name || ''" disabled /><small class="crm-sub">随负责人带出</small></el-form-item>
         <el-form-item label="业务线"><el-select v-model="form.business_line" clearable filterable popper-class="crm-select-popper" @change="businessLineEdited = true"><el-option v-for="item in businessLineOptions" :key="item" :value="item" :label="item" /></el-select></el-form-item>
         <el-form-item :label="form.id ? '当前阶段' : '初始阶段'"><el-input :value="(stages.find(item => item.value === form.stage) || {}).label || form.stage_label || ''" disabled /></el-form-item>
-        <el-form-item label="客户池"><el-select v-model="form.customer_pool" clearable popper-class="crm-select-popper"><el-option v-for="item in pools" :key="item" :value="item" :label="item" /></el-select></el-form-item>
+        <el-form-item label="客户池"><el-select v-model="form.customer_pool" clearable popper-class="crm-select-popper" @change="poolEdited = true"><el-option v-for="item in pools" :key="item" :value="item" :label="item" /></el-select></el-form-item>
         <el-form-item label="贸易类型"><el-select v-model="form.trade_type" clearable popper-class="crm-select-popper"><el-option v-for="item in metadata.trade_types || []" :key="item" :value="item" :label="item" /></el-select></el-form-item>
         <el-form-item label="币种"><el-select v-model="form.currency" popper-class="crm-select-popper"><el-option v-for="item in metadata.currencies || []" :key="item" :value="item" :label="item" /></el-select></el-form-item>
         <el-form-item label="预计金额"><erp-money-input v-model="form.expected_amount" placeholder="未填写"><template slot="prepend">{{ form.currency }}</template></erp-money-input></el-form-item>
@@ -29,19 +29,20 @@
 <script>
 import { getCrmOpportunityMetadata, getCrmOpportunity, saveCrmOpportunity, listCrmOpportunityOwners, listCrmLeads, crmError } from '@/api/erp/crm'
 import { getSalesCustomer } from '@/api/erp/sales'
-import { poolNames, inferTradeType, stageOptions } from '@/utils/crmProgress'
+import { poolNames, businessLineOptions, inferTradeType, stageOptions } from '@/utils/crmProgress'
 import { erpDateTime } from '@/utils/dateTime'
 import CustomerPicker from '@/components/sales/CustomerPicker.vue'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import CrmAttachments from './CrmAttachments.vue'
 import '@/styles/crm.css'
-const blank = () => ({ id: null, version: null, customer_id: null, source_lead_id: null, source_lead_version: null, name: '', contact_id: null, owner_legacy_id: null, department_legacy_id: null, business_line: '', customer_pool: '48小时推进池', stage: '', trade_type: '', currency: 'CNY', expected_amount: null, expected_close_date: null, demand_summary: '', next_contact_at: null, next_plan: '', reason: '', request_key: `opportunity-${Date.now()}-${Math.random().toString(36).slice(2)}` })
+const blank = () => ({ id: null, version: null, customer_id: null, source_lead_id: null, source_lead_version: null, name: '', contact_id: null, owner_legacy_id: null, department_legacy_id: null, business_line: '', customer_pool: '', stage: '', trade_type: '', currency: 'CNY', expected_amount: null, expected_close_date: null, demand_summary: '', next_contact_at: null, next_plan: '', reason: '', request_key: `opportunity-${Date.now()}-${Math.random().toString(36).slice(2)}` })
 export default {
   name: 'CrmOpportunityFormDialog',
   components: { CustomerPicker, PagedRecordSelect, CrmAttachments },
-  data: () => ({ visible: false, loading: false, customerLoading: false, saving: false, uploading: false, session: 0, customerSequence: 0, error: '', metadata: {}, form: blank(), customer: {}, owner: {}, contacts: [], sourceLocked: false, sourceRows: [], leadPrefill: null, ownerRows: [], attachments: [], businessLineEdited: false, automaticBusinessLine: '', leadColumns: [{ prop: 'lead_no', label: '线索编号' }, { prop: 'demand_summary', label: '需求' }, { prop: 'owner_name', label: '负责人' }], ownerColumns: [{ prop: 'name', label: '负责销售' }, { prop: 'department_name', label: '部门' }] }),
+  data: () => ({ visible: false, loading: false, customerLoading: false, saving: false, uploading: false, session: 0, customerSequence: 0, error: '', metadata: {}, form: blank(), customer: {}, owner: {}, contacts: [], sourceLocked: false, sourceRows: [], leadPrefill: null, ownerRows: [], attachments: [], savedSelection: {}, poolEdited: false, businessLineEdited: false, automaticBusinessLine: '', leadColumns: [{ prop: 'lead_no', label: '线索编号' }, { prop: 'demand_summary', label: '需求' }, { prop: 'owner_name', label: '负责人' }], ownerColumns: [{ prop: 'name', label: '负责销售' }, { prop: 'department_name', label: '部门' }] }),
   computed: {
-    pools() { return poolNames(this.metadata, 'opportunity', this.form.customer_pool) },
+    department() { return this.form.department_legacy_id || this.owner.department_legacy_id || null },
+    pools() { return poolNames(this.metadata, 'opportunity', this.savedSelection.customer_pool, this.department) },
     stages() { return stageOptions(this.metadata, 'opportunity', this.form, this.form.stage, this.form.stage_label) },
     defaultOwner() {
       const actor = this.metadata.current_user || {}
@@ -60,7 +61,7 @@ export default {
       const leadLines = normalize((this.sourceRows[0] || {}).customer_business_lines)
       return leadLines.length ? leadLines : normalize(this.customer.business_lines)
     },
-    businessLineOptions() { return [...new Set([...(this.metadata.business_lines || []), ...this.sourceBusinessLines, this.form.business_line].filter(Boolean))] }
+    businessLineOptions() { return businessLineOptions(this.metadata, this.department, this.savedSelection.business_line) }
   },
   beforeDestroy() { this.session += 1 },
   methods: {
@@ -79,6 +80,8 @@ export default {
       this.uploading = false
       this.error = ''
       this.form = blank()
+      this.savedSelection = {}
+      this.poolEdited = false
       this.businessLineEdited = false
       this.automaticBusinessLine = ''
       this.customer = {}
@@ -95,6 +98,7 @@ export default {
         this.metadata = meta.data.data || meta.data
         if (detail) {
           this.form = { ...blank(), ...(detail.data.data || detail.data), reason: '' }
+          this.savedSelection = { customer_pool: this.form.customer_pool, business_line: this.form.business_line }
           this.owner = this.form.delegated_owner || { id: this.form.owner_legacy_id, name: this.form.owner_name, department_legacy_id: this.form.department_legacy_id, department_name: this.form.department_name }
           this.ownerRows = [this.owner]
           if (this.form.source_lead) this.sourceRows = [this.form.source_lead]
@@ -202,7 +206,7 @@ export default {
       if (this.automaticBusinessLine && this.form.business_line === this.automaticBusinessLine) this.form.business_line = ''
       this.automaticBusinessLine = ''
       if (this.form.business_line) return
-      if (this.sourceBusinessLines.length === 1) {
+      if (this.sourceBusinessLines.length === 1 && this.businessLineOptions.includes(this.sourceBusinessLines[0])) {
         this.form.business_line = this.sourceBusinessLines[0]
         this.automaticBusinessLine = this.sourceBusinessLines[0]
       }
@@ -212,6 +216,12 @@ export default {
       this.ownerRows = row.id ? [row] : []
       this.form.owner_legacy_id = row.id || null
       this.form.department_legacy_id = row.department_legacy_id || null
+      // 手选、来源线索和代班客户都会设置负责人，在同一入口核对归属部门。
+      if (!this.pools.includes(this.form.customer_pool)) {
+        this.form.customer_pool = !this.form.id && !this.poolEdited && this.pools.includes('48小时推进池') ? '48小时推进池' : ''
+      }
+      if (!this.businessLineOptions.includes(this.form.business_line)) this.form.business_line = ''
+      this.prefillBusinessLine()
       this.initialStage()
     },
     selectOwner(row) {

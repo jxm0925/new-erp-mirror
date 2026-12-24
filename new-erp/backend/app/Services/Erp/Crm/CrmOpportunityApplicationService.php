@@ -2,6 +2,7 @@
 
 namespace App\Services\Erp\Crm;
 
+use App\Models\Erp\BusinessLine;
 use App\Models\Erp\CrmAttachment;
 use App\Models\Erp\CrmDrawingRequest;
 use App\Models\Erp\CrmLead;
@@ -174,14 +175,10 @@ final class CrmOpportunityApplicationService
                     $defaults = $lead ? ['contact_id' => $lead->contact_id,
                         'expected_amount' => $lead->expected_amount, 'currency' => $lead->currency, 'demand_summary' => $lead->demand_summary,
                         'next_contact_at' => $lead->next_contact_at, 'next_plan' => $lead->next_plan] : [];
-                    if ($lead && trim((string) ($data['business_line'] ?? '')) === '') {
-                        $leadLines = CrmBusinessLineOptions::normalize(is_array($lead->customer_business_lines) ? $lead->customer_business_lines : []);
-                        if (count($leadLines) === 1) $data['business_line'] = $leadLines[0];
-                    }
                     $opportunity->fill($defaults + ['currency' => 'CNY']);
                     $opportunity->fill(['opportunity_no' => 'OP'.now()->format('Ymd').strtoupper(Str::random(10)), 'request_key' => $data['request_key'],
                         'customer_id' => $customer->id, 'customer_name' => $customer->customer_name, 'source_lead_id' => $lead?->id,
-                        'source_lead_no' => $lead?->lead_no, 'source_snapshot' => $lead?->attributesToArray(), 'customer_pool' => '48小时推进池', 'trade_type' => $lead?->trade_type, 'status' => 'open',
+                        'source_lead_no' => $lead?->lead_no, 'source_snapshot' => $lead?->attributesToArray(), 'trade_type' => $lead?->trade_type, 'status' => 'open',
                         'stage_entered_at' => now(), 'created_by_legacy_id' => $actor->legacy_id, 'created_by_name' => $this->actorName($actor), 'version' => 1]);
                 }
                 $opportunity->fill(array_intersect_key($data, array_flip(self::EDITABLE)));
@@ -197,20 +194,33 @@ final class CrmOpportunityApplicationService
                     }
                 }
                 $this->setOwner($opportunity, $delegatedOwner ?? (int) ($data['owner_legacy_id'] ?? $opportunity->owner_legacy_id ?? $lead?->owner_legacy_id ?? $actor->legacy_id), $actor, $delegatedOwner);
+                $department = $opportunity->department_legacy_id;
+                $pools = app(CrmCustomerPoolService::class);
                 if (! $id) {
+                    if (!array_key_exists('customer_pool', $data)) {
+                        $opportunity->customer_pool = $pools->defaultFor('opportunity', $department);
+                    }
+                    // 转商机可能换负责人。仅在调用方未指定业务线，且原单一业务线仍适用时自动带入。
+                    if ($lead && !array_key_exists('business_line', $data)) {
+                        $lines = CrmBusinessLineOptions::normalize($lead->customer_business_lines ?? []);
+                        if (count($lines) === 1) {
+                            $opportunity->business_line = BusinessLine::query()->enabledForDepartment($department)->where('name', $lines[0])->value('name');
+                        }
+                    }
                     // 归属确定后才选阶段，来源线索及B端负责人不能被C端默认值覆盖。
                     $stage = app(CrmStageTemplateService::class)->initialStage('opportunity', $opportunity->department_legacy_id);
                     $opportunity->stage = $stage['key'];
                     $opportunity->win_probability = $stage['probability'];
                 }
-                $opportunity->customer_pool = app(CrmCustomerPoolService::class)->assertSelectable($opportunity->customer_pool, 'opportunity', $id ? $opportunity->getOriginal('customer_pool') : null);
+                $opportunity->customer_pool = $pools->assertSelectable($opportunity->customer_pool, 'opportunity', $opportunity->getOriginal('customer_pool'), $department);
+                $opportunity->business_line = CrmBusinessLineOptions::assertSelectable($opportunity->business_line, $department, $opportunity->getOriginal('business_line'));
                 if (!$opportunity->trade_type || ($id && $opportunity->isDirty('department_legacy_id') && !array_key_exists('trade_type', $data))) $opportunity->trade_type = CrmNineStepCatalog::tradeType($opportunity->department_legacy_id);
                 $this->validateContactAndPlan($opportunity);
                 if ($id) $opportunity->version++;
                 $opportunity->save();
-                foreach ($data['files'] ?? [] as $file) {
+                if (!empty($data['files'])) {
                     abort_unless($this->customers->can($actor, 'crm.opportunity.file'), 403, '没有维护商机文件的权限。');
-                    $this->addFile($opportunity, $file, $actor);
+                    $this->addFiles($opportunity, $data['files'], $actor);
                 }
                 $this->log($opportunity, $id ? 'edit' : 'create', $id ? '修改商机资料' : ($lead ? '线索转商机' : '新建商机'), $before, $this->snapshot($opportunity), $data['reason'] ?? null, $actor);
                 if ($lead) {
@@ -307,15 +317,25 @@ final class CrmOpportunityApplicationService
 
     public function saveFile(int $id, array $data, object $actor): CrmOpportunityFile
     {
+        return $this->saveFiles($id, $data, $actor)['files'][0];
+    }
+
+    /** @return array{opportunity: CrmOpportunity, files: list<CrmOpportunityFile>} */
+    public function saveFiles(int $id, array $data, object $actor): array
+    {
         $this->permission($actor, 'crm.opportunity.file');
-        return DB::transaction(function () use ($id, $data, $actor) {
+        abort_if(isset($data['attachment_ids'], $data['attachment_id']), 422, '请仅使用单份或批量附件中的一种方式。');
+        $ids = $data['attachment_ids'] ?? (isset($data['attachment_id']) ? [$data['attachment_id']] : []);
+        abort_unless(is_array($ids) && count($ids) >= 1 && count($ids) <= 10, 422, '每次请选择 1 至 10 份附件。');
+        $rows = array_map(fn ($attachmentId) => ['attachment_id' => $attachmentId] + $data, $ids);
+        return DB::transaction(function () use ($id, $data, $actor, $rows) {
             $opportunity = $this->visible($id, $actor, true);
             $this->version($opportunity, $data);
             abort_unless($this->abilities($opportunity, $actor, true)['file'], 403, '无权维护该商机文件。');
-            $file = $this->addFile($opportunity, $data, $actor);
+            $files = $this->addFiles($opportunity, $rows, $actor);
             $opportunity->version++;
             $opportunity->save();
-            return $file;
+            return compact('opportunity', 'files');
         }, 3);
     }
 
@@ -473,13 +493,33 @@ final class CrmOpportunityApplicationService
         ]);
     }
 
-    private function addFile(CrmOpportunity $opportunity, array $data, object $actor): CrmOpportunityFile
+    /** 商机保存和单独上传共用校验。按主键顺序先锁完整批次，校验全部通过后再按用户选择顺序编号。 */
+    private function addFiles(CrmOpportunity $opportunity, array $rows, object $actor): array
+    {
+        foreach (array_count_values(array_column($rows, 'category')) as $category => $count) {
+            abort_if($category !== 'requirement' && $count > 1, 422, '报价与合同每次仅支持上传 1 份新版本附件。');
+        }
+        $ids = array_map('intval', array_column($rows, 'attachment_id'));
+        abort_if(count(array_unique($ids)) !== count($rows) || min($ids) < 1, 422, '请选择有效且不重复的附件。');
+        $attachments = CrmAttachment::query()->whereKey($ids)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        abort_unless($attachments->count() === count($ids), 422, '附件不存在，请重新上传。');
+        foreach ($attachments as $attachment) {
+            abort_unless(!$attachment->subject_type && !$attachment->subject_id && (int) $attachment->uploaded_by_legacy_id === (int) $actor->legacy_id,
+                403, '只能引用本人上传且尚未绑定的私有附件。');
+            abort_unless($attachment->is_active && !$attachment->removed_at && filled($attachment->storage_path), 422, '附件已失效，请重新上传。');
+        }
+        $files = [];
+        foreach ($rows as $row) {
+            $files[] = $this->addFile($opportunity, $row, $actor, $attachments[(int) $row['attachment_id']]);
+        }
+        return $files;
+    }
+
+    private function addFile(CrmOpportunity $opportunity, array $data, object $actor, CrmAttachment $attachment): CrmOpportunityFile
     {
         abort_if(($data['category'] ?? '') === 'solution', 422, '方案图请先提交绘图需求，由承接技术人员交图。');
         abort_unless(isset(self::FILE_CATEGORIES[$data['category'] ?? '']) && in_array($data['status'] ?? 'pending', ['current', 'pending'], true), 422, '请选择有效的文件类型与状态。');
-        $attachment = CrmAttachment::query()->lockForUpdate()->findOrFail($data['attachment_id']);
-        abort_unless(!$attachment->subject_type && (int) $attachment->uploaded_by_legacy_id === (int) $actor->legacy_id, 403, '只能引用本人上传且尚未绑定的私有附件。');
-        $version = (int) $opportunity->files()->where('category', $data['category'])->max('version_no') + 1;
+        $version = (int) $opportunity->files()->where('category', $data['category'])->orderByDesc('version_no')->lockForUpdate()->value('version_no') + 1;
         $file = CrmOpportunityFile::create(['opportunity_id' => $opportunity->id, 'attachment_id' => $attachment->id,
             'category' => $data['category'], 'version_no' => $version, 'status' => $data['category'] === 'requirement' ? 'current' : ($data['status'] ?? 'pending'), 'note' => $data['note'] ?? null,
             'created_by_legacy_id' => $actor->legacy_id, 'created_by_name' => $this->actorName($actor)]);

@@ -192,13 +192,15 @@
 
 <script>
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
+import cachedPageRoute from '@/utils/cachedPageRoute'
+import { onSystemNotification } from '@/utils/notificationBus'
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import { listProductionTech } from '../../../api/erp/production'
 import { qty, shortDate, errorText } from './mfg-helpers'
 
 
 export default {
-  mixins: [createTabRefreshMixin(function () {
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
     if (!this.loading) this.loadWorkOrders()
     const requests = this.$refs.drawingRequests?.getCurrent()
     // query 会把图纸需求重置到首页，初始化还在读取元数据时由子组件自己加载。
@@ -226,24 +228,60 @@ export default {
     drawingTodoCount() { return this.summary ? (this.summary.drawings_todo || 0) : '—' }
   },
   created() {
-    const { mode, status, keyword, page } = this.$route.query
-    if (this.canDraw && (mode === 'drawings' || (!mode && status === undefined))) this.mode = 'drawings'
-    if (this.tabs.some(tab => tab.value === status)) this.filters.status = status
-    if (typeof keyword === 'string') this.filters.keyword = keyword
-    if (Number.isSafeInteger(Number(page)) && Number(page) > 0) this.page = Number(page)
-    this.loadWorkOrders()
+    this.stopNotifications = ['pushed', 'resolved'].map(event => onSystemNotification(event, this.onDrawingNotification))
+    this.applyPageRoute()
   },
-  beforeDestroy() { this.sequence += 1 },
+  beforeDestroy() {
+    this.sequence += 1
+    this.stopNotifications.forEach(stop => stop())
+  },
+  watch: {
+    'pageRoute.fullPath'() {
+      if (this.isPageRouteActive) this.applyPageRoute()
+    }
+  },
   methods: {
     qty,
     shortDate,
+    applyPageRoute() {
+      const route = this.pageRoute
+      const { mode, status, keyword, page, request_id: rawId } = route.query
+      const requestId = typeof rawId === 'string' && /^[1-9]\d*$/.test(rawId) && Number.isSafeInteger(Number(rawId)) ? Number(rawId) : null
+      if (this.canDraw && (requestId || mode === 'drawings' || (!mode && status === undefined))) {
+        // 清掉一次性参数后仍在原页签，不重复加载。新挂载的子组件会在元数据就绪后自行加载。
+        if (this.mode === 'drawings' && !requestId) return
+        this.mode = 'drawings'
+        this.$refs.drawingRequests?.getCurrent()?.load()
+        if (requestId) {
+          this.$nextTick(() => {
+            if (this._isDestroyed || this.$route !== route || !this.$refs.drawingRequests) return
+            this.$refs.drawingRequests.open(requestId)
+            const query = { ...route.query, mode: 'drawings' }
+            delete query.request_id
+            this.$router.replace({ path: route.path, query, hash: route.hash }).catch(() => {})
+          })
+        }
+      } else {
+        this.mode = 'workorders'
+        this.filters.status = this.tabs.some(tab => tab.value === status) ? status : 'pending'
+        this.filters.keyword = typeof keyword === 'string' ? keyword : ''
+        this.page = Number.isSafeInteger(Number(page)) && Number(page) > 0 ? Number(page) : 1
+      }
+      this.loadWorkOrders()
+    },
+    onDrawingNotification(payload) {
+      if (!this.isPageRouteActive) return
+      if (payload?.category !== 'drawing_request' && !(Array.isArray(payload?.categories) && payload.categories.includes('drawing_request'))) return
+      this.loadWorkOrders({ silent: true })
+      if (this.mode === 'drawings') this.$refs.drawingRequests?.getCurrent()?.load()
+    },
     load() {
       if (this.mode === 'drawings' && this.$refs.drawingRequests) this.$refs.drawingRequests.query()
       return this.loadWorkOrders()
     },
-    async loadWorkOrders() {
+    async loadWorkOrders(options) {
       const sequence = ++this.sequence
-      this.loading = true
+      if (!options?.silent) this.loading = true
       try {
         const params = {
           page: this.page,
@@ -254,12 +292,12 @@ export default {
         const { data } = await listProductionTech(params)
         if (sequence !== this.sequence) return
         const lastPage = Math.max(1, Math.ceil((data.total || 0) / 10))
-        if (this.page > lastPage) { this.page = lastPage; await this.loadWorkOrders(); return }
+        if (this.page > lastPage) { this.page = lastPage; await this.loadWorkOrders(options); return }
         this.rows = data.data || []
         this.total = data.total || 0
         this.summary = data.summary || null
       } catch (e) {
-        if (sequence !== this.sequence) return
+        if (sequence !== this.sequence || options?.silent) return
         this.rows = []
         this.total = 0
         this.summary = null

@@ -183,7 +183,9 @@ final class OrderTemporaryBomService
             $changes[$m->id] = $pick;
             $details[] = $m->component_item_name.'×'.$pick['qty'].$m->unit_name;
         }
-        $old = collect($positions)->groupBy('id');
+        // 销售新增和选配规则行都还没有明细 ID。同料可以分多个位置，不能在空 ID 下按物料取首行。
+        $old = collect($positions)->groupBy(fn ($row) => isset($row['id'])
+            ? 'id:'.$row['id'] : 'path:'.($row['position_path'] ?? $row['position_uid'] ?? ''));
         $existing = $bom->items()->lockForUpdate()->get()->keyBy('id');
         $lineNo = (int) $existing->max('line_no');
         $used = array_fill_keys($existing->pluck('position_uid')->all(), true);
@@ -193,11 +195,15 @@ final class OrderTemporaryBomService
             $change = $changes[$material->id] ?? null;
             $item = $items->get($material->component_item_id);
             $operation = $operations->get($material->work_order_operation_id);
-            $line = $existing->get($material->bom_item_id);
-            $base = $old->get($material->bom_item_id, collect())->first(fn ($row) =>
+            $line = $material->bom_item_id ? $existing->get($material->bom_item_id) : null;
+            $key = $material->bom_item_id ? 'id:'.$material->bom_item_id : 'path:'.$material->position_path;
+            $base = ! empty($change['is_new']) ? [] : ($old->get($key, collect())->first(fn ($row) =>
                 (int) $row['component_item_id'] === (int) $material->component_item_id
                 && (! $material->position_path || ($row['position_path'] ?? $row['position_uid'] ?? null) === $material->position_path)
-            ) ?? [];
+            ) ?? []);
+            if (! $op && ! $material->bom_item_id && (! $material->position_path || ! $base)) {
+                throw new WorkOrderDomainException('temporary_bom_changed', '无法核对本单新增物料的位置，请重新确认生产用料。', 409);
+            }
             if (! $create && ! $line && empty($change['is_new'])) {
                 throw new WorkOrderDomainException('temporary_bom_changed', '临时 BOM 明细已变化，请核对工单用料。', 409);
             }

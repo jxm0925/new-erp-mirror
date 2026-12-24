@@ -25,8 +25,21 @@ final class CrmSalesDelegationService
 
     public function activeOwners(object $actor): Builder
     {
+        return $this->activeDelegations()->where('g.delegate_legacy_id', $actor->legacy_id)->select('g.owner_legacy_id');
+    }
+
+    /** @return int[] */
+    public function activeDelegateIds(int $ownerId): array
+    {
+        return $this->activeDelegations()->where('g.owner_legacy_id', $ownerId)->distinct()
+            ->pluck('g.delegate_legacy_id')->map(fn ($id) => (int) $id)->all();
+    }
+
+    // 线索可见范围和通知收件人须使用同一套双向校验，调岗或停用后不能继续接收原部门线索。
+    private function activeDelegations(): Builder
+    {
         $today = today()->toDateString();
-        $query = DB::table(self::TABLE.' as g')->where('g.delegate_legacy_id', $actor->legacy_id)->whereNull('g.ended_at')
+        $query = DB::table(self::TABLE.' as g')->whereNull('g.ended_at')
             ->where('g.effective_from', '<=', $today)->where('g.effective_to', '>=', $today);
         foreach (['owner', 'delegate'] as $party) {
             $query->join("erp_legacy_admin_users as {$party}_user", "{$party}_user.legacy_id", '=', "g.{$party}_legacy_id")
@@ -37,7 +50,7 @@ final class CrmSalesDelegationService
                 ->where(fn ($q) => $q->whereNull("{$party}_staff.effective_from")->orWhere("{$party}_staff.effective_from", '<=', $today))
                 ->where(fn ($q) => $q->whereNull("{$party}_staff.effective_to")->orWhere("{$party}_staff.effective_to", '>=', $today));
         }
-        return $query->select('g.owner_legacy_id');
+        return $query;
     }
 
     private function departments(object $actor): array

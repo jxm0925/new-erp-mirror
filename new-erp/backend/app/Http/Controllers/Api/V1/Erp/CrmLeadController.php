@@ -39,7 +39,8 @@ final class CrmLeadController extends Controller
         $ids = array_unique(array_merge($entryDepartmentIds, $poolDepartmentIds));
         $query = CrmLead::query();
         $this->leads->applyVisible($query, $actor);
-        $channels = array_values(array_unique(array_merge(array_keys(CrmLeadApplicationService::CHANNELS), $grant?->channels ?? [], (clone $query)->whereNotNull('source_channel')->distinct()->pluck('source_channel')->all())));
+        $metadata = CrmNineStepCatalog::metadata('lead');
+        $channels = array_values(array_unique(array_merge($metadata['source_channels'], $grant?->channels ?? [], (clone $query)->whereNotNull('source_channel')->distinct()->pluck('source_channel')->all())));
         $dictionaries = [];
         foreach (['lead_type', 'trade_type'] as $field) $dictionaries[$field] = (clone $query)->whereNotNull($field)->distinct()->limit(100)->pluck($field)->all();
         $dictionaries['customer_tags'] = (clone $query)->whereNotNull('customer_tags')->select('customer_tags')->limit(500)->get()->pluck('customer_tags')->flatten()->unique()->values()->all();
@@ -57,7 +58,7 @@ final class CrmLeadController extends Controller
             || ($grant && in_array('claim', $grant->actions, true)));
         return response()->json(['data' => [
             'can_self_delegate' => $isSales,
-            ...CrmNineStepCatalog::metadata('lead'), 'statuses' => CrmLeadApplicationService::STATUSES,
+            ...$metadata, 'statuses' => CrmLeadApplicationService::STATUSES,
             'source_channels' => $channels, 'trade_types' => array_values(array_unique(array_merge(['内贸销售', '内贸业务', '外贸'], $dictionaries['trade_type']))),
             'lead_types' => array_values(array_unique(array_merge(['普通咨询'], $dictionaries['lead_type']))),
             'customer_tags' => $dictionaries['customer_tags'], 'custom_tags' => $dictionaries['custom_tags'],

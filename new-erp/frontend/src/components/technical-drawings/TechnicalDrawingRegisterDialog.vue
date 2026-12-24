@@ -23,7 +23,21 @@
             <el-form-item label="图纸编号"><el-input value="整套图纸保存后自动生成一个图号" readonly /></el-form-item>
             <el-form-item label="图纸名称" prop="drawing_name"><el-input v-model.trim="form.drawing_name" maxlength="200" /></el-form-item>
           </template>
-          <el-form-item v-else label="图纸编号" prop="drawing_id" class="full"><paged-record-select :key="'drawing-' + session" v-model="form.drawing_id" :request="loadCandidates" :params="candidateParams" :columns="drawingColumns" :label="drawingLabel" :selected-rows="selectedDrawings" :disabled="lockedDrawing || saving || loading || validating" title="选择图纸" placeholder="选择图号 / 图纸名称" @select="selectDrawing" /></el-form-item>
+          <el-form-item v-else label="图纸编号" prop="drawing_id" class="full" :title="selectedDrawing ? drawingLabel(selectedDrawing) : null">
+            <paged-record-select
+              :key="'drawing-' + session"
+              v-model="form.drawing_id"
+              :request="loadCandidates"
+              :params="candidateParams"
+              :columns="drawingColumns"
+              :label="drawingLabel"
+              :selected-rows="selectedDrawings"
+              :disabled="lockedDrawing || saving || loading || validating"
+              title="选择图纸"
+              placeholder="选择图号 / 图纸名称 / 客户 / 销售 / 商机编号"
+              @select="selectDrawing"
+            />
+          </el-form-item>
           <el-form-item v-if="form.action === 'reuse'" label="图纸版本" prop="revision_id" class="full"><paged-record-select :key="'revision-' + session" v-model="form.revision_id" :request="loadRevisions" :params="revisionParams" :disabled="!form.drawing_id || saving || loading || validating" :columns="revisionColumns" :label="revisionLabel" title="选择已有版本" placeholder="选择已完成的图纸版本" /></el-form-item>
           <template v-else>
             <el-form-item label="绘制人" prop="designer_legacy_id"><el-input v-if="isDrawingRequest" :value="designer.name || '本人'" disabled /><paged-record-select v-else v-model="form.designer_legacy_id" :request="loadEmployees" :params="candidateParams" :selected-rows="designer.id ? [designer] : []" :columns="employeeColumns" :label="employeeLabel" :disabled="saving || loading || validating" title="选择绘制人" placeholder="选择实际完成人" /></el-form-item>
@@ -68,7 +82,19 @@ const blank = () => ({ action: 'new', drawing_name: '', files: [], drawing_id: n
 export default {
   name: 'TechnicalDrawingRegisterDialog',
   components: { PagedRecordSelect },
-  data: () => ({ visible: false, loading: false, saving: false, validating: false, session: 0, fileSequence: 0, fileLoadSequence: 0, filesLoading: false, filesReady: false, filesError: '', previousVersion: null, replacementKey: null, sourceConflict: false, lockedDrawing: false, modificationOpinion: '', modificationVersion: null, returnRequestRevisionId: null, source: {}, sourceLabel: '', fileName: '', metadata: {}, designer: {}, form: blank(), selectedDrawings: [], selectedDrawing: null, error: '', command: null, employeeColumns: [{ prop: 'name', label: '姓名' }, { prop: 'department_name', label: '部门' }], drawingColumns: [{ prop: 'drawing_no', label: '图纸编号' }, { prop: 'drawing_name', label: '图纸名称' }, { prop: 'current_version', label: '当前版本' }], revisionColumns: [{ prop: 'version_no', label: '版本', format: row => `V${row.version_no}` }, { prop: 'designer_name', label: '绘制人' }, { prop: 'completed_date', label: '完成日期' }, { prop: 'file_count', label: '文件数量' }] }),
+  data: () => ({
+    visible: false, loading: false, saving: false, validating: false, session: 0, fileSequence: 0, fileLoadSequence: 0, filesLoading: false, filesReady: false, filesError: '', previousVersion: null, replacementKey: null, sourceConflict: false, lockedDrawing: false, modificationOpinion: '', modificationVersion: null, returnRequestRevisionId: null, source: {}, sourceLabel: '', fileName: '', metadata: {}, designer: {}, form: blank(), selectedDrawings: [], selectedDrawing: null, error: '', command: null,
+    employeeColumns: [{ prop: 'name', label: '姓名' }, { prop: 'department_name', label: '部门' }],
+    drawingColumns: [
+      { prop: 'drawing_no', label: '图纸编号', width: 148 },
+      { prop: 'drawing_name', label: '图纸名称', width: 142 },
+      { prop: 'sales_user_name', label: '销售', width: 78, format: row => row.sales_user_name || '—' },
+      { prop: 'customer_name', label: '客户名称', width: 134, format: row => row.customer_name || '—' },
+      { prop: 'opportunity_no', label: '商机编号', width: 182, format: row => row.opportunity_no || '—' },
+      { prop: 'current_version', label: '当前版本', width: 82, format: row => row.current_version ? `V${row.current_version}` : '—' }
+    ],
+    revisionColumns: [{ prop: 'version_no', label: '版本', format: row => `V${row.version_no}` }, { prop: 'designer_name', label: '绘制人' }, { prop: 'completed_date', label: '完成日期' }, { prop: 'file_count', label: '文件数量' }]
+  }),
   computed: {
     isDrawingRequest() { return this.source.type === 'drawing_request' },
     candidateParams() { return { source: this.reuseSource } },
@@ -90,7 +116,11 @@ export default {
     loadCandidates: listTechnicalDrawingCandidates,
     loadRevisions(params) { return listTechnicalDrawingRevisions(this.form.drawing_id, params) },
     employeeLabel: row => row.name,
-    drawingLabel: row => `${row.drawing_no} · ${row.drawing_name}`,
+    drawingLabel(row) {
+      const drawing = [row.drawing_no, row.drawing_name].filter(Boolean).join(' · ')
+      const ownership = [row.customer_name, row.sales_user_name, row.opportunity_no].filter(Boolean).join(' / ')
+      return ownership ? `${drawing}（${ownership}）` : drawing
+    },
     revisionLabel: row => `V${row.version_no} · ${row.designer_name} · ${row.completed_date}`,
     async open(options) {
       if (this.saving || this.validating) return

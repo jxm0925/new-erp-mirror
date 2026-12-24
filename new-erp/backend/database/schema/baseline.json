@@ -2,6 +2,9 @@
   "format": 1,
   "source_server_version": "8.0.12",
   "tables": {
+    "erp_crm_source_channels": "2026_12_24_000003_create_erp_crm_source_channels_table",
+    "erp_system_notifications": "2026_12_24_000001_create_erp_system_notifications_table",
+    "erp_screen_notifications": "2026_12_24_000002_create_erp_screen_notifications_table",
     "erp_payment_requests": "2026_12_23_000010_create_erp_payment_requests_table",
     "erp_payment_request_refunds": "2026_12_23_000011_create_erp_payment_request_refunds_table",
     "erp_payment_request_logs": "2026_12_23_000012_create_erp_payment_request_logs_table",
@@ -305,6 +308,11 @@
     "erp_crm_cockpit_scopes": "2026_11_22_000003_create_erp_crm_cockpit_scopes_table"
   },
   "migration_sha256": {
+    "2026_12_24_000003_create_erp_crm_source_channels_table": "3fee5b7a1685c4fce51790db254c9041234b6d6cdec1c4743e6f761568541869",
+    "2026_11_27_000001_create_erp_business_lines_table": "a5a6498b7924a12174f496a3a2c3c76e81c4ccdb2d9c73668da1bb774f14de93",
+    "2026_11_28_000001_create_erp_crm_customer_pools_table": "6b2abff977352c49e2170b3ba5c054005171a10bd20c1c5fa772225aa09aaf56",
+    "2026_12_24_000001_create_erp_system_notifications_table": "ee5b7b21c8fa812214f2efe501b75057bae3612a172dc82bc3eb2a5b7c6391af",
+    "2026_12_24_000002_create_erp_screen_notifications_table": "135058c1e3b4b96a128766b8131fa6459ef18f345cb55acc26c7372dacbb94c9",
     "2026_11_03_000001_create_erp_mfg_cutting_runs_table": "7a2e10bbbcd55bb944b2a4e07f64016c464cd1ec9fd387b872f92f6cf6bddc07",
     "2026_12_23_000001_add_free_stock_cutting_runs": "e15825e82d8eb760ca38c5abd36e62052c01342f9033ccde6b3b73fb9744de3f",
     "2026_12_23_000010_create_erp_payment_requests_table": "8393920c245ebdf7a13c28167196478ab4c8dc8c61f51031c784c518bacc3e39",

@@ -94,11 +94,24 @@ final class SalesOrderFulfillmentPolicy
     public static function confirmationRequirements(array $header, array $lines): array
     {
         $delivery = self::requiresDelivery($lines);
-        $address = ($header['full_address'] ?? null) ?: data_get($header, 'shipping_address_snapshot.full_address') ?: data_get($header, 'shipping_address_snapshot.address');
+        $shippingErrors = [];
+        if ($delivery) {
+            // 预检与锁单后的正式确认都只认本单快照，不回退到文本地址或客户当前默认地址。
+            $regionId = (int) data_get($header, 'shipping_address_snapshot.region_id');
+            try {
+                app(CustomerRegionService::class)->assertCompleteForOrder($regionId);
+            } catch (ValidationException $error) {
+                $shippingErrors['shipping_region_id'] = $error->getMessage();
+            }
+            if (blank(data_get($header, 'shipping_address_snapshot.detail_address'))) {
+                $shippingErrors['shipping_detail_address'] = '实物订单确认前请填写街道门牌详细地址';
+            }
+        }
         return [
             'requires_delivery' => $delivery,
             'customer_complete' => filled($header['customer_name'] ?? null) && filled($header['contact_phone'] ?? null),
-            'shipping_complete' => ! $delivery || filled($address),
+            'shipping_complete' => !$shippingErrors,
+            'shipping_errors' => $shippingErrors,
         ];
     }
 
@@ -113,8 +126,9 @@ final class SalesOrderFulfillmentPolicy
             }
         }
         $requirements = self::confirmationRequirements($order->attributesToArray(), $order->lines->map(fn ($line) => $line->getAttributes())->all());
-        if (! $requirements['customer_complete']) throw ValidationException::withMessages(['customer' => '订单确认前必须填写客户名称及联系电话。']);
-        if (! $requirements['shipping_complete']) throw ValidationException::withMessages(['full_address' => '实物订单确认前必须填写收货地址。']);
+        $errors = $requirements['customer_complete'] ? [] : ['customer' => '订单确认前必须填写客户名称及联系电话。'];
+        $errors += $requirements['shipping_errors'];
+        if ($errors) throw ValidationException::withMessages($errors);
         if ($order->channel_type_snapshot === 'online_platform' && SalesTradePlatformService::originalOrderNumber($order) === null) {
             throw ValidationException::withMessages(['origin_order_no' => SalesTradePlatformService::ORIGINAL_NUMBER_REQUIRED]);
         }
@@ -198,7 +212,7 @@ final class SalesOrderFulfillmentPolicy
             foreach (array_merge(['confirm'], self::TYPES) as $type) {
                 $result[$type.'_qty'] = number_format((float) ($line[$type.'_qty'] ?? 0), 8, '.', '');
             }
-            if (! empty($line['bom_replacements']) || ! empty($line['bom_removals'])) {
+            if (! empty($line['bom_replacements']) || ! empty($line['bom_removals']) || ! empty($line['bom_additions'])) {
                 $result['bom_revision'] = $line['bom_revision'] ?? null;
                 $result['bom_adjustment_reason'] = trim((string) ($line['bom_adjustment_reason'] ?? ''));
             }
@@ -213,6 +227,17 @@ final class SalesOrderFulfillmentPolicy
                 $removals = array_unique(array_map('strval', $line['bom_removals']));
                 sort($removals, SORT_STRING);
                 $result['bom_removals'] = $removals;
+            }
+            if (! empty($line['bom_additions'])) {
+                // 重放只比较用料意图。未指定工序统一为 0，忽略选择顺序和数量末尾的零。
+                $additions = array_map(fn (array $row) => [
+                    'component_item_id' => (int) $row['component_item_id'],
+                    'operation_id' => (int) ($row['operation_id'] ?? 0),
+                    'qty' => number_format((float) $row['qty'], 4, '.', ''),
+                ], $line['bom_additions']);
+                usort($additions, fn (array $a, array $b) =>
+                    [$a['component_item_id'], $a['operation_id'], $a['qty']] <=> [$b['component_item_id'], $b['operation_id'], $b['qty']]);
+                $result['bom_additions'] = $additions;
             }
             // 未提交备注的旧客户端保持原哈希；新备注按工序键排序后纳入命令内容。
             if (! empty($line['operation_notes'])) {

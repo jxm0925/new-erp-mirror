@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1\Erp;
 
 use App\Http\Controllers\Controller;
 use App\Models\Erp\Product;
+use App\Models\Erp\SalesCustomer;
 use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderChange;
 use App\Models\Erp\SalesOrderChangeCandidate;
@@ -23,10 +24,12 @@ use App\Services\Erp\AftersalesCaseApplicationService;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\InventoryAvailabilityService;
 use App\Services\Erp\ItemCategoryApplicationService;
+use App\Services\Erp\SalesCustomerOrderDetailsService;
 use App\Services\Erp\SalesOrderConfirmedDrawingService;
 use App\Services\Erp\SalesOrderDraftService;
 use App\Services\Erp\SalesOrderOptionService;
 use App\Services\Erp\SalesOrderAttachmentService;
+use App\Services\Erp\SalesOrderOpportunityAttachmentService;
 use App\Services\Erp\SalesOrderFundingGateService;
 use App\Services\Erp\SalesOrderPlatformPaymentService;
 use App\Services\Erp\SalesOrderPriorityService;
@@ -161,8 +164,12 @@ class SalesOrderController extends Controller
 
     private function confirmedEditPayload(Request $request, SalesOrder $order): array
     {
+        // 勾选值沿用 validateOrder 的布尔校验。退款和单独撤销核对不会推进订单版本。
         $payload = $this->attachCurrentOperator($this->validateOrder($request, true), $request)
-            + $request->validate(['expected_version' => 'required|integer|min:1']);
+            + $request->validate([
+                'expected_version' => 'required|integer|min:1',
+                'platform_payment_token' => 'sometimes|string|size:64',
+            ]);
         $this->assertTradePlatform($payload, $order, true);
         if ($request->has('agreed_deposit_amount')) {
             $payload['agreed_deposit_amount'] = $this->validatedAgreedDeposit($request);
@@ -386,6 +393,34 @@ class SalesOrderController extends Controller
         ]);
     }
 
+    public function opportunityAttachments(Request $request, SalesOrderOpportunityAttachmentService $service)
+    {
+        $actor = app(AuthContextService::class)->currentUser($request) ?? abort(401, '未登录或登录已过期');
+        return response()->json($service->candidates($request->query(), $actor));
+    }
+
+    public function opportunityAttachmentFile(Request $request, int $crmAttachmentId, SalesOrderOpportunityAttachmentService $service)
+    {
+        $actor = app(AuthContextService::class)->currentUser($request) ?? abort(401, '未登录或登录已过期');
+        return $service->streamCandidate($crmAttachmentId, $request->query(), $actor, $request->boolean('inline'));
+    }
+
+    public function importOpportunityAttachments(Request $request, SalesOrderOpportunityAttachmentService $service)
+    {
+        $actor = app(AuthContextService::class)->currentUser($request) ?? abort(401, '未登录或登录已过期');
+        $attachments = $service->import($request->all(), $actor, $this->assertAttachmentFileAllowed(...),
+            function (SalesOrder $order, SalesOrderAttachment $attachment) {
+                $this->log($order->id, null, 'attachment_added', $order->order_status, $order->order_status,
+                    '已确认订单从商机引用附件：'.$attachment->original_name.'（上传人：'.$attachment->uploaded_by.'）',
+                    ['attachment_id' => $attachment->id, 'attachment_type' => $attachment->attachment_type,
+                        'source_crm_attachment_id' => $attachment->metadata['crm_attachment_id']]);
+            });
+        return response()->json([
+            'message' => '商机资料已加入合同附件',
+            'data' => array_map(fn ($attachment) => $this->attachmentPayload($request, $attachment), $attachments),
+        ], 201);
+    }
+
     public function uploadDraftAttachment(Request $request)
     {
         $this->abortUnlessPermission($request, 'sales_order.upload_attachment');
@@ -429,7 +464,7 @@ class SalesOrderController extends Controller
         }
 
         $file = $payload['file'];
-        $this->assertAttachmentFileAllowed($file, $payload['attachment_type']);
+        $this->assertAttachmentFileAllowed($file->getRealPath(), $file->getClientOriginalName(), $payload['attachment_type']);
         unset($payload['file']);
         $attachment = app(SalesOrderAttachmentService::class)->upload(
             $file,
@@ -776,6 +811,10 @@ class SalesOrderController extends Controller
                 'dispatched_at' => $dispatch->dispatched_at?->toDateTimeString(),
             ])->values()->all());
         $payload = $order->toArray();
+        // 订单共享权不会自动授予客户档案读取权，实时地址簿也不进入历史快照。
+        if ($user && $order->customer_id && ($customer = SalesCustomer::find($order->customer_id))) {
+            $payload += app(SalesCustomerOrderDetailsService::class)->addressOptions($customer, $user);
+        }
         // 编辑和详情共用此响应。只在返回时补齐老单整版文件，避免打开旧订单再保存时遗漏文件。
         $versions = SalesOrderConfirmedDrawingService::frozenVersionsByLine($order->lines);
         foreach ($payload['lines'] as $index => $line) {
@@ -894,8 +933,9 @@ class SalesOrderController extends Controller
             422, '当前订单不可调整本单生产 BOM。');
         $input = $request->validate([
             'sales_order_line_id' => 'required|integer|min:1',
-            'bom_revision' => 'required|string|regex:/^[a-f0-9]{64}$/',
-            'position_key' => 'required|string|max:512',
+            'mode' => 'nullable|in:replace,add',
+            'bom_revision' => 'required_unless:mode,add|nullable|string|regex:/^[a-f0-9]{64}$/',
+            'position_key' => 'required_unless:mode,add|nullable|string|max:512',
             'keyword' => 'nullable|string|max:160',
             'category_id' => 'nullable|integer|min:1',
             'page' => 'nullable|integer|min:1',
@@ -953,6 +993,11 @@ class SalesOrderController extends Controller
             'lines.*.bom_replacements.*' => 'required|array:position_key,replacement_item_id',
             'lines.*.bom_replacements.*.position_key' => 'required|string|max:512',
             'lines.*.bom_replacements.*.replacement_item_id' => 'required|integer|min:1',
+            'lines.*.bom_additions' => 'sometimes|array|max:100',
+            'lines.*.bom_additions.*' => 'required|array:component_item_id,qty,operation_id',
+            'lines.*.bom_additions.*.component_item_id' => 'required|integer|min:1',
+            'lines.*.bom_additions.*.qty' => 'required|numeric|gt:0|max:9999999999.9999|decimal:0,4',
+            'lines.*.bom_additions.*.operation_id' => 'nullable|integer|min:1',
             'lines.*.bom_removals' => 'sometimes|array|max:100',
             // 双通配符的 distinct 会跨销售行比较，共用同一 BOM 的不同订单行可各自移除同一位置。
             'lines.*' => Rule::forEach(fn () => ['bom_removals.*' => 'required|string|distinct:strict|max:512']),
@@ -1206,6 +1251,8 @@ class SalesOrderController extends Controller
             'opportunity_id' => 'nullable|integer|min:1',
             'customer_contact_id' => 'nullable|integer|min:1',
             'customer_address_id' => 'nullable|integer|min:1',
+            'shipping_region_id' => 'nullable|integer|min:1',
+            'shipping_detail_address' => 'nullable|string|max:400',
             'customer_name' => 'required_without:customer_id|nullable|string|max:160',
             'customer_kind' => ['nullable', Rule::in(['enterprise', 'individual'])],
             'customer_phone' => 'nullable|string|max:80',
@@ -1319,6 +1366,7 @@ class SalesOrderController extends Controller
         ], [], [
             'customer_id' => '客户', 'customer_name' => '客户名称', 'contact_name' => '收货联系人',
             'customer_phone' => '联系电话', 'contact_phone' => '联系电话', 'full_address' => '收货详细地址',
+            'shipping_region_id' => '收货地区', 'shipping_detail_address' => '收货详细地址',
             'sales_user_legacy_id' => '销售人员', 'order_time' => '下单时间', 'platform' => '成交平台',
             'platform2' => '子渠道', 'platform_buyer_id' => '平台买家 ID', 'origin_order_no' => '原始单号',
             'payment_method_id' => '付款方式', 'funding_policy_id' => '付款条件',
@@ -1454,6 +1502,7 @@ class SalesOrderController extends Controller
             'file_name' => $attachment->original_name,
             'attachment_scope' => $attachment->attachment_scope,
             'attachment_type' => $attachment->attachment_type,
+            'source_crm_attachment_id' => isset($attachment->metadata['crm_attachment_id']) ? (int) $attachment->metadata['crm_attachment_id'] : null,
             'mime_type' => $attachment->mime_type,
             'file_size' => $attachment->file_size,
             'uploaded_by' => $attachment->uploaded_by,
@@ -1472,6 +1521,7 @@ class SalesOrderController extends Controller
             'stored_name', 'storage_disk', 'storage_path', 'url', 'file_hash', 'metadata',
             'deleted_by', 'deleted_at', 'uploaded_by_legacy_id', 'draft_token', 'line_uuid',
         ]);
+        $attachment->setAttribute('source_crm_attachment_id', isset($attachment->metadata['crm_attachment_id']) ? (int) $attachment->metadata['crm_attachment_id'] : null);
         $attachment->setAttribute('temporary', false);
         $attachment->setAttribute('can_preview', $allowedActions['view_attachment'] && $this->attachmentPreviewable($attachment));
         $attachment->setAttribute('can_download', $allowedActions['view_attachment']);
@@ -1522,22 +1572,14 @@ class SalesOrderController extends Controller
     }
 
     /** 按业务附件类型、扩展名和服务端识别 MIME 三重校验，禁止仅相信前端类型。 */
-    private function assertAttachmentFileAllowed($file, string $attachmentType): void
+    private function assertAttachmentFileAllowed(string $path, string $originalName, string $attachmentType): string
     {
-        $extension = strtolower((string) $file->getClientOriginalExtension());
-        $office = ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'];
-        $images = ['jpg', 'jpeg', 'png', 'webp'];
-        $allowed = match ($attachmentType) {
-            'design_drawing', 'customer_drawing' => ['dwg', 'dxf', 'pdf', ...$images, ...$office],
-            // 保留旧客户端上传 Excel、PPT 合同的能力，新建页合同卡片只提供常用格式。
-            'contract', 'customer_agreement', 'technical_agreement' => ['pdf', ...$office, ...$images],
-            'public_attachment', 'configuration_note', 'other' => [...$images, 'pdf', ...$office, 'txt', 'zip', 'rar'],
-            default => abort(422, '无效的销售订单附件类型'),
-        };
+        $extension = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
+        $allowed = SalesOrderAttachmentService::allowedExtensions($attachmentType);
         $formats = self::ATTACHMENT_LABELS[$attachmentType].'仅支持 '.strtoupper(implode('、', $allowed)).' 格式';
         abort_unless(in_array($extension, $allowed, true), 422, $formats);
 
-        $mime = strtolower((string) $file->getMimeType());
+        $mime = strtolower((string) (new \Illuminate\Http\File($path))->getMimeType());
         $mimeRules = [
             'pdf' => ['application/pdf'],
             'jpg' => ['image/jpeg'],
@@ -1558,10 +1600,11 @@ class SalesOrderController extends Controller
         ];
         abort_unless(
             in_array($mime, $mimeRules[$extension], true)
-                || $this->matchesGenericAttachmentMime($file->getRealPath(), $extension, $mime),
+                || $this->matchesGenericAttachmentMime($path, $extension, $mime),
             422,
             '文件内容与扩展名不匹配，'.$formats
         );
+        return $mime;
     }
 
     /** Windows finfo 对部分 Office 文件只识别到容器，不能把通用 MIME 直接加入白名单。 */

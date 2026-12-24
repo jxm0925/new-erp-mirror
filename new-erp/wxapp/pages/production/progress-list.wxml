@@ -8,12 +8,24 @@
   </view>
 </template>
 
+<template name="progress-alerts">
+  <view wx:for="{{alerts}}" wx:for-item="alert" wx:key="work_order_id" class="progress-alert {{alert.type}}">
+    <text class="progress-alert-icon">{{alert.type === 'paused' ? 'Ⅱ' : '⚠︎'}}</text>
+    <view class="progress-alert-copy">
+      <view wx:if="{{alert.sourceText}}" class="f-bold">{{alert.sourceText}}</view>
+      <text>{{alert.type === 'paused' ? '暂停：' : '停在计划：'}}{{alert.reason}}</text>
+    </view>
+  </view>
+</template>
+
 <template name="progress-cards">
   <view wx:for="{{progressRows}}" wx:for-item="order" wx:key="id" class="wo-main-card progress-card" data-id="{{order.id}}" bindtap="openProgress">
     <view class="wo-mc-head">
       <view class="wo-mc-head-left">
         <text class="wo-mc-wo-no mono">{{order.order_no}}</text>
         <text wx:for="{{order.badges}}" wx:key="text" class="f-tag {{item.tone}}">{{item.text}}</text>
+        <text wx:if="{{order.has_blocked}}" class="f-tag soft-red">生产受阻</text>
+        <text wx:elif="{{order.block_type === 'paused'}}" class="f-tag amber">已暂停</text>
         <text wx:if="{{progressScope === 'stock'}}" class="f-tag gray">备货</text>
       </view>
       <text wx:if="{{order.dueLabel}}" class="due-pill">{{order.dueLabel}}</text>
@@ -26,9 +38,12 @@
       <template is="applied-order-change-line" data="{{appliedChange: order.appliedChange}}" />
       <template is="final-flags" data="{{flags: order.configTags}}" />
       <view wx:if="{{order.content_items.length}}" class="product-list">
-        <view wx:for="{{order.content_items}}" wx:key="key" class="product-state">
-          <view class="task-copy">{{item.name}} × {{item.qty}}<view wx:if="{{item.configText}}" class="config-line">{{item.configText}}</view></view>
-          <text class="state-label f-{{item.tone === 'amber' ? 'red' : item.tone}}">{{item.state}}</text>
+        <view wx:for="{{order.content_items}}" wx:key="key" class="progress-product-row">
+          <view class="product-state">
+            <view class="task-copy">{{item.name}} × {{item.qty}}<view wx:if="{{item.configText}}" class="config-line">{{item.configText}}</view></view>
+            <text class="state-label f-{{item.tone}}">{{item.state}}</text>
+          </view>
+          <template is="progress-alerts" data="{{alerts: item.block_alerts}}" />
         </view>
         <view wx:if="{{order.current_text && !order.steps.length}}" class="meta">{{order.current_text}}</view>
       </view>
@@ -37,7 +52,8 @@
     <block wx:else>
       <view class="meta">{{order.stock_reason}}{{order.created_by_name ? ' · 下单人 ' + order.created_by_name : ''}}</view>
       <view class="product-list">
-        <view class="product-state"><text class="task-copy">{{order.products}} × {{order.planned_text}}</text><text class="state-label strong-red">{{order.status_label}}</text></view>
+        <view class="product-state"><text class="task-copy">{{order.products}} × {{order.planned_text}}</text><text class="state-label {{order.block_type === 'paused' ? 'f-amber' : 'strong-red'}}">{{order.status_label}}</text></view>
+        <template is="progress-alerts" data="{{alerts: order.block_alerts}}" />
         <template is="final-flags" data="{{flags: order.configTags}}" />
       </view>
     </block>

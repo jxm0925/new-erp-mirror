@@ -35,6 +35,7 @@ final class OrderProgressQueryService
     private const WORK_ORDER_FIELDS = [
         'id', 'sales_order_line_id', 'work_order_no', 'product_name', 'sku_name', 'item_name', 'status',
         'source_type', 'started_at', 'rework_of_work_order_id', 'planned_qty', 'unit_name',
+        'item_id', 'sku_id', 'sales_fulfillment_id', 'block_reason', 'pause_reason',
     ];
 
     /** 按台视为已做完：完工待入库、待仓库确认、已入库。 */
@@ -71,8 +72,8 @@ final class OrderProgressQueryService
         $brief->preload($orderIds);
         $allRoots = $roots->flatten(1);
         $lineContext = $this->fullLineContext($orderIds, $allRoots);
-        $overviews = $this->overviews($allRoots);
-        $page->through(function (SalesOrder $order) use ($roots, $brief, $lineContext, $overviews) {
+        [$overviews, $alertsByRoot] = $this->listProgress($allRoots);
+        $page->through(function (SalesOrder $order) use ($roots, $brief, $lineContext, $overviews, $alertsByRoot) {
             $rows = $roots->get($order->id, collect());
             $counts = $rows->countBy('status');
             $finished = (int) (($counts['completed'] ?? 0) + ($counts['closed'] ?? 0));
@@ -85,7 +86,8 @@ final class OrderProgressQueryService
                 $rows->isEmpty() => 'in_progress',
                 default => 'cancelled',
             };
-            $allLines = $this->orderFullLines($order, $rows, $lineContext);
+            $allLines = $this->orderFullLines($order, $rows, $lineContext, $alertsByRoot);
+            $blocks = $this->blockSummary(array_merge(...array_column($allLines, 'block_alerts')));
             $overview = $overviews[$order->id] ?? ['unit_text' => '', 'current_text' => ''];
             $gaps = collect($allLines)->where('unconfirmed_qty', '>', 0.00000001);
             $unconfirmedText = null;
@@ -110,8 +112,14 @@ final class OrderProgressQueryService
                     'src' => $l['src_label'],
                     'state' => $l['state_label'],
                     'state_cls' => $l['state_cls'],
+                    'block_type' => $l['block_type'],
+                    'block_title' => $l['block_title'],
+                    'block_reason' => $l['block_reason'],
+                    'block_alerts' => $l['block_alerts'],
                 ], $allLines),
-                'status_label' => WorkOrderQueryService::STATUS_LABELS[$status] ?? '履约中',
+                'block_type' => $blocks['block_type'],
+                'has_blocked' => $blocks['has_blocked'],
+                'status_label' => $this->statusLabel($status, $blocks, '履约中'),
                 'unconfirmed_text' => $unconfirmedText,
                 'summary' => $rows->isNotEmpty() ? ('主工单 '.$rows->count().' 张 · 已完成 '.$finished.' 张') : ('共 '.count($allLines).' 项商品'),
             ] + $overview;
@@ -139,9 +147,10 @@ final class OrderProgressQueryService
             ->orderBy('sequence')->orderBy('id')->get(['work_order_id', 'operation_name', 'completed_qty', 'status', 'work_status'])
             ->groupBy('work_order_id');
 
-        $overviews = $this->overviews($page->getCollection(), true);
-        $page->through(function (MfgWorkOrder $wo) use ($stepsByWo, $overviews) {
+        [$overviews, $alertsByRoot] = $this->listProgress($page->getCollection(), true);
+        $page->through(function (MfgWorkOrder $wo) use ($stepsByWo, $overviews, $alertsByRoot) {
             $planned = (float) $wo->planned_qty;
+            $blocks = $this->blockSummary($alertsByRoot[$wo->id] ?? []);
             return [
                 'id' => $wo->id,
                 'order_no' => $wo->work_order_no,
@@ -156,9 +165,9 @@ final class OrderProgressQueryService
                     'active' => $op->status === 'in_progress' || $op->work_status === 'in_progress',
                     'total' => $planned,
                 ])->values()->all(),
-                'status_label' => WorkOrderQueryService::STATUS_LABELS[$wo->status] ?? '待处理',
+                'status_label' => $this->statusLabel($wo->status, $blocks),
                 'summary' => '备货工单',
-            ] + BomOptionDisplay::fromSnapshot($wo->bom_snapshot) + ($overviews[$wo->id] ?? ['unit_text' => '', 'current_text' => '']);
+            ] + $blocks + BomOptionDisplay::fromSnapshot($wo->bom_snapshot) + ($overviews[$wo->id] ?? ['unit_text' => '', 'current_text' => '']);
         });
 
         return $page->toArray();
@@ -167,13 +176,13 @@ final class OrderProgressQueryService
     /**
      * 列表行不展开就能看到：按台完成情况，以及整棵工单树（含子工单）当前谁在做哪道。
      * 按整页预取，避免逐订单（备货按主工单）查询设备、子工单、接单人和计时。
-     * @return array<int, array{unit_text: string, current_text: string}>
+     * @return array{array<int, array{unit_text: string, current_text: string}>, array<int, array>}
      */
-    private function overviews(Collection $roots, bool $stock = false): array
+    private function listProgress(Collection $roots, bool $stock = false): array
     {
         $active = $roots->where('status', '!=', 'cancelled')->keyBy('id');
-        if ($active->isEmpty()) return [];
-        [$orders, , $groups] = $this->workOrderTree($active, $stock);
+        if ($active->isEmpty()) return [[], []];
+        [$orders, , $groups, $alertsByRoot] = $this->workOrderTree($active, $stock);
         $current = $this->currentOperations($orders->keys());
         $units = MfgWorkOrderUnit::query()->whereIn('work_order_id', $active->keys())->whereNotIn('status', ['scrapped', 'cancelled'])
             ->get(['work_order_id', 'status', 'started_at'])->groupBy(fn ($unit) => $groups[$unit->work_order_id]);
@@ -182,7 +191,7 @@ final class OrderProgressQueryService
             $result[$key] = $this->overview($rows->intersectByKeys($active), $rows, $units->get($key, collect()), $current);
         }
 
-        return $result;
+        return [$result, $alertsByRoot];
     }
 
     private function overview(Collection $active, Collection $orders, Collection $units, array $current): array
@@ -252,32 +261,42 @@ final class OrderProgressQueryService
             $cancelled = $order->order_status === 'cancelled';
         }
 
-        [$workOrders, $children] = $roots->isEmpty() ? [collect(), []] : $this->workOrderTree($roots, $scope === 'stock', $scope === 'stock');
+        [$workOrders, $children, , $alertsByRoot] = $roots->isEmpty() ? [collect(), [], [], []] : $this->workOrderTree($roots, $scope === 'stock', $scope === 'stock');
         $operations = $workOrders->isEmpty() ? collect() : $this->operations($workOrders, $executorId, $cancelled);
         $units = $workOrders->isEmpty() ? collect() : $this->units($workOrders);
         $progress = $workOrders->isEmpty() ? [] : $this->operationProgress($workOrders);
-        $node = function (int $id, array $path = []) use (&$node, $workOrders, $children, $operations, $units, $progress, $canOpenWorkOrder, $scope): array {
+        if ($scope === 'stock') {
+            $blocks = $this->blockSummary($alertsByRoot[$id] ?? []);
+        } else {
+            $context = $this->fullLineContext([$id], $roots, $units);
+            $allLines = $this->orderFullLines($order, $roots, $context, $alertsByRoot);
+            $blocks = $this->blockSummary(array_merge(...array_column($allLines, 'block_alerts')));
+        }
+        // 备货详情每张子工单单独成卡，节点只带自己的原因，避免在父卡重复展示。
+        $alerts = array_column($blocks['block_alerts'], null, 'work_order_id');
+        $node = function (int $id, array $path = []) use (&$node, $workOrders, $children, $operations, $units, $progress, $canOpenWorkOrder, $scope, $alerts): array {
             $wo = $workOrders[$id];
             $path[$id] = true;
             $childIds = array_values(array_filter($children[$id] ?? [], fn ($childId) => ! isset($path[$childId])));
+            $ownBlocks = $this->blockSummary(isset($alerts[$id]) ? [$alerts[$id]] : []);
 
             return [
                 'id' => $wo->id,
                 'work_order_no' => $wo->work_order_no,
                 'can_open_work_order' => $canOpenWorkOrder,
                 'name' => $this->name($wo),
-                'status_label' => WorkOrderQueryService::STATUS_LABELS[$wo->status] ?? '待处理',
+                'status_label' => $this->statusLabel($wo->status, $ownBlocks),
                 'planned_text' => $this->qty((float) $wo->planned_qty).' '.($wo->unit_name ?: '台'),
                 'operation_progress' => $progress[$id] ?? '',
                 'units' => $units->get($id, []),
                 'operations' => $operations->get($id, collect())->all(),
                 'children' => array_map(fn ($childId) => $node($childId, $path), $childIds),
-            ] + ($scope === 'stock' ? BomOptionDisplay::fromSnapshot($wo->bom_snapshot) : []);
+            ] + $ownBlocks + ($scope === 'stock' ? BomOptionDisplay::fromSnapshot($wo->bom_snapshot) : []);
         };
 
         if ($scope === 'stock') {
-            $result = [['id' => null, 'name' => $this->name($roots->first()), 'work_orders' => [$node((int) $roots->first()->id)]]];
-            return ['id' => $id, 'order_no' => $orderNo, 'lines' => $result, 'can_open_work_order' => $canOpenWorkOrder];
+            $result = [['id' => null, 'name' => $this->name($roots->first()), 'work_orders' => [$node((int) $roots->first()->id)]] + $blocks];
+            return ['id' => $id, 'order_no' => $orderNo, 'lines' => $result, 'can_open_work_order' => $canOpenWorkOrder] + $blocks;
         }
 
         $byLine = $roots->toBase()->groupBy(fn ($wo) => (int) $wo->sales_order_line_id);
@@ -298,8 +317,6 @@ final class OrderProgressQueryService
             ];
         }
 
-        $context = $this->fullLineContext([$id], $roots, $units);
-        $allLines = $this->orderFullLines($order, $roots, $context);
         $shipmentLines = $context['shipment_lines']->groupBy('shipment_id');
         // 重新生产确认可能先生成空草稿，发货卡片和旧版摘要都只展示已有有效明细的单据。
         $visibleShipments = $context['shipments']->filter(fn ($s) => $shipmentLines->get($s->id, collect())->isNotEmpty());
@@ -330,7 +347,7 @@ final class OrderProgressQueryService
                 'staged_text' => $stagedItems !== [] ? implode('；', $stagedItems) : '尚无商品移入待发区',
             ] : null,
             'lines' => $result,
-        ];
+        ] + $blocks;
     }
 
     /** F3 订单全部商品行全景：自产（工序进度条 + 每台所在工序）、现货（待发区/已发状态）、外购（采购单与预计到货）、服务（不发货）。 */
@@ -346,7 +363,7 @@ final class OrderProgressQueryService
             ->orderByDesc('po.id')->get(['lk.sales_order_id', 'poi.item_id', 'po.id', 'po.purchase_order_no', 'sup.supplier_name', 'po.expected_arrival_date'])
             ->groupBy(fn ($r) => $r->sales_order_id.':'.$r->item_id);
         $lines = SalesOrderLine::query()->whereIn('sales_order_id', $orderIds)->where('line_status', '!=', 'removed')
-            ->orderBy('sort_order')->orderBy('id')->get(['id', 'sales_order_id', 'item_id', 'product_name', 'sku_name',
+            ->orderBy('sort_order')->orderBy('id')->get(['id', 'sales_order_id', 'item_id', 'sku_id', 'product_name', 'sku_name',
                 'item_name', 'order_qty', 'cancelled_qty', 'unit_name_snapshot', 'line_type', 'line_status', 'electric', 'need_pump',
                 'configuration_snapshot', 'item_match_snapshot', 'fulfillment_type', 'fulfillment_factor_snapshot']);
         $shipments = DB::table('erp_sales_shipments')->whereIn('sales_order_id', $orderIds)
@@ -615,13 +632,13 @@ final class OrderProgressQueryService
         return $covered ? $current : '部分'.$current;
     }
 
-    private function orderFullLines(SalesOrder $order, Collection $woRoots, array $context): array
+    private function orderFullLines(SalesOrder $order, Collection $woRoots, array $context, array $alertsByRoot): array
     {
         $orderId = (int) $order->id;
         $wosByLine = $woRoots->where('status', '!=', 'cancelled')->groupBy('sales_order_line_id');
         $canConfirm = $order->order_status === 'confirmed' && ! $order->short_closed_at && ! $order->isLegacyHistory();
         $awaitingConfirmation = in_array($order->production_confirm_status, ['pending', 'blocked'], true);
-        return $context['lines']->get($orderId, collect())->map(function (SalesOrderLine $line) use ($context, $wosByLine, $orderId, $canConfirm, $awaitingConfirmation): array {
+        return $context['lines']->get($orderId, collect())->map(function (SalesOrderLine $line) use ($context, $wosByLine, $orderId, $canConfirm, $awaitingConfirmation, $alertsByRoot): array {
             $name = $this->name($line);
             $effective = SalesOrderFulfillmentPolicy::effectiveQuantity((float) $line->order_qty, (float) $line->cancelled_qty);
             $cancelled = $effective <= 0.00000001 || $line->line_status === 'cancelled';
@@ -642,13 +659,28 @@ final class OrderProgressQueryService
             if (! SalesOrderFulfillmentPolicy::isPhysical((string) $line->line_type)) {
                 return $base + ['unconfirmed_qty' => 0.0, 'src_label' => '服务', 'state_label' => $cancelled ? '已取消' : '不发货', 'state_cls' => 'muted',
                     'work_order_id' => null, 'work_order_no' => null, 'steps' => [], 'units' => [], 'fulfillment_parts' => [],
-                    'note' => $cancelled ? '该行需求已取消' : '虚拟服务项目，发货后由售后/实施安排'];
+                    'note' => $cancelled ? '该行需求已取消' : '虚拟服务项目，发货后由售后/实施安排'] + $this->blockSummary([]);
             }
             $lineWos = $wosByLine->get($line->id, collect());
             $firstWo = $lineWos->first();
             $ships = $context['ship_lines']->get($line->id, collect());
             $shippedRows = $ships->filter(fn ($row) => $row->dispatched_at !== null || $row->line_status === 'shipped');
             $stagedRows = $ships->filter(fn ($row) => $row->dispatched_at === null && in_array($row->line_status, ['prepared', 'outbound_posted'], true));
+            $lineShipped = (float) $shippedRows->sum('sales_qty');
+            $alerts = [];
+            if ($alertsByRoot && $canConfirm && ! $cancelled && $lineShipped + 0.00000001 < $effective
+                && ! in_array($line->fulfillment_type, ['service', 'no_delivery'], true)) {
+                // 换品或重新确认后旧工单仍可追溯，但旧物料、已被替代的履约不能阻断当前行。
+                $confirmedIds = $fulfillments->where('demand_status', 'confirmed')->pluck('id');
+                foreach ($lineWos as $wo) {
+                    if (empty($alertsByRoot[$wo->id])
+                        || ($line->item_id && (int) $line->item_id !== (int) $wo->item_id)
+                        || ($line->sku_id && $wo->sku_id && (int) $line->sku_id !== (int) $wo->sku_id)
+                        || ($wo->sales_fulfillment_id && ! $confirmedIds->contains($wo->sales_fulfillment_id))) continue;
+                    array_push($alerts, ...$alertsByRoot[$wo->id]);
+                }
+            }
+            $blocks = $this->blockSummary($alerts);
             // 只认真实履约的销售数量。纯外购待到货及历史工单的展示兜底均不能虚增生产确认数量。
             $purchaseLine = $context['purchase_lines']->has($line->id);
             $unconfirmedQty = $cancelled ? 0.0 : max(0.0, round($effective - $confirmedQty, 8));
@@ -661,6 +693,7 @@ final class OrderProgressQueryService
                     'supplier_name' => $p->supplier_name, 'expected_arrival_date' => $p->expected_arrival_date])->all();
             $productionState = $firstWo ? (WorkOrderQueryService::STATUS_LABELS[$firstWo->status] ?? '生产中') : '待排产';
             if ($lineWos->isNotEmpty() && $lineWos->every(fn ($wo) => in_array($wo->status, ['completed', 'closed'], true))) $productionState = '生产已完成';
+            if ($blocks['block_type']) $productionState = $blocks['has_blocked'] ? '生产受阻' : '已暂停';
             $types = $fulfillments->groupBy('fulfillment_type');
             if ($types->isEmpty() && $unconfirmedQty === 0.0) $types->put($firstWo ? 'production' : ($purchaseLine ? 'purchase' : 'inventory'), collect());
             $parts = [];
@@ -686,12 +719,13 @@ final class OrderProgressQueryService
                     'shipped_qty' => $shipped, 'staged_qty' => $staged, 'pending_pick_qty' => $pending,
                     'purchase_orders' => $type === 'purchase' ? $purchases : []];
             }
-            $shipped = (float) $shippedRows->sum('sales_qty');
             $staged = (float) $stagedRows->sum('sales_qty');
-            $shipmentState = $this->shipmentState($ships, $effective, $shipped, $staged);
+            $shipmentState = $this->shipmentState($ships, $effective, $lineShipped, $staged);
+            $showProductionBlock = $blocks['block_type'] && $shipmentState === null && ! $ships->contains('line_status', 'pending_outbound');
             $state = match (true) {
                 $cancelled => '已取消',
                 $shipmentState !== null => $shipmentState,
+                $showProductionBlock => $productionState,
                 count($parts) === 1 => $parts[0]['state_label'],
                 default => '履约中',
             };
@@ -703,9 +737,10 @@ final class OrderProgressQueryService
                 ];
                 // 加量尚未确认时，同时保留原批次的发货工序和本次待确认量。
                 $state = match (true) {
+                    $showProductionBlock => $productionState,
                     $shipmentState !== null && ($staged > 0 || $ships->contains('line_status', 'repair')) => $shipmentState,
                     $fulfillments->isEmpty() => '待生产确认',
-                    $shipped > 0 => '部分已发',
+                    $lineShipped > 0 => '部分已发',
                     $staged > 0 => '部分待发',
                     $firstWo && $types->count() === 1 && $types->has('production') && $firstWo->status !== 'planned' => '部分下达',
                     default => '部分确认',
@@ -726,8 +761,13 @@ final class OrderProgressQueryService
             }
             $note = collect($parts)->map(fn ($part) => $part['src_label'].' '.$part['qty_text'].'：'.$part['state_label']
                 .($part['purchase_orders'] ? '（采购单 '.implode('、', array_column($part['purchase_orders'], 'purchase_order_no')).'）' : ''))->implode('；');
-            return $base + ['unconfirmed_qty' => $unconfirmedQty, 'src_label' => implode('+', array_column($parts, 'src_label')), 'state_label' => $state,
-                'state_cls' => $cancelled ? 'muted' : (in_array($state, ['已发货', '待发运', '已在待发区', '剩余已在待发区'], true) ? 'grn' : 'amb'),
+            return $base + $blocks + ['unconfirmed_qty' => $unconfirmedQty, 'src_label' => implode('+', array_column($parts, 'src_label')), 'state_label' => $state,
+                'state_cls' => match (true) {
+                    $cancelled => 'muted',
+                    $showProductionBlock && $blocks['has_blocked'] => 'red',
+                    in_array($state, ['已发货', '待发运', '已在待发区', '剩余已在待发区'], true) => 'grn',
+                    default => 'amb',
+                },
                 'fulfillment_parts' => $parts, 'purchase_orders' => $types->has('purchase') ? $purchases : [],
                 'work_order_id' => $firstWo ? (int) $firstWo->id : null, 'work_order_no' => $firstWo?->work_order_no,
                 'steps' => $steps, 'units' => $unitRows, 'note' => $note];
@@ -806,7 +846,7 @@ final class OrderProgressQueryService
                 JOIN erp_mfg_work_orders c ON c.id = l.child_work_order_id
                 WHERE c.sales_order_id IS NULL OR (? = 0 AND c.sales_order_id = t.group_id)
             )
-            SELECT t.id, t.group_id, l.parent_work_order_id FROM tree t
+            SELECT t.id, t.group_id, l.parent_work_order_id, l.qty FROM tree t
                 LEFT JOIN erp_mfg_work_order_links l ON l.child_work_order_id = t.id
             ORDER BY l.id", [(int) $stock, ...$ids, (int) $stock]);
         $groups = collect($tree)->pluck('group_id', 'id')->all();
@@ -817,13 +857,83 @@ final class OrderProgressQueryService
                 ->get($withBom ? [...self::WORK_ORDER_FIELDS, 'bom_snapshot'] : self::WORK_ORDER_FIELDS)->keyBy('id'));
         }
         $children = [];
+        $activeChildren = [];
         foreach ($tree as $row) {
             if (! $roots->has($row->id) && $orders->has($row->id)) {
                 $children[$row->parent_work_order_id][] = (int) $row->id;
+                // 取消、改量后仍保留历史关联；零份额或已转为备货的子单不得再阻断原需求。
+                if ((float) $row->qty > 0 && $orders[$row->id]->source_type !== 'stock') {
+                    $activeChildren[$row->parent_work_order_id][] = (int) $row->id;
+                }
             }
         }
 
-        return [$orders, $children, $groups];
+        return [$orders, $children, $groups, $this->alertsByRoot($roots, $orders, $activeChildren, $stock)];
+    }
+
+    /** 子单可能没有销售行 ID，必须沿整页预取的有效父子关系归到主单，不能按商品名称合并。 */
+    private function alertsByRoot(Collection $roots, Collection $orders, array $children, bool $stock): array
+    {
+        $blocks = [];
+        foreach ($orders as $wo) {
+            $block = SalesOrderProgressQueryService::productionBlock($wo);
+            if ($block) {
+                $blocks[$wo->id] = [
+                    'work_order_id' => (int) $wo->id, 'work_order_no' => $wo->work_order_no,
+                    'name' => $this->name($wo), 'is_sub' => ! $roots->has($wo->id),
+                    'type' => $block['type'], 'reason' => $block['reason'],
+                    'title' => $block['type'] === 'blocked' ? '资料不全，工单停在计划' : '工单已暂停',
+                ];
+            }
+        }
+        if (! $blocks) return [];
+
+        // 已生成设备但全部已处置或作废的销售工单仅供追溯。计划单还没有设备，不能被误排除。
+        $historical = $stock ? [] : DB::table('erp_mfg_work_order_units as u')
+            ->leftJoin('erp_cancellation_production_dispositions as d', 'd.work_order_unit_id', '=', 'u.id')
+            ->whereIn('u.work_order_id', $orders->keys())->groupBy('u.work_order_id')
+            ->havingRaw("SUM(u.status NOT IN ('scrapped', 'cancelled') AND d.work_order_unit_id IS NULL) = 0")
+            ->pluck('u.work_order_id')->flip()->all();
+        $result = [];
+        foreach ($roots as $root) {
+            $pending = [(int) $root->id];
+            $seen = [];
+            while ($pending) {
+                $id = array_pop($pending);
+                if (isset($seen[$id]) || isset($historical[$id])
+                    || in_array($orders[$id]->status, ['cancelled', 'closed', 'completed'], true)) continue;
+                $seen[$id] = true;
+                if (isset($blocks[$id])) $result[$root->id][] = $blocks[$id];
+                foreach ($children[$id] ?? [] as $childId) $pending[] = $childId;
+            }
+        }
+        return $result;
+    }
+
+    private function blockSummary(array $alerts): array
+    {
+        // 混合生产时先报受阻，再报暂停，同类优先展示主单。每条原因仍按工单保留原文。
+        if (count($alerts) > 1) {
+            $alerts = collect($alerts)->sortBy(fn ($alert) => [
+                $alert['type'] === 'paused', $alert['is_sub'], $alert['work_order_id'],
+            ])->values()->all();
+        }
+        $primary = $alerts[0] ?? null;
+        return [
+            'block_type' => $primary['type'] ?? null, 'block_title' => $primary['title'] ?? null,
+            'block_reason' => $primary['reason'] ?? null, 'block_alerts' => $alerts,
+            'has_blocked' => ($primary['type'] ?? null) === 'blocked',
+        ];
+    }
+
+    private function statusLabel(string $status, array $blocks, string $fallback = '待处理'): string
+    {
+        return match (true) {
+            $status === 'in_progress' => WorkOrderQueryService::STATUS_LABELS[$status],
+            $blocks['has_blocked'] => '生产受阻',
+            $blocks['block_type'] === 'paused' => '已暂停',
+            default => WorkOrderQueryService::STATUS_LABELS[$status] ?? $fallback,
+        };
     }
 
     private function operations(Collection $orders, ?int $executorId, bool $salesOrderCancelled): Collection
