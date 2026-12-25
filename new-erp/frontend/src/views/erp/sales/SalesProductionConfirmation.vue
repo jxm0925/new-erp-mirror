@@ -1,10 +1,10 @@
 <template>
-  <div class="prod-confirm-page" :class="{ 'prod-confirm-page--embedded': embeddedOrderId }" v-loading="loading">
+  <div class="prod-confirm-page" v-loading="loading">
     <!-- 顶部统一标头 (.page-head) -->
     <header class="page-head" v-if="order">
       <div class="head-left">
         <el-button size="small" icon="el-icon-back" class="btn-back" @click="returnToOrder">
-          {{ embeddedOrderId ? '关闭' : ($can('sales_order.view') ? '返回销售订单' : '返回控制台') }}
+          {{ returnToProduction ? '返回待确认列表' : '返回销售订单' }}
         </el-button>
         <span class="head-icon"><i class="el-icon-s-operation" /></span>
         <div class="head-title-wrap">
@@ -13,13 +13,14 @@
             <span class="mono-code order-no-tag">{{ order.sales_order_no }}</span>
             <span class="customer-tag">{{ order.customer_name || '未填写客户' }}</span>
             <el-tag size="small" :type="confirmed ? 'success' : 'warning'" effect="plain">
-              {{ confirmed ? '已生产确认' : '待生产确认' }}
+              {{ confirmationLabel }}
             </el-tag>
             <el-tag v-if="order.is_urgent" size="small" type="danger" effect="dark" class="urgent-tag">
               加急订单
             </el-tag>
           </div>
           <div class="sub-row">
+            <span>订单总额：<b class="text-success">{{ money(order.total_amount) }}</b></span>
             <span>订单日期：<b>{{ date(order.order_time || order.channel_ordered_at || order.order_date || order.created_at) }}</b></span>
             <span>交付要求：<b>{{ date(order.required_delivery_date) }}</b></span>
             <span>销售人员：<b>{{ (order.sales_user && order.sales_user.display_name) || (order.sales_user_legacy_id ? `账号 ${order.sales_user_legacy_id}` : '-') }}</b></span>
@@ -31,12 +32,11 @@
           </div>
         </div>
       </div>
-      <div class="head-actions">
-        <el-button size="small" icon="el-icon-refresh" class="btn-refresh" :disabled="!editable" :loading="loading" @click="recalculate">
+      <div v-if="editable || pending" class="head-actions">
+        <el-button v-if="editable" size="small" icon="el-icon-refresh" class="btn-refresh" :disabled="submitting" :loading="loading" @click="recalculate">
           重新计算
         </el-button>
         <el-button
-          v-if="!confirmed || pending"
           size="small"
           type="success"
           icon="el-icon-check"
@@ -69,7 +69,7 @@
             <div class="card-title-bar">
               <h2 class="section-title">
                 销售明细备货策略配置
-                <small class="text-muted">{{ editable ? '系统已根据实时可用库存智能推荐备货分配；手工调整数量须填写调整原因' : '已确认备货方案（只读模式）' }}</small>
+                <small class="text-muted">{{ editable ? '系统已根据实时可用库存智能推荐备货分配；手工调整数量须填写调整原因' : (confirmed ? '已确认备货方案（只读模式）' : '备货方案（只读模式）') }}</small>
               </h2>
             </div>
 
@@ -85,6 +85,10 @@
                 <div class="text-muted prod-meta">
                   × {{ number(row.order_qty) }} {{ row.sales_unit || '' }}
                   <template v-if="row.sku_name"> · {{ row.sku_name }}</template>
+                </div>
+                <div class="line-pricing">
+                  <span>单价 <b>{{ money(row.unit_price) }}</b></span>
+                  <span>行金额 <b>{{ money(row.amount_incl_tax ?? row.amount) }}</b></span>
                 </div>
                 <div class="prod-tags">
                   <span v-for="t in lineTags(row)" :key="t.text" :class="['chip', t.cls]">{{ t.text }}</span>
@@ -165,7 +169,7 @@
                   <span class="text-muted small">（默认勾选已履约）</span>
                 </div>
                 <template v-else>
-                  <div class="qty-grid">
+                  <div class="qty-grid" :class="{ 'qty-grid-four': isPhysical(row) && (row.remaining_confirm_qty !== row.order_qty || !editable) }">
                     <label v-if="row.remaining_confirm_qty !== row.order_qty || !editable" class="qty-cell">
                       <span class="qty-cell-title">{{ confirmed ? '已确认' : '本次确认' }}</span>
                       <el-input-number
@@ -244,7 +248,7 @@
                 <div :class="['result-badge', lineBlocked(row) ? 'text-danger font-medium' : 'text-success']">
                   {{ lineBlocked(row) ? blockingReason(row) : lineResult(row) }}
                 </div>
-                <div v-if="lineAdjusted(row)" class="text-warning small adjusted-tip">
+                <div v-if="editable && !row.plan_locked && lineAdjusted(row)" class="text-warning small adjusted-tip">
                   已偏离系统推荐方案，提交须注明原因
                 </div>
                 <div v-if="bomInputProblem(row)" class="text-danger small">{{ bomInputProblem(row) }}</div>
@@ -318,7 +322,7 @@
                 placeholder="请说明备货数量调整或既有工序备注修改的原因"
               />
             </div>
-            <div class="note-box">
+            <div v-if="editable" class="note-box">
               说明：若手动调整系统推荐备货数量，请务必规范填写业务调整原因。
             </div>
           </div>
@@ -407,7 +411,7 @@ import cachedPageRoute from '@/utils/cachedPageRoute'
 import { confirmProduction, getProductionPreview, getProductionBomMaterials } from '@/api/erp/sales'
 import ProductionConfirmationBom from '@/components/sales/ProductionConfirmationBom.vue'
 import PurchaseItemPicker from '@/components/purchase/PurchaseItemPicker.vue'
-import { confirmationAllocationSum, currentConfirmationSuggestion, confirmationIsAdjusted, bomAdjustmentProblem, buildSalesProductionConfirmation, productionVersionLabel } from '../../../utils/sales-production-confirmation.mjs'
+import { confirmationQuantityKeys, confirmationAllocationSum, currentConfirmationSuggestion, confirmationIsAdjusted, bomAdjustmentProblem, buildSalesProductionConfirmation, productionVersionLabel } from '../../../utils/sales-production-confirmation.mjs'
 
 function hasBomAdjustments (line) {
   return !!(line.bom_replacements?.length || line.bom_removals?.length || line.bom_additions?.length)
@@ -420,10 +424,8 @@ function sameAddition (addition, itemId, operationId) {
 export default {
   mixins: [cachedPageRoute],
   name: 'SalesProductionConfirmation',
-  props: { embeddedOrderId: { type: [Number, String], default: null } },
   components: { ProductionConfirmationBom, PurchaseItemPicker },
   data () { return {
-    pageRoute: this.embeddedOrderId ? { ...this.$route, params: { id: this.embeddedOrderId } } : this.$route,
     loading: false,
     submitting: false,
     preview: {},
@@ -437,16 +439,25 @@ export default {
     loadSequence: 0
   } },
   computed: {
-    confirmationOrderId () { return this.embeddedOrderId || this.pageRoute.params.id },
-    isPageRouteActive () { return !!this.embeddedOrderId || this.$route.path === this.pageRoute.path },
+    confirmationOrderId () { return this.pageRoute.params.id },
+    returnToProduction () {
+      return this.pageRoute.path.startsWith('/production/order-confirmations/') || this.$can('production.order_confirm') || !this.$can('sales_order.view')
+    },
+    confirmationLabel () {
+      const status = { cancelled: '订单已取消', closed: '订单已关闭', draft: '订单草稿' }[this.order.order_status]
+      return status || { confirmed: '已生产确认', blocked: '资料待补齐', not_required: '无需生产确认' }[this.order.production_confirm_status] || '待生产确认'
+    },
+    canConfirm () {
+      return this.$can('sales_order.production_confirm') && this.order?.order_status === 'confirmed'
+    },
     editable () {
-      return !this.pending && this.$can('sales_order.production_confirm') && this.order && this.order.order_status === 'confirmed' && ['pending', 'blocked'].includes(this.order.production_confirm_status)
+      return !this.pending && this.canConfirm && ['pending', 'blocked'].includes(this.order.production_confirm_status)
     },
     blocked () {
       return this.lines.some(row => this.lineBlocked(row))
     },
     canSubmit () {
-      return this.$can('sales_order.production_confirm') && !this.loading && (!!this.pending || (this.editable && !this.blocked && this.lines.length > 0 && this.lines.some(row => Number(row.confirm_qty || 0) > 0) && this.lines.every(row => this.allocationValid(row) && !this.bomInputProblem(row)) && (!(this.hasManualAdjustment || this.hasExistingNoteChanges) || !!this.adjustmentReason.trim())))
+      return this.canConfirm && !this.loading && (!!this.pending || (this.editable && !this.blocked && this.lines.length > 0 && this.lines.some(row => Number(row.confirm_qty || 0) > 0) && this.lines.every(row => this.allocationValid(row) && !this.bomInputProblem(row)) && (!(this.hasManualAdjustment || this.hasExistingNoteChanges) || !!this.adjustmentReason.trim())))
     },
     hasManualAdjustment () {
       return this.lines.some(row => this.lineAdjusted(row))
@@ -503,6 +514,16 @@ export default {
     }
   },
   created () { this.load() },
+  activated () {
+    if (this.loading || this.submitting || this.pending) return
+    // 另一位生产人员可能已办结。回切时更新预览，但不能重置尚未提交的分配或工序备注。
+    if (this.editable && (this.adjustmentReason || this.lines.some((row, index) => {
+      const original = this.preview.lines[index]
+      return row.bom_draft || this.changedOperationNotes(row).length || row.service_completed !== (original.service_completed !== false)
+        || ['confirm_qty', ...confirmationQuantityKeys].some(key => row[key] !== Number(original[key] || 0))
+    }))) return
+    this.load()
+  },
   deactivated () { this.closeBomPicker() },
   beforeDestroy () { this.loadSequence += 1; this.closeBomPicker() },
   watch: {
@@ -510,9 +531,7 @@ export default {
   },
   methods: {
     returnToOrder () {
-      if (this.embeddedOrderId) return this.$emit('close')
-      if (!this.$can('sales_order.view')) return this.$router.push('/console')
-      if (!this.order || !this.order.id) return this.$router.push('/sales/orders')
+      if (this.returnToProduction) return this.$router.push('/production/order-confirmations')
       return this.$router.push(`/sales/orders/${this.order.id}/detail`)
     },
     async load (notify = false) {
@@ -540,7 +559,8 @@ export default {
         const availableDrafts = this.bomDraftKey === draftKey ? { ...storedDrafts, ...drafts } : storedDrafts
         this.storageKey = storageKey
         this.bomDraftKey = draftKey
-        try { this.pending = JSON.parse(localStorage.getItem(storageKey) || 'null') } catch (_) { this.pending = null }
+        // 角色移交后，旧销售账号的待核实请求和本地 BOM 草稿不能覆盖只读预览。
+        try { this.pending = this.canConfirm ? JSON.parse(localStorage.getItem(storageKey) || 'null') : null } catch (_) { this.pending = null }
         // 原请求可能已经成功，只在相同订单版本上还原待核实数量，防止覆盖后续批次。
         const pendingLines = Number(this.pending?.expected_version) === Number(this.order?.business_version)
           ? Object.fromEntries((this.pending?.lines || []).map(row => [row.sales_order_line_id, row]))
@@ -562,7 +582,7 @@ export default {
           service_completed: row.service_completed !== false,
           ...pendingLines[row.sales_order_line_id],
           custom_fulfillment_choice: Number((pendingLines[row.sales_order_line_id] || row).production_qty || 0) > 0 ? 'production' : 'purchase',
-          bom_draft: row.plan_locked ? null : this.restoreBomDraft(availableDrafts[row.sales_order_line_id]),
+          bom_draft: !this.canConfirm || row.plan_locked ? null : this.restoreBomDraft(availableDrafts[row.sales_order_line_id]),
           ...this.operationNotesDraft(row, pendingLines[row.sales_order_line_id], noteDrafts[row.sales_order_line_id])
         }))
         this.adjustmentReason = this.pending?.adjustment_reason || noteReason
@@ -570,8 +590,12 @@ export default {
       } catch (error) {
         if (sequence !== this.loadSequence) return
         this.$message.error(error.userMessage || '订单生产确认数据加载失败')
-        if (!this.embeddedOrderId && this.isPageRouteActive && [403, 404].includes(error.response?.status)) {
-          this.$router.replace(this.$can('sales_order.view') ? '/sales/orders' : '/console')
+        if ([403, 404].includes(error.response?.status)) {
+          this.order = null
+          this.lines = []
+          this.preview = {}
+          this.pending = null
+          if (this.isPageRouteActive) this.$router.replace(this.returnToProduction ? '/production/order-confirmations' : '/sales/orders')
         }
       } finally {
         if (sequence === this.loadSequence) this.loading = false
@@ -851,7 +875,13 @@ export default {
       if (this.remainingUndetermined(row) > 0) parts.push(`待配置 ${this.number(this.remainingUndetermined(row))}`)
       return parts.length ? '→ ' + parts.join(' · ') : '→ 本次暂不确认'
     },
-    money (value) { return '¥' + displayMoney(value || 0) },
+    money (value) {
+      const amount = displayMoney(value)
+      if (amount === '—') return amount
+      const currency = this.order?.currency || 'CNY'
+      const prefix = currency === 'CNY' ? '¥' : currency + ' '
+      return amount.startsWith('-') ? '-' + prefix + amount.slice(1) : prefix + amount
+    },
     validateAll (notify) {
       const needsReason = this.hasManualAdjustment || this.hasExistingNoteChanges
       const valid = this.lines.every(row => this.allocationValid(row) && !this.bomInputProblem(row)) && !this.blocked && (!needsReason || !!this.adjustmentReason.trim())
@@ -900,7 +930,6 @@ export default {
           const shipmentNo = data.data?.confirmation_command_result?.shipment_no
           this.$message.success(shipmentNo ? '订单已下达，待发单 ' + shipmentNo : '订单生产确认已成功提交')
           await this.load()
-          this.$emit('changed')
         }
       } catch (error) {
         if (error === 'cancel' || error === 'close') return
@@ -966,10 +995,6 @@ export default {
   color: #1e293b;
   box-sizing: border-box;
 }
-.prod-confirm-page--embedded {
-  min-height: 0;
-  padding: 0;
-}
 
 /* 顶部页面标头 (.page-head) */
 .page-head {
@@ -986,6 +1011,7 @@ export default {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
 }
 .head-left {
+  flex: 1 1 560px;
   min-width: 0;
   overflow-wrap: anywhere;
   display: flex;
@@ -1014,6 +1040,7 @@ export default {
   flex-shrink: 0;
 }
 .head-title-wrap {
+  flex: 1 1 300px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1049,7 +1076,7 @@ export default {
 }
 .sub-row {
   display: flex;
-  gap: 14px;
+  gap: 4px 14px;
   font-size: 12px;
   color: #64748b;
   flex-wrap: wrap;
@@ -1206,6 +1233,26 @@ export default {
 .prod-meta {
   font-size: 12px;
   margin-top: 3px;
+}
+.line-pricing {
+  display: grid;
+  gap: 3px;
+  margin-top: 8px;
+  color: #64748b;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.line-pricing span {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 6px;
+}
+.line-pricing b {
+  min-width: 0;
+  margin-left: auto;
+  color: #1e293b;
+  text-align: right;
 }
 .prod-tags {
   display: flex;
@@ -1482,6 +1529,11 @@ export default {
   text-decoration: underline;
 }
 
+@media (min-width: 1181px) and (max-width: 1600px) {
+  .qty-grid-four {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 @media (max-width: 1180px) {
   .layout-grid { grid-template-columns: minmax(0, 1fr); }
   .line-box { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -9,7 +9,7 @@ use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
-/** 确定的角色/权限目录按原身份补缺；权限矩阵仅在本次新建角色时初始化。 */
+/** 原权限矩阵仅初始化新角色，已确认的岗位移交在数据包恢复后单独处理。 */
 class ErpRbacSeeder extends Seeder
 {
     use RunsSafeSeed;
@@ -56,6 +56,57 @@ class ErpRbacSeeder extends Seeder
             SeedSafety::restoreRows('erp_rbac_role_permissions', [['role_id' => $roleIds[$row['role_code']], 'permission_id' => $permissionIds[$row['permission_code']]]], ['role_id', 'permission_id'], null);
         }
         self::installCrmSettings(array_values(array_intersect_key($roleIds, array_flip($newRoleCodes))));
+        self::installProductionOrderConfirm();
+    }
+
+    /** 原数据包仍把确认权分给销售。仅迁移指定岗位的两个权限，不能在登录时反复改写角色。 */
+    public static function installProductionOrderConfirm(): void
+    {
+        DB::transaction(function (): void {
+            [$code, $name, $type, $parent, $path, $component, $icon, $sort] = RbacBootstrapService::PRODUCTION_ORDER_CONFIRM;
+            $salesRoles = ['sales_user', 'sales_manager'];
+            $productionRoles = ['production_manager', 'technology_user'];
+            $roles = DB::table('erp_rbac_roles')
+                ->whereIn('code', [...$salesRoles, ...$productionRoles, 'fulfillment_manager'])
+                ->lockForUpdate()->pluck('id', 'code');
+            $permissions = DB::table('erp_rbac_permissions')
+                ->whereIn('code', [$parent, 'sales_order.production_confirm'])
+                ->lockForUpdate()->pluck('id', 'code');
+            if (!isset($permissions[$parent], $permissions['sales_order.production_confirm'])) {
+                throw new RuntimeException('缺少生产管理父菜单或销售订单生产确认权限。');
+            }
+
+            $menu = DB::table('erp_rbac_permissions')->where('code', $code)->lockForUpdate()->first();
+            $values = [
+                'parent_id' => $permissions[$parent], 'enabled' => true, 'is_system' => true,
+                'remark' => RbacBootstrapService::PRODUCTION_ORDER_CONFIRM_GROUP,
+            ] + compact('name', 'type', 'path', 'component', 'icon', 'sort');
+            if (!$menu) {
+                $menuId = DB::table('erp_rbac_permissions')->insertGetId($values + [
+                    'code' => $code, 'created_at' => now(), 'updated_at' => now(),
+                ]);
+            } else {
+                $menuId = $menu->id;
+                if (array_diff_assoc($values, (array) $menu)) {
+                    DB::table('erp_rbac_permissions')->where('id', $menuId)->update($values + ['updated_at' => now()]);
+                }
+            }
+
+            $actionId = $permissions['sales_order.production_confirm'];
+            DB::table('erp_rbac_role_permissions')->whereIn('role_id', $roles->only($salesRoles))
+                ->whereIn('permission_id', [$menuId, $actionId])->delete();
+            // 履约负责人仅沿用已授予的操作权，不能因安装菜单恢复已被撤销的授权。
+            if (isset($roles['fulfillment_manager']) && DB::table('erp_rbac_role_permissions')
+                ->where('role_id', $roles['fulfillment_manager'])->where('permission_id', $actionId)->lockForUpdate()->exists()) {
+                $productionRoles[] = 'fulfillment_manager';
+            }
+            foreach ($roles->only($productionRoles) as $roleId) {
+                SeedSafety::restoreRows('erp_rbac_role_permissions', [
+                    ['role_id' => $roleId, 'permission_id' => $menuId],
+                    ['role_id' => $roleId, 'permission_id' => $actionId],
+                ], ['role_id', 'permission_id'], null);
+            }
+        });
     }
 
     /** 升级时只补基础档案角色。重跑安装 Seeder 时保留管理员之后手工撤销的授权。 */

@@ -41,7 +41,7 @@ function entry(node, router, access) {
 export const SECTION_GROUPS = {
   ai: [{ name: '智能体对话', paths: Array.from(aiMenuPaths.values()) }],
   production: [
-    { name: '工单与车间执行', paths: ['/production/work-orders', '/production/board', '/production/serials'] },
+    { name: '工单与车间执行', paths: ['/production/order-confirmations', '/production/work-orders', '/production/board', '/production/serials'] },
     { name: '技术与绩效统计', paths: ['/production/tech', '/production/drawing-statistics', '/production/performance/orders'] },
     { name: '生产基础配置', paths: ['/production/operations', '/production/routings', '/production/performance/templates'] }
   ],

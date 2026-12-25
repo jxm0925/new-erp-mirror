@@ -661,6 +661,7 @@ Route::prefix('v1/erp/sales')->group(function () {
 });
 
 Route::prefix('v1/erp/production')->group(function () {
+    Route::get('order-confirmations', [SalesOrderController::class, 'productionOrderConfirmations']);
     Route::get('order-progress', [MfgOrderProgressController::class, 'index']);
     Route::get('order-progress/{id}', [MfgOrderProgressController::class, 'show'])->whereNumber('id');
     Route::get('select-options/{type}', [ProductionMasterDataController::class, 'selector'])->whereIn('type', ['items', 'operations', 'products', 'skus', 'routings']);

@@ -77,7 +77,7 @@
         @mouseleave="expire(toast)"
       >
         <header>
-          <i class="el-icon-bell" />
+          <i :class="toast.items[0].category === 'production_order_confirm' ? 'el-icon-document-checked' : 'el-icon-bell'" />
           <strong>{{ toast.items[0].title }}</strong>
           <time>{{ relative(toast.items[0].notified_at) }}</time>
           <button aria-label="关闭通知" class="el-icon-close" @click="dismiss(toast)" />
@@ -105,7 +105,7 @@ import NotificationCenterDialog from './NotificationCenterDialog.vue'
 
 const sources = { system: '系统通知', approval: '审批通知', inventory: '库存预警', category: '分类通知' }
 const production = ['production_block', 'production_pause']
-const categoryLabels = { production: '生产告警', drawing_request: '图纸需求', lead_assign: '线索分配' }
+const categoryLabels = { production: '生产告警', production_order_confirm: '待生产确认', drawing_request: '图纸需求', lead_assign: '线索分配' }
 const statusLabels = { out_of_stock: '缺货', low_stock: '低库存', over_stock: '超储', normal: '正常' }
 const stamp = value => Date.parse(String(value).replace(' ', 'T')) || 0
 const group = key => production.includes(key) ? 'production' : key
@@ -156,6 +156,7 @@ export default {
       const labels = { ...categoryLabels, ...this.summary.category_labels }
       const access = {
         production: this.session.production,
+        production_order_confirm: this.$can('sales_order.production_confirm'),
         drawing_request: this.session.drawingRequest,
         lead_assign: this.session.leadAssign
       }
@@ -250,7 +251,7 @@ export default {
       const route = item.target_route && this.$router.resolve(item.target_route).route
       const canOpen = item.category !== 'drawing_request' || this.session.drawingRequest
       const target = canOpen && route && !route.redirectedFrom && canAccessRoute(route, sessionAccess()) ? item.target_route : null
-      const unreadAction = ['drawing_request', 'lead_assign'].includes(item.category) && item.action_label || '去处理'
+      const unreadAction = ['production_order_confirm', 'drawing_request', 'lead_assign'].includes(item.category) && item.action_label || '去处理'
       return { ...item, source, label, target, unreadAction, key: source + ':' + (item.event_group_key || item.id) }
     },
     relative(value) {
@@ -659,7 +660,8 @@ time {
   max-height: 29vh;
   overflow-y: auto;
 }
-.toast .el-icon-bell {
+.toast .el-icon-bell,
+.toast .el-icon-document-checked {
   color: var(--accent);
   font-size: 18px;
 }

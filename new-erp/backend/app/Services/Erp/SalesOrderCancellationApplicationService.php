@@ -5,6 +5,7 @@ namespace App\Services\Erp;
 use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderFulfillment;
 use App\Models\Erp\SalesOrderLog;
+use App\Services\Erp\Notification\ErpNotificationService;
 use Illuminate\Support\Facades\DB;
 
 final class SalesOrderCancellationApplicationService
@@ -41,6 +42,7 @@ final class SalesOrderCancellationApplicationService
             SalesOrderFulfillment::where('sales_order_id', $order->id)->where('reservation_status', 'awaiting_purchase')->update(['reservation_status' => 'cancelled']);
             // 未开工的工单跟着取消；已开工的留给生产主管处理（工单动态里会记一笔）。
             $workOrders = app(\App\Services\Erp\Manufacturing\WorkOrderService::class)->cancelForSalesOrder($order, '订单取消：'.$payload['reason'], $actor);
+            app(ErpNotificationService::class)->resolveByBusiness('sales_order', (int) $order->id, ['production_order_confirm']);
             $this->log($order->id, null, 'cancel', $beforeStatus, 'cancelled', '取消销售订单：'.$payload['reason']
                 .($workOrders['cancelled'] ? '；已取消工单 '.implode('、', $workOrders['cancelled']) : '')
                 .($workOrders['kept'] ? '；工单 '.implode('、', $workOrders['kept']).' 已暂停，待生产主管处置' : ''));

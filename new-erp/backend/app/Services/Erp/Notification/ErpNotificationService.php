@@ -20,6 +20,7 @@ use function Illuminate\Support\defer;
 final class ErpNotificationService
 {
     public const CATEGORY_LABELS = [
+        'production_order_confirm' => '待生产确认',
         'production_block' => '生产告警',
         'production_pause' => '生产告警',
         'drawing_request' => '图纸需求',

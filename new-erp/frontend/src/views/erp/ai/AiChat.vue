@@ -134,7 +134,7 @@
       <div v-if="!streamLoading && currentSession && currentSession.context_compression && currentSession.context_compression.has_summary"
         class="compression-status" role="status" title="已压缩前情">
         <i class="el-icon-files" aria-hidden="true"></i>
-        <span>已自动压缩较早的 {{ currentSession.context_compression.compressed_count }} 条对话，保留核心前情</span>
+        <span>已压缩较早的 {{ currentSession.context_compression.compressed_count }} 条对话，保留核心前情</span>
       </div>
       <div class="stream-area">
         <div v-if="streamLoading" class="stream-skeleton" role="status" aria-label="正在加载对话">
@@ -379,12 +379,23 @@
                 <button class="ai-button" :title="documentHint" :disabled="generating || uploading || attachments.length >= 3 || !bootReady || loadingSession || !!pendingTurn" @click="$refs.fileInput.click()"><i :class="uploading ? 'green-spinner' : 'el-icon-paperclip'" aria-hidden="true"></i>{{ uploading ? '正在解析…' : '传文件' }}</button>
                 <button class="ai-button" :disabled="!bootReady" aria-haspopup="dialog" title="新建个人知识，支持文档、图片和视频" @click="openPersonalKb('create')"><i class="el-icon-collection" aria-hidden="true"></i>存入我的知识库</button>
                 <button class="ai-button" :disabled="creatingSession || loadingSession || !bootReady" :aria-expanded="String(atOpen)" @click="toggleAt">@ 选智能体</button>
-                <button v-if="currentSession && messages.length" class="ai-button" :disabled="!canCompact" :aria-busy="compacting" @click="compactContext">
-                  <i :class="compacting ? 'green-spinner' : 'el-icon-files'" aria-hidden="true"></i>{{ compacting ? '压缩中…' : '压缩上下文' }}
-                </button>
               </div>
               <div class="send-actions">
                 <span class="input-hint">Enter 发送 · Shift+Enter 换行</span>
+                <button ref="contextTrigger" type="button" class="context-ring-trigger" :class="contextLevel"
+                  aria-haspopup="dialog" aria-controls="ai-context-panel" :aria-expanded="String(contextOpen)"
+                  :aria-label="'上下文额度，已用 ' + contextPercentLabel + '，' + contextLevelLabel"
+                  :title="'上下文额度 · 已用 ' + contextPercentLabel" @click.stop="toggleContextPanel"
+                  @keydown.up.down.prevent="openContextPanel">
+                  <i v-if="compacting" class="green-spinner" aria-hidden="true"></i>
+                  <svg v-else width="18" height="18" viewBox="0 0 20 20" fill="none" stroke-width="2.5" aria-hidden="true">
+                    <circle cx="10" cy="10" r="7.5" stroke="#e2e8f0" />
+                    <circle class="context-arc" cx="10" cy="10" r="7.5" stroke="currentColor" stroke-linecap="round"
+                      transform="rotate(-90 10 10)" pathLength="100" stroke-dasharray="100 100"
+                      :stroke-dashoffset="100 - contextArcPercent" :opacity="contextArcPercent ? 1 : 0" />
+                  </svg>
+                  <span>{{ contextPercentLabel }}</span>
+                </button>
                 <div class="send-slot">
                   <transition name="send-switch" @before-leave="disableLeavingControls">
                     <button v-if="activeRun && !loadingSession" key="stop" class="send-button stop-button" title="停止生成" aria-label="停止生成" @click="stopGeneration"><span aria-hidden="true"></span></button>
@@ -607,6 +618,43 @@
         <div class="model-panel-foot"><button v-if="$can('system.third_party_service.view')" class="text-button" @click="configureModel">配置更多厂商请前往第三方服务 <i class="el-icon-top-right" aria-hidden="true"></i></button><span v-else>配置更多厂商请联系管理员</span><button class="icon-button" aria-label="关闭模型选择" @click="closeModelPanel(true)">×</button></div>
       </div>
     </transition>
+    <transition name="popover-scale" @before-leave="disableLeavingControls">
+      <section v-if="contextOpen" id="ai-context-panel" ref="contextPanel" class="context-panel" :class="contextLevel"
+        :style="contextPosition" role="dialog" aria-labelledby="ai-context-title" @click.stop @keydown="onContextKeydown">
+        <div class="context-heading">
+          <strong id="ai-context-title">上下文额度</strong>
+          <span class="context-badge">{{ contextLevelLabel }}</span>
+          <button type="button" class="icon-button" aria-label="关闭上下文额度" @click="closeContextPanel(true)">×</button>
+        </div>
+        <div class="context-numbers" aria-live="polite">
+          <strong>已用 {{ contextPercentLabel }}</strong>
+          <span>{{ formatContextTokens(contextUsedTokens) }} / {{ formatContextTokens(contextWindow) }} Token</span>
+        </div>
+        <div class="context-meter" role="progressbar" aria-label="上下文使用率" aria-valuemin="0" aria-valuemax="100"
+          :aria-valuenow="contextPercent" :aria-valuetext="contextPercentLabel">
+          <span :style="{ width: (contextUsedTokens ? Math.max(1, contextPercent) : 0) + '%' }"></span>
+          <i :style="{ left: contextThreshold + '%' }" :title="contextThreshold + '% 自动压缩'"></i>
+        </div>
+        <p class="context-notice">{{ contextNotice }}</p>
+        <dl class="context-details">
+          <dt>当前模型</dt>
+          <dd class="context-model">
+            <span :title="selectedModelName">{{ selectedModelName || '未选择' }}</span>
+            <span>· 上限 {{ formatContextTokens(contextWindow) }} Token</span>
+          </dd>
+          <dt>当前分支</dt>
+          <dd>{{ contextStats.active_messages || 0 }} 条原文<span v-if="contextStats.has_summary"> · 已压缩 {{ contextStats.compressed_count }} 条</span></dd>
+          <dt>计量方式</dt>
+          <dd>{{ contextMeasurement }}</dd>
+        </dl>
+        <button type="button" class="context-compact-btn" :disabled="!canCompact" :aria-busy="String(compacting)"
+          aria-describedby="ai-context-help" @click="compactContext">
+          <i :class="compacting ? 'green-spinner' : 'el-icon-files'" aria-hidden="true"></i>
+          {{ compacting ? '正在压缩上下文…' : '手动压缩上下文' }}
+        </button>
+        <p id="ai-context-help" class="context-help">{{ contextCompactReason || '将较早对话提炼为前情摘要并释放上下文，本次压缩计入模型调用额度' }}</p>
+      </section>
+    </transition>
     <textarea ref="copyBuffer" class="copy-buffer" tabindex="-1" aria-hidden="true" readonly></textarea>
   </div>
 </template>
@@ -738,6 +786,7 @@ export default {
       personalKb: { enabled_count: 0, total_count: 0, media_bytes: 0 }, personalKbOpen: false, personalKbMode: 'list',
       personalMemory: emptyMemory(), personalMemoryOpen: false, extractSource: null,
       compactingSessions: [],
+      contextOpen: false, contextPosition: {},
       selectedAgentCode: 'general', selectedServiceCode: '', selectedModelName: '', agentPage: 1, agentLastPage: 1, loadingMoreAgents: false,
       sessionAgent: null, sessionAgentStatus: 'active', pendingSessionModel: null,
       modelOpen: false, hoveredProviderCode: '', modelPosition: {},
@@ -794,11 +843,50 @@ export default {
     preparingTurn() { return this.creatingSession || !!this.activeRun?.preparing },
     pendingTurn() { return this.activeSessionId ? (this.pendingTurns[this.activeSessionId] || null) : null },
     syncingTurn() { return this.activeSessionId ? !!this.syncingTurns[this.activeSessionId] : false },
-    compacting() { return this.compactingSessions.includes(this.activeSessionId) },
-    canCompact() {
-      return this.bootReady && !this.sessionAgentUnavailable && !!this.currentBranchHeadId && !this.compacting && !this.generating
-        && !this.loadingSession && !this.loadingEarlier && !this.pendingTurn
+    compacting() {
+      return this.compactingSessions.includes(this.activeSessionId)
+        || (this.activeRun?.phase === 'tool' && this.activeRun.toolName === 'ai.context.compress')
     },
+    contextStats() { return this.currentSession?.context_compression || {} },
+    contextWindow() {
+      // 切换型号只改变分母，不能沿用上一次出站时服务端计算的百分比。
+      const model = this.runtime.models?.find(item => item.service_code === this.selectedServiceCode && item.model_name === this.selectedModelName)
+      return Math.max(4096, Number(model?.context_window) || Number(this.contextStats.context_window) || 128000)
+    },
+    contextUsedTokens() { return Math.max(0, Number(this.contextStats.used_tokens) || 0) },
+    contextPercent() { return Math.min(100, Math.round(this.contextUsedTokens * 100 / this.contextWindow)) },
+    contextPercentLabel() { return this.contextUsedTokens && !this.contextPercent ? '<1%' : this.contextPercent + '%' },
+    contextArcPercent() { return this.contextUsedTokens ? Math.max(3, this.contextPercent) : 0 },
+    contextThreshold() { return Math.round((this.contextStats.auto_compact_ratio || 0.8) * 100) },
+    contextLevel() { return this.contextPercent >= 85 ? 'is-full' : this.contextPercent >= 65 ? 'is-high' : 'is-normal' },
+    contextLevelLabel() { return { 'is-full': '快满了', 'is-high': '偏高', 'is-normal': '充裕' }[this.contextLevel] },
+    contextNotice() {
+      if (this.contextLevel === 'is-full') return '上下文快满了，建议立即手动压缩释放空间'
+      if (this.contextLevel === 'is-high') return '上下文占用偏高，可适时手动压缩以节省额度'
+      return `剩余约 ${this.formatContextTokens(this.contextWindow - this.contextUsedTokens)} Token · 达 ${this.contextThreshold}% 时自动压缩前情`
+    },
+    contextMeasurement() {
+      if (this.contextStats.source === 'actual') return '上轮模型实测'
+      if (this.contextStats.source === 'estimated') return '按系统指引与分支估算'
+      return '开始对话后自动统计'
+    },
+    contextCanManualCompact() { return this.contextStats.can_manual_compact === true },
+    contextCompactReason() {
+      if (this.compacting) return '正在提炼较早对话，请稍候'
+      if (this.generating) return '请等待本轮生成结束后再压缩'
+      if (this.pendingTurn || this.syncingTurn) return '正在确认上轮回复，请稍后再压缩'
+      if (!this.bootReady || this.bootLoading || this.loadingSession || this.loadingEarlier || this.uploading) return '正在加载对话或附件，请稍候'
+      if (!this.currentSession || !this.messages.length || !this.currentBranchHeadId) return '发送消息后即可手动压缩上下文'
+      if (this.sessionAgentUnavailable) return '当前智能体不可用，暂时无法压缩'
+      if (!this.runtime.configured || !this.selectedModelName) return '请先选择可用模型'
+      if (!this.contextCanManualCompact) {
+        if (this.contextStats.active_messages == null) return '暂未获取到当前分支用量，请稍后重试'
+        if (this.contextStats.active_messages < 4) return '当前对话不足 2 轮，暂无需压缩'
+        return '当前分支缺少可写入摘要的助手回复，请继续对话后再压缩'
+      }
+      return ''
+    },
+    canCompact() { return !this.contextCompactReason },
     businessContext() {
       const ref = this.currentSession || this.pendingContext
       if (!ref?.context_ref_id) return null
@@ -1070,6 +1158,7 @@ export default {
   },
   deactivated() {
     this.chatVisible = false
+    this.closeContextPanel()
     this.restoreDocumentTitle()
   },
   beforeDestroy() {
@@ -1354,6 +1443,7 @@ export default {
     onResize() {
       this.closeMessageMenu()
       this.closeModelPanel()
+      this.closeContextPanel()
       const narrow = window.innerWidth <= 1180
       if (narrow !== this.narrow) this.historyOpen = !narrow
       this.narrow = narrow
@@ -1382,9 +1472,50 @@ export default {
     modelDescription(model) {
       return { 'deepseek-chat': '对话与查数主力', 'deepseek-reasoner': '深度推理', 'deepseek-flash': '极速响应' }[model] || '已配置的可用型号'
     },
+    formatContextTokens(value) {
+      if (value < 1000) return String(Math.round(value))
+      if (value < 1000000) return Math.round(value / 100) / 10 + 'K'
+      return Math.round(value / 100000) / 10 + 'M'
+    },
+    toggleContextPanel() {
+      if (this.contextOpen) this.closeContextPanel()
+      else this.openContextPanel()
+    },
+    openContextPanel() {
+      this.closeModelPanel()
+      this.closeMessageMenu()
+      this.closeShortcuts()
+      const anchor = this.$refs.contextTrigger.getBoundingClientRect()
+      const width = Math.min(312, window.innerWidth - 32)
+      const above = anchor.top - 24
+      const below = window.innerHeight - anchor.bottom - 24
+      const opensAbove = above >= Math.min(340, below)
+      this.contextPosition = {
+        transformOrigin: opensAbove ? 'bottom right' : 'top right',
+        left: `${Math.max(16, Math.min(anchor.right - width, window.innerWidth - width - 16))}px`,
+        maxHeight: `${Math.max(0, opensAbove ? above : below)}px`,
+        ...(opensAbove ? { bottom: `${window.innerHeight - anchor.top + 8}px` } : { top: `${anchor.bottom + 8}px` })
+      }
+      this.contextOpen = true
+      this.$nextTick(() => this.$refs.contextPanel?.querySelector('button')?.focus({ preventScroll: true }))
+    },
+    closeContextPanel(restoreFocus = false) {
+      const wasOpen = this.contextOpen
+      this.contextOpen = false
+      if (wasOpen && restoreFocus) this.$nextTick(() => this.$refs.contextTrigger?.focus({ preventScroll: true }))
+    },
+    onContextKeydown(event) {
+      if (!this.contextOpen || !['Tab', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
+      const buttons = Array.from(this.$refs.contextPanel.querySelectorAll('button:enabled'))
+      const backwards = event.key === 'ArrowUp' || (event.key === 'Tab' && event.shiftKey)
+      const next = buttons.indexOf(event.target) + (backwards ? -1 : 1)
+      event.preventDefault()
+      buttons[(next + buttons.length) % buttons.length]?.focus()
+    },
     toggleModelPanel() { if (this.modelOpen) this.closeModelPanel(); else this.openModelPanel() },
     openModelPanel() {
       if (this.generating || !this.providers.length) return
+      this.closeContextPanel()
       this.closeMessageMenu()
       this.closeShortcuts()
       this.hoveredProviderCode = this.selectedServiceCode || this.providers[0].service_code
@@ -1439,6 +1570,7 @@ export default {
       if (!event.target.closest('.handoff-picker')) this.closeMessageMenu()
       if (!event.target.closest('.input-box')) this.closeShortcuts()
       if (!event.target.closest('.model-picker, .model-panel')) this.closeModelPanel()
+      if (!event.target.closest('.context-ring-trigger, .context-panel')) this.closeContextPanel()
     },
     onGlobalKeydown(event) {
       if (!this.chatVisible || event.isComposing || event.keyCode === 229) return
@@ -1446,6 +1578,7 @@ export default {
         if (this.narrow && this.historyOpen && event.target.closest?.('.history-track')) this.toggleHistory()
         this.closeMessageMenu()
         this.closeModelPanel(true)
+        this.closeContextPanel(true)
         this.closeShortcuts()
         this.archiveId = ''
         this.dragDepth = 0
@@ -1798,6 +1931,7 @@ export default {
       this.messageTotal = run.messageTotal
     },
     resetSessionView() {
+      this.closeContextPanel()
       this.handoffDraft = false
       this.clearAttachments()
       this.closeShortcuts()
@@ -1964,12 +2098,14 @@ export default {
     onOverlayScroll(event) {
       if (!event.target.closest?.('.handoff-options')) this.closeMessageMenu()
       if (!event.target.closest?.('.model-panel')) this.closeModelPanel()
+      if (!event.target.closest?.('.context-panel')) this.closeContextPanel()
     },
     toggleMessageMenu(message, event, type) {
       const exporting = type === 'export'
       const wasOpen = (exporting ? this.exportKey : this.handoffKey) === message._key
       this.closeMessageMenu()
       if (wasOpen) return
+      this.closeContextPanel()
       this.closeModelPanel()
       this.closeShortcuts()
       const anchor = event.currentTarget.getBoundingClientRect()
@@ -2007,6 +2143,7 @@ export default {
     },
     updateMention(event) {
       if (this.generating || this.loadingSession || event?.isComposing) return
+      this.closeContextPanel()
       const cursor = this.$refs.composer?.selectionStart ?? this.input.length
       const before = this.input.slice(0, cursor)
       const slash = before.match(/(?:^|\s)\/([^/\s]*)$/)
@@ -2028,6 +2165,7 @@ export default {
       this.resizeComposer()
     },
     toggleAt() {
+      this.closeContextPanel()
       this.slashOpen = false
       this.mention = null
       this.atIndex = 0
@@ -2266,7 +2404,7 @@ export default {
       try {
         const data = unwrap(await getAiSession(session.id, { page: 1, per_page: 10, parent_id: head }))
         if (!this.loginUnchanged() || this.currentSession !== session || request !== this.requests.compression) return
-        if (!this.conversation.some(row => row.message.id === head)) return
+        if (this.currentBranchHeadId !== head) return
         this.$set(session, 'context_compression', data.session.context_compression)
         if (clear) this.$nextTick(this.onStreamScroll)
         else this.scrollToBottom()
@@ -2279,6 +2417,7 @@ export default {
       const id = this.currentSession.id
       const head = this.currentBranchHeadId
       // 与生成共用服务端会话锁，等待期间允许查看其他分支、切换到其他会话。
+      this.$refs.contextPanel?.querySelector('.icon-button')?.focus({ preventScroll: true })
       this.compactingSessions.push(id)
       try {
         const result = unwrap(await compactAiSession(id, {
@@ -2291,13 +2430,16 @@ export default {
           if (result.compressed) this.refreshCompression()
           return
         }
-        if (!result.compressed) return this.notify(result.reason || '当前对话较短，暂无需压缩。')
+        if (!result.compressed) {
+          this.refreshCompression()
+          return this.notify(result.reason || '当前对话较短，暂无需压缩。')
+        }
         this.requests.compression++
-        this.$set(this.currentSession, 'context_compression', {
-          has_summary: true, compressed_count: result.total_compressed_count, upto_message_id: result.upto_message_id
-        })
-        this.scrollToBottom()
-        this.notify(`已压缩较早的 ${result.compressed_count} 条对话（${result.summary_chars} 字前情摘要），继续聊不会忘掉开头内容`)
+        if (result.context_compression) {
+          this.$set(this.currentSession, 'context_compression', result.context_compression)
+          this.$nextTick(this.onStreamScroll)
+        } else this.refreshCompression()
+        this.notify(`已压缩较早的 ${result.compressed_count} 条对话，生成 ${result.summary_chars} 字前情摘要`)
       } catch (error) {
         if ([403, 409, 429].includes(error.response?.status)) this.refreshModelUsage()
         if (this.activeSessionId === id && this.currentBranchHeadId === head) this.notify(this.errorText(error), true)
@@ -2387,6 +2529,7 @@ export default {
       this.closeShortcuts()
       this.archiveId = ''
       this.closeModelPanel()
+      this.closeContextPanel()
       this.closeMessageMenu()
       this.notice.text = ''
       const agent = this.activeAgent
@@ -2426,7 +2569,7 @@ export default {
         controller: new AbortController(), phase: 'connecting', toolName: '', preparing: true,
         messages: this.messages, branches: this.branches, branchAnchorId: this.branchAnchorId,
         messagePage: this.messagePage, messageLastPage: this.messageLastPage, messageTotal: this.messageTotal,
-        user: null, assistant: continuation, autoCompressed: false, segment: continuation ? 1 : 0,
+        user: null, assistant: continuation, contextUpdated: false, segment: continuation ? 1 : 0,
         submittedDraft: sourceDraftKey && !this.isL3Mode ? draftText(this.input) : '',
         changingBranch: !continuation && (editing || !!turn.regenerate || !!(previousAgent && previousAgent !== agent.code))
       }
@@ -2526,7 +2669,6 @@ export default {
               run.toolName = payload.tool || ''
               assistant.tool_trace_json.push({ ...payload, running: true })
             } else if (event === 'tool_done') {
-              if (payload.tool === 'ai.context.compress' && payload.ok === true) run.autoCompressed = true
               const index = assistant.tool_trace_json.findIndex(trace => trace.running && trace.tool === payload.tool)
               if (index < 0) assistant.tool_trace_json.push(payload)
               else this.$set(assistant.tool_trace_json, index, { ...payload, running: false })
@@ -2541,6 +2683,12 @@ export default {
             } else if (event === 'done') {
               this.finishReasoning(assistant)
               gotDone = true
+              if (payload.context_compression) {
+                // 并行会话只更新各自的响应式引用，后台完成不能取消前台分支的状态请求。
+                if (this.currentSession === run.session) this.requests.compression++
+                this.$set(run.session, 'context_compression', payload.context_compression)
+                run.contextUpdated = true
+              }
               assistant.streaming = false
               assistant.status = payload.status
               assistant.model_name = payload.model_name || ''
@@ -2629,8 +2777,10 @@ export default {
           if (visible) {
             if (rejected && !gotMeta && sourceDraftKey && detailVersion !== this.requests.detail) this.restoreSessionDraft()
             this.syncRunPosition(run)
-            // tool_done 只有增量，需在正式 ID 回填后读取累计压缩状态。
-            if (run.autoCompressed || run.changingBranch) this.refreshCompression()
+            // 旧响应未附用量，或续写目标并非当前分支末条时，按实际可见末条补读。
+            if ((!run.contextUpdated && (gotDone || run.changingBranch)) || (continuation && this.currentBranchHeadId !== assistant.id)) {
+              this.refreshCompression()
+            }
             this.scrollToBottom()
           }
           if (gotDone || rejected) this.recordTurnResult(sessionId, !rejected && assistant.status === 'completed' ? 'completed' : 'failed',
@@ -5284,14 +5434,230 @@ export default {
   flex-wrap: wrap;
   padding-top: 6px;
   border-top: 1px solid #f1f5f9;
+  container-type: inline-size;
+  container-name: ai-composer;
 }
-.input-tools,
-.send-actions {
+.input-tools {
   max-width: 100%;
   flex-wrap: wrap;
 }
 .send-actions {
+  flex: none;
+  flex-wrap: nowrap;
   margin-left: auto;
+  white-space: nowrap;
+}
+.context-ring-trigger,
+.context-panel {
+  --context-color: var(--chat-green);
+  --context-bg: #f0fdf4;
+  --context-border: #e2e8f0;
+  font-variant-numeric: tabular-nums;
+}
+.context-ring-trigger.is-high,
+.context-panel.is-high {
+  --context-color: #d97706;
+  --context-bg: #fffbeb;
+  --context-border: #fde68a;
+}
+.context-ring-trigger.is-full,
+.context-panel.is-full {
+  --context-color: #dc2626;
+  --context-bg: #fef2f2;
+  --context-border: #fecaca;
+}
+.context-ring-trigger,
+.context-compact-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  gap: 5px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.context-ring-trigger {
+  flex: none;
+  height: 30px;
+  padding: 0 9px 0 7px;
+  border: 1px solid var(--context-border);
+  border-radius: 999px;
+  background: var(--context-bg);
+  color: var(--context-color);
+}
+.context-ring-trigger.is-normal {
+  background: #fff;
+}
+.context-ring-trigger:hover,
+.context-ring-trigger[aria-expanded="true"] {
+  border-color: var(--context-color);
+  background: var(--context-bg);
+}
+.context-ring-trigger .green-spinner {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+.context-arc {
+  transition: stroke-dashoffset .36s var(--chat-ease), color .2s, opacity .18s;
+}
+.context-panel {
+  position: fixed;
+  z-index: 2200;
+  width: 312px;
+  max-width: calc(100vw - 32px);
+  min-width: 0;
+  padding: 14px 16px 15px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--context-border);
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: var(--chat-popover-shadow);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.context-heading,
+.context-numbers,
+.context-model {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.context-heading strong {
+  margin-right: auto;
+  font-size: 15px;
+}
+.context-heading .icon-button {
+  margin-right: -5px;
+  font-size: 19px;
+}
+.context-badge {
+  flex: none;
+  padding: 2px 9px;
+  border-radius: 99px;
+  background: var(--context-bg);
+  color: var(--context-color);
+  font-weight: 600;
+}
+.context-numbers {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin: 12px 0 10px;
+  color: #475569;
+}
+.context-numbers strong {
+  color: var(--context-color);
+  font-size: 20px;
+  line-height: 1.3;
+}
+.context-meter {
+  position: relative;
+  height: 6px;
+  border-radius: 6px;
+  background: #e2e8f0;
+}
+.context-meter span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--context-color);
+  transition: width .36s var(--chat-ease), background-color .2s;
+}
+.context-meter i {
+  position: absolute;
+  top: -2px;
+  width: 2px;
+  height: 10px;
+  border-radius: 1px;
+  background: #64748b;
+  box-shadow: 0 0 0 1px #fff;
+}
+.context-notice,
+.context-help {
+  margin: 8px 0 0;
+  color: #64748b;
+  font-size: 11px;
+}
+.context-panel.is-full .context-notice {
+  color: var(--context-color);
+}
+.context-details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 7px 10px;
+  margin: 13px 0;
+  padding: 12px 0;
+  border-block: 1px solid #f1f5f9;
+}
+.context-details dt {
+  color: #64748b;
+}
+.context-details dd {
+  min-width: 0;
+  margin: 0;
+  color: #334155;
+  text-align: right;
+}
+.context-model {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+}
+.context-model span:first-child {
+  min-width: 0;
+  max-width: 100%;
+}
+.context-model span:last-child {
+  flex: none;
+  color: #64748b;
+}
+.context-compact-btn {
+  width: 100%;
+  min-height: 35px;
+  padding: 7px;
+  border: 1px solid var(--chat-green-border);
+  border-radius: 9px;
+  background: var(--chat-soft);
+  color: var(--chat-green);
+}
+.context-compact-btn .green-spinner {
+  margin: 0;
+}
+.context-compact-btn:enabled:hover,
+.context-panel.is-high .context-compact-btn {
+  border-color: var(--chat-green);
+  background: var(--chat-green);
+  color: #fff;
+}
+.context-panel.is-full .context-compact-btn {
+  border-color: var(--context-color);
+  background: var(--context-color);
+  color: #fff;
+}
+.context-panel.is-high .context-compact-btn:enabled:hover,
+.context-panel.is-full .context-compact-btn:enabled:hover {
+  filter: brightness(.92);
+}
+/* 聊天栏宽度还受导航和历史栏影响，先收起键盘提示，保留圆环和发送键为一组。 */
+@container ai-composer (max-width: 610px) {
+  .input-hint {
+    display: none;
+  }
+}
+@container ai-composer (max-width: 285px) {
+  .input-tools .ai-button {
+    padding-inline: 4px;
+    gap: 3px;
+  }
+  .input-tools .ai-button > i:not(.green-spinner) {
+    display: none;
+  }
 }
 .send-button {
   grid-area: 1 / 1;
@@ -6234,6 +6600,9 @@ export default {
   }
 }
 @media (max-width: 780px) {
+  .send-actions {
+    gap: 6px;
+  }
   .topbar-actions .ai-button {
     padding-inline: 6px;
   }
@@ -6315,6 +6684,22 @@ export default {
   }
 }
 @media (max-width: 540px) {
+  .input-toolbar {
+    gap: 5px;
+  }
+  .input-tools {
+    gap: 4px;
+  }
+  .input-tools .ai-button {
+    padding-inline: 5px;
+  }
+  .context-ring-trigger {
+    gap: 3px;
+    padding-inline: 6px;
+  }
+  .context-panel {
+    padding-inline: 13px;
+  }
   .target-table thead {
     display: none;
   }

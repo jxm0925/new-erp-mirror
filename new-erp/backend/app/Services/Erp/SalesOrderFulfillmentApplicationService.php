@@ -13,6 +13,7 @@ use App\Models\Erp\{
 };
 use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Services\Erp\Crm\CrmOpportunityOrderService;
+use App\Services\Erp\Notification\ErpNotificationService;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -116,6 +117,22 @@ class SalesOrderFulfillmentApplicationService
             ]);
             app(CrmOpportunityOrderService::class)->recordEffective($order, $actor);
             app(\App\Services\Erp\Crm\CrmProgressApplicationService::class)->customerWon((int) $order->customer_id, $actor);
+            // 与订单同时提交，通知服务按订单和收件人去重，并在最外层事务提交后广播。
+            $urgent = $order->is_urgent || (int) ($order->priority ?? 3) <= 2;
+            $delivery = $order->required_delivery_date?->toDateString() ?? '未指定';
+            app(ErpNotificationService::class)->notifyByPermissions(['sales_order.production_confirm'], [
+                'category' => 'production_order_confirm',
+                'level' => $urgent ? 'warning' : 'info',
+                'business_type' => 'sales_order',
+                'business_id' => (int) $order->id,
+                'business_no' => $order->sales_order_no,
+                'event_group_key' => 'production_order_confirm:sales_order:'.$order->id,
+                'title' => '新订单待生产确认 · '.$order->sales_order_no,
+                'content' => ($order->customer_name_snapshot ?: $order->customer_name).' · 共 '.$order->lines->count()
+                    .' 行 · 交期 '.$delivery.($urgent ? ' · 加急' : ''),
+                'target_route' => '/production/order-confirmations/'.$order->id,
+                'action_label' => '去生产确认',
+            ]);
             $this->log($order, 'confirm', 'draft', 'confirmed', '销售订单已确认并锁定单位换算信息；尚未生成库存备货或生产需求。', $operatorName);
             return $order->fresh(['lines.product', 'lines.sku', 'lines.item']);
         });
@@ -213,6 +230,9 @@ class SalesOrderFulfillmentApplicationService
                 'customization_description' => $line->customization_description ?: data_get($line->configuration_snapshot, 'special_custom_description'),
                 'can_choose_custom_production' => $canChooseCustomProduction,
                 'order_qty' => (float) $line->order_qty,
+                'unit_price' => $line->unit_price,
+                'amount_incl_tax' => $line->amount_incl_tax ?? $line->amount,
+                'amount' => $line->amount,
                 'sales_unit' => $line->unit_name_snapshot,
                 'sales_unit_precision' => (int) (Unit::find($line->unit_id)?->decimal_places ?? 0),
                 'fulfillment_factor' => $line->fulfillment_factor_snapshot === null ? null : (float) $line->fulfillment_factor_snapshot,
@@ -538,8 +558,7 @@ class SalesOrderFulfillmentApplicationService
                     $effectiveQty = max(0, (float) $line->order_qty - (float) $line->cancelled_qty);
                     return max(0, $effectiveQty - $confirmedSalesQty);
                 });
-                // 分配完成即为销售生产需求确认完成。资料不足只阻断对应工单发布，
-                // 不要求销售再执行一次“生产确认”，也不连带阻断其他产品的工单。
+                // 资料不足只阻断对应工单发布。分批确认仍有未分配数量时，保留生产端待办。
                 $productionConfirmStatus = $remainingAfterConfirmation > 0.00000001 ? 'pending' : 'confirmed';
                 $this->inventoryReservations->reserveForSalesOrder($order->fresh('fulfillments'));
                 // 每条生产履约单独建工单，无 BOM 时仍可按有效路线下达。
@@ -560,6 +579,9 @@ class SalesOrderFulfillmentApplicationService
                 $this->inventoryReservations->refreshSalesOrderExecution($orderId);
                 // 免发货/费用订单可能先收齐款再做生产确认：确认后立即按完结规则判定一次。
                 app(SalesOrderStateCoordinator::class)->handle(SalesOrderStateCoordinator::PRODUCTION_CONFIRMED, $order);
+                if ($productionConfirmStatus === 'confirmed') {
+                    app(ErpNotificationService::class)->resolveByBusiness('sales_order', (int) $order->id, ['production_order_confirm']);
+                }
                 $this->log($order, 'production_confirm', 'pending', $productionConfirmStatus, $automatic
                     ? '销售订单已按实时库存自动锁定备货数量，生产行已生成工单。'
                     : '订单生产确认已保存库存备货，生产行已生成工单。', $operatorName);

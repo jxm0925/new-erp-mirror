@@ -10,6 +10,8 @@ class RbacBootstrapService
 {
     public const CRM_SETTINGS = ['crm.settings', 'CRM 业务配置', 'menu', 'sales', '/sales/crm-settings', 'CrmSettings', 'el-icon-setting', 507];
     public const CRM_SETTINGS_GROUP = '工作台与看板';
+    public const PRODUCTION_ORDER_CONFIRM = ['production.order_confirm', '订单生产确认', 'menu', 'production', '/production/order-confirmations', 'ProductionOrderConfirmList', 'el-icon-document-checked', 801];
+    public const PRODUCTION_ORDER_CONFIRM_GROUP = '工单与车间执行';
 
     // 仅可显式授权，避免首次安装、增量补权和重建管理员时采用不同的保护范围。
     private const EXPLICIT_GRANT_ONLY = [
@@ -80,7 +82,7 @@ class RbacBootstrapService
             'crm.opportunity.view', 'crm.opportunity.create', 'crm.opportunity.edit', 'crm.opportunity.stage',
             'crm.opportunity.lose', 'crm.opportunity.follow', 'crm.opportunity.file', 'crm.opportunity.order',
             'sales.customer.view', 'sales.customer.create', 'sales.customer.edit', 'sales_order.view', 'sales_order.amount.view', 'sales_order.invoice_request',
-            'sales_order.create', 'sales_order.edit_draft', 'sales_order.delete_draft', 'sales_order.submit_confirmation', 'sales_order.production_confirm',
+            'sales_order.create', 'sales_order.edit_draft', 'sales_order.delete_draft', 'sales_order.submit_confirmation',
             'sales_order.inventory_lock', 'sales_order.change', 'sales_order.change.submit', 'sales_order.upload_attachment',
             'sales_order.view_attachment', 'sales_order.delete_attachment', 'sales_order.shipment.view', 'sales_order.shipment.packing.view',
             'sales_return.view', 'sales_return.create', 'master.product.view', 'master.sku.view', 'approval.todo', 'approval.task.view', 'approval.processed',
@@ -92,7 +94,7 @@ class RbacBootstrapService
             'approval.todo', 'approval.task.view', 'approval.task.decide', 'approval.processed',
         ],
         'fulfillment_manager' => [
-            'sales_order.view', 'sales_order.production_confirm', 'sales_order.change.approve_fulfillment', 'sales_order.shipment.*',
+            'sales_order.view', 'production.order_confirm', 'sales_order.production_confirm', 'sales_order.change.approve_fulfillment', 'sales_order.shipment.*',
             'sales_return.view', 'sales_return.receive', 'inventory.balance.view', 'production.work_order.view',
             'approval.todo', 'approval.task.view', 'approval.task.decide', 'approval.processed',
         ],
@@ -142,6 +144,8 @@ class RbacBootstrapService
                 foreach ($matched as $permission) {
                     // 配置入口随基础档案授权，销售业务角色的 crm.* 不自动获得维护入口。
                     if ($permission->code === 'crm.settings') continue;
+                    // 销售负责人仍使用 sales_order.*，但生产确认已移交生产端。
+                    if ($roleCode === 'sales_manager' && $permission->code === 'sales_order.production_confirm') continue;
                     for ($node = $permission; $node && ! isset($ids[$node->id]); $node = $byId[$node->parent_id] ?? null) $ids[$node->id] = true;
                 }
             }
@@ -358,13 +362,14 @@ class RbacBootstrapService
             ['ai.mcp.token.manage', '管理 AI 外部接入密钥与 MCP 连接器', 'button', 'ai.tools', null, null, 'el-icon-lock', 1],
             ['system', '系统管理', 'menu', null, null, null, 'el-icon-setting', 900],
 
-            ['production.work_order', '工单管理', 'menu', 'production', '/production/work-orders', 'WorkOrderList', 'el-icon-s-order', 51],
-            ['production.board', '生产作业看板', 'menu', 'production', '/production/board', 'ProductionBoard', 'el-icon-data-board', 52],
-            ['production.serial', '序列号查询', 'menu', 'production', '/production/serials', 'ProductionSerialTrace', 'el-icon-search', 53],
-            ['production.tech', '定制工艺管理', 'menu', 'production', '/production/tech', 'ProductionTechList', 'el-icon-edit-outline', 54],
-            ['production.drawing_stats', '图纸统计', 'menu', 'production', '/production/drawing-statistics', 'TechnicalDrawingStatistics', 'el-icon-data-analysis', 55],
-            ['production.performance_stats', '提成与工时统计', 'menu', 'production', '/production/performance/orders', 'ProductionPerformanceStats', 'el-icon-money', 56],
-            ['production.base', '生产基础', 'menu', 'production', null, null, 'el-icon-setting', 57],
+            self::PRODUCTION_ORDER_CONFIRM,
+            ['production.work_order', '工单管理', 'menu', 'production', '/production/work-orders', 'WorkOrderList', 'el-icon-s-order', 802],
+            ['production.board', '生产作业看板', 'menu', 'production', '/production/board', 'ProductionBoard', 'el-icon-data-board', 802],
+            ['production.serial', '序列号查询', 'menu', 'production', '/production/serials', 'ProductionSerialTrace', 'el-icon-search', 802],
+            ['production.tech', '定制工艺管理', 'menu', 'production', '/production/tech', 'ProductionTechList', 'el-icon-edit-outline', 802],
+            ['production.drawing_stats', '图纸统计', 'menu', 'production', '/production/drawing-statistics', 'TechnicalDrawingStatistics', 'el-icon-data-analysis', 802],
+            ['production.performance_stats', '提成与工时统计', 'menu', 'production', '/production/performance/orders', 'ProductionPerformanceStats', 'el-icon-money', 802],
+            ['production.base', '生产基础', 'menu', 'production', null, null, 'el-icon-setting', 803],
             ['production.operation', '工序管理', 'menu', 'production.base', '/production/operations', 'ProductionOperationList', 'el-icon-set-up', 58],
             ['production.routing', '工艺路线', 'menu', 'production.base', '/production/routings', 'ProductionRoutingList', 'el-icon-guide', 59],
             ['production.performance', '提成模板', 'menu', 'production.base', '/production/performance/templates', 'ProductionPerformanceTemplates', 'el-icon-coin', 60],
@@ -809,6 +814,7 @@ class RbacBootstrapService
 
     private const DEFAULT_MENU_GROUPS = [
         // 生产管理
+        'production.order_confirm' => self::PRODUCTION_ORDER_CONFIRM_GROUP,
         'production.work_order' => '工单与车间执行',
         'production.board' => '工单与车间执行',
         'production.serial' => '工单与车间执行',
@@ -1076,7 +1082,10 @@ class RbacBootstrapService
 
     private function ensureProductionRolePermissions(?array $onlyCodes = null): void
     {
+        // 确认按钮仍挂在销售树下，按精确码授予，避免连带开放销售菜单。
+        $orderConfirm = ['production.order_confirm', 'sales_order.production_confirm'];
         $manager = [
+            ...$orderConfirm,
             'production.work_order', 'production.base', 'production.operation', 'production.routing', 'production.performance',
             'production.performance_stats', 'production.serial', 'production.serial.view',
             'production.work_order.view', 'production.work_order.create', 'production.work_order.edit',
@@ -1093,6 +1102,7 @@ class RbacBootstrapService
         $matrix = [
             'admin' => array_merge($manager, $adminOnly),
             'production_manager' => $manager,
+            'technology_user' => $orderConfirm,
             'production_operator' => [
                 'production.work_order', 'production.base', 'production.operation', 'production.routing',
                 'production.serial', 'production.serial.view',

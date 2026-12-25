@@ -55,6 +55,7 @@ export const updateSalesOrderAgreedDeposit = (id, data) => api.put(`/v1/erp/sale
 export const updateSalesOrderPlatformPayment = (id, data) => api.put(`/v1/erp/sales/orders/${id}/platform-payment`, data)
 export const adjustSalesOrderPriority = (id, data) => api.post(`/v1/erp/sales/orders/${id}/priority`, data)
 export const getSalesOrderOptions = params => api.get('/v1/erp/sales/orders/options', { params })
+export const listProductionOrderConfirmations = params => api.get('/v1/erp/production/order-confirmations', { params })
 export const getProductionPreview = id => api.get(`/v1/erp/sales/orders/${id}/production-confirmation-preview`)
 export const getProductionBomMaterials = (id, params) => api.get(`/v1/erp/sales/orders/${id}/production-bom-materials`, { params })
 export const confirmProduction = (id, data) => api.post(`/v1/erp/sales/orders/${id}/production-confirmation`, data)

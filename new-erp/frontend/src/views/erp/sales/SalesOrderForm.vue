@@ -2938,9 +2938,9 @@ export default {
         if (!result.passed || blocked.length) {
           return this.handleConfirmationFailure(id, blocked, blocked[0]?.message || result.message || '确认前检查未通过，请补齐资料后重试')
         }
-        this.$message.success('订单已确认')
+        this.$message.success(result.message || '订单已确认，已流转至生产端进行生产确认与排产。')
         if (!this.$can('sales_order.view')) return this.$router.push('/console')
-        this.$router.push({ path: `/sales/orders/${id}/detail`, query: result.order?.allowed_actions?.confirm_production ? { confirm_production: '1' } : {} })
+        this.$router.push(`/sales/orders/${id}/detail`)
       } else {
         this.$message.success({ message: draftMessage, customClass: 'sales-order-saved' })
         const editPath = `/sales/orders/${id}/edit`

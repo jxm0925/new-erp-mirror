@@ -265,7 +265,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column v-if="canManage || canDeleteCategory" key="actions" label="操作" :width="actionWidth" :fixed="compact && !departmentScoped ? false : 'right'" align="center">
+            <el-table-column v-if="canManage || canDeleteCategory" key="actions" label="操作" :width="actionWidth" :fixed="compact || narrowTable ? false : 'right'" align="center">
               <template slot-scope="{ row }">
                 <div class="row-actions">
                   <el-button v-if="canCreateChild(row)" type="text" size="mini" class="btn-action-child" icon="el-icon-plus" @click="openCreate(row)">新增下级</el-button>
@@ -612,7 +612,10 @@ export default {
         this.$emit('count-updated', null)
         this.$message.error(e.userMessage || this.label + '加载失败')
       } finally {
-        if (sequence === this.loadSequence) this.loading = false
+        if (sequence === this.loadSequence) {
+          this.loading = false
+          if (this.active && this.departmentScoped) this.layoutTable()
+        }
       }
     },
     search () {

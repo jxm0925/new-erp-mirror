@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Erp\Ai;
 
-use App\Models\Erp\{AiInvocationLog, AiMessage, AiSession};
+use App\Models\Erp\{AiAgent, AiInvocationLog, AiMessage, AiSession};
 use App\Services\Erp\AuthContextService;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -147,6 +147,37 @@ final class AiChatService
         return $this->contexts->summary($session->context_ref_type, $session->context_ref_id, $actor);
     }
 
+    private function estimateAgentOverheadTokens(?array $agent, ?array $summary, object $actor, array $permCodes): int
+    {
+        if (!$agent) return 0;
+        // 工作台详情返回嵌套发布版本，实际调用使用已展开、已过滤的工具清单。
+        $agent += $agent['published_version'] ?? [];
+        return $this->compression->estimateTokens($this->systemPrompt($agent, $summary, $actor, $permCodes))
+            + count($agent['tool_codes'] ?? []) * 120;
+    }
+
+    /** 切分支只估算已发布指引和挂载数量，不加载完整工具目录，也不把该投影用于授权、出站或返回前端。 */
+    private function branchAgentForEstimate(AiSession $session, string $code, object $actor): ?array
+    {
+        if ($code === '' || $code === 'agent_builder') return null;
+        $cost = $session->security_level === 'L3';
+        if ($cost !== ($code === AiAgentService::COST_ADVISOR)) return null;
+        $agent = AiAgent::query()->where('code', $code)->where('status', 'published')
+            ->whereIn('security_level', $cost ? ['L3'] : ['L1', 'L2'])
+            ->first(['id', 'code', 'security_level', 'scope_type', 'owner_legacy_id', 'visibility_roles', 'allow_external_mcp', 'published_version_id']);
+        if (!$agent || !in_array($agent->scope_type, ['system', 'personal'], true)
+            || ($cost && ($agent->scope_type !== 'system' || $agent->allow_external_mcp))) return null;
+        if ($agent->scope_type === 'personal') {
+            if ((int) $agent->owner_legacy_id !== (int) $actor->legacy_id) return null;
+        } elseif ($agent->visibility_roles && !$this->agents->canManage($actor)) {
+            $visible = DB::table('erp_rbac_user_roles as ur')->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
+                ->where('ur.user_legacy_id', $actor->legacy_id)->where('r.enabled', true)->whereIn('r.code', $agent->visibility_roles)->exists();
+            if (!$visible) return null;
+        }
+        $version = $agent->publishedVersion()->where('agent_id', $agent->id)->first(['system_prompt', 'tool_codes']);
+        return $version ? $agent->only(['code', 'security_level']) + $version->only(['system_prompt', 'tool_codes']) : null;
+    }
+
     public function detail(int $id, array $filters, object $actor, array $permCodes): array
     {
         $this->agents->assertWorkspace($actor, $permCodes);
@@ -161,7 +192,32 @@ final class AiChatService
             $perPage = (int) ($filters['per_page'] ?? 10);
             $messages = (new LengthAwarePaginator($all->forPage($page, $perPage)->values(), $all->count(), $perPage, $page))->toArray();
         }
-        $state = $this->compression->status($session, $messages, $archive, isset($filters['parent_id']) ? (int) $filters['parent_id'] : null);
+        $sessionData = $session->toArray();
+        $sessionData['context_label'] = $summary['context_label'] ?? null;
+        $parentId = isset($filters['parent_id']) ? (int) $filters['parent_id'] : null;
+        $selection = [];
+        if ($parentId !== null) {
+            $pageRows = array_column($messages['data'], null, 'id');
+            $lookup = static fn (int $messageId) => $pageRows[$messageId] ?? $archive[$messageId]
+                ?? $session->messages()->find($messageId, ['parent_id', 'agent_code', 'model_name', 'role', 'status'])?->toArray();
+            $head = $lookup($parentId);
+            abort_unless($head, 404, '未找到本会话的消息。');
+            // 失败回复后的有效末条通常是提问，只能沿其父链取上轮型号，不能借用其他分支的回复。
+            $last = $head['role'] === 'user' && !empty($head['parent_id']) ? $lookup((int) $head['parent_id']) : $head;
+            if (($last['role'] ?? null) !== 'assistant' || ($last['status'] ?? null) === 'failed') $last = null;
+            $agent = $this->branchAgentForEstimate($session, (string) (($last['agent_code'] ?? '') ?: $session->agent_code), $actor);
+            $modelName = $last['model_name'] ?? null;
+        } else {
+            $selection = $this->sessionSelection($session, $sessionData, $all, $actor, $permCodes);
+            $agent = $sessionData['agent_code'] === 'agent_builder'
+                ? $this->agents->resolve('agent_builder', $actor, $permCodes) : $selection['session_agent'];
+            $modelName = $sessionData['last_model_name'];
+        }
+        if (!$modelName) $modelName = $this->gateway->runtimeStatusForUser($actor, $this->modelPolicy)['model_name'];
+        $contextWindow = $this->gateway->contextWindowForModel(null, $modelName);
+        $systemTokens = $this->estimateAgentOverheadTokens($agent, $summary, $actor, $permCodes);
+        // 可见卡片会剥离内部计量字段，先使用分页原始数据算出本分支状态。
+        $sessionData['context_compression'] = $this->compression->status($session, $messages, $archive, $parentId, $systemTokens, $contextWindow);
         $canViewAmounts = $this->tools->canViewAmounts($actor, $permCodes);
         foreach ($messages['data'] as $index => $message) {
             if (($message['role'] ?? null) === 'user' && is_array($message['attachments_json'] ?? null)) {
@@ -173,12 +229,12 @@ final class AiChatService
                 );
             }
         }
-        $sessionData = $session->toArray();
-        $sessionData['context_compression'] = $state;
-        $sessionData['context_label'] = $summary['context_label'] ?? null;
-        // 切换分支只刷新压缩标识，保留原响应，不为此重查工具目录和调用日志。
-        if (isset($filters['parent_id'])) return ['session' => $sessionData, 'messages' => $messages];
+        return ['session' => $sessionData, 'messages' => $messages] + $selection;
+    }
 
+    private function sessionSelection(
+        AiSession $session, array &$sessionData, ?\Illuminate\Support\Collection $all, object $actor, array $permCodes,
+    ): array {
         $log = AiInvocationLog::query()->where('session_id', $session->id)->where('user_legacy_id', $actor->legacy_id)
             ->whereNotIn('status', ['failed', 'denied'])->whereNotNull('model_name')->where('model_name', '!=', '')
             ->orderByDesc('id')->first(['service_code', 'model_name']);
@@ -200,16 +256,13 @@ final class AiChatService
         $sessionData['last_model_name'] = $log?->model_name ?? $latestAssistant['model_name'] ?? null;
         $builder = $effectiveCode === 'agent_builder';
         $agent = $builder || $effectiveCode === '' ? null : $this->agents->findForWorkspace($effectiveCode, $actor, $permCodes);
-        return [
-            'session' => $sessionData, 'messages' => $messages,
-            'session_agent' => $agent, 'session_agent_status' => $builder || $agent !== null ? 'active' : 'unavailable',
-        ];
+        return ['session_agent' => $agent, 'session_agent_status' => $builder || $agent !== null ? 'active' : 'unavailable'];
     }
 
     /** 历史与续写的 SSE 共享同一份权限投影，摘要和曾有权查看的金额不能从旧卡片回流。 */
     private function visibleCard(array $card, AiSession $session, object $actor, array $permCodes, bool $canViewAmounts): ?array
     {
-        unset($card['_context_summary']);
+        unset($card['_context_summary'], $card['_context_metrics']);
         if (($card['type'] ?? null) === 'context_meta') return null;
         if (!$canViewAmounts) $card = $this->pagedTables->withoutAmountViews($card);
         $card = $this->pagedTables->refreshLegacyViews($card, $canViewAmounts);
@@ -306,7 +359,7 @@ final class AiChatService
         abort_unless($lock->get(), 409, '该对话正在生成或压缩，请稍后重试。');
         try {
             $session = $this->owned($id, $actor, $permCodes);
-            $this->contextSummary($session, $actor);
+            $summary = $this->contextSummary($session, $actor);
             $archive = $this->compression->readArchive($session);
             $head = isset($data['parent_id']) ? (int) $data['parent_id'] : $this->compression->latestId($session, $archive);
             if (!$head) return ['compressed' => false, 'reason' => '当前对话较短，暂无需压缩。'];
@@ -319,6 +372,8 @@ final class AiChatService
             $quotaLock = $this->gateway->modelQuotaLock($actor, $this->modelPolicy);
             $selected = $this->chatTarget($actor, $data['service_code'] ?? $agent['service_code'] ?? null,
                 $data['model_override'] ?? $agent['model_name'] ?? null, allowFallback: true);
+            $systemTokens = $this->estimateAgentOverheadTokens($agent, $summary, $actor, $permCodes);
+            $contextWindow = $selected['context_window'];
             $options = $this->gateway->textOptionsForUser($actor, $this->modelPolicy, $selected, 'ai.context.compress',
                 max($session->security_level, $agent['security_level']));
             return $this->compression->compactSession($session, $head, $archive, $agent, $options, function () use ($session, $agent, $actor, $permCodes): void {
@@ -326,7 +381,7 @@ final class AiChatService
                 $this->agents->assertWorkspace($actor, $permCodes);
                 $this->assertAgentLevel($session->security_level, $agent, $actor, $permCodes);
                 $this->contextSummary($session, $actor);
-            });
+            }, contextWindow: $contextWindow, systemTokens: $systemTokens);
         } finally {
             if (isset($quotaLock)) $quotaLock->release();
             $lock->release();
@@ -800,6 +855,8 @@ final class AiChatService
         $traces = [];
         $candidates = $selectedViews = [];
         $chatUsage = $usage = ['prompt_tokens' => 0, 'completion_tokens' => 0];
+        $lastRoundPromptTokens = $lastRoundCompletionTokens = $systemTokens = 0;
+        $round = 0;
         $status = 'completed';
         $error = null;
         $errorCode = null;
@@ -848,6 +905,7 @@ final class AiChatService
                 $data['model_override'] ?? $agent['model_name'] ?? null, (bool) $modelTools);
             $selectedServiceCode = $selected['service_code'];
             $selectedModelName = $selected['model_name'];
+            $contextWindow = $selected['context_window'] ?? $this->gateway->contextWindowForModel(null, $selectedModelName);
             $level = max($session->security_level, $agent['security_level']);
             $batches = array_chunk($attachment['images'], 3);
             $visionTarget = $batches ? $this->visionTarget($actor, $selected, count($batches)) : null;
@@ -857,6 +915,7 @@ final class AiChatService
             yield;
             $this->assertAgentLevel($session->security_level, $agent, $actor, $permCodes);
             $messages = [['role' => 'system', 'content' => $this->systemPrompt($agent, $summary, $actor, $permCodes)]];
+            $systemTokens = $this->compression->estimateTokens($messages[0]['content']) + count($modelTools) * 120;
             $onEvent('meta', ['trace_id' => $trace, 'session_id' => $id, 'user_message_id' => $parent['id'],
                 'parent_id' => $parent['id'], 'branch_index' => $branch, 'agent_code' => $agent['code'],
                 'attachments_json' => $this->storage->previews($parent['attachments_json'] ?? [], (int) $actor->legacy_id)]
@@ -864,7 +923,8 @@ final class AiChatService
             $options = $this->gateway->textOptionsForUser($actor, $this->modelPolicy, $selected, 'ai.context.compress',
                 $level, 1 + ($visionTarget ? count($batches) : 0));
             $history = $this->compression->prepareHistory($session, $parent, $archive, $agent, $options,
-                $onEvent, fn () => $this->assertAgentLevel($session->security_level, $agent, $actor, $permCodes));
+                $onEvent, fn () => $this->assertAgentLevel($session->security_level, $agent, $actor, $permCodes),
+                contextWindow: $contextWindow, systemTokens: $systemTokens);
             if ($history['trace']) $traces[] = $history['trace'];
             $usage = $history['usage'];
             $pendingMeta = $history['pending_meta'];
@@ -922,7 +982,6 @@ final class AiChatService
             };
             // 业务轮次用尽后仍可选择最后一轮的结果。仅选择视图后留一次纯正文请求，避免内部工具自循环。
             $maxRounds = $manifests ? self::MAX_ARCHIVE_ROUNDS : self::MAX_TOOL_ROUNDS;
-            $round = 0;
             $answerOnly = false;
             $modelOptions = ['service_code' => $selectedServiceCode, 'model_override' => $selectedModelName,
                 'temperature' => (float) ($agent['temperature'] ?? 0.3)];
@@ -957,6 +1016,9 @@ final class AiChatService
                 }
                 $serviceCode = $result['service_code'];
                 $modelName = $result['model_name'];
+                // 窗口只计最后一次主模型请求，累计计费用量仍包含所有工具轮次与续写。
+                $lastRoundPromptTokens = (int) ($result['prompt_tokens'] ?? 0);
+                $lastRoundCompletionTokens = (int) ($result['completion_tokens'] ?? 0);
                 $this->addChatUsage($result, $usage, $chatUsage);
                 if ($result['stopped'] || connection_aborted()) {
                     $status = 'stopped';
@@ -1063,7 +1125,7 @@ final class AiChatService
             $replaceContent = false;
             $card = $target?->structured_card_json;
             $pendingMeta ??= $card['_context_summary'] ?? null;
-            unset($card['_context_summary'], $card['continuation_meta']);
+            unset($card['_context_summary'], $card['_context_metrics'], $card['continuation_meta']);
             if (in_array($card['type'] ?? null, ['context_meta', 'continuation_notice'], true)) $card = null;
             if ($agent && $status === 'completed') {
                 if ($agent['code'] === 'agent_builder') {
@@ -1103,6 +1165,13 @@ final class AiChatService
             }
             $latency = (int) round((microtime(true) - $started) * 1000);
             $storedCard = $pendingMeta && $status !== 'failed' ? $this->compression->withSummary($card, $pendingMeta) : $card;
+            if ($status !== 'failed' && $lastRoundPromptTokens > 0) {
+                $storedCard ??= ['type' => 'context_meta'];
+                $storedCard['_context_metrics'] = [
+                    'prompt_tokens' => $lastRoundPromptTokens, 'completion_tokens' => $lastRoundCompletionTokens,
+                    'had_tools' => $round > 0, 'model_name' => $modelName, 'recorded_at' => now()->toISOString(),
+                ];
+            }
             // 用户消息先保存，流结束后答案、调用日志和会话统计在同一事务一次落库。
             $saved = DB::transaction(function () use ($id, $actor, $permCodes, $session, $agent, $parent, $branch, $content, $reasoning, $traces, $storedCard,
                 $usage, $chatUsage, $status, $error, $errorCode, $trace, $serviceCode, $modelName, $latency, $ip, $archive, $target): ?AiMessage {
@@ -1160,7 +1229,18 @@ final class AiChatService
                 $latency = $saved->latency_ms;
                 $modelName = $saved->model_name;
             }
+            $contextCompression = null;
+            if ($saved) {
+                // 失败回复不能成为续聊起点。按本轮实际父链刷新，不能取整个会话的最大 ID。
+                $headId = $status === 'failed' ? (int) $parent['id'] : (int) $saved->id;
+                try {
+                    $contextCompression = $this->compression->status($session, [], $archive, $headId, $systemTokens, $contextWindow);
+                } catch (Throwable) {
+                    // 答案和用量已经提交。辅助统计异常时由前端补读，不能将已落库的回复误报为保存失败。
+                }
+            }
             $result = ['trace_id' => $trace, 'message_id' => $saved?->id, 'parent_id' => $parent['id'] ?? null,
+                'context_compression' => $contextCompression,
                 'branch_index' => $branch, 'status' => $status, 'usage' => $usage, 'model_name' => $modelName, 'latency_ms' => $latency];
             if ($truncatedReason !== null) $result += ['truncated' => true, 'segments' => $segments];
             $onEvent('done', $result);

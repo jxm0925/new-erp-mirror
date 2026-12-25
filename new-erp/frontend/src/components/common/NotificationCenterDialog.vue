@@ -328,7 +328,7 @@ th:first-child { width: 13%; }
 th:nth-child(3) { width: 19%; }
 th:nth-child(4) { width: 14%; }
 th:nth-child(5) { width: 13%; }
-th:last-child { width: 9%; }
+th:last-child { width: 92px; }
 tbody tr:hover { background: #fafcfc; }
 .content {
   color: #475569;

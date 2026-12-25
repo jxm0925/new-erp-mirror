@@ -30,8 +30,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
         <el-button v-if="canCreateAftersales" size="small" type="success" plain icon="el-icon-service" @click="$refs.caseForm.open()">售后</el-button>
         <el-button v-if="!order.is_legacy_history && order.allowed_actions && order.allowed_actions.edit" size="small" icon="el-icon-edit" @click="openRelatedRoute(`/sales/orders/${order.id}/edit`)">修改订单</el-button>
         <el-button v-if="!order.is_legacy_history && order.allowed_actions && order.allowed_actions.submit_confirmation" size="small" type="success" icon="el-icon-check" @click="doConfirm">确认订单</el-button>
-        <el-button v-if="!order.is_legacy_history && order.allowed_actions && order.allowed_actions.confirm_production" size="small" type="success" icon="el-icon-s-operation" @click="productionConfirmationVisible = true">生产确认</el-button>
-        <el-button v-if="canRequestInvoice" size="small" :type="hasStageAction ? '' : 'success'" icon="el-icon-tickets" @click="openInvoiceRequest">申请开票</el-button>
+        <el-button v-if="canRequestInvoice" size="small" :type="order.allowed_actions && order.allowed_actions.submit_confirmation ? '' : 'success'" icon="el-icon-tickets" @click="openInvoiceRequest">申请开票</el-button>
         <el-dropdown v-if="moreActions.length" trigger="click" @command="runMoreAction">
           <el-button size="small" :loading="shortClose.loading || cancelling">更多<i class="el-icon-arrow-down el-icon--right" /></el-button>
           <el-dropdown-menu slot="dropdown">
@@ -58,10 +57,6 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
         <el-button @click="priority.visible = false">取消</el-button>
         <el-button type="success" :loading="priority.saving" @click="savePriority">保存</el-button>
       </span>
-    </el-dialog>
-
-    <el-dialog v-if="!order.is_legacy_history" title="订单生产确认" :visible.sync="productionConfirmationVisible" width="min(1480px, calc(100vw - 48px))" :close-on-click-modal="false" append-to-body destroy-on-close>
-      <sales-production-confirmation v-if="productionConfirmationVisible" :embedded-order-id="order.id" @close="productionConfirmationVisible = false" @changed="load" />
     </el-dialog>
 
     <!-- 短交关闭弹窗：剩余未发不再发，应收改为实发金额 + 运费 -->
@@ -108,7 +103,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
 
     <!-- 状态与预警提示 -->
     <el-alert v-if="!order.is_legacy_history && order.order_status === 'confirmed' && order.change_eligibility && !order.change_eligibility.allowed" class="change-block-alert" type="warning" :closable="false" show-icon :title="`当前订单不能原地变更：${order.change_eligibility.reason}`" />
-    <el-alert v-if="!order.is_legacy_history && pageRoute.query.changed" class="change-success-alert" type="success" :closable="false" show-icon title="订单已变更，请重新安排备货或进行订单生产确认。" />
+    <el-alert v-if="!order.is_legacy_history && pageRoute.query.changed" class="change-success-alert" type="success" :closable="false" show-icon title="订单已变更。如需重新安排备货或生产确认，由生产主管或技术处理。" />
     <el-alert v-if="!order.is_legacy_history && order.pending_change_candidate" class="change-success-alert" type="warning" :closable="false" show-icon :title="`存在待审核 Candidate V${order.pending_change_candidate.candidate_version}：正式订单、库存预留以及生产和交付安排尚未变化。`" />
 
     <!-- 核心业务指标看板 (KPI Strip) -->
@@ -904,7 +899,6 @@ import { selectedBomOptions } from '@/components/sales/orderLineOptions'
 import SalesOrderFinancePanel from '@/components/sales/SalesOrderFinancePanel.vue'
 import SalesOrderInvoicePanel from '@/components/sales/SalesOrderInvoicePanel.vue'
 import OrderProgress from './components/OrderProgress.vue'
-import SalesProductionConfirmation from './SalesProductionConfirmation.vue'
 import LegacyOrderHistory from './components/LegacyOrderHistory.vue'
 import AftersalesCaseForm from '../aftersales/AftersalesCaseForm.vue'
 import { listOrderAftersales, getAftersalesEligible } from '@/api/erp/aftersales'
@@ -916,7 +910,7 @@ import { listSalesOrderWorkOrders } from '@/api/erp/production'
 
 export default {
   props: { embeddedOrderId: { type: [Number, String], default: null }, initialTab: { type: String, default: '' } },
-  components: { SalesOrderCancellationDialog, CancellationDispositions, SalesOrderChangeLabor, SalesOrderAttachmentPreviewDialog, FilePreviewDialog, SalesOrderConfirmedDrawings, SalesOrderFinancePanel, SalesOrderInvoicePanel, OrderProgress, SalesProductionConfirmation, LegacyOrderHistory, AftersalesCaseForm },
+  components: { SalesOrderCancellationDialog, CancellationDispositions, SalesOrderChangeLabor, SalesOrderAttachmentPreviewDialog, FilePreviewDialog, SalesOrderConfirmedDrawings, SalesOrderFinancePanel, SalesOrderInvoicePanel, OrderProgress, LegacyOrderHistory, AftersalesCaseForm },
   data() { return {
     pageRoute: this.embeddedOrderId ? { ...this.$route, params: { id: this.embeddedOrderId }, query: { tab: this.initialTab } } : this.$route,
     cancelDialogVisible: false,
@@ -940,7 +934,6 @@ export default {
     changeDetailVisible: false,
     selectedCandidate: null,
     candidateDetailVisible: false,
-    productionConfirmationVisible: false,
     cancelling: false,
     creatingPendingShipment: false,
     shortClose: { visible: false, loading: false, saving: false, preview: null, reason: '' },
@@ -979,10 +972,6 @@ export default {
         && Number(line.order_qty) > Number(line.cancelled_qty || 0) + Number(line.shipped_qty || 0))
     },
     canShortClose() { return !!this.order.allowed_actions?.can_short_close },
-    hasStageAction() {
-      const actions = this.order.allowed_actions || {}
-      return !!(actions.submit_confirmation || actions.production_confirmation)
-    },
     moreActions() {
       if (this.order.is_legacy_history) return []
       const actions = this.order.allowed_actions || {}
@@ -1085,7 +1074,7 @@ export default {
       if (this.order.order_status === 'draft') return { type: 'info', icon: 'el-icon-edit-outline', text: '草稿阶段：订单可随意修改。核对无误后点击“确认订单”，确认不会生成工单。' }
       if (this.order.order_status !== 'confirmed') return null
       if (actions.production_released) return { type: 'warning', icon: 'el-icon-lock', text: '可申请修改剩余未发部分，已发商品、配置、单价及退货事实保留。受影响主、子工单尚未开工免生产审核，已有工时须审核；金额及结算条件按财务规则审核。' }
-      if (['pending', 'blocked'].includes(this.order.production_confirm_status)) return { type: 'success', icon: 'el-icon-s-flag', text: '核实期：订单已确认，尚未生成工单，金额及结算条件修改需财务审核，其他修改可直接保存。核实无误后，请点击“生产确认”生成待发布工单。' }
+      if (['pending', 'blocked'].includes(this.order.production_confirm_status)) return { type: 'success', icon: 'el-icon-s-flag', text: '核实期：订单已确认生效，尚未生成工单，已流转至生产管理「订单生产确认」由生产主管或技术核对 BOM 并下达工单。' }
       if (this.order.production_confirm_status === 'confirmed') return { type: 'warning', icon: 'el-icon-lock', text: '生产确认完成：受影响主、子工单均未开工时免生产审核；已有实际工时的修改须审核，正式生效后由接单人处理原工单。金额及结算条件按财务规则审核。' }
       return null
     },
@@ -1108,8 +1097,8 @@ export default {
     await this.load()
   },
   activated() {
-    // 首次加载由 created 负责，确认生产的入口由路由监听负责，普通回切只更新单据数据。
-    if (this.order.id && !this.orderPending && !this.changeLoading && this.pageRoute.query.confirm_production !== '1') {
+    // 回切时更新单据，保留正在查看的页签及明细展开状态。
+    if (this.order.id && !this.orderPending && !this.changeLoading) {
       this.load({ preserveView: true }).catch(error => {
         if (!this._isDestroyed && this.isPageRouteActive) this.$message.error(error.userMessage || '订单详情刷新失败')
       })
@@ -1123,10 +1112,7 @@ export default {
   },
   watch: {
     $route(route) {
-      if (!this.embeddedOrderId && route.path === this.pageRoute.path) {
-        this.pageRoute = route
-        if (route.query.confirm_production === '1' && !this.orderPending) this.load({ preserveView: !!this.order.id })
-      }
+      if (!this.embeddedOrderId && route.path === this.pageRoute.path) this.pageRoute = route
     },
     'pageRoute.params.id'(next, previous) { if (next !== previous) { this.closeOperationNotes(); this.load() } },
     activeTab(tab) { if (tab === 'aftersales') this.loadAftersalesTab() }
@@ -1330,7 +1316,6 @@ export default {
         if (invoicePanel?.orderId === data.id) invoicePanel.load()
       }
       this.order = data
-      this.consumeProductionConfirmation()
       if (data.is_legacy_history && (['finance', 'aftersales'].includes(this.activeTab) || (this.activeTab === 'production' && !this.$can('production.work_order.view')))) this.activeTab = 'info'
       if (changeLabor && !changeLabor.loading) changeLabor.load()
       if (!preserveView) {
@@ -1395,9 +1380,8 @@ export default {
       const blocked = (result.checks || []).find(item => item.status === 'blocked')
       const passed = Boolean(result.passed) && !blocked
       if (passed) {
-        this.$message.success('订单已确认')
+        this.$message.success(result.message || '订单已确认，已流转至生产端进行生产确认与排产。')
         await this.load()
-        if (Number(this.order.id) === Number(orderId) && this.order.allowed_actions?.confirm_production) this.productionConfirmationVisible = true
         return
       }
       // 检查结果含可维护的选配名称，按普通文本展示。
@@ -1420,14 +1404,6 @@ export default {
         path: `/sales/orders/${orderId}/edit`,
         query: blocked && blocked.field ? { focus: blocked.field } : {}
       })
-    },
-    consumeProductionConfirmation() {
-      if (this.embeddedOrderId || !this.isPageRouteActive || this.pageRoute.query.confirm_production !== '1') return
-      const query = { ...this.pageRoute.query }
-      delete query.confirm_production
-      this.pageRoute = { ...this.pageRoute, query }
-      this.$router.replace({ path: this.pageRoute.path, query, hash: this.pageRoute.hash }).catch(() => {})
-      if (!this.order.is_legacy_history && this.order.allowed_actions?.confirm_production) this.productionConfirmationVisible = true
     },
     priorityTagType(p) {
       return { 1: 'danger', 2: 'warning', 4: 'info' }[p] || ''

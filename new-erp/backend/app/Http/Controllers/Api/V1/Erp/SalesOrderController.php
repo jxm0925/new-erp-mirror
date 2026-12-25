@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1\Erp;
 
 use App\Http\Controllers\Controller;
+use App\Models\Erp\MfgWorkOrder;
 use App\Models\Erp\Product;
 use App\Models\Erp\SalesCustomer;
 use App\Models\Erp\SalesOrder;
@@ -38,6 +39,7 @@ use App\Services\Erp\SalesOrderEditImpactService;
 use App\Services\Erp\SalesOrderInventoryLockService;
 use App\Services\Erp\SalesOrderFulfillmentPolicy;
 use App\Services\Erp\SalesOrderVisibilityService;
+use App\Services\Erp\SalesTradePlatformService;
 use App\Services\Erp\Sales\SalesOrderProgressQueryService;
 use App\Services\Erp\ErpUserProjectionService;
 use App\Services\Erp\SalesCostVisibilityService;
@@ -52,6 +54,8 @@ use Illuminate\Validation\Rule;
 
 class SalesOrderController extends Controller
 {
+    private const PRODUCTION_CONFIRM_PERMISSIONS = ['production.order_confirm', 'sales_order.production_confirm'];
+    private const ORDER_CONFIRMED_MESSAGE = '订单已确认，已流转至生产端进行生产确认与排产。';
     private const ORDER_STATUSES = ['draft', 'confirmed', 'closed', 'cancelled'];
     private const FULFILLMENT_TYPES = ['pending', 'inventory', 'production', 'purchase', 'mixed', 'service', 'no_delivery'];
     private const ATTACHMENT_LABELS = [
@@ -385,7 +389,7 @@ class SalesOrderController extends Controller
         $confirmed->setAttribute('allowed_actions', $this->orderAllowedActions($request, $confirmed));
         $result['order'] = $confirmed;
         $result['confirmed'] = true;
-        $result['message'] = '订单已确认。请核实订单后执行“生产确认”；生产确认后修改订单必须提交审核。';
+        $result['message'] = self::ORDER_CONFIRMED_MESSAGE;
 
         return response()->json([
             'message' => $result['message'],
@@ -631,6 +635,90 @@ class SalesOrderController extends Controller
         return response()->json($payload);
     }
 
+    public function productionOrderConfirmations(Request $request): JsonResponse
+    {
+        $this->abortUnlessAnyPermission($request, self::PRODUCTION_CONFIRM_PERMISSIONS);
+        $filters = $request->validate([
+            'tab' => 'nullable|in:pending,blocked,confirmed,all',
+            'keyword' => 'nullable|string|max:200',
+            'priority' => ['nullable', 'integer', Rule::in(array_keys(SalesOrderPriorityService::LABELS))],
+            'is_urgent' => 'nullable|boolean',
+            'is_customized' => 'nullable|boolean',
+            'page' => 'nullable|integer|min:1',
+            'per_page' => 'nullable|integer|min:1',
+        ]);
+
+        // 生产岗位跨销售员接单，范围仅限当前业务中已生效的订单。历史口径与 isLegacyHistory 一致。
+        $query = SalesOrder::query()->where('order_status', 'confirmed')
+            ->where(fn (Builder $q) => $q->where('order_source', '!=', 'legacy')
+                ->orWhereNull('order_source')->orWhereNull('legacy_order_id')->orWhere('legacy_order_id', '<=', 0));
+        foreach (['priority', 'is_urgent'] as $field) {
+            if (isset($filters[$field])) $query->where($field, $filters[$field]);
+        }
+        if (isset($filters['is_customized'])) {
+            // 与销售表单的“包含定制”和 SalesOrderLine::isCustomized 保持一致，含历史特殊定制。
+            if ($request->boolean('is_customized')) {
+                $query->where(fn (Builder $q) => $q->where('is_customized', true)->orWhere('is_special_customized', true));
+            } else {
+                $query->where('is_customized', false)->where('is_special_customized', false);
+            }
+        }
+        $keyword = trim($filters['keyword'] ?? '');
+        if ($keyword !== '') {
+            $like = "%{$keyword}%";
+            $query->where(fn (Builder $q) => $q->where('sales_order_no', 'like', $like)
+                ->orWhere('origin_order_no', 'like', $like)->orWhere('external_order_no', 'like', $like)
+                ->orWhere('customer_name', 'like', $like)
+                ->orWhereHas('lines', fn (Builder $line) => $line->where('product_name', 'like', $like)
+                    ->orWhere('sku_name', 'like', $like)->orWhere('item_name', 'like', $like)));
+        }
+
+        // 先按共同筛选条件分组，页签和分页总数使用同一份统计。
+        $counts = (clone $query)->selectRaw('production_confirm_status, COUNT(*) AS qty')
+            ->groupBy('production_confirm_status')->pluck('qty', 'production_confirm_status');
+        $tab = $filters['tab'] ?? 'pending';
+        $totals = ['all' => $counts->sum()];
+        foreach (['pending', 'blocked', 'confirmed'] as $status) {
+            $totals[$status] = (int) $counts->get($status, 0);
+        }
+        if ($tab !== 'all') $query->where('production_confirm_status', $tab);
+        if (in_array($tab, ['pending', 'blocked'], true)) {
+            $query->orderByDesc('is_urgent')->orderBy('priority')
+                ->orderByRaw('required_delivery_date IS NULL')->orderBy('required_delivery_date');
+        }
+        $page = $query->orderByDesc('confirmed_at')->orderByDesc('id')
+            ->select(['id', 'sales_order_no', 'origin_order_no', 'external_order_no', 'channel_type_snapshot',
+                'customer_name', 'sales_user_legacy_id', 'order_date', 'order_time', 'channel_ordered_at', 'created_at',
+                'confirmed_at', 'required_delivery_date', 'total_amount', 'currency', 'priority', 'is_urgent', 'is_delay',
+                'is_customized', 'is_special_customized', 'production_confirm_status',
+                'fulfillment_status', 'remark'])
+            ->addSelect(['work_orders_count' => MfgWorkOrder::query()->selectRaw('COUNT(*)')
+                ->whereColumn('sales_order_id', 'erp_sales_orders.id')])
+            ->with([
+                'lines' => fn ($lines) => $lines->select(['sales_order_id', 'line_no', 'product_name', 'sku_name',
+                    'order_qty', 'cancelled_qty', 'unit_name_snapshot', 'unit_price', 'amount_incl_tax', 'amount',
+                    'line_type', 'is_customized', 'is_special_customized'])->orderBy('line_no'),
+                'fulfillments' => fn ($rows) => $rows->where('demand_status', 'confirmed')
+                    ->whereIn('fulfillment_type', SalesOrderFulfillmentPolicy::TYPES)
+                    ->select(['sales_order_id', 'demand_status', 'fulfillment_type', 'sales_qty', 'fulfillment_qty']),
+            ])->paginate(min(100, (int) ($filters['per_page'] ?? 10)), total: $totals[$tab]);
+        $this->decorateOrderPeople($page->getCollection());
+        foreach ($page as $order) {
+            $this->decorateFulfillmentComposition($order);
+            $order->priority_label = SalesOrderPriorityService::label($order->priority);
+            $order->original_order_no = SalesTradePlatformService::originalOrderNumber($order);
+            $order->is_customized = $order->is_customized || $order->is_special_customized;
+            $order->makeHidden(['origin_order_no', 'external_order_no', 'channel_type_snapshot', 'sales_user_legacy_id', 'is_special_customized',
+                'creator', 'is_legacy_history', 'fulfillments', 'fulfillment_composition', 'fulfillment_plan_status', 'fulfillment_plan_status_label']);
+            foreach ($order->lines as $line) {
+                $line->is_customized = $line->isCustomized();
+                $line->amount_incl_tax ??= $line->amount;
+                $line->makeHidden(['sales_order_id', 'cancelled_qty', 'amount', 'is_special_customized']);
+            }
+        }
+        return response()->json($page->toArray() + ['counts' => $totals]);
+    }
+
     /** 页签数量按当前用户可见订单全量统计，不受当前分页影响。 */
     private function orderStageCounts(Request $request): array
     {
@@ -874,7 +962,7 @@ class SalesOrderController extends Controller
         $confirmed = $this->performFormalConfirm($request, $id);
         $confirmed->setAttribute('allowed_actions', $this->orderAllowedActions($request, $confirmed));
         return response()->json([
-            'message' => '订单已确认，请核实后执行生产确认。',
+            'message' => self::ORDER_CONFIRMED_MESSAGE,
             'data' => $confirmed,
         ]);
     }
@@ -885,7 +973,7 @@ class SalesOrderController extends Controller
             $order = SalesOrder::with(['lines.sku', 'lines.item'])->lockForUpdate()->findOrFail($id);
             // 代建者的确认权限随草稿状态结束；等待并发确认后必须按锁内状态重新裁定。
             $this->abortUnlessOrderVisible($request, $order);
-            // 订单确认只锁定单位换算并进入“待生产确认”；备货、生产需求和工单在销售核实后的生产确认里才生成。
+            // 订单确认只锁定单位换算并进入“待生产确认”，由生产端核实后生成备货、生产需求和工单。
             $isReplay = $order->order_status === 'confirmed';
             if ($isReplay) return $order->fresh(['lines', 'fulfillments']);
             abort_if($order->confirm_status !== 'pending_confirmation', 422, '请先完成确认前检查');
@@ -906,20 +994,35 @@ class SalesOrderController extends Controller
 
     public function productionConfirmationPreview(Request $request, int $id)
     {
-        $this->abortUnlessAnyPermission($request, ['sales_order.view', 'sales_order.production_confirm']);
-        $order = SalesOrder::with(['lines.product', 'lines.sku', 'lines.item', 'fulfillments'])->findOrFail($id);
-        $this->abortUnlessOrderVisible($request, $order);
+        $permissions = $this->abortUnlessAnyPermission($request, [...self::PRODUCTION_CONFIRM_PERMISSIONS, 'sales_order.view']);
+        $order = SalesOrder::findOrFail($id);
+        // 生产主管的数据范围可能为 all，不能仅凭该范围获得销售草稿的读取权。
+        if ($order->order_status === 'draft' || !array_intersect(self::PRODUCTION_CONFIRM_PERMISSIONS, $permissions)) {
+            abort_unless(in_array('sales_order.view', $permissions, true), 403, '无权访问该销售订单');
+            $this->abortUnlessOrderVisible($request, $order, true);
+        }
+        $order->assertCurrentBusiness();
         $preview = app(\App\Services\Erp\SalesOrderFulfillmentApplicationService::class)->preview($order->id);
         $this->decorateOrderPeople([$preview['order']]);
         $auth = app(AuthContextService::class);
         $user = $auth->currentUser($request);
         // 确认页顶部显示“开工够不够 / 发货还差多少”。
         try {
-            $preview['funding_status'] = $user ? app(SalesOrderFundingGateService::class)->statusForPermissions($order, $auth->permissionCodes($user), $auth->isSuperAdmin($user)) : null;
+            $preview['funding_status'] = $user ? app(SalesOrderFundingGateService::class)->statusForPermissions($order, $permissions, $auth->isSuperAdmin($user)) : null;
         } catch (\Throwable) {
             $preview['funding_status'] = null;
         }
         $preview['work_orders'] = app(\App\Services\Erp\Manufacturing\WorkOrderQueryService::class)->forSalesOrder($order->id, false);
+        // 跨销售归属的预览使用上面整理的生产明细，避免随原始订单模型带出客户通讯录和发货地址等销售资料。
+        if (array_intersect(self::PRODUCTION_CONFIRM_PERMISSIONS, $permissions)) {
+            $preview['order']->setVisible([
+                'id', 'sales_order_no', 'customer_name', 'order_status', 'production_confirm_status', 'business_version',
+                'order_date', 'order_time', 'channel_ordered_at', 'created_at', 'required_delivery_date', 'confirmed_at',
+                'sales_user', 'sales_user_legacy_id', 'creator', 'created_by_legacy_id', 'is_urgent', 'priority',
+                'total_amount', 'currency', 'fulfillment_status', 'fulfillment_plan_status', 'fulfillment_plan_status_label',
+                'fulfillment_composition', 'fulfillment_composition_label',
+            ]);
+        }
         return response()->json($preview);
     }
 
@@ -927,7 +1030,6 @@ class SalesOrderController extends Controller
     {
         $this->abortUnlessPermission($request, 'sales_order.production_confirm');
         $order = SalesOrder::findOrFail($id);
-        $this->abortUnlessOrderVisible($request, $order);
         $order->assertCurrentBusiness();
         abort_unless($order->order_status === 'confirmed' && in_array($order->production_confirm_status, ['pending', 'blocked'], true),
             422, '当前订单不可调整本单生产 BOM。');
@@ -968,8 +1070,8 @@ class SalesOrderController extends Controller
     public function confirmProduction(Request $request, int $id, \App\Services\Erp\SalesOrderFulfillmentApplicationService $service)
     {
         $this->abortUnlessPermission($request, 'sales_order.production_confirm');
-        $order = SalesOrder::with(['lines.product', 'lines.sku', 'lines.item'])->findOrFail($id);
-        $this->abortUnlessOrderVisible($request, $order);
+        $order = SalesOrder::findOrFail($id);
+        $order->assertCurrentBusiness();
         abort_if($order->order_status !== 'confirmed', 422, '订单确认后才能做生产确认');
         // State/version are checked only for a new command in the service. An exact
         // successful command replay must remain usable after its response was lost.
@@ -1025,22 +1127,30 @@ class SalesOrderController extends Controller
             'message' => count((array) data_get($confirmed->confirmation_command_result, 'work_order_ids', [])) > 0
                 ? '订单生产确认已提交：库存已锁定，生产行已生成工单并自动下达（资料不全的工单停在“计划”）。'
                 : '订单生产确认已提交，库存已锁定。',
-            'data' => $confirmed,
+            'data' => $confirmed->setVisible([
+                'id', 'sales_order_no', 'order_status', 'production_confirm_status', 'business_version',
+                'total_amount', 'currency', 'fulfillment_status', 'inventory_lock_status', 'shipment_status',
+                'confirmation_command_result',
+            ]),
         ]);
     }
 
     public function operationNotes(Request $request, int $id, \App\Services\Erp\OperationNoteService $notes)
     {
-        $this->abortUnlessAnyPermission($request, ['sales_order.view', 'sales_order.production_confirm', 'sales_order.edit']);
+        $permissions = $this->abortUnlessAnyPermission($request, ['sales_order.view', 'sales_order.production_confirm', 'sales_order.edit']);
         $order = SalesOrder::findOrFail($id);
+        if (!array_intersect(['sales_order.view', 'sales_order.edit'], $permissions)) {
+            abort_unless($order->order_status === 'confirmed' && !$order->isLegacyHistory(), 403, '无权访问该销售订单');
+        }
         $this->abortUnlessOrderVisible($request, $order);
         return response()->json(['data' => $notes->orderOperationNotes($order)]);
     }
 
     public function updateLineOperationNotes(Request $request, int $id, int $lineId, \App\Services\Erp\OperationNoteService $notes)
     {
-        $this->abortUnlessAnyPermission($request, ['sales_order.edit', 'sales_order.production_confirm']);
+        $permissions = $this->abortUnlessAnyPermission($request, ['sales_order.edit', 'sales_order.production_confirm']);
         $order = SalesOrder::findOrFail($id);
+        abort_unless($order->order_status === 'confirmed' || in_array('sales_order.edit', $permissions, true), 403, '未生效订单不能通过生产确认权限修改工序备注');
         $this->abortUnlessOrderVisible($request, $order);
         $data = $request->validate([
             'notes' => 'required|array|min:1|max:100',
@@ -1647,13 +1757,14 @@ class SalesOrderController extends Controller
         abort_unless(in_array($permissionCode, $auth->permissionCodes($user), true), 403, '无按钮权限：'.$permissionCode);
     }
 
-    private function abortUnlessAnyPermission(Request $request, array $permissionCodes): void
+    private function abortUnlessAnyPermission(Request $request, array $permissionCodes): array
     {
         $auth = app(AuthContextService::class);
         $user = $auth->currentUser($request);
         if (!$user) abort(401, '未登录或登录已过期');
-        $allowed = array_intersect($permissionCodes, $auth->permissionCodes($user));
-        abort_unless(!empty($allowed), 403, '无按钮权限：'.implode(',', $permissionCodes));
+        $permissions = $auth->permissionCodes($user);
+        abort_unless(array_intersect($permissionCodes, $permissions) || $auth->isSuperAdmin($user), 403, '无按钮权限：'.implode(' 或 ', $permissionCodes));
+        return $permissions;
     }
 
     private function abortUnlessOrderVisible(Request $request, SalesOrder $order, bool $includeShared = false): void

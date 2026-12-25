@@ -25,7 +25,7 @@ Design status: 按“基础档案”页面风格重做（页头卡片 / 提示�
     <!-- 页面提示条：说明订单流程 -->
     <div class="erp-page-tip">
       <i class="el-icon-info" />
-      <span>订单流程：草稿 → <b>确认订单</b> → 核实期 → <b>生产确认</b>。受影响主、子工单均未开工时免生产审核；已有实际工时须审核。金额及结算条件按财务规则审核。</span>
+      <span>订单流程：草稿 → <b>确认订单</b> → 核实期 → <b>生产主管或技术确认排产</b>。受影响主、子工单均未开工时免生产审核；已有实际工时须审核。金额及结算条件按财务规则审核。</span>
     </div>
 
     <section class="table-container-card">
@@ -133,7 +133,6 @@ Design status: 按“基础档案”页面风格重做（页头卡片 / 提示�
                 <el-button type="text" size="mini" @click.stop="$router.push(`/sales/orders/${row.id}/detail`)">查看</el-button>
                 <el-button v-if="canEdit(row)" type="text" size="mini" @click.stop="$router.push(`/sales/orders/${row.id}/edit`)">{{ editLabel(row) }}</el-button>
                 <el-button v-if="!row.is_legacy_history && row.allowed_actions && row.allowed_actions.submit_confirmation" type="text" size="mini" @click.stop="confirmOrder(row)">确认订单</el-button>
-                <el-button v-if="!row.is_legacy_history && row.allowed_actions && row.allowed_actions.production_confirmation" type="text" size="mini" @click.stop="$router.push(`/sales/orders/${row.id}/production-confirmation`)">生产确认</el-button>
                 <el-dropdown v-if="moreActions(row).length" trigger="click" @command="cmd => handleCommand(cmd, row)">
                   <span class="more-link">更多<i class="el-icon-arrow-down" /></span>
                   <el-dropdown-menu slot="dropdown">
@@ -182,7 +181,6 @@ Design status: 按“基础档案”页面风格重做（页头卡片 / 提示�
         <el-button size="small" @click="summaryVisible = false">关闭</el-button>
         <el-button v-if="selected" size="small" @click="$router.push(`/sales/orders/${selected.id}/detail`)">查看详情</el-button>
         <el-button v-if="selected && canEdit(selected)" size="small" @click="$router.push(`/sales/orders/${selected.id}/edit`)">{{ editLabel(selected) }}</el-button>
-        <el-button v-if="selected && !selected.is_legacy_history && selected.allowed_actions && selected.allowed_actions.production_confirmation" size="small" type="success" class="btn-theme-create" @click="$router.push(`/sales/orders/${selected.id}/production-confirmation`)">生产确认</el-button>
       </span>
     </el-dialog>
   </div>
@@ -335,7 +333,7 @@ export default {
       if (row.order_status !== 'confirmed') return '该订单已结束，无需处理。'
       if (row.short_closed_at) return '订单已短交关闭，剩余未发不再发货；应收已按实发金额调整，收齐款或办完退款后自动完成。'
       if (actions.production_released) return '受影响主、子工单均未开工时免生产审核；已有实际工时的修改须审核，正式生效后由接单人处理原工单。金额及结算条件按财务规则审核。'
-      if (['pending', 'blocked'].includes(row.production_confirm_status)) return '订单已确认，尚未生成工单。请核实订单（金额及结算条件修改需财务审核），无误后执行“生产确认”。'
+      if (['pending', 'blocked'].includes(row.production_confirm_status)) return '订单已确认生效，已流转至生产端（生产主管 / 技术）进行生产确认与排产'
       if (row.production_confirm_status === 'not_required') return '该订单无需生产确认。'
       return '修改按受影响主、子工单实际工时及财务影响判断审核；影响生产和交付的修改生效后，按受影响商品重新确认备货。'
     },
@@ -350,8 +348,7 @@ export default {
       const response = await confirmSalesOrder(row.id)
       const result = response.data && response.data.data ? response.data.data : response.data
       if (result.passed && !(result.checks || []).some(check => check.status === 'blocked')) {
-        this.$message.success('订单已确认')
-        if (result.order?.allowed_actions?.confirm_production) return this.$router.push({ path: `/sales/orders/${row.id}/detail`, query: { confirm_production: '1' } })
+        this.$message.success(result.message || '订单已确认，已流转至生产端进行生产确认与排产。')
         await this.load()
         return
       }

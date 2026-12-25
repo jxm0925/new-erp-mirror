@@ -25,6 +25,28 @@ final class AiGatewayService
         private readonly CrmAnalysisProvider $provider,
     ) {}
 
+    public function contextWindowForModel(?string $provider, ?string $modelName): int
+    {
+        // 兼容代理可同时提供多个厂商的模型，以实际型号和显式容量为准。
+        $name = strtolower(preg_replace('/\s+/', '', (string) $modelName));
+        if (preg_match('/(?<![a-z0-9])(\d+)k(?![a-z0-9])/', $name, $match)) {
+            $windows = [8 => 8192, 16 => 16384, 32 => 32768, 64 => 65536, 128 => 128000, 200 => 200000, 256 => 262144];
+            if (isset($windows[(int) $match[1]])) return $windows[(int) $match[1]];
+        }
+        if (preg_match('/(?<![a-z0-9])(\d+)m(?![a-z0-9])/', $name, $match)) {
+            $millions = (int) $match[1];
+            if ($millions > 0 && $millions <= intdiv(PHP_INT_MAX, 1000000)) return $millions * 1000000;
+        }
+
+        return match (true) {
+            str_starts_with($name, 'gemini-'), str_starts_with($name, 'gpt-4.1'), str_starts_with($name, 'qwen-long') => 1000000,
+            str_starts_with($name, 'gpt-5') => 400000,
+            str_starts_with($name, 'claude-'), (bool) preg_match('/^o[134](?:-|$)/', $name) => 200000,
+            // DeepSeek、GPT-4o / 4-turbo、Qwen、GLM-4/5、豆包、Kimi / Moonshot 与未知型号共用 128K。
+            default => 128000,
+        };
+    }
+
     public function runtimeStatus(): array
     {
         $services = $this->availableServices();
@@ -36,6 +58,7 @@ final class AiGatewayService
                 $checked = in_array($model, $service['vision_checked_models'], true);
                 $unprobed = $unprobed || (!$supports && !$checked);
                 $models[] = ['service_code' => $service['service_code'], 'provider' => $service['provider'],
+                    'context_window' => $this->contextWindowForModel($service['provider'], $model),
                     'supports_vision' => $supports, 'vision_checked' => $checked,
                     'label' => $service['name'].' · '.$model, 'model_name' => $model];
             }
@@ -239,7 +262,8 @@ final class AiGatewayService
     public function resolveChatModel(?string $serviceCode, ?string $modelName, bool $withTools = false, bool $allowFallback = false): array
     {
         [$service, $model] = $this->chatTarget($serviceCode, $modelName, $withTools, $allowFallback);
-        return ['service_code' => $service['service_code'], 'model_name' => $model];
+        return ['service_code' => $service['service_code'], 'model_name' => $model, 'provider' => $service['provider'],
+            'context_window' => $this->contextWindowForModel($service['provider'], $model)];
     }
 
     private function chatTarget(?string $serviceCode, ?string $modelName, bool $withTools, bool $allowFallback = false): array

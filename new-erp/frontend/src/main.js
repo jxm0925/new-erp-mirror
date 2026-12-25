@@ -61,6 +61,7 @@ import CrmSettings from './views/erp/crm/CrmSettings.vue'
 import SalesOrderForm from './views/erp/sales/SalesOrderForm.vue'
 import SalesOrderDetail from './views/erp/sales/SalesOrderDetail.vue'
 import SalesProductionConfirmation from './views/erp/sales/SalesProductionConfirmation.vue'
+import ProductionOrderConfirmList from './views/erp/production/ProductionOrderConfirmList.vue'
 import ProductionOperationList from './views/erp/production/ProductionOperationList.vue'
 import ProductionRoutingList from './views/erp/production/ProductionRoutingList.vue'
 import ProductionPerformanceTemplates from './views/erp/production/ProductionPerformanceTemplates.vue'
@@ -200,8 +201,8 @@ const router = new VueRouter({
     { path: '/sales/orders', component: SalesOrderList, meta: { keepAlive: true, title: '销售订单', module: '销售管理', parentPath: '/sales/orders', permission: 'sales_order.view' } },
     { path: '/sales/orders/create', component: SalesOrderForm, meta: { keepAlive: true, title: '销售订单 / 新增订单', module: '销售管理', parentPath: '/sales/orders', permission: 'sales_order.create', viewKeyIgnoredQuery: ['ai_prefill'] } },
     { path: '/sales/orders/:id/edit', component: SalesOrderForm, meta: { keepAlive: true, title: '销售订单 / 编辑订单', module: '销售管理', parentPath: '/sales/orders', permission: 'sales_order.view', orderEditPermissions: ['sales_order.edit_draft', 'sales_order.change', 'sales_order.change.submit'] } },
-    { path: '/sales/orders/:id/detail', component: SalesOrderDetail, meta: { keepAlive: true, title: '销售订单 / 订单详情', module: '销售管理', parentPath: '/sales/orders', permission: 'sales_order.view', viewKeyIgnoredQuery: ['confirm_production'] } },
-    { path: '/sales/orders/:id/production-confirmation', component: SalesProductionConfirmation, meta: { keepAlive: true, title: '订单生产确认', module: '销售管理', parentPath: '/sales/orders', permission: ['sales_order.view', 'sales_order.production_confirm'] } },
+    { path: '/sales/orders/:id/detail', component: SalesOrderDetail, meta: { keepAlive: true, title: '销售订单 / 订单详情', module: '销售管理', parentPath: '/sales/orders', permission: 'sales_order.view' } },
+    { path: '/sales/orders/:id/production-confirmation', component: SalesProductionConfirmation, meta: { keepAlive: true, title: '订单生产确认', module: '销售管理', parentPath: '/sales/orders', permission: ['sales_order.production_confirm', 'production.order_confirm', 'sales_order.view'] } },
     { path: '/production/operations', component: ProductionOperationList, meta: { keepAlive: true, title: '工序管理', module: '生产管理', parentPath: '/production/operations', permission: 'production.operation.view', viewKeyIgnoredQuery: ['view'] } },
     { path: '/production/operations/new', redirect: { path: '/production/operations', query: { create: '1' } }, meta: { permission: 'production.operation.create' } },
     { path: '/production/operations/:id/edit', redirect: to => ({ path: '/production/operations', query: { edit: to.params.id } }), meta: { permission: 'production.operation.edit' } },
@@ -212,6 +213,8 @@ const router = new VueRouter({
     { path: '/production/routings/new', component: ProductionRoutingForm, meta: { keepAlive: true, title: '工艺路线 / 新增', module: '生产管理', parentPath: '/production/routings', permission: 'production.routing.create' } },
     { path: '/production/routings/:id/edit', component: ProductionRoutingForm, meta: { keepAlive: true, title: '工艺路线 / 编辑', module: '生产管理', parentPath: '/production/routings', permission: 'production.routing.edit' } },
     { path: '/production/routings/:id', component: ProductionRoutingForm, meta: { keepAlive: true, title: '工艺路线 / 详情', module: '生产管理', parentPath: '/production/routings', permission: 'production.routing.view' } },
+    { path: '/production/order-confirmations', component: ProductionOrderConfirmList, meta: { keepAlive: true, title: '订单生产确认', module: '生产管理', permission: ['production.order_confirm', 'sales_order.production_confirm'] } },
+    { path: '/production/order-confirmations/:id', component: SalesProductionConfirmation, meta: { keepAlive: true, title: '订单生产确认详情', module: '生产管理', parentPath: '/production/order-confirmations', permission: ['production.order_confirm', 'sales_order.production_confirm'] } },
     { path: '/production/work-orders', component: WorkOrderList, meta: { keepAlive: true, title: '业务管理', module: '生产管理', parentPath: '/production/work-orders', permission: 'production.work_order.view' } },
     { path: '/production/work-orders/new', component: WorkOrderForm, meta: { keepAlive: true, title: '工单管理 / 新建备货工单', module: '生产管理', parentPath: '/production/work-orders', permission: 'production.work_order.create' } },
     { path: '/production/work-orders/:id(\\d+)', component: WorkOrderDetail, meta: { keepAlive: true, title: '工单管理 / 工单详情', module: '生产管理', parentPath: '/production/work-orders', permission: 'production.work_order.view' } },
