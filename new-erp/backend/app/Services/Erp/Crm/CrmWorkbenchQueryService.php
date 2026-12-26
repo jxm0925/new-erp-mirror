@@ -131,7 +131,10 @@ final class CrmWorkbenchQueryService
             'customer' => ['label' => '维系客户', 'path' => '/sales/customers', 'permission' => 'sales.customer', 'query' => ['tab' => 'all']],
         ];
         $types = array_filter($types, fn ($type) => $this->access->can($actor, $type['permission']));
-        $names = array_values(array_unique(array_merge(array_column(app(CrmCustomerPoolService::class)->options(), 'pool_name'), array_keys($pools))));
+        // dataScope 已包含超管。其他部门的池只有在可见业务仍有计数时才保留。
+        $departmentIds = $this->auth->dataScope($actor) === 'all' ? null : CrmDepartmentScope::activeForUser((int) $actor->legacy_id);
+        $options = app(CrmCustomerPoolService::class)->optionsForDepartments(null, $departmentIds);
+        $names = array_values(array_unique(array_merge(array_column($options, 'pool_name'), array_keys($pools))));
         $rows = [];
         foreach ($names as $pool) {
             $counts = array_replace(['lead' => 0, 'opportunity' => 0, 'customer' => 0], $pools[$pool] ?? []);

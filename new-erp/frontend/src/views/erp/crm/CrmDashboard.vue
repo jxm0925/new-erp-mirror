@@ -467,6 +467,9 @@ export default {
 .dashboard-overview-funnel .dashboard-cohort-filter label {
   gap: 6px;
 }
+.dashboard-overview-funnel ::v-deep .el-date-editor--date .el-input__inner {
+  padding-right: 10px;
+}
 .dashboard-overview-funnel .dashboard-funnel-with-rate {
   gap: 24px;
 }

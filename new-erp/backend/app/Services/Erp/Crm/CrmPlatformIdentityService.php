@@ -14,7 +14,7 @@ use Illuminate\Validation\ValidationException;
  * 平台身份：按成交平台档案（主平台＝一家店铺）上的买家ID识别方式计算唯一键。
  * - platform：同一电商平台各店买家ID相同，键＝所属电商平台＋买家ID（京东三家店的同一买家只算一个身份）；
  * - shop：各店不同，键＝本店平台编号＋买家ID；
- * - 未设置：不生成正式身份，订单照常保存，CRM 线上线索只能存草稿。
+ * - 未设置：不生成正式身份，订单照常保存，CRM 线上线索需留空买家ID才能正式录入。
  * 跨电商平台（天猫咨询、京东下单）永远是两个身份，只能经人工确认后归到同一客户，不靠键自动合并。
  */
 final class CrmPlatformIdentityService

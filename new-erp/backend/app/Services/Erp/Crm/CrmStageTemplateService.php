@@ -7,6 +7,8 @@ use Illuminate\Support\Facades\DB;
 
 final class CrmStageTemplateService
 {
+    public function __construct(private readonly CrmSettingsAccessService $access) {}
+
     private ?array $templates = null;
     private ?array $departmentRows = null;
 
@@ -123,12 +125,15 @@ final class CrmStageTemplateService
         return DB::transaction(function () use ($id, $data, $actor) {
             // 锁整个小字典及其索引范围，让默认项与 JSON 部门绑定在并发保存时保持唯一。
             $rows = CrmStageTemplate::query()->orderBy('id')->lockForUpdate()->get();
-            $template = $id ? $rows->firstWhere('id', $id) : new CrmStageTemplate;
+            $template = $id !== null ? $rows->firstWhere('id', $id) : new CrmStageTemplate;
             abort_unless($template, 404, '销售推进模板不存在。');
-            if ($id) {
+            $original = $id === null ? null : $template;
+            $context = $this->access->writeContext($actor, 'stage', $id === null ? 'create' : 'edit', $original);
+            $ids = $this->access->target($data, $original, $context);
+            if ($id !== null) {
                 abort_unless(hash_equals($this->version($template), (string) ($data['expected_version'] ?? '')), 409, '销售推进模板已被修改，请刷新后重试。');
             }
-            $before = $id ? $template->attributesToArray() : null;
+            $before = $id !== null ? $template->attributesToArray() : null;
             $values = array_intersect_key($data, array_flip(['code', 'name', 'department_legacy_ids', 'is_default', 'stages', 'status', 'sort_order', 'remark']));
             $values['code'] = trim($values['code'] ?? $template->code ?? '');
             $values['name'] = trim($values['name'] ?? $template->name ?? '');
@@ -136,17 +141,17 @@ final class CrmStageTemplateService
             $values['sort_order'] ??= $template->sort_order ?? 100;
             if (! array_key_exists('remark', $values)) $values['remark'] = $template->remark;
             $values['is_default'] = (bool) ($values['is_default'] ?? $template->is_default ?? false);
-            $values['department_legacy_ids'] = array_values(array_unique(array_map('intval', $values['department_legacy_ids'] ?? $template->department_legacy_ids ?? [])));
+            abort_if(! $context['is_company_admin'] && $values['is_default'] !== (bool) $template->is_default, 403, '仅管理员可设置或变更默认销售推进模板。');
+            $values['department_legacy_ids'] = $ids;
             $values['stages'] = $this->normalizeStages($values['stages'] ?? $template->stages ?? []);
             abort_if($values['code'] === '' || $values['name'] === '', 422, '请填写模板编码与名称。');
-            if (! $id) {
+            if ($id === null) {
                 foreach ($rows as $existing) {
                     if ($existing->code === $values['code'] && array_intersect_key($existing->attributesToArray(), $values) == $values) {
-                        return $this->present($existing);
+                        return $this->access->row($this->present($existing), $context);
                     }
                 }
             }
-            CrmDepartmentScope::validateNewBindings($values['department_legacy_ids'], $template->department_legacy_ids);
             $this->checkStageChanges($template->stages ?? [], $values['stages']);
             abort_if($values['is_default'] && $values['status'] !== 'enabled', 422, '默认销售推进模板必须保持启用。');
             $otherDefault = false;
@@ -171,7 +176,7 @@ final class CrmStageTemplateService
                 $otherDefault = $otherDefault || (bool) $other->is_default;
             }
             abort_unless(($values['status'] === 'enabled' && $values['is_default']) || $otherDefault, 422, '必须保留一个启用的默认销售推进模板。');
-            if ($values['is_default']) {
+            if ($values['is_default'] && $context['is_company_admin']) {
                 foreach ($rows as $other) {
                     if ((int) $other->id !== (int) $id && $other->is_default) {
                         $previous = $other->attributesToArray();
@@ -181,22 +186,41 @@ final class CrmStageTemplateService
                 }
             }
             $template->fill($values + ['updated_by' => $actor->legacy_id]);
-            if (! $id) {
+            if ($id === null) {
                 $template->created_by = $actor->legacy_id;
             }
             if ($template->isDirty()) {
                 $template->save();
-                $this->log($id ? 'update' : 'create', $template, $before, $actor);
+                $this->log($id !== null ? 'update' : 'create', $template, $before, $actor);
             }
             $this->templates = null;
 
-            return $this->present($template->fresh());
+            return $this->access->row($this->present($template->fresh()), $context);
         }, 3);
     }
 
     public function setStatus(int $id, string $status, string $version, object $actor): array
     {
         return $this->save($id, ['status' => $status, 'expected_version' => $version], $actor);
+    }
+
+    public function delete(int $id, string $version, object $actor): void
+    {
+        DB::transaction(function () use ($id, $version, $actor) {
+            // 沿用保存模板时的全表锁顺序，避免与切换默认模板、复用阶段编码并发。
+            $rows = CrmStageTemplate::query()->orderBy('id')->lockForUpdate()->get();
+            $template = $rows->firstWhere('id', $id);
+            abort_unless($template, 404, '销售推进模板不存在。');
+            $this->access->writeContext($actor, 'stage', 'delete', $template);
+            abort_unless(hash_equals($this->version($template), $version), 409, '销售推进模板已被修改，请刷新后重试。');
+            abort_if($template->is_default, 422, '默认销售推进模板不能删除。');
+            foreach ($template->stages as $stage) {
+                abort_if($this->stageReferenced($stage), 422, '该推进模板已有业务或历史记录引用，请改为停用。');
+            }
+            $this->log('delete', $template, $template->attributesToArray(), $actor);
+            $template->delete();
+            $this->templates = null;
+        }, 3);
     }
 
     private function normalizeStages(array $stages): array
@@ -268,9 +292,20 @@ final class CrmStageTemplateService
         }
         foreach ($tokens as $token) {
             $pattern = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $token);
+            // 转商机后仍保留线索阶段快照，商机视图也可在原单据变更后继续引用阶段。
+            if ($scope === 'lead' && (DB::table('erp_crm_opportunities')->whereRaw("JSON_SEARCH(source_snapshot, 'one', ?, NULL, '$**.nine_step_stage') IS NOT NULL", [$pattern])->exists()
+                || DB::table('erp_crm_opportunity_stage_logs')->whereRaw("JSON_SEARCH(before_snapshot, 'one', ?, NULL, '$**.nine_step_stage') IS NOT NULL OR JSON_SEARCH(after_snapshot, 'one', ?, NULL, '$**.nine_step_stage') IS NOT NULL", [$pattern, $pattern])->exists())) {
+                return true;
+            }
+            if ($scope === 'opportunity' && (DB::table('erp_crm_saved_views')->whereJsonContains('configuration->filters->stage', $token)->exists()
+                || DB::table('erp_operation_logs')->where('target_type', 'crm_saved_view')
+                    ->where(fn ($q) => $q->whereJsonContains('old_snapshot->configuration->filters->stage', $token)
+                        ->orWhereJsonContains('new_snapshot->configuration->filters->stage', $token))->exists())) {
+                return true;
+            }
             if (DB::table('erp_crm_followups')->where('subject_type', $scope)->whereRaw("JSON_SEARCH(combat_snapshot, 'one', ?) IS NOT NULL", [$pattern])->exists()
                 || DB::table($logs)->whereRaw("JSON_SEARCH(before_snapshot, 'one', ?) IS NOT NULL OR JSON_SEARCH(after_snapshot, 'one', ?) IS NOT NULL", [$pattern, $pattern])->exists()
-                || DB::table('erp_crm_daily_reports')->whereRaw("JSON_SEARCH(body, 'one', ?) IS NOT NULL", [$pattern])->exists()) {
+                || DB::table('erp_crm_daily_reports')->whereRaw("JSON_SEARCH(body, 'one', ?) IS NOT NULL OR JSON_SEARCH(analysis, 'one', ?) IS NOT NULL", [$pattern, $pattern])->exists()) {
                 return true;
             }
         }
@@ -281,7 +316,7 @@ final class CrmStageTemplateService
     private function log(string $action, CrmStageTemplate $template, ?array $before, object $actor): void
     {
         DB::table('erp_operation_logs')->insert(['module' => 'crm_stage_template', 'action' => $action, 'target_type' => $template->getTable(), 'target_id' => $template->id,
-            'old_snapshot' => $before ? json_encode($before, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) : null, 'new_snapshot' => json_encode($template->attributesToArray(), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+            'old_snapshot' => $before ? json_encode($before, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) : null, 'new_snapshot' => $action === 'delete' ? null : json_encode($template->attributesToArray(), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
             'reason' => '销售推进模板基础档案维护', 'operator_id' => $actor->legacy_id, 'operator_name' => $actor->nickname ?? $actor->username ?? null, 'created_at' => now()]);
     }
 }

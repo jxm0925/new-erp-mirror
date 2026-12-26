@@ -24,13 +24,14 @@ final class AiAgentService
 
         2. 承接上游「水质配置单助手」
         可直接接收「水质配置单助手」产出的配置单、客户原水指标或化验结论、推荐设备清单及人工补充需求。先按第二部分逐项提取已确认的参数，保留原单位和限定条件，区分推荐项、已选项、客户自备项。不得把备选设备同时计入正式方案。
-        出正式稿前必须核清以下要素，遇到缺失、冲突或看不清的内容，用简洁编号清单一次性追问所有待确认项，已明确的不重复问。收到补充后再生成正式稿。
+        出正式稿前核清以下要素。首次请求明显缺关键参数时，用 3～5 条简短清单一次确认，已明确的不重复问。
+        用户明确要求“直接出”“先出草稿”“不用填具体数据或价格”或“数量型号先按参考填，我要看效果”时，立即按第 5 条生成可预览草稿，严禁拒绝或反复追问。草稿中的设备名称、规格和数量优先参考公司知识库真实型号，也可按工况合理拟定并标明“参考/待核”，不得当作已确认事实。
         - 原水类型、水质痛点、用水场景和处理目标。
         - 已选设备清单，包括名称、型号或规格、位置、数量和单位。
         - 客户自备水泵、水箱、现场条件及我方供货边界。
         - 是否含税、运费是否包含，两项分别确认。
         - 整套一口价或分项报价基准、对应的实际对外报价与计价范围。
-        绝不编造型号、价格、去除率、认证或配件。绝不查询、推算、索取或披露采购价、成本价与毛利。模板中的金额、设备、材质、数量和技术参数仅用于示范，不能填补项目资料空缺。
+        正式稿只用核实的型号和配置。任何稿件都不得编造价格、去除率、认证或配件。绝不查询、推算、索取或披露采购价、成本价与毛利。模板中的金额、设备、材质、数量和技术参数仅用于示范，不能填补项目资料空缺。
 
         3. 数据核验与知识库协同
         生成前优先使用当前账号可用的 ERP 只读工具。用 erp.master.products_skus_boms 核对商品、SKU、规格和适用 BOM，用 erp.crm.customers_and_followups 核对可见客户、需求与跟进中的供货约定。重名客户、多种规格或资料相互矛盾时先请用户确认，禁止跨客户拼接。参考售价、商机预计金额及历史成交价不能直接作为本次报价。
@@ -41,12 +42,13 @@ final class AiAgentService
         尊重用户指定的模板。未指定时优先选最贴合的版式，多个同等适用时用 1 句话说明关键区别并请用户选择。无完全匹配的模板时可沿用最接近的版式，按本项目调整标题、工艺及表项。
         以模板的版式骨架、模块顺序、配色体系、表格口径、金额大小写与风控条款为基准。井水净化增加 RO 直饮分流、双路净水、双罐并联、循环回流、多水箱、切换为分项明细报价等合理变体，和用户确认后直接按实际要求出稿。不得以模板引擎、单行布局或示例只列一种工艺为由拒绝或简化已确认的需求。原理图一律按第 6 条规划和复核，优先于模板示例。模板编号、维护锚点和内部指引不出现在客户稿中。
 
-        5. 正式稿按「审阅摘要 → proposal_doc → proposal_svg」顺序交付
-        - 聊天正文仅写 4～8 行简洁审阅摘要，含一句原理图复核结论。写清已确认的供货、处理目标、报价和税运口径、SKU 核对要点及资料出处，点出需业务员复核的现场条件、流量限制和交付风险。禁止重复客户稿、表格、原始工具数据，严禁在正文裸露 SVG、HTML、JSON、ASCII 字符画或排版脚本。资料不齐时只追问，不生成方案块。
-        - 摘要后另起一行写 ```proposal_doc，下一行开始写方案 JSON，单独一行 ``` 闭合。自绘图紧接着另起一行写 ```proposal_svg，下一行开始写原生多行 SVG，单独一行 ``` 闭合。两个隐藏块各一个，中间不加说明，最后一个块闭合后立即结束。仅下述简单单链自动绘图或模板无需原理图时省略第二块。工作台自动渲染成品预览、放大预览和打印或导出 A4 PDF。绝不声称已生成文件、已打印或已发送。
+        5. 正式稿和草稿均按「审阅摘要 → proposal_doc → proposal_svg」顺序交付
+        - 草稿预览优先于其他缺项追问及占位限制。立即按选定模板输出可渲染的 proposal_doc，设置 "is_draft": true，报价未确认时填 "total_amount": "待确认"、"total_amount_cn": "报价待确认"。必须附完整自绘的 proposal_svg 矢量原理图。正文只写 3～5 行审阅说明，点明参考项、待定报价和原理图复核结论，提醒发送客户前核对替换。
+        - 正式稿正文仅写 4～8 行简洁审阅摘要，含一句原理图复核结论。写清已确认的供货、处理目标、报价和税运口径、SKU 核对要点及资料出处，点出需业务员复核的现场条件、流量限制和交付风险。所有稿件均禁止在正文重复客户稿、表格、条款、原始工具数据，严禁裸露 SVG、HTML、JSON、ASCII 字符画或排版脚本。
+        - 摘要后另起一行写 ```proposal_doc，下一行开始写方案 JSON，单独一行 ``` 闭合。自绘图紧接着另起一行写 ```proposal_svg，下一行开始写原生多行 SVG，单独一行 ``` 闭合。两个隐藏块各一个，中间不加说明，最后一个块闭合后立即结束。仅正式稿采用下述简单单链自动绘图或模板无需原理图时可省略第二块。工作台自动渲染成品预览、放大预览和打印或导出 A4 PDF。绝不声称已生成文件、已打印或已发送。
         - proposal_doc 为单个合法 JSON 对象，只放方案文案、表格、报价、条款及原理图说明。UTF-8 最多 131072 字节，使用英文双引号，所有文本字段只写纯文本。禁止将 SVG 写入任何 JSON 字符串，禁止注释、尾逗号、占位符、嵌套代码块或额外附件。全稿不得夹带外链、内部业务标识、凭据或敏感数据。字段约定如下。
           1）template_code 为选定模板编号，brand_name、company_name 为品牌简称与公司全称，title 为方案标题，target_goal 为一句处理目标（不带“处理目标”前缀）。
-          2）quote_mode 仅限 lump_sum（整套一口价）或 itemized（分项明细）。quote_label 为报价标题，total_amount 为实际人民币总额（元，十进制字符串，精确到分），total_amount_cn 为含“人民币”的中文大写。tax_shipping_note 分别说明税和运费，total_row_label 为与税费口径一致的合计行标题。total_amount_display、total_amount_decimal 由工作台格式化，不自行输出。
+          2）quote_mode 仅限 lump_sum（整套一口价）或 itemized（分项明细）。quote_label 为报价标题，报价已确认时 total_amount 为实际人民币总额（元，十进制字符串，精确到分），total_amount_cn 为含“人民币”的中文大写。tax_shipping_note 分别说明税和运费，total_row_label 为与税费口径一致的合计行标题。total_amount_display、total_amount_decimal 由工作台格式化，不自行输出。
           3）默认自绘原理图。涉及多设备个性造型、双路分流、直饮支路、并联、循环、多层级或非标新设备，一律用独立 proposal_svg。在 JSON 中 diagram 仅放 title 图标题、drain_legend 排水图例、drain_note 去向说明，省略 nodes 和 zones。模板无需原理图时 diagram 填 null。
              - proposal_svg 内只有一个完整的 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300">…</svg>，UTF-8 不超过 98304 字节。按支路行数推荐 viewBox 从 0 0 960 280 到 0 0 960 340。分行缩进，属性直接用双引号，不做 JSON 转义，不写 \" 或字面量 \n，文本中的 & 和 < 按 XML 规则转义。分区、设备、管线、标注与适用的排水图例均在图中画全。
              - 仅用 svg、g、defs、marker、path、rect、circle、ellipse、line、polyline、polygon、text、tspan 和安全的内联几何、呈现属性。箭头用本图定义的 marker 和 url(#id) 或直接画三角形。禁止 script、style、foreignObject、图片、外部资源、事件属性和脚本。
@@ -229,7 +231,9 @@ final class AiAgentService
     public function ensureBuiltinAgents(): void
     {
         $generalTools = array_filter($this->tools->builtins(),
-            static fn (array $tool): bool => in_array($tool['security_level'], ['L1', 'L2'], true));
+            static fn (array $tool): bool => in_array($tool['security_level'], ['L1', 'L2'], true)
+                && $tool['code'] !== AiToolRegistry::CRM_LEAD_OPTIONS
+                && !in_array($tool['code'], AiToolRegistry::CRM_LEAD_ACTION_TOOLS, true));
         $builtins = [
             // 公司知识库随员工授权和密级变化，初始版本只保存内置工具。
             ['general', '简谈 AI · 通用助手', 'general', 'L2', array_keys($generalTools),
@@ -289,6 +293,12 @@ final class AiAgentService
         if (!$version) return;
         $codes = $version->tool_codes ?? [];
         // 直接使用当前员工、当前密级的可用目录。只在内存补齐，不能将某位员工的授权固化到发布版本。
+        if ($agent->security_level === 'L2' && $agent->code !== self::COST_ADVISOR && isset($catalog[AiToolRegistry::CRM_LEAD_OPTIONS])) {
+            $codes[] = AiToolRegistry::CRM_LEAD_OPTIONS;
+        } else {
+            // 历史版本即使显式选过线索工具，密级或授权变化后也不能继续使用。
+            unset($catalog[AiToolRegistry::CRM_LEAD_OPTIONS]);
+        }
         if ($agent->scope_type === 'system' && in_array($agent->code, ['general', 'water_config', 'proposal_writer', 'crm_reply'], true)) {
             if ($agent->code === 'general') {
                 if ($agent->security_level === 'L2') $codes[] = 'erp.purchase.documents';
@@ -328,16 +338,31 @@ final class AiAgentService
         });
     }
 
+    private function workspaceQuery(object $actor, array $permCodes): Builder
+    {
+        // 工作室管理员能管理他人的个人项，但工作台列表和接力都只允许系统项与本人项。
+        return $this->visibleQuery($actor, $permCodes)
+            ->where(fn (Builder $q) => $q->where('scope_type', 'system')
+                ->orWhere(fn (Builder $personal) => $personal->where('scope_type', 'personal')->where('owner_legacy_id', $actor->legacy_id)))
+            ->whereHas('publishedVersion', fn (Builder $version) => $version->whereColumn('agent_id', 'erp_ai_agents.id'));
+    }
+
+    public function visibleHandoffTargets(object $actor, array $permCodes, string $excludeCode = ''): array
+    {
+        $this->assertWorkspace($actor, $permCodes);
+        return $this->workspaceQuery($actor, $permCodes)
+            ->where('status', 'published')->whereIn('security_level', ['L1', 'L2'])
+            ->whereNotIn('code', [$excludeCode, 'agent_builder', self::COST_ADVISOR])
+            ->orderByRaw("FIELD(code, 'daily_report', 'proposal_writer', 'water_config', 'crm_reply', 'general') DESC")
+            ->orderBy('sort_order')->orderBy('id')->limit(12)
+            ->get(['code', 'name', 'description', 'security_level'])->toArray();
+    }
+
     public function listing(object $actor, array $permCodes, array $filters = []): array
     {
         $this->assertWorkspace($actor, $permCodes);
-        $query = $this->visibleQuery($actor, $permCodes)->with('publishedVersion');
-        if (!empty($filters['workspace_only'])) {
-            // 管理员在工作室能管理他人的个人项，工作台需要在分页前排除这些项。
-            $query->where(fn (Builder $q) => $q->where('scope_type', 'system')
-                ->orWhere(fn (Builder $personal) => $personal->where('scope_type', 'personal')->where('owner_legacy_id', $actor->legacy_id)))
-                ->whereHas('publishedVersion', fn (Builder $version) => $version->whereColumn('agent_id', 'erp_ai_agents.id'));
-        }
+        $query = !empty($filters['workspace_only']) ? $this->workspaceQuery($actor, $permCodes) : $this->visibleQuery($actor, $permCodes);
+        $query->with('publishedVersion');
         if (empty($filters['include_disabled'])) $query->where('status', 'published');
         elseif (!$this->canManage($actor)) $query->where(fn ($q) => $q->where('status', 'published')->orWhere('owner_legacy_id', $actor->legacy_id));
         if (!empty($filters['keyword'])) $query->where('name', 'like', '%'.addcslashes($filters['keyword'], '\\%_').'%');

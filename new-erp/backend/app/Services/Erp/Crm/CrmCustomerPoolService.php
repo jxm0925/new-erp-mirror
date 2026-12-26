@@ -8,6 +8,8 @@ use Illuminate\Validation\ValidationException;
 
 final class CrmCustomerPoolService
 {
+    public function __construct(private readonly CrmSettingsAccessService $access) {}
+
     public function normalize(?string $value): ?string
     {
         $value = trim((string) $value);
@@ -80,8 +82,13 @@ final class CrmCustomerPoolService
 
     public function options(?string $scope = null, ?int $departmentLegacyId = null): array
     {
+        return $this->optionsForDepartments($scope, $departmentLegacyId === null ? null : [$departmentLegacyId]);
+    }
+
+    public function optionsForDepartments(?string $scope, ?array $departmentLegacyIds): array
+    {
         $query = CrmCustomerPool::query()->where('status', 'enabled')->when($scope, fn ($q) => $q->whereJsonContains('applicable_scopes', $scope));
-        if ($departmentLegacyId !== null) CrmDepartmentScope::constrain($query, $departmentLegacyId);
+        if ($departmentLegacyIds !== null) CrmDepartmentScope::constrainMany($query, $departmentLegacyIds);
 
         return $query->orderBy('sort_order')->orderBy('id')->get()->map(fn ($p) => $this->present($p))->all();
     }
@@ -107,16 +114,17 @@ final class CrmCustomerPoolService
         return DB::transaction(function () use ($id, $data, $actor) {
             // 名称与别名共用一个命名空间；锁字典防止并发把同一历史值认到两个池。
             $rows = CrmCustomerPool::query()->orderBy('id')->lockForUpdate()->get();
-            $pool = $id ? $rows->firstWhere('id', $id) : new CrmCustomerPool;
+            $pool = $id !== null ? $rows->firstWhere('id', $id) : new CrmCustomerPool;
             abort_unless($pool, 404, '客户池不存在。');
-            if ($id) {
+            $original = $id === null ? null : $pool;
+            $context = $this->access->writeContext($actor, 'pool', $id === null ? 'create' : 'edit', $original);
+            $ids = $this->access->target($data, $original, $context);
+            if ($id !== null) {
                 $this->checkVersion($pool, $data['expected_version'] ?? '');
             }
-            $before = $id ? $pool->attributesToArray() : null;
+            $before = $id !== null ? $pool->attributesToArray() : null;
             $values = array_intersect_key($data, array_flip(['pool_code', 'pool_name', 'group_code', 'applicable_scopes', 'legacy_aliases', 'sort_order', 'status']));
             if (array_key_exists('department_legacy_ids', $data)) {
-                $ids = CrmDepartmentScope::ids($data['department_legacy_ids']);
-                CrmDepartmentScope::validateNewBindings($ids, $pool->department_legacy_ids);
                 $values['department_legacy_ids'] = $ids ?: null;
             }
             $values['pool_code'] = trim($values['pool_code'] ?? $pool->pool_code ?? '');
@@ -131,27 +139,27 @@ final class CrmCustomerPoolService
             $tokens = array_merge([$values['pool_code'], $values['pool_name']], $values['legacy_aliases']);
             foreach ($rows as $other) {
                 if ((int) $other->id !== (int) $id && array_intersect($tokens, array_merge([$other->pool_code, $other->pool_name], $other->legacy_aliases ?? []))) {
-                    if (! $id && $other->pool_code === $values['pool_code'] && $other->pool_name === $values['pool_name']
+                    if ($id === null && $other->pool_code === $values['pool_code'] && $other->pool_name === $values['pool_name']
                     && $other->group_code === ($values['group_code'] ?? 'lead')
                     && CrmDepartmentScope::ids($other->department_legacy_ids) === ($values['department_legacy_ids'] ?? [])
                     && $other->applicable_scopes === $values['applicable_scopes'] && $other->legacy_aliases === $values['legacy_aliases']
                     && $other->sort_order === (int) ($values['sort_order'] ?? 0) && $other->status === ($values['status'] ?? 'enabled')) {
-                        return $this->present($other);
+                        return $this->access->row($this->present($other), $context);
                     }
                     throw ValidationException::withMessages(['pool_name' => '编码、名称或历史别名已被其他客户池使用。']);
                 }
             }
             $pool->fill($values + ['updated_by' => $actor->legacy_id]);
-            if (! $id) {
+            if ($id === null) {
                 $pool->created_by = $actor->legacy_id;
             }
             if ($pool->isDirty()) {
                 $pool->save();
-                $this->log($id ? 'update' : 'create', $pool, $before, $actor);
+                $this->log($id !== null ? 'update' : 'create', $pool, $before, $actor);
             }
 
             // 无实质变更时也从数据库原值计算版本，避免 JSON 序列化空格导致下一次误报冲突。
-            return $this->present($pool->fresh());
+            return $this->access->row($this->present($pool->fresh()), $context);
         }, 3);
     }
 
@@ -164,6 +172,7 @@ final class CrmCustomerPoolService
     {
         DB::transaction(function () use ($id, $version, $actor) {
             $pool = CrmCustomerPool::query()->lockForUpdate()->findOrFail($id);
+            $this->access->writeContext($actor, 'pool', 'delete', $pool);
             $this->checkVersion($pool, $version);
             $names = array_merge([$pool->pool_name, $pool->pool_code], $pool->legacy_aliases ?? []);
             foreach (['erp_crm_leads', 'erp_crm_opportunities', 'erp_sales_customers'] as $table) {
@@ -189,7 +198,7 @@ final class CrmCustomerPoolService
     private function log(string $action, CrmCustomerPool $pool, ?array $before, object $actor): void
     {
         DB::table('erp_operation_logs')->insert(['module' => 'crm_customer_pool', 'action' => $action, 'target_type' => $pool->getTable(), 'target_id' => $pool->id,
-            'old_snapshot' => $before ? json_encode($before, JSON_UNESCAPED_UNICODE) : null, 'new_snapshot' => json_encode($pool->attributesToArray(), JSON_UNESCAPED_UNICODE),
+            'old_snapshot' => $before ? json_encode($before, JSON_UNESCAPED_UNICODE) : null, 'new_snapshot' => $action === 'delete' ? null : json_encode($pool->attributesToArray(), JSON_UNESCAPED_UNICODE),
             'reason' => '客户池基础档案维护', 'operator_id' => $actor->legacy_id, 'operator_name' => $actor->nickname ?? $actor->username ?? null, 'created_at' => now()]);
     }
 }

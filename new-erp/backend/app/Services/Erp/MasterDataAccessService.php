@@ -18,7 +18,7 @@ final class MasterDataAccessService
     public function canRead(object $user, string $entity): bool
     {
         $auth = app(AuthContextService::class);
-        if (in_array($entity, ['units', 'categories', 'business-lines'], true) || $auth->isSuperAdmin($user)) return true;
+        if (in_array($entity, ['units', 'categories'], true) || $auth->isSuperAdmin($user)) return true;
         // 售后只能读取索赔选择器的启用供应商编号和名称，不能沿用完整供应商档案接口。
         if ($entity === 'aftersales-claim-suppliers') return in_array('aftersales.handle', $auth->permissionCodes($user), true);
 
@@ -58,7 +58,7 @@ final class MasterDataAccessService
             'suppliers' => 'master.supplier',
             'warehouses' => 'master.warehouse',
             'locations' => $action === 'edit' ? 'master.warehouse' : 'master.location',
-            'units', 'categories', 'trade-platforms', 'carriers', 'business-lines' => 'master.base_archive',
+            'units', 'categories', 'trade-platforms', 'carriers' => 'master.base_archive',
             default => abort(405, '不支持的主数据操作。'),
         };
         // 基础档案沿用现有“新增/维护”权限，库位编辑沿用仓库库位编辑权限。

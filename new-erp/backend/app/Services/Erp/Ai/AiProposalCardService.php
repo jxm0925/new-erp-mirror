@@ -59,14 +59,14 @@ final class AiProposalCardService
             $block = self::proposalSvgBlock($content);
             if ($block === false) return self::INVALID;
             if ($block !== null && !is_array($data['diagram'] ?? null)) $data['diagram'] = [];
-            // sanitize 不截断长串，但会把 id="margin" 等绘图标识当作财务字段而隐藏整幅图。
+            // 方案文案可含“降低运维成本”等描述，整对象和字段均按凭据与 L3 标记过滤，避免先丢掉正常文案。
             // XML 单独走白名单，保留键参与整对象脱敏。若方案或图被按密级移除，绝不恢复其内容。
             $diagram = $data['diagram'] ?? null;
             if (is_array($diagram)) {
                 $data['diagram']['custom_svg'] = '';
                 unset($data['diagram']['svg']);
             }
-            $data = $this->output->sanitize($data);
+            $data = $this->output->sanitizeSecretsOnly($data);
             if (isset($data['diagram']['custom_svg'])) {
                 $custom = $block['xml'] ?? $diagram['custom_svg'] ?? null;
                 $data['diagram']['custom_svg'] = is_string($custom) && trim($custom) !== '' ? $custom : ($diagram['svg'] ?? '');
@@ -79,10 +79,15 @@ final class AiProposalCardService
             return self::INVALID;
         }
         $title = $this->text($data['title'] ?? null);
+        $isDraft = filter_var($data['is_draft'] ?? false, FILTER_VALIDATE_BOOLEAN);
         $amount = $this->text($data['total_amount'] ?? null);
+        if ($amount === '' || preg_match('/^(?:待定|待确认|待报价|待填|另议|面议|暂无|TBD)$/iu', $amount)) {
+            $isDraft = true;
+            $amount = $amount !== '' ? $amount : '待确认';
+        }
         $mode = ($data['quote_mode'] ?? null) === 'itemized' ? 'itemized' : 'lump_sum';
-        $rows = $this->equipment($data['equipment_rows'] ?? null, $mode);
-        if ($title === '' || $amount === '' || !$rows) return self::INVALID;
+        $rows = $this->equipment($data['equipment_rows'] ?? null, $mode, $isDraft);
+        if ($title === '' || !$rows) return self::INVALID;
 
         $notes = [];
         foreach ($this->items($data['notes'] ?? null, 12) as $note) {
@@ -90,7 +95,7 @@ final class AiProposalCardService
             if ($text !== '') $notes[] = ['label' => $this->text($note['label'] ?? null), 'text' => $text];
         }
         $card = [
-            'type' => 'proposal_doc', 'valid' => true,
+            'type' => 'proposal_doc', 'valid' => true, 'is_draft' => $isDraft,
             'template_code' => $this->text($data['template_code'] ?? null) ?: 'T01',
             'brand_name' => $this->text($data['brand_name'] ?? null) ?: '简云智水',
             'company_name' => $this->text($data['company_name'] ?? null) ?: '简云智水（青岛）工业科技有限公司',
@@ -106,7 +111,7 @@ final class AiProposalCardService
             'notes_title' => $this->text($data['notes_title'] ?? null) ?: '供货范围与使用说明',
             'notes' => $notes,
             'footer_doc_name' => $this->text($data['footer_doc_name'] ?? null) ?: $title,
-        ] + $this->amounts($amount, $this->text($data['total_amount_cn'] ?? null));
+        ] + $this->amounts($amount, $this->text($data['total_amount_cn'] ?? null), $isDraft);
         foreach (['raw_water', 'raw_water_description'] as $field) {
             $water = $this->text($data[$field] ?? null);
             if ($water !== '') $card[$field] = $water;
@@ -583,15 +588,18 @@ final class AiProposalCardService
         return true;
     }
 
-    private function equipment(mixed $input, string $mode): array
+    private function equipment(mixed $input, string $mode, bool $isDraft): array
     {
         $rows = [];
         foreach ($this->items($input, 40) as $item) {
             $name = $this->text($item['name'] ?? null);
+            $spec = $this->text($item['spec'] ?? null);
+            if ($name === '' && $spec !== '') $name = mb_strimwidth($spec, 0, 24, '…');
             if ($name === '') continue;
+            $qty = $this->text($item['qty'] ?? null);
             $row = [
-                'name' => $name, 'spec' => $this->text($item['spec'] ?? null),
-                'qty' => $this->text($item['qty'] ?? null), 'purpose' => $this->text($item['purpose'] ?? null),
+                'name' => $name, 'spec' => $spec,
+                'qty' => $isDraft && $qty === '' ? '待定' : $qty, 'purpose' => $this->text($item['purpose'] ?? null),
             ];
             if ($mode === 'itemized') {
                 $row['unit_price'] = $this->text($item['unit_price'] ?? null);
@@ -757,13 +765,13 @@ final class AiProposalCardService
         if (!is_string($value)) return '';
         // 保留水质指标中的小于号。移除标签、控制字符后再检查一次，防止敏感词被拆开。
         $text = trim((string) preg_replace(['/<!--[\s\S]*?-->|<\/?[a-z][^<>]*>|\p{Cf}/iu', '/[\s\p{Cc}]+/u'], ['', ' '], $value));
-        if ($text === '' || $this->output->containsSecret($text)
+        if ($text === '' || $this->output->containsSecret($text) || AiToolOutput::containsCredentialValue($text)
             || preg_match('/^[\[{]|data:image\/|(?<![a-z0-9])L3(?![a-z0-9])/iu', $text)) return '';
-        $safe = $this->output->sanitize($text);
+        $safe = $this->output->sanitizeSecretsOnly($text);
         return $safe === '[已隐藏]' ? '' : $safe;
     }
 
-    private function amounts(string $amount, string $cn): array
+    private function amounts(string $amount, string $cn, bool $isDraft = false): array
     {
         $display = $decimal = $amount;
         // 只对明确的人民币数值转换。保留“另议”等原文，不能取其中的数字冒充总价。
@@ -776,6 +784,8 @@ final class AiProposalCardService
             $decimal = '¥'.$grouped.'.'.$fraction;
             $display = $fraction === '00' ? '¥'.$grouped : $decimal;
             if ($cn === '') $cn = $this->chineseAmount($yuan, $fraction, $negative);
+        } elseif ($cn === '') {
+            $cn = $isDraft ? '报价待确认' : '';
         }
         return [
             'total_amount' => $amount, 'total_amount_display' => $display,

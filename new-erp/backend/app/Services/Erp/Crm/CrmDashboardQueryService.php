@@ -46,6 +46,7 @@ final class CrmDashboardQueryService
             customers: $this->scope->customers($actor, $lineFilters),
             leads: $this->scope->leads($actor, $lineFilters),
             opportunities: $this->scope->opportunities($actor, $lineFilters),
+            departmentIds: $this->scope->actorBusinessDepartmentIds($actor),
         );
         $currencies = [];
         foreach ([$this->scope->orders($actor, []), $this->scope->opportunities($actor), $this->scope->leads($actor)] as $query) {

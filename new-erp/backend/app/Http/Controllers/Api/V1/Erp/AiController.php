@@ -9,6 +9,7 @@ use App\Services\Erp\AuthContextService;
 use App\Services\Erp\Ai\AiAttachmentTempStore;
 use App\Services\Erp\Ai\{AiAccessTokenService, AiModelAccessPolicyService};
 use App\Services\Erp\Ai\{AiAgentService, AiBusinessContextService, AiChatService, AiGatewayService, AiPersonalKnowledgeService, AiPersonalMemoryService, AiToolAccess, AiToolRegistry};
+use App\Services\Erp\Crm\CrmAssignmentAccessService;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -50,6 +51,8 @@ final class AiController extends Controller
         $this->agents->assertWorkspace($actor, $codes);
         $this->agents->ensureBuiltinAgents();
         $super = $this->auth->isSuperAdmin($actor);
+        $canAssignLead = $super || (in_array('crm.lead.assign', $codes, true)
+            && in_array('assign', app(CrmAssignmentAccessService::class)->activeGrant($actor)?->actions ?? [], true));
         $storageScope = $this->toolAccess->storageScope($actor);
         $usageScope = $this->toolAccess->modelUsageScope($actor);
         $runtime = $this->gateway->runtimeStatus();
@@ -82,6 +85,8 @@ final class AiController extends Controller
                 'data_sources_manage' => $this->toolAccess->canManageDataSources($actor),
                 'sales_order_create' => $super || in_array('sales_order.create', $codes, true),
                 'crm_followup_use' => $super || AiBusinessContextService::canUseFollowup($codes),
+                'crm_lead_create' => $super || in_array('crm.lead.create', $codes, true),
+                'crm_lead_assign' => $canAssignLead,
                 'third_party_manage' => $super || in_array('system.third_party_service.manage', $codes, true),
                 'audit_view' => $super || in_array('ai.audit.view', $codes, true)],
         ]], 200, ['Cache-Control' => 'private, no-store']);

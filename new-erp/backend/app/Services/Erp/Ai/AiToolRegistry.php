@@ -8,6 +8,7 @@ use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Models\Erp\{AiConnector, AiTool};
 use App\Services\Erp\DingTalk\DingTalkAttendanceService;
 use App\Services\Erp\{AuthContextService, SalesCostVisibilityService};
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\{Schema, Validator};
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
@@ -20,6 +21,16 @@ final class AiToolRegistry
     public const PERSONAL_MEMORY = 'erp.personal.memory_profile';
     public const PERSONAL_TOOLS = [self::PERSONAL_KNOWLEDGE, self::PERSONAL_MEMORY];
     public const ATTENDANCE = 'erp.dingtalk.attendance';
+    private const SKU_EMPTY_GUIDANCE = '若关键词与空关键词查询均返回 0 条，说明当前商品库暂无在售 SKU，请立即停止重复搜索并优先检索公司知识库。';
+    public const CRM_LEAD_OPTIONS = 'erp.crm.lead_options';
+    public const CRM_LEAD_WRITE = 'erp.crm.lead_write';
+    public const CRM_LEAD_ASSIGN = 'erp.crm.lead_assign';
+    public const CRM_LEAD_ACTION_TOOLS = [self::CRM_LEAD_WRITE, self::CRM_LEAD_ASSIGN];
+    private const CRM_LEAD_PERMISSIONS = [
+        self::CRM_LEAD_OPTIONS => ['crm.lead.view', 'crm.lead.create', 'crm.lead.assign'],
+        self::CRM_LEAD_WRITE => ['crm.lead.create', 'crm.lead.edit'],
+        self::CRM_LEAD_ASSIGN => ['crm.lead.assign'],
+    ];
     private const ORDER_FULL_COST = 'erp.cost.order_full_cost';
     private const PRE_QUOTE_ESTIMATE = 'erp.cost.pre_quote_estimate';
     private const MARGIN_SUMMARY = 'erp.cost.margin_summary';
@@ -57,6 +68,13 @@ final class AiToolRegistry
     {
         $keyword = ['type' => 'string', 'maxLength' => 200, 'description' => '单号、名称或规格关键词'];
         $pagination = $this->paginationSchema('builtin');
+        $leadAction = [
+            'action' => ['type' => 'string', 'enum' => ['prepare', 'commit'],
+                'description' => '先 prepare 校验，完整展示确认清单并取得用户明确确认后才可 commit。修改任何字段都须重新 prepare。'],
+            'confirmation_token' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 128,
+                'description' => '仅 commit 使用。本人最近一次确认对应的 5 分钟一次性令牌，提交时仅传 action 与此令牌。'],
+        ];
+        $positiveId = ['type' => 'integer', 'minimum' => 1];
         $costPage = [
             'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 50, 'default' => 10],
             'page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 1000000, 'default' => 1],
@@ -72,6 +90,33 @@ final class AiToolRegistry
                 ['keyword' => $keyword, 'entity' => ['type' => 'string', 'enum' => AiErpReadTools::CRM_ENTITIES,
                     'description' => '仅查询客户、商机或跟进中的一类，未指定时同时查询三类。']],
                 'allow_external_mcp' => true, 'allowed_roles' => $salesRoles],
+            [self::CRM_LEAD_OPTIONS, '线索录入清单与分配选项',
+                '按前置条件分步查询。先用 entry_form 判断部门，销售自录或单部门自动锁定，多部门未选定时只列部门，不展开渠道、网店或选填清单。'
+                .'多部门录入用准确的 department_name 或本轮查到的 department_legacy_id 查来源渠道和默认值，只有线上渠道需带 source_channel 查接待店铺。仅当用户主动要看全部可填项时传 include_full_checklist=true。'
+                .'分配先查 assignable_leads，用户指定的线索唯一命中时立即带 lead_id 查 assignees。',
+                'L2', self::CRM_LEAD_PERMISSIONS[self::CRM_LEAD_OPTIONS], [
+                    'scope' => ['type' => 'string', 'enum' => ['entry_form', 'assignable_leads', 'assignees'], 'default' => 'entry_form'],
+                    'department_legacy_id' => $positiveId,
+                    'department_name' => ['type' => 'string', 'maxLength' => 160, 'description' => '所属部门准确名称；跨轮未携带数字编号时可传名称定位部门'],
+                    'lead_id' => $positiveId,
+                    'source_channel' => ['type' => 'string', 'maxLength' => 120, 'description' => '已选定的来源渠道名称；传入后仅在线上渠道时返回接待店铺列表'],
+                    'include_full_checklist' => ['type' => 'boolean', 'description' => '是否返回完整选填字段与画像枚举，默认 false；仅在用户主动询问“还有哪些字段可以填”时传 true'],
+                    'keyword' => ['type' => 'string', 'maxLength' => 200, 'description' => '线索或销售人员关键词'],
+                    'page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 1000000, 'default' => 1],
+                    'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 50, 'default' => 10],
+                ], 'allow_external_mcp' => true, 'allowed_roles' => []],
+            [self::CRM_LEAD_WRITE, '录入或修改线索',
+                '先按前置条件调用 erp.crm.lead_options，结合登录人身份和用户描述自动带入锁定部门、贸易类型、默认客户池，推断并填写可确定的客户类型、联系人、电话、地区和需求等。'
+                .'一次只问当前阶段的缺项。修改需 lead_id 和 version。必填齐全后调用 prepare，校验未通过不得发起确认。通过后完整展示 confirmation_summary，经用户明确确认后仅带令牌 commit。',
+                'L2', self::CRM_LEAD_PERMISSIONS[self::CRM_LEAD_WRITE], $leadAction + AiCrmLeadToolService::leadProperties(),
+                'allow_external_mcp' => true, 'allowed_roles' => []],
+            [self::CRM_LEAD_ASSIGN, '分配线索',
+                '按前置条件调用 erp.crm.lead_options，先查待分配线索，选定后再查该线索的候选销售。禁止推测人员或线索 ID。'
+                .'目标明确且 prepare 校验通过后，完整展示线索、目标销售及负荷，经用户明确确认后仅带令牌 commit。',
+                'L2', self::CRM_LEAD_PERMISSIONS[self::CRM_LEAD_ASSIGN], $leadAction + [
+                    'lead_id' => $positiveId, 'to_user_legacy_id' => $positiveId, 'to_user_name' => ['type' => 'string', 'maxLength' => 100],
+                    'reason' => ['type' => 'string', 'maxLength' => 500],
+                ], 'allow_external_mcp' => true, 'allowed_roles' => []],
             ['erp.crm.daily_reports', '日报作战表', '读取指定日期范围的已保存日报，分析目标、偏差、连续停滞客户与求助；默认近七天。', 'L2', ['crm.lead.view', 'crm.dashboard.view'],
                 $dateRange, 'allow_external_mcp' => true, 'allowed_roles' => $salesRoles],
             ['erp.mfg.order_progress', '生产订单进度', '查询可见销售或备货订单主子工单树、按台完成统计、当前工序人员及未开子工单提醒；零价格零成本。', 'L1', ['production.work_order.view', 'sales_order.shipment.view'],
@@ -83,7 +128,7 @@ final class AiToolRegistry
                     'entity' => ['type' => 'string', 'enum' => AiErpReadTools::MFG_ENTITIES, 'description' => '仅查询返工或工时，未指定时同时查询两类。']],
                 'allow_external_mcp' => true,
                 'allowed_roles' => ['admin', 'department_principal', 'production_manager', 'production_operator', 'technology_user', 'fulfillment_manager']],
-            ['erp.master.products_skus_boms', '商品 SKU 与默认 BOM', '搜索启用商品、SKU、规格和对外参考售价。有 BOM 阅读权限时可预览有效的默认 BOM，传入 bom_id 可分页查看完整物料明细，不含采购价或成本。', 'L2',
+            ['erp.master.products_skus_boms', '商品 SKU 与默认 BOM', '搜索启用商品、SKU、规格和对外参考售价。有 BOM 阅读权限时可预览有效的默认 BOM，传入 bom_id 可分页查看完整物料明细，不含采购价或成本。'.self::SKU_EMPTY_GUIDANCE, 'L2',
                 ['master.sku.view', 'bom.manage.view', 'bom.expand'],
                 ['keyword' => $keyword, 'spec_keyword' => ['type' => 'string', 'maxLength' => 200,
                     'description' => 'SKU 规格必须同时匹配的关键词。产品和规格分开查，如 keyword=双滤、spec_keyword=高配。不能与 bom_id 同传。'],
@@ -139,8 +184,12 @@ final class AiToolRegistry
         $result = [];
         foreach ($rows as $row) {
             [$code, $name, $description, $level, $permissions, $properties] = $row;
+            // 线索工具各自声明分页，尤其 commit 不能被客户端自动补入 page / limit。
+            if ($code !== self::PERSONAL_MEMORY && !isset(self::CRM_LEAD_PERMISSIONS[$code])) $properties += $pagination;
+            $schema = ['type' => 'object', 'properties' => $properties, 'additionalProperties' => false];
+            if (in_array($code, self::CRM_LEAD_ACTION_TOOLS, true)) $schema['required'] = ['action'];
             $result[$code] = ['code' => $code, 'name' => $name, 'description' => $description,
-                'parameters' => ['type' => 'object', 'properties' => $code === self::PERSONAL_MEMORY ? [] : $properties + $pagination, 'additionalProperties' => false],
+                'parameters' => $schema,
                 'source_type' => 'builtin', 'enabled' => true, 'max_limit' => $properties['limit']['maximum'] ?? self::ERP_MAX_LIMIT, 'business_version' => 0,
                 'allowed_roles' => $row['allowed_roles'] ?? [], 'access_custom' => false,
                 'security_level' => $level, 'sensitivity_level' => $level, 'required_permissions' => $permissions,
@@ -243,6 +292,11 @@ final class AiToolRegistry
     private function catalog(?object $actor = null, array $actual = [], bool $super = false, array $roles = []): array
     {
         $builtins = $this->builtinOverrides();
+        // 已保存的工具描述会覆盖内置文案，只在运行时目录补齐搜索规则。
+        $sku = 'erp.master.products_skus_boms';
+        if (!str_contains((string) $builtins[$sku]['description'], self::SKU_EMPTY_GUIDANCE)) {
+            $builtins[$sku]['description'] .= self::SKU_EMPTY_GUIDANCE;
+        }
         $result = array_filter($builtins, fn ($tool) => $tool['enabled']);
         if (!Schema::hasTable('erp_ai_tools')) return $result;
         $sources = ['erp_view', 'http_readonly', 'dify_kb', 'mcp_remote'];
@@ -309,6 +363,9 @@ final class AiToolRegistry
         return array_filter($this->catalog($actor, $actual, $super, $roles), static function ($tool) use ($level, $super, $roles, $actual): bool {
             if (!in_array($tool['security_level'], $level === 'L1' ? ['L1'] : ['L1', 'L2'], true)) return false;
             if ($super) return true;
+            // 自定义开放范围只能收窄线索权限，不能通过角色并集给没有 CRM 权限的账号下发工具。
+            $leadPermissions = self::CRM_LEAD_PERMISSIONS[$tool['code']] ?? null;
+            if ($leadPermissions && !array_intersect($leadPermissions, $actual)) return false;
             if (!$tool['allowed_roles'] && !$tool['required_permissions']) return $tool['source_type'] !== 'dify_kb';
             return self::matchesAccess($tool['allowed_roles'], $tool['required_permissions'], $roles, $actual);
         });
@@ -318,7 +375,7 @@ final class AiToolRegistry
     public function availableForAgent(object $actor, array $permCodes, string $level = 'L2'): array
     {
         $catalog = $this->available($actor, $permCodes, $level);
-        unset($catalog[self::PERSONAL_MEMORY]);
+        unset($catalog[self::PERSONAL_MEMORY], $catalog[self::CRM_LEAD_WRITE], $catalog[self::CRM_LEAD_ASSIGN]);
         return $catalog;
     }
 
@@ -368,6 +425,40 @@ final class AiToolRegistry
         return count($matches) === 1 ? reset($matches) : null;
     }
 
+    /** PAT 和工作台共用同一份公开参数定义，拒绝将布尔值、数字字符串等隐式转换成业务 ID。 */
+    public static function matchesParameters(array $arguments, array $schema): bool
+    {
+        $properties = (array) ($schema['properties'] ?? []);
+        if (array_diff($schema['required'] ?? [], array_keys($arguments)) || array_diff_key($arguments, $properties)) return false;
+        foreach ($arguments as $key => $value) {
+            if (!self::matchesValue($value, $properties[$key])) return false;
+        }
+        return true;
+    }
+
+    private static function matchesValue(mixed $value, array $field): bool
+    {
+        $type = $field['type'] ?? null;
+        if (isset($field['enum']) && !in_array($value, $field['enum'], true)) return false;
+        if ($type === 'array') {
+            $items = $field['items'] ?? [];
+            if (!is_array($value) || !array_is_list($value) || count($value) > ($field['maxItems'] ?? PHP_INT_MAX)
+                || !in_array($items['type'] ?? null, ['string', 'integer'], true)) return false;
+            foreach ($value as $item) {
+                if (!self::matchesValue($item, $items)) return false;
+            }
+            return true;
+        }
+        return match ($type) {
+            'integer', 'number' => (is_int($value) || ($type === 'number' && is_float($value) && is_finite($value)))
+                && $value >= ($field['minimum'] ?? -INF) && $value <= ($field['maximum'] ?? INF),
+            'string' => is_string($value) && mb_strlen($value) >= ($field['minLength'] ?? 0)
+                && mb_strlen($value) <= ($field['maxLength'] ?? PHP_INT_MAX),
+            'boolean' => is_bool($value),
+            default => false,
+        };
+    }
+
     public function execute(
         string $code, array $arguments, object $actor, array $permCodes, string $level = 'L2', ?array $allowedTools = null,
         bool $tablePage = false,
@@ -375,19 +466,27 @@ final class AiToolRegistry
         $started = microtime(true);
         $definition = null;
         $ok = $denied = $invalid = $isKnowledge = $isCost = false;
+        $leadTool = isset(self::CRM_LEAD_PERMISSIONS[$code]);
+        $leadAction = in_array($code, self::CRM_LEAD_ACTION_TOOLS, true);
+        $businessStatus = null;
         try {
             // 外部调用在真正执行时重算交集，不能沿用 tools/list 时返回的过期目录。
             $catalog = $allowedTools === null ? $this->available($actor, $permCodes, $level)
                 : $this->availableForExternalToken($actor, $permCodes, $allowedTools, $level);
             $definition = $catalog[$code] ?? null;
             abort_unless($definition, 403, '当前账号无权读取此业务工具。');
+            // 管理试跑和历史表格也能到达这里，写操作必须持有当前 PAT 授权，不允许内部重放。
+            abort_if($leadAction && ($tablePage || $allowedTools === null), 403, '线索写入和分配只允许通过已授权的外部接入密钥调用。');
             $isKnowledge = $definition['source_type'] === 'dify_kb' || in_array($code, self::PERSONAL_TOOLS, true);
             // 翻页模式只由会话服务指定，不接受工具入参切换，也不能重放知识库或远程 MCP。
             if ($tablePage) {
                 abort_unless(!$isKnowledge && $allowedTools === null && in_array($definition['source_type'], AiPagedTableService::SOURCES, true), 403);
                 abort_unless(in_array($arguments['limit'] ?? null, AiPagedTableService::PAGE_SIZES, true), 422);
             }
-            if ($definition['security_level'] === 'L3') {
+            if ($leadTool) {
+                abort_unless(self::matchesParameters($arguments, $definition['parameters']), 422, '线索工具参数不符合定义，请核对字段名称、类型和范围。');
+                $args = $arguments;
+            } elseif ($definition['security_level'] === 'L3') {
                 abort_unless($level === 'L3' && $allowedTools === null && $definition['source_type'] === 'builtin'
                     && in_array($code, self::COST_TOOLS, true) && in_array('ai.cost.analyze', $permCodes, true), 403);
                 // 只接受各工具声明的字段。格式、金额精度和跨字段规则与直接调用共用成本服务的校验。
@@ -442,6 +541,9 @@ final class AiToolRegistry
                 abort_unless(in_array('ai.cost.analyze', $this->auth->permissionCodes($actor), true), 403);
                 $data = $this->output->sanitizeL3SecretsOnly(['security_level' => 'L3'] + $data);
                 $isCost = true;
+            } elseif ($leadTool) {
+                // 线索正文允许“低成本”等业务用语，确认清单和一次性令牌须完整交付，不能走通用列表截断。
+                $data = $this->output->sanitizeSecretsOnly($data);
             } elseif ($isKnowledge) {
                 // 个人笔记和 Dify 一样只屏蔽凭据与 L3，文档中的“节省成本”等正常文字可读。
                 $data = $this->output->sanitizeSecretsOnly($data);
@@ -455,27 +557,75 @@ final class AiToolRegistry
             $items = $isCost ? ($data['items'] ?? $data['materials'] ?? $data['candidates'] ?? []) : ($data['items'] ?? []);
             if ($code === self::PERSONAL_MEMORY) $items = $data['rules'];
             $summary = '已读取 '.count($items).' 项'.$definition['name'].'摘要';
+            if ($leadAction) {
+                $assign = $code === self::CRM_LEAD_ASSIGN;
+                if (!empty($data['committed'])) {
+                    $summary = ($assign ? '已确认分配线索 ' : '已确认录入线索 ').($data['lead']['lead_no'] ?? '');
+                } else {
+                    $summary = ($assign ? '线索分配' : '线索预填').(!empty($data['ready_to_confirm']) ? '校验通过，待用户确认' : '校验未通过，缺必填或需修正');
+                }
+            } elseif ($leadTool) {
+                $summary = match ($args['scope'] ?? 'entry_form') {
+                    'assignable_leads' => '已读取 '.count($data['leads']).' 条待分配线索',
+                    'assignees' => '已读取 '.count($data['assignees']).' 名候选销售及负荷',
+                    default => match ($data['prerequisite_stage'] ?? null) {
+                        'select_department' => '已读取可选录入部门（需先确认所属部门）',
+                        'select_source_channel' => '已读取「'.($data['department']['name'] ?? '当前部门').'」来源渠道与默认值',
+                        'select_platform_and_details' => '已读取线上渠道接待店铺列表',
+                        'fill_details' => '已核实当前部门与来源渠道选项',
+                        default => '已读取线索录入选项',
+                    },
+                };
+            }
             $ok = true;
         } catch (Throwable $e) {
             $status = $e instanceof HttpExceptionInterface ? $e->getStatusCode() : ($e instanceof WorkOrderDomainException ? $e->status : null);
+            if ($leadTool) {
+                if ($e instanceof HttpResponseException) $status = $e->getResponse()->getStatusCode();
+                if ($e instanceof ValidationException) $status = $e->status;
+            }
             $denied = in_array($status, [401, 403], true);
             $invalid = $status === 422 || $e instanceof ValidationException;
             $summary = $denied ? '无权读取该业务范围' : ($invalid ? '工具参数或配置无效' : '读取未完成，请缩小条件或稍后重试');
-            // 只透出考勤固定日期提示，其他异常（包括 SQL、凭据和模型输出）不进入对话或审计摘要。
+            // 仅受信任的业务异常允许输出脱敏原因，数据库、凭据和调试信息不进入对话或审计摘要。
             if ($invalid && $code === 'erp.dingtalk.attendance' && $e->getMessage() === DingTalkAttendanceService::DATE_RANGE_ERROR) {
                 $summary = DingTalkAttendanceService::DATE_RANGE_ERROR;
+            }
+            if ($leadTool && in_array($status, [403, 409, 422], true)
+                && ($e instanceof HttpExceptionInterface || $e instanceof HttpResponseException || $e instanceof ValidationException)) {
+                $businessStatus = $status;
+                $summary = $this->leadErrorMessage($e);
+            } elseif ($leadAction) {
+                $summary = '线索操作结果暂时无法确认，请先核对 ERP 线索状态，避免重复提交。';
             }
             $data = ['error' => $denied ? 'permission_denied' : ($invalid ? 'invalid_arguments' : 'tool_failed'), 'message' => $summary];
         }
         return ['payload_for_llm' => json_encode($isKnowledge || $isCost ? $data : $this->costs->redact($data), self::JSON_FLAGS),
             'trace_summary' => ['tool' => $definition ? $code : 'unknown', 'name' => $definition['name'] ?? '未知工具',
                 'security_level' => $definition['security_level'] ?? null, 'invalid' => $invalid,
-                'summary' => $summary, 'ms' => (int) round((microtime(true) - $started) * 1000), 'ok' => $ok, 'denied' => $denied]];
+                'summary' => $summary, 'ms' => (int) round((microtime(true) - $started) * 1000), 'ok' => $ok, 'denied' => $denied]
+                + ($businessStatus ? ['business_status' => $businessStatus] : [])];
+    }
+
+    private function leadErrorMessage(Throwable $error): string
+    {
+        // 查重及老客冲突会抛出 JSON 响应，只取业务提示，不能把原始响应或异常堆栈返回外部。
+        $message = match (true) {
+            $error instanceof HttpResponseException => json_decode((string) $error->getResponse()->getContent(), true)['message'] ?? '',
+            $error instanceof ValidationException => collect($error->errors())->flatten()->filter(fn ($text) => is_string($text))->unique()->implode('，'),
+            default => $error->getMessage(),
+        };
+        if (!is_string($message) || trim($message) === '' || AiToolOutput::containsCredentialValue($message)
+            || preg_match('/lead[aw]_[a-f0-9]{32}|(?<![a-z0-9])L3(?![a-z0-9])/iu', $message)) return '线索操作未通过，请核对当前权限和线索状态。';
+        return mb_substr($this->output->sanitizeSecretsOnly($message), 0, 500);
     }
 
     private function runBuiltin(string $code, array $args, object $actor, bool $tablePage, array $permCodes): array
     {
         return match ($code) {
+            self::CRM_LEAD_OPTIONS => app(AiCrmLeadToolService::class)->options($args, $actor, $permCodes),
+            self::CRM_LEAD_WRITE => app(AiCrmLeadToolService::class)->writeTool($args, $actor, $permCodes),
+            self::CRM_LEAD_ASSIGN => app(AiCrmLeadToolService::class)->assignTool($args, $actor, $permCodes),
             self::ORDER_FULL_COST => app(OrderFullCostQueryService::class)->orderBreakdown($args, $actor),
             self::PRE_QUOTE_ESTIMATE => app(BomPreQuoteCostQueryService::class)->estimate($args, $actor),
             self::MARGIN_SUMMARY => app(OrderFullCostQueryService::class)->marginSummary($args, $actor),

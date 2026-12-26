@@ -37,13 +37,15 @@ final class CrmOpportunityOrderService
         $lead = $opportunity->source_lead_id
             ? $opportunity->sourceLead()->first(['platform_legacy_id', 'platform_buyer_id']) : null;
         $platformId = (int) $lead?->platform_legacy_id ?: (int) ($snapshot['platform_legacy_id'] ?? 0);
-        $buyerId = trim((string) $lead?->platform_buyer_id) ?: trim((string) ($snapshot['platform_buyer_id'] ?? ''));
+        // 来源线索已选店铺时，留空的买家 ID 也要保留，不能拼上旧快照或其他店铺的身份。
+        $buyerId = trim((string) $lead?->platform_buyer_id);
+        if (!$lead?->platform_legacy_id && $buyerId === '') $buyerId = trim((string) ($snapshot['platform_buyer_id'] ?? ''));
         // 仅获准从该商机开单时，不能通过回填读出客户在其他店铺的身份。
-        if (!$contextOnly && (!$platformId || !$buyerId)) {
+        if (!$contextOnly && !$platformId) {
             $identity = $customer->identities()->where('status', 'confirmed')->latest('id')
                 ->first(['platform_legacy_id', 'buyer_id']);
-            $platformId = $platformId ?: (int) $identity?->platform_legacy_id;
-            $buyerId = $buyerId ?: trim((string) $identity?->buyer_id) ?: trim((string) $customer->platform_buyer_id);
+            $platformId = (int) $identity?->platform_legacy_id;
+            if ($buyerId === '') $buyerId = trim((string) ($identity?->buyer_id ?? $customer->platform_buyer_id));
         }
         $platform = $this->orderPlatform($platformId, $tradeType);
         // 部门推断始终有默认值，放在平台之后，避免无贸易类型的商机被默认归为内贸。
@@ -71,7 +73,7 @@ final class CrmOpportunityOrderService
             'source_trade_type' => $sourceTradeType,
             'platform' => $platform ? (string) ($platform->parent_legacy_id ?: $platform->legacy_id) : null,
             'platform2' => $platform?->parent_legacy_id ? (string) $platform->legacy_id : null,
-            'platform_buyer_id' => $buyerId ?: null,
+            'platform_buyer_id' => $buyerId === '' ? null : $buyerId,
         ] + app(SalesCustomerOrderDetailsService::class)->addressOptions($customer, $actor);
     }
 

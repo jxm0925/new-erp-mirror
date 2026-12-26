@@ -216,12 +216,15 @@ final class CrmLeadApplicationService
             && ($handles || ($lead->customer_id && $this->canFollowCustomer($lead->customer_id, $actor)));
     }
 
-    public function abilities(CrmLead $lead, object $actor, bool $lock = false): array
+    public function abilities(CrmLead $lead, object $actor, bool $lock = false, bool $readOnly = false): array
     {
         $own = (int) $lead->owner_legacy_id === (int) $actor->legacy_id;
         $draft = $lead->status === 'draft';
         $creator = (int) $lead->created_by_legacy_id === (int) $actor->legacy_id;
-        $isSales = !$this->auth->isSuperAdmin($actor) && $this->staff->isActiveSales((int) $actor->legacy_id);
+        // AI 预校验和候选查询不能触发旧业务员档案回填。正式写入仍按原事务规则复核。
+        $isSales = !$this->auth->isSuperAdmin($actor) && ($readOnly
+            ? $this->assignments->activeSales((int) $actor->legacy_id)
+            : $this->staff->isActiveSales((int) $actor->legacy_id));
         $can = fn ($action) => $this->customers->can($actor, 'crm.lead.'.$action);
         $scope = fn ($action, $target = null) => $this->assignments->allows($actor, $action, $lead->department_legacy_id, $lead->source_channel, $target, $lock);
         $assign = $scope('assign');
@@ -414,6 +417,10 @@ final class CrmLeadApplicationService
             $before = $id ? $this->snapshot($lead) : null;
             $beforeInput = $formal ? $this->input($lead) : [];
             $values = array_intersect_key($data, array_flip(self::EDITABLE));
+            if (array_key_exists('platform_buyer_id', $values)) {
+                $buyerId = Str::trim((string) $values['platform_buyer_id']);
+                $values['platform_buyer_id'] = $buyerId === '' ? null : $buyerId;
+            }
             $values['is_new_inquiry'] = (bool) ($data['is_new_inquiry'] ?? ($lead?->is_new_inquiry ?? true));
             // 共享线索不会共享创建人的个人标签，编辑时的空数组也不能清除他人的值。
             if ($id && (int) $lead->created_by_legacy_id !== (int) $actor->legacy_id) unset($values['custom_tags']);
@@ -532,10 +539,9 @@ final class CrmLeadApplicationService
         abort_unless(in_array($lead->customer_kind, ['individual', 'enterprise'], true), 422, '请选择有效的客户类型。');
         abort_if(trim((string) $lead->customer_name) === '' || !$lead->department_legacy_id || trim((string) $lead->source_channel) === '', 422, '请补齐客户姓名、所属部门和来源渠道。');
         abort_unless(DB::table('erp_departments')->where('legacy_id', $lead->department_legacy_id)->exists(), 422, '所属部门不存在。');
-        $online = $this->isOnlineLead($lead);
-        if ($online) {
-            abort_unless($lead->platform_legacy_id && trim((string) $lead->platform_buyer_id) !== '', 422, '线上线索请填写接待店铺和平台买家ID。');
-            abort_unless(DB::table('erp_sales_order_trade_platforms')->where('legacy_id', $lead->platform_legacy_id)->where('enabled', true)->where('parent_legacy_id', 0)->exists(), 422, '接待店铺已停用或不存在。');
+        if ($this->isOnlineLead($lead)) $this->assertEnabledShop($lead);
+        $hasBuyerId = trim((string) $lead->platform_buyer_id) !== '';
+        if ($hasBuyerId) {
             try {
                 $resolved = $this->identities->assertCustomer((int) ($customer?->id ?? 0), $lead->platform_legacy_id, $lead->platform_buyer_id, true);
             } catch (HttpResponseException $error) {
@@ -819,15 +825,16 @@ final class CrmLeadApplicationService
         if ($address && $address->isDirty()) $address->save();
         $lead->contact_id = $contact->id;
 
-        $online = $this->isOnlineLead($lead);
-        $identityKey = $online ? $this->identities->resolve($lead->platform_legacy_id, $lead->platform_buyer_id, true)['key'] : null;
+        $hasBuyerIdentity = $this->isOnlineLead($lead) && $lead->platform_legacy_id && trim((string) $lead->platform_buyer_id) !== '';
+        $identityKey = $hasBuyerIdentity ? $this->identities->resolve($lead->platform_legacy_id, $lead->platform_buyer_id, true)['key'] : null;
+        // 清空买家 ID 也要撤销原线索身份，只处理独占客户且保留其他来源的确认身份。
         $oldIdentities = $customer->identities()->where('source', 'lead')->where('status', 'confirmed')->orderBy('id')->lockForUpdate()->get();
         foreach ($oldIdentities as $oldIdentity) {
-            if (!$online || $oldIdentity->identity_key !== $identityKey) {
+            if (!$hasBuyerIdentity || $oldIdentity->identity_key !== $identityKey) {
                 $this->identities->disable($oldIdentity, $actor, '线索线上身份更正');
             }
         }
-        if ($online) {
+        if ($hasBuyerIdentity) {
             $this->identities->bind($customer, (int) $lead->platform_legacy_id, $lead->platform_buyer_id, 'lead', $actor, '线索编辑同步');
         }
         if ($changed) {
@@ -841,16 +848,22 @@ final class CrmLeadApplicationService
             || $lead->platform_legacy_id || trim((string) $lead->platform_buyer_id) !== '';
     }
 
+    private function assertEnabledShop(CrmLead $lead): void
+    {
+        abort_unless($lead->platform_legacy_id, 422, '线上线索请选择接待店铺。');
+        abort_unless(DB::table('erp_sales_order_trade_platforms')->where('legacy_id', $lead->platform_legacy_id)
+            ->where('enabled', true)->where('parent_legacy_id', 0)->exists(), 422, '接待店铺已停用或不存在。');
+    }
+
     private function formalize(CrmLead $lead, array $data, object $actor, bool $reviewed = false): void
     {
         $selfEntry = $lead->entry_method === 'self';
         if ($selfEntry) abort_unless($this->staff->isActiveSales((int) $lead->created_by_legacy_id), 422, '录入销售已失效，请退回修改后由运营重新分配。');
         abort_if(trim((string) $lead->customer_name) === '' || !$lead->department_legacy_id || trim((string) $lead->source_channel) === '', 422, '请补齐客户姓名、所属部门和来源渠道。');
         abort_unless(DB::table('erp_departments')->where('legacy_id', $lead->department_legacy_id)->exists(), 422, '所属部门不存在。');
-        $online = $this->isOnlineLead($lead);
-        if ($online) {
-            abort_unless($lead->platform_legacy_id && trim((string) $lead->platform_buyer_id) !== '', 422, '线上线索请填写成交平台和平台买家ID，可先保存草稿。');
-            abort_unless(DB::table('erp_sales_order_trade_platforms')->where('legacy_id', $lead->platform_legacy_id)->where('enabled', true)->where('parent_legacy_id', 0)->exists(), 422, '接待店铺已停用或不存在。');
+        if ($this->isOnlineLead($lead)) $this->assertEnabledShop($lead);
+        $hasBuyerId = trim((string) $lead->platform_buyer_id) !== '';
+        if ($hasBuyerId) {
             $resolved = $this->identities->resolve($lead->platform_legacy_id, $lead->platform_buyer_id, true);
             abort_unless($resolved['key'], 422, '该平台未设置买家ID识别方式，只能保存草稿。');
         }
@@ -869,7 +882,7 @@ final class CrmLeadApplicationService
         if ($customer) {
             if (!$reviewed) $this->customers->assert($customer, $actor, 'link_lead', '该客户当前不能新增线索，请先领取所属公海线索、申请核实或协作。');
             abort_if(in_array($customer->status, ['disabled', 'blacklisted'], true), 422, '该客户已停用或列入黑名单。');
-            if ($online) $this->identities->assertCustomer($customer->id, $lead->platform_legacy_id, $lead->platform_buyer_id, true);
+            if ($hasBuyerId) $this->identities->assertCustomer($customer->id, $lead->platform_legacy_id, $lead->platform_buyer_id, true);
             // 在客户锁内复核，避免选择客户后新出现的线索被直接重复录入；只提示本人有权查看的记录。
             if (!$reviewed && empty($data['new_demand_confirmed']) && $this->customers->can($actor, 'crm.lead.view')) {
                 $existing = CrmLead::query()->where('customer_id', $customer->id)->where('id', '!=', $lead->id ?? 0);
@@ -897,7 +910,7 @@ final class CrmLeadApplicationService
             $lead->contact_id = $customer->contacts->first()?->id;
         }
         if ($lead->contact_id) abort_unless(DB::table('erp_sales_customer_contacts')->where('id', $lead->contact_id)->where('customer_id', $customer->id)->where('status', 'enabled')->exists(), 422, '联系人不属于当前客户或已停用。');
-        if ($online) {
+        if ($hasBuyerId) {
             $identity = $this->identities->owner($resolved['key'], true);
             if (!$identity) {
                 if (!$newCustomer) $this->customers->assert($customer, $actor, 'bind_identity', '无权为该客户登记新的平台身份，请由负责销售或管理人员办理。');

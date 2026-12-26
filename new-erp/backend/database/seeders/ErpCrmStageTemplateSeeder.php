@@ -10,6 +10,26 @@ class ErpCrmStageTemplateSeeder extends Seeder
 {
     use RunsSafeSeed;
 
+    private const DEPARTMENT_FALLBACKS = ['内贸销售C端' => 31, '内贸销售B端' => 39];
+
+    /** 四类 CRM 初始配置共用。优先按现名匹配，改名后仅可回退到仍有效的原部门。 */
+    public static function departmentScope(string $name, array $bound = []): ?string
+    {
+        $active = DB::table('erp_departments')->whereNull('deleted_at')->where('status', 'normal')
+            ->where('legacy_id', '>', 0);
+        $id = (clone $active)->where('name', $name)->orderBy('legacy_id')->value('legacy_id');
+        if ($id === null && isset(self::DEPARTMENT_FALLBACKS[$name])) {
+            $id = $active->where('legacy_id', self::DEPARTMENT_FALLBACKS[$name])->value('legacy_id');
+        }
+
+        // 已有启用模板的部门不能再绑定第二套模板。公司级统一存 SQL NULL。
+        if ($id === null || in_array((int) $id, $bound, true)) {
+            return null;
+        }
+
+        return json_encode([(int) $id], JSON_THROW_ON_ERROR);
+    }
+
     private function seed(): void
     {
         $templates = [
@@ -41,11 +61,9 @@ class ErpCrmStageTemplateSeeder extends Seeder
             if ($existing->contains(fn ($row) => $row->code === $code || $row->name === $name)) {
                 continue;
             }
-            $departmentIds = DB::table('erp_departments')->where('name', $departmentName)->whereNotNull('legacy_id')->pluck('legacy_id')->map(fn ($id) => (int) $id)->all();
             $bound = $existing->where('status', 'enabled')->flatMap(fn ($row) => json_decode($row->department_legacy_ids ?? '[]', true) ?: [])->map(fn ($id) => (int) $id)->all();
-            $departmentIds = array_values(array_diff($departmentIds, $bound));
             $id = DB::table('erp_crm_stage_templates')->insertGetId([
-                'code' => $code, 'name' => $name, 'department_legacy_ids' => json_encode($departmentIds, JSON_THROW_ON_ERROR),
+                'code' => $code, 'name' => $name, 'department_legacy_ids' => self::departmentScope($departmentName, $bound),
                 'is_default' => $isDefault && ! $existing->contains(fn ($row) => $row->status === 'enabled' && (bool) $row->is_default),
                 'stages' => json_encode(array_map(fn ($stage, $position) => array_combine(['key', 'label', 'scope', 'probability', 'milestone'], $stage) + ['sort_order' => ($position + 1) * 10], $stages, array_keys($stages)), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
                 'status' => 'enabled', 'sort_order' => ($index + 1) * 10, 'created_at' => now(), 'updated_at' => now(),

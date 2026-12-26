@@ -103,7 +103,9 @@
 
       <!-- 筛选工具栏与表格卡片 -->
       <section class="table-container-card">
-        <div class="filter-toolbar">
+        <crm-settings-toolbar v-if="departmentScoped" v-model="query" :company-admin="companyAdmin"
+          :departments="departmentOptions" @search="search" @reset="reset" />
+        <div v-else class="filter-toolbar">
           <div class="filter-fields">
             <div class="filter-item">
               <span class="filter-label">关键字</span>
@@ -123,17 +125,6 @@
                 <el-option label="已停用" value="disabled" />
               </el-select>
             </div>
-            <div v-if="departmentScoped" class="filter-item department-filter">
-              <span class="filter-label">适用部门</span>
-              <el-select v-model="query.department_legacy_id" size="small" clearable filterable placeholder="全部部门" popper-class="crm-select-popper" @change="search">
-                <el-option v-for="item in departmentOptions" :key="item.id" :label="item.pathLabel" :value="item.id">
-                  <span :style="{ paddingLeft: item.depth * 12 + 'px' }">{{ item.branchPrefix }}{{ item.name }}</span>
-                </el-option>
-              </el-select>
-              <el-tooltip content="包含当前部门和上级部门绑定的档案，以及全部门通用项" placement="top">
-                <i class="el-icon-question filter-label" tabindex="0" aria-label="适用部门筛选说明" />
-              </el-tooltip>
-            </div>
             <div v-if="kind === 'payments'" class="filter-item">
               <span class="filter-label">适用业务</span>
               <el-select v-model="query.usage" size="small" clearable placeholder="全部业务" @change="search">
@@ -150,7 +141,7 @@
         </div>
 
         <div class="table-wrap">
-          <el-table ref="table" v-loading="loading" :data="rows" border size="small" row-key="id" class="enterprise-table">
+          <el-table :key="kind + ':' + (narrowTable ? 'narrow' : 'wide')" ref="table" v-loading="loading" :data="rows" border size="small" row-key="id" class="enterprise-table">
             <el-table-column v-if="!compactArchive" :prop="codeField" :label="kind === 'platforms' ? '平台编号' : '编码'" min-width="120">
               <template slot-scope="{ row }">
                 <span class="code-mono archive-code-chip">{{ row[codeField] }}</span>
@@ -163,13 +154,13 @@
                 <div v-if="narrowTable" class="code-mono remark-text">{{ row[codeField] || '—' }}</div>
               </template>
             </el-table-column>
-            <el-table-column v-if="compactArchive && !narrowTable" key="code" :prop="codeField" label="业务编码" :min-width="departmentScoped ? 92 : 150"><template slot-scope="{ row }">{{ row[codeField] || '—' }}</template></el-table-column>
-            <el-table-column v-if="departmentScoped" key="departments" label="绑定部门" :min-width="narrowTable ? 116 : 148">
+            <el-table-column v-if="compactArchive && !narrowTable" key="code" :prop="codeField" label="业务编码" :min-width="isChannel || kind === 'business-lines' ? 92 : 150"><template slot-scope="{ row }">{{ row[codeField] || '—' }}</template></el-table-column>
+            <el-table-column v-if="departmentScoped" key="departments" label="归属范围" :min-width="narrowTable ? 105 : 148">
               <template slot-scope="{ row }">
-                <div v-if="(row.department_legacy_ids || []).length" class="usage-tags-row">
+                <el-tag v-if="row.scope_level === 'company'" size="mini" type="success" class="department-tag">公司级</el-tag>
+                <div v-else class="usage-tags-row">
                   <el-tag v-for="id in row.department_legacy_ids" :key="id" size="mini" type="info" class="department-tag">{{ departmentName(id) }}</el-tag>
                 </div>
-                <el-tag v-else size="mini" type="success" class="department-tag">全部门通用</el-tag>
               </template>
             </el-table-column>
             <el-table-column v-if="isChannel" key="platform" label="线上平台" width="84" align="center">
@@ -178,7 +169,7 @@
                 <span v-else class="remark-text">否</span>
               </template>
             </el-table-column>
-            <el-table-column v-if="kind === 'customer-pools'" key="scopes" :label="narrowTable ? '分组 / 范围' : '阶段分组 / 适用范围'" :min-width="narrowTable ? 108 : 160">
+            <el-table-column v-if="kind === 'customer-pools'" key="scopes" :label="narrowTable ? '分组 / 范围' : '阶段分组 / 适用范围'" :min-width="narrowTable ? 111 : 160">
               <template slot-scope="{ row }">
                 <div>{{ poolGroups[row.group_code] || row.group_code }}</div>
                 <div class="usage-tags-row">
@@ -265,13 +256,14 @@
               </template>
             </el-table-column>
 
-            <el-table-column v-if="canManage || canDeleteCategory" key="actions" label="操作" :width="actionWidth" :fixed="compact || narrowTable ? false : 'right'" align="center">
+            <el-table-column v-if="departmentScoped || canManage || canDeleteCategory" key="actions" label="操作" :width="actionWidth" :fixed="compact || departmentScoped ? false : 'right'" align="center">
               <template slot-scope="{ row }">
-                <div class="row-actions">
+                <span v-if="departmentScoped && !canEdit(row) && !canRemove(row)" class="text-muted">{{ readOnlyReason(row) }}</span>
+                <div v-else class="row-actions">
                   <el-button v-if="canCreateChild(row)" type="text" size="mini" class="btn-action-child" icon="el-icon-plus" @click="openCreate(row)">新增下级</el-button>
-                  <el-button v-if="canManage" type="text" size="mini" class="btn-action-edit" icon="el-icon-edit" @click="openEdit(row)">编辑</el-button>
+                  <el-button v-if="canEdit(row)" type="text" size="mini" class="btn-action-edit" icon="el-icon-edit" @click="openEdit(row)">编辑</el-button>
                   <el-button
-                    v-if="canManage"
+                    v-if="canEdit(row) && !row.is_legacy_multi_department"
                     type="text"
                     size="mini"
                     :class="isEnabled(row) ? 'btn-action-disable' : 'btn-action-enable'"
@@ -302,6 +294,7 @@
             small
             background
             layout="prev, pager, next, sizes, jumper"
+            :pager-count="narrowTable ? 5 : 7"
             :current-page.sync="query.page"
             :page-size.sync="query.per_page"
             :page-sizes="[10, 20, 50, 100]"
@@ -354,10 +347,11 @@
             </div>
             <el-form-item label="历史别名"><el-select v-model="form.legacy_aliases" class="full" multiple filterable allow-create default-first-option><el-option v-for="name in form.legacy_aliases || []" :key="name" :value="name" :label="name" /></el-select></el-form-item>
           </template>
-          <el-form-item v-if="departmentScoped && dialogVisible" label="绑定部门">
-            <archive-department-picker v-model="form.department_legacy_ids" :departments="departments" :disabled="saving" />
+          <el-form-item v-if="departmentScoped && dialogVisible" label="归属范围" required>
+            <archive-department-picker ref="departmentPicker" v-model="form.department_legacy_ids"
+              :company-admin="companyAdmin" :departments="departmentOptions" :disabled="saving" />
           </el-form-item>
-          <el-form-item v-if="isChannel" label="线上平台（需填接待店铺与买家 ID）">
+          <el-form-item v-if="isChannel" label="线上平台（需填接待店铺，可选填买家 ID）">
             <el-switch v-model="form.requires_platform_identity" active-color="#008b4b" />
           </el-form-item>
           <div class="form-grid-2col carrier-last-fields">
@@ -415,7 +409,7 @@
               <el-option label="各店买家ID相同（按电商平台识别）" value="platform" />
               <el-option label="各店买家ID不同（按本店识别）" value="shop" />
             </el-select>
-            <div class="field-help">未设置时，CRM 线上线索只能保存草稿</div>
+            <div class="field-help">未设置时，CRM 线上线索可留空买家 ID 正式录入，填写买家 ID 后只能保存草稿</div>
           </el-form-item>
           <el-form-item label="所属电商平台" :required="form.buyer_identity_scope === 'platform'">
             <el-input v-model.trim="form.buyer_platform_group" maxlength="80" placeholder="如：京东、天猫；同一平台的店铺填写相同名称" />
@@ -467,17 +461,19 @@
 
 <script>
 import ArchiveDepartmentPicker from './ArchiveDepartmentPicker.vue'
-import { crmDepartmentTree } from '@/utils/crmDepartmentTree'
+import CrmSettingsToolbar from './CrmSettingsToolbar.vue'
+import { canCreateInScope, crmSettingsReadPermissions, crmSettingsScope } from '@/utils/crmSettings'
 import { erpDateTime } from '../../../utils/dateTime'
 import { safeUuid } from '../../../utils/id'
 import { listArchives, saveArchive, setArchiveStatus, deleteArchive } from '../../../api/erp/base-archives'
 
 const labels = { categories: '商品分类', payments: '付款方式', platforms: '成交平台', carriers: '承运商', 'business-lines': '业务线', 'customer-pools': '客户池', 'crm-source-channels': '来源渠道' }
-const initialQuery = () => ({ keyword: '', status: '', usage: '', department_legacy_id: null, page: 1, per_page: 10 })
+const initialQuery = () => ({ keyword: '', status: '', usage: '', scope_level: '', department_legacy_id: null, page: 1, per_page: 10 })
 
 export default {
   name: 'ArchiveDictionary',
-  components: { ArchiveDepartmentPicker },
+  components: { ArchiveDepartmentPicker, CrmSettingsToolbar },
+  mixins: [crmSettingsScope],
   props: {
     kind: { type: String, required: true },
     active: { type: Boolean, default: true }
@@ -493,7 +489,6 @@ export default {
       form: {},
       formParentName: '',
       query: initialQuery(),
-      departments: [],
       windowWidth: window.innerWidth,
       loadSequence: 0,
       poolGroups: { lead: '线索快转与培育', opportunity: '商机重点攻坚', customer: '交付与老客经营' }, scopeLabels: { lead: '线索', opportunity: '商机', customer: '客户' }
@@ -503,8 +498,6 @@ export default {
     label () { return labels[this.kind] },
     isChannel () { return this.kind === 'crm-source-channels' },
     departmentScoped () { return this.isChannel || ['business-lines', 'customer-pools'].includes(this.kind) },
-    departmentOptions () { return this.departments.filter(item => item.selectable) },
-    departmentNames () { return new Map(this.departments.map(item => [item.id, item.name])) },
     compactArchive () { return this.departmentScoped || this.kind === 'carriers' },
     compact () { return this.windowWidth <= 900 },
     narrowTable () { return this.departmentScoped && this.windowWidth <= 1280 },
@@ -514,6 +507,7 @@ export default {
     nameField () { if (this.kind === 'customer-pools') return 'pool_name'; return this.kind === 'payments' ? 'method_name' : this.kind === 'categories' ? 'category_name' : 'name' },
     sortField () { return this.departmentScoped || this.kind === 'categories' ? 'sort_order' : 'sort' },
     canManage () {
+      if (this.departmentScoped) return canCreateInScope(this.scopeContext)
       if (this.kind === 'payments') return this.$can('finance.payment_method.manage')
       return this.$can('master.base_archive.create')
     },
@@ -521,13 +515,13 @@ export default {
       return this.kind === 'categories' && this.$can('master.base_archive.delete')
     },
     actionWidth () {
+      if (this.departmentScoped) return 188
       if (!this.canManage) return 90
-      if (this.departmentScoped) return this.kind === 'business-lines' ? 132 : 180
-      return ['payments', 'carriers', 'business-lines'].includes(this.kind) ? 160 : 260
+      return ['payments', 'carriers'].includes(this.kind) ? 160 : 260
     },
     canRead () {
       if (this.kind === 'payments') return this.canManage || this.$can('finance.payment_method.view')
-      if (this.departmentScoped && this.$can('crm.settings')) return true
+      if (this.departmentScoped) return this.$can(crmSettingsReadPermissions(this.kind))
       return this.canManage || this.$can('master.base_archive') || this.$can('master.base_archive.view')
     },
     bannerIconClass () {
@@ -591,14 +585,7 @@ export default {
         this.rows = data.data || []
         this.total = data.total
         this.stats = data.stats || {}
-        if (this.departmentScoped) {
-          this.departments = crmDepartmentTree((data.departments || []).map(item => ({
-            ...item,
-            id: item.legacy_id ?? item.id,
-            parent_id: item.parent_legacy_id ?? item.parent_id,
-            selectable: item.selectable ?? (item.status === 'normal' && !item.deleted_at)
-          })))
-        }
+        if (this.departmentScoped) this.updateScope(data)
         this.$emit('count-updated', this.compactArchive ? Number(this.stats.total ?? this.total) : this.total)
         if (!this.rows.length && this.query.page > 1 && this.total <= (this.query.page - 1) * this.query.per_page) {
           this.query.page = Math.max(1, Math.ceil(this.total / this.query.per_page))
@@ -609,6 +596,7 @@ export default {
         this.rows = []
         this.total = null
         this.stats = {}
+        if (this.departmentScoped) this.updateScope(null)
         this.$emit('count-updated', null)
         this.$message.error(e.userMessage || this.label + '加载失败')
       } finally {
@@ -651,12 +639,12 @@ export default {
     canCreateChild (row) {
       return this.canManage && this.isEnabled(row) && (this.kind === 'categories' || (this.kind === 'platforms' && !Number(row.parent_legacy_id)))
     },
-    canRemove (row) {
-      if (this.kind === 'customer-pools' || this.isChannel) return this.canManage
-      return this.canDeleteCategory && !this.isEnabled(row)
+    canEdit (row) {
+      return this.departmentScoped ? this.canEditScoped(row) : this.canManage
     },
-    departmentName (id) {
-      return this.departmentNames.get(Number(id)) || `部门 ${id}`
+    canRemove (row) {
+      if (this.departmentScoped) return this.canDeleteScoped(row)
+      return this.canDeleteCategory && !this.isEnabled(row)
     },
     tradeTypeText (value) {
       return { domestic: '国内交易', foreign: '国外交易' }[value] || value
@@ -672,7 +660,7 @@ export default {
         [this.nameField]: '',
         [this.sortField]: 0,
         status: 'enabled', group_code: 'lead', applicable_scopes: ['lead'], legacy_aliases: [],
-        department_legacy_ids: [], requires_platform_identity: false,
+        department_legacy_ids: this.departmentScoped ? this.initialDepartmentIds() : [], requires_platform_identity: false,
         remark: '',
         parent_id: parent ? parent.id : null,
         parent_legacy_id: parent ? parent.legacy_id : 0,
@@ -691,7 +679,7 @@ export default {
       this.clearValidation()
     },
     openEdit (row) {
-      if (!this.canManage) return
+      if (!this.canEdit(row)) return
       this.form = {
         ...row,
         department_legacy_ids: (row.department_legacy_ids || []).map(Number),
@@ -715,7 +703,8 @@ export default {
       if (!this.saving) done()
     },
     save () {
-      if (this.saving || !this.canManage) return
+      if (this.saving || !(this.form.id ? this.canEdit(this.form) : this.canManage)) return
+      if (this.departmentScoped && !this.$refs.departmentPicker?.validate()) return
       this.$refs.form.validate(async valid => {
         if (!valid) return
         if (this.kind === 'payments' && !this.form.available_for_sales && !this.form.available_for_receipt && !this.form.available_for_payment) {
@@ -791,7 +780,7 @@ export default {
       })
     },
     async toggleStatus (row) {
-      if (!this.canManage) return
+      if (!this.canEdit(row) || row.is_legacy_multi_department) return
       const enabled = !this.isEnabled(row)
       try {
         await this.$confirm(`确认${enabled ? '启用' : '停用'}“${row[this.nameField]}”？`, this.label, { type: 'warning' })
@@ -804,9 +793,9 @@ export default {
     },
     async remove (row) {
       if (!this.canRemove(row)) return
-      const hint = this.kind === 'categories' ? '已被引用或仍有下级的分类不能删除。' : `已有业务引用的${this.label}请改为停用。`
+      const hint = this.kind === 'categories' ? '已被引用或仍有下级的分类不能删除。' : `已有业务或历史记录引用的${this.label}请改为停用。`
       try {
-        await this.$confirm(`确认删除${this.label}“${row[this.nameField]}”？${hint}`, '删除' + this.label, { type: 'warning' })
+        await this.$confirm(`确认删除${this.label}“${row[this.nameField]}”？${hint}`, '删除' + this.label, { type: 'warning', confirmButtonText: '删除' })
         await deleteArchive(this.kind, row)
         this.$message.success(this.label + '已删除')
         await this.load()
@@ -824,16 +813,14 @@ export default {
   color: #1f2937;
 }
 
-.crm-archive .filter-fields,
-.crm-archive .filter-item,
 .crm-archive .row-actions,
 .crm-archive .pager-row {
   min-width: 0;
   box-sizing: border-box;
 }
 
-.crm-archive .department-filter .el-select {
-  width: 204px;
+.crm-archive .btn-action-disable {
+  color: #ef4444 !important;
 }
 
 .crm-archive .row-actions {
@@ -848,6 +835,12 @@ export default {
 .crm-archive .enterprise-table ::v-deep .cell {
   padding-inline: 6px;
   overflow-wrap: anywhere;
+}
+
+.crm-archive .date-text {
+  word-break: normal;
+  overflow-wrap: normal;
+  font-variant-numeric: tabular-nums;
 }
 
 .crm-archive .department-tag {
@@ -1358,19 +1351,6 @@ export default {
   .metric-overview-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .crm-archive .filter-fields,
-  .crm-archive .filter-item {
-    gap: 6px;
-  }
-  .crm-archive .filter-item .el-input {
-    width: 160px;
-  }
-  .crm-archive .filter-item .el-select {
-    width: 106px;
-  }
-  .crm-archive .department-filter .el-select {
-    width: 164px;
-  }
 }
 
 @media (max-width: 780px) {
@@ -1400,9 +1380,7 @@ export default {
   }
 
   .filter-item .el-input,
-  .filter-item .el-select,
-  .crm-archive .filter-item .el-input,
-  .crm-archive .filter-item .el-select {
+  .filter-item .el-select {
     width: 100%;
     min-width: 0;
     flex: 1;

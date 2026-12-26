@@ -13,18 +13,21 @@ class ErpBusinessLineSeeder extends Seeder
 
     private function seed(): void
     {
+        $salesB = ErpCrmStageTemplateSeeder::departmentScope('内贸销售B端');
         foreach ([
-            ['BL001', '农改水', 10],
-            ['BL002', '供水设备', 20],
-            ['BL003', '净水设备', 30],
-            ['BL004', '家用净水', 40],
-        ] as [$code, $name, $sort]) {
+            ['BL005', '其他', null, 0],
+            ['BL001', '农改水', $salesB, 10],
+            ['BL002', '供水设备', $salesB, 20],
+            ['BL003', '净水设备', $salesB, 30],
+            ['BL004', '家用净水', $salesB, 40],
+        ] as [$code, $name, $departmentIds, $sort]) {
             $identity = fn () => DB::table('erp_business_lines')->where('code', $code)->orWhere('name', $name);
             // 编码或名称任一被人工维护过都保留，不以另一项缺失为由重建默认档案。
-            if ($identity()->exists()) continue;
+            if ($identity()->lockForUpdate()->exists()) continue;
             try {
                 DB::table('erp_business_lines')->insert([
                     'code' => $code, 'name' => $name, 'sort_order' => $sort, 'status' => 'enabled',
+                    'department_legacy_ids' => $departmentIds,
                     'created_at' => now(), 'updated_at' => now(),
                 ]);
             } catch (QueryException $error) {

@@ -151,6 +151,7 @@ export default {
   components: { CrmAttachments },
   data: () => ({
     visible: false,
+    fromPrefill: false,
     loading: false,
     saving: false,
     uploading: false,
@@ -251,10 +252,11 @@ export default {
         this.$emit('changed')
       }
     },
-    async open(action, lead) {
+    async open(action, lead, prefill = null) {
       if (['accept', 'claim'].includes(action)) return this.quickAction(action, lead)
       const session = ++this.session
       this.action = action
+      this.fromPrefill = action === 'assign' && !!prefill && typeof prefill === 'object' && !Array.isArray(prefill)
       this.lead = {}
       this.form = { to_user_legacy_id: null, target_department_legacy_id: null, reason: '', note: '', transfer_customer: false, customer_pool: '' }
       this.people = []
@@ -278,7 +280,20 @@ export default {
         this.form.customer_pool = this.lead.customer_pool || ''
         this.form.target_department_legacy_id = Number(this.lead.default_recycle_department_id || this.lead.department_legacy_id) || null
         if (!this.allowed[action]) this.error = '该线索状态或权限已变化，请刷新后重新选择。'
-        else if (['assign', 'transfer'].includes(action)) await this.loadPeople()
+        else if (this.fromPrefill) {
+          if (typeof prefill.reason === 'string') this.form.reason = prefill.reason
+          if (!(await this.loadPeople()) || session !== this.session) return
+          const id = Number(prefill.to_user_legacy_id)
+          let row = this.people.find(person => person.id === id)
+          if (!row && prefill.to_user_name) {
+            // 姓名只用于服务端缩小范围。即使同名也必须核对卡片中的销售 ID。
+            this.peopleQuery.keyword = prefill.to_user_name
+            if (!(await this.loadPeople()) || session !== this.session) return
+            row = this.people.find(person => person.id === id)
+          }
+          if (row && this.selectable(row)) this.form.to_user_legacy_id = id
+          else this.$message.warning('未找到可接收的目标销售，请重新选择。')
+        } else if (['assign', 'transfer'].includes(action)) await this.loadPeople()
       } catch (error) {
         if (session === this.session) this.error = crmError(error, '线索加载失败')
       } finally {
@@ -298,6 +313,7 @@ export default {
         if (session !== this.session || sequence !== this.peopleSequence) return
         this.people = data.data || []
         this.peopleTotal = data.total || 0
+        return true
       } catch (error) {
         if (session === this.session && sequence === this.peopleSequence) this.$message.error(crmError(error, '销售列表加载失败'))
       } finally {
@@ -337,8 +353,12 @@ export default {
         })
         if (session !== this.session) return
         this.visible = false
-        this.$message.success('操作成功')
-        this.$emit('changed')
+        // 刷新过期列表同样会触发 changed，仅实际成功时向工作台传回操作对象。
+        if (this.fromPrefill) this.$emit('changed', { action: this.action, id: this.lead.id })
+        else {
+          this.$message.success('操作成功')
+          this.$emit('changed')
+        }
       } catch (error) {
         if (session !== this.session) return
         const message = crmError(error, '操作失败')
@@ -371,6 +391,12 @@ export default {
   font-size: 14px;
   color: #1e293b;
 }
+.summary-main > *,
+.summary-meta > *,
+.dept-chip {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .summary-sub {
   color: #475569;
   font-size: 13px;
@@ -402,5 +428,24 @@ export default {
 }
 .action-form {
   margin-top: 12px;
+}
+@media (max-width: 780px) {
+  .crm-pager {
+    padding: 10px 0;
+  }
+  .crm-pager ::v-deep .el-pagination {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .crm-pager ::v-deep .el-pager {
+    display: flex;
+    flex-wrap: wrap;
+    min-width: 0;
+    row-gap: 6px;
+  }
 }
 </style>

@@ -19,6 +19,8 @@
           <el-button size="small" icon="el-icon-refresh" class="btn-refresh" @click="refreshActiveTab">刷新</el-button>
           <el-button
             v-if="canCreateCurrent"
+            :disabled="createDisabled"
+            :title="createDisabled ? '当前账号无可管辖的部门' : ''"
             size="small"
             type="success"
             icon="el-icon-plus"
@@ -33,7 +35,7 @@
       <!-- 全局统一页面提示条 -->
       <div class="erp-page-tip">
         <i class="el-icon-info" />
-        <slot name="tip"><span>统一维护系统底层公共基础业务字典与标准档案。涵盖计量单位、商品分类、付款结算方式、成交平台、承运商及业务线，为商品规格、物料管理、采购结算、销售履约及财务凭证流转提供标准化映射支撑。</span></slot>
+        <slot name="tip" :companyAdmin="companyAdmin"><span>统一维护计量单位、商品分类、付款方式、成交平台和承运商，供商品管理、采购结算、销售履约及财务核算使用。</span></slot>
       </div>
 
       <!-- 模块选项卡容器 -->
@@ -57,6 +59,7 @@
                 v-else-if="tab.kind === 'crm-stage-templates'"
                 :ref="tab.kind"
                 :active="activeTab === tab.kind"
+                @scope-loaded="updateScope(tab.kind, $event)"
                 @count-updated="updateCount(tab.kind, $event)"
               />
               <archive-dictionary
@@ -64,6 +67,7 @@
                 :ref="tab.kind"
                 :kind="tab.kind"
                 :active="activeTab === tab.kind"
+                @scope-loaded="updateScope(tab.kind, $event)"
                 @count-updated="updateCount(tab.kind, $event)"
               />
             </div>
@@ -76,6 +80,8 @@
 
 <script>
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
+import { canCreateInScope, crmSettingsReadPermissions } from '@/utils/crmSettings'
+import { sessionAccess } from '@/utils/routeAccess'
 import UnitList from './UnitList.vue'
 import ArchiveDictionary from './ArchiveDictionary.vue'
 import CrmStageTemplatePanel from './CrmStageTemplatePanel.vue'
@@ -88,10 +94,7 @@ const baseTabs = [
   { kind: 'categories', name: '商品分类', createName: '分类', icon: 'el-icon-price-tag' },
   { kind: 'payments', name: '付款方式', icon: 'el-icon-bank-card' },
   { kind: 'platforms', name: '成交平台', createName: '平台', icon: 'el-icon-shopping-cart-2' },
-  { kind: 'carriers', name: '承运商', icon: 'el-icon-truck' },
-  { kind: 'business-lines', name: '业务线', icon: 'el-icon-connection' },
-  { kind: 'customer-pools', name: '客户池', icon: 'el-icon-connection' },
-  { kind: 'crm-stage-templates', name: '销售推进阶段', createName: '推进模板', icon: 'el-icon-s-promotion' }
+  { kind: 'carriers', name: '承运商', icon: 'el-icon-truck' }
 ]
 
 const emptyCounts = tabs => Object.fromEntries(tabs.map(tab => [tab.kind, '—']))
@@ -105,7 +108,8 @@ function archiveSessionKey () {
 
 export default {
   mixins: [createTabRefreshMixin(function () {
-    this.refreshActiveTab()
+    if (this.archiveSession !== archiveSessionKey()) this.syncSession()
+    else this.refreshActiveTab()
   })],
   name: 'BaseArchives',
   components: { UnitList, ArchiveDictionary, CrmStageTemplatePanel },
@@ -113,12 +117,12 @@ export default {
     crmTabs: { type: Array, default: null }
   },
   data () {
-    const tabs = this.crmTabs || baseTabs
     return {
-      tabs,
-      activeTab: tabs[0].kind,
+      tabs: [],
+      activeTab: '',
       visited: {},
-      counts: emptyCounts(tabs),
+      counts: {},
+      scopes: {},
       sessionVersion: 0,
       access: null
     }
@@ -131,13 +135,17 @@ export default {
       const c = this.counts[this.activeTab]
       return typeof c === 'number' ? `${c} 项` : c
     },
+    currentScope () { return this.scopes[this.activeTab] },
+    companyAdmin () { return this.currentScope?.is_company_admin ?? this.access?.companyAdmin },
     canCreateCurrent () {
+      if (this.crmTabs) return !!this.currentScope?.permissions?.create
       return this.access && (this.activeTab === 'payments' ? this.access.managePayments : this.access.manageArchives)
+    },
+    createDisabled () {
+      return !!this.currentScope && !canCreateInScope(this.currentScope)
     }
   },
   created () {
-    const queryTab = this.$route.query.tab
-    if (Object.keys(this.counts).includes(queryTab)) this.activeTab = queryTab
     this.syncSession()
     window.addEventListener('storage', this.syncSession)
     window.addEventListener('erp:session-cleared', this.syncSession)
@@ -155,10 +163,15 @@ export default {
       // 只在当前页面实例内缓存。切号时连同已访问子表一起重建，旧会话的响应不能覆盖新计数。
       this.archiveSession = key
       this.sessionVersion++
+      this.tabs = this.crmTabs ? this.crmTabs.filter(tab => this.$can(crmSettingsReadPermissions(tab.kind))) : baseTabs
+      const requested = this.activeTab || this.$route.query.tab
+      this.activeTab = this.tabs.some(tab => tab.kind === requested) ? requested : (this.tabs[0]?.kind || '')
+      this.scopes = {}
       this.counts = emptyCounts(this.tabs)
       this.visited = { [this.activeTab]: true }
-      const canRead = this.$can(['master.base_archive', 'master.base_archive.view']) || (this.crmTabs && this.$can('crm.settings'))
+      const canRead = this.crmTabs ? this.tabs.length > 0 : this.$can(['master.base_archive', 'master.base_archive.view'])
       this.access = key && canRead ? {
+        companyAdmin: !!sessionAccess().profile.is_super_admin,
         manageArchives: this.$can('master.base_archive.create'),
         managePayments: this.$can('finance.payment_method.manage')
       } : null
@@ -167,6 +180,10 @@ export default {
     // 纯组件内状态切换，不触发外部路由变更，避免 App.vue 中 router-view key 重建整个页面组件
     visit (tab) {
       this.$set(this.visited, tab.name, true)
+    },
+    updateScope (tab, scope) {
+      if (this.archiveSession !== archiveSessionKey()) return this.syncSession()
+      this.$set(this.scopes, tab, scope)
     },
     updateCount (tab, count) {
       // 同一窗口刷新登录资料不会触发 storage，响应落地前也要校验一次会话。
@@ -201,7 +218,7 @@ export default {
       if (panel && !panel.loading) panel.load()
     },
     createInActiveTab () {
-      if (!this.canCreateCurrent) return
+      if (!this.canCreateCurrent || this.createDisabled) return
       this.activeTabPanel()?.openCreate()
     }
   }
@@ -304,6 +321,11 @@ export default {
   border-color: #00763f !important;
 }
 
+.btn-theme-create.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* 选项卡卡片容器 */
 .tabs-card {
   min-width: 0;
@@ -402,6 +424,20 @@ export default {
 }
 
 /* 响应式断点适配 */
+@media (max-width: 1180px) {
+  .archive-tabs ::v-deep .el-tabs__item {
+    padding: 0 12px !important;
+  }
+
+  .page-head {
+    padding: 12px 14px;
+  }
+
+  .head-actions .el-button + .el-button {
+    margin-left: 0;
+  }
+}
+
 @media (max-width: 900px) {
   .base-archives-page {
     padding: 12px;

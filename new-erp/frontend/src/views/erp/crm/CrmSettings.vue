@@ -1,6 +1,9 @@
 <template>
   <base-archives :crm-tabs="tabs">
-    <span slot="tip">来源渠道、客户池和业务线可同时绑定多个部门，下级部门继承上级配置。按适用部门筛选时，结果包含上级部门配置和全部门通用项。</span>
+    <template #tip="{ companyAdmin }">
+      <span v-if="companyAdmin">公司级配置全公司通用。部门级配置仅绑定一个部门，下级部门自动继承。选择所属部门可查看直接绑定该部门的配置。</span>
+      <span v-else>公司级和上级部门的配置仅供查看。您可按权限维护管辖部门的配置，每条配置仅归属一个部门，下级部门自动继承。</span>
+    </template>
   </base-archives>
 </template>
 

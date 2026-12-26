@@ -2,6 +2,7 @@
 
 namespace App\Services\Erp;
 
+use Database\Seeders\ErpRbacSeeder;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -10,6 +11,24 @@ class RbacBootstrapService
 {
     public const CRM_SETTINGS = ['crm.settings', 'CRM 业务配置', 'menu', 'sales', '/sales/crm-settings', 'CrmSettings', 'el-icon-setting', 507];
     public const CRM_SETTINGS_GROUP = '工作台与看板';
+    public const CRM_SETTINGS_BUTTONS = [
+        ['crm.settings.stage.view', '查看销售推进阶段', 'button', 'crm.settings', null, null, 'el-icon-view', 1],
+        ['crm.settings.stage.create', '新增销售推进阶段', 'button', 'crm.settings', null, null, 'el-icon-plus', 2],
+        ['crm.settings.stage.edit', '编辑/启停销售推进阶段', 'button', 'crm.settings', null, null, 'el-icon-edit', 3],
+        ['crm.settings.stage.delete', '删除未引用销售推进阶段', 'button', 'crm.settings', null, null, 'el-icon-delete', 4],
+        ['crm.settings.channel.view', '查看来源渠道', 'button', 'crm.settings', null, null, 'el-icon-view', 5],
+        ['crm.settings.channel.create', '新增来源渠道', 'button', 'crm.settings', null, null, 'el-icon-plus', 6],
+        ['crm.settings.channel.edit', '编辑/启停来源渠道', 'button', 'crm.settings', null, null, 'el-icon-edit', 7],
+        ['crm.settings.channel.delete', '删除未引用来源渠道', 'button', 'crm.settings', null, null, 'el-icon-delete', 8],
+        ['crm.settings.pool.view', '查看客户池', 'button', 'crm.settings', null, null, 'el-icon-view', 9],
+        ['crm.settings.pool.create', '新增客户池', 'button', 'crm.settings', null, null, 'el-icon-plus', 10],
+        ['crm.settings.pool.edit', '编辑/启停客户池', 'button', 'crm.settings', null, null, 'el-icon-edit', 11],
+        ['crm.settings.pool.delete', '删除未引用客户池', 'button', 'crm.settings', null, null, 'el-icon-delete', 12],
+        ['crm.settings.business_line.view', '查看业务线', 'button', 'crm.settings', null, null, 'el-icon-view', 13],
+        ['crm.settings.business_line.create', '新增业务线', 'button', 'crm.settings', null, null, 'el-icon-plus', 14],
+        ['crm.settings.business_line.edit', '编辑/启停业务线', 'button', 'crm.settings', null, null, 'el-icon-edit', 15],
+        ['crm.settings.business_line.delete', '删除未引用业务线', 'button', 'crm.settings', null, null, 'el-icon-delete', 16],
+    ];
     public const PRODUCTION_ORDER_CONFIRM = ['production.order_confirm', '订单生产确认', 'menu', 'production', '/production/order-confirmations', 'ProductionOrderConfirmList', 'el-icon-document-checked', 801];
     public const PRODUCTION_ORDER_CONFIRM_GROUP = '工单与车间执行';
 
@@ -42,7 +61,11 @@ class RbacBootstrapService
         // 已完成旧业务员升级的实例即使人工清空全部授权，也不能被当成全新安装恢复默认矩阵。
         $freshInstall = Schema::hasTable('erp_rbac_role_permissions') && ! DB::table('erp_rbac_role_permissions')->exists()
             && !DB::table('erp_operation_logs')->where('module', 'system_management')->where('target_type', 'business_staff_backfill')->exists();
-        $this->seedRoles($force, $grantableCreated);
+        $newRoleIds = $this->seedRoles($force, $grantableCreated);
+        // 按钮的首次建档和默认授权必须在同一事务中完成。普通登录和强制刷新都不能按缺失授权推断“尚未安装”。
+        if ($newRoleIds || !$this->hasSeededPermissions([self::CRM_SETTINGS[0], ...array_column(self::CRM_SETTINGS_BUTTONS, 0)])) {
+            ErpRbacSeeder::installCrmSettings($newRoleIds);
+        }
         if ($grantableCreated) $this->grantNewPermissionDefaults($grantableCreated);
         if ($freshInstall) $this->initializeBuiltinRoleDefaults();
         // 升级到业务员档案后，按原销售标记一次性登记销售员，保证订单业务员候选不丢。
@@ -71,7 +94,7 @@ class RbacBootstrapService
     /** 内置角色默认权限：精确码或“前缀.*”；授予按钮时自动带上各级父菜单。 */
     private const BUILTIN_ROLE_DEFAULTS = [
         'sales_manager' => [
-            'crm.*',
+            'crm.*', 'crm.settings.*',
             'sales.*', 'sales_order.*', 'sales_return.*', 'master.product.view', 'master.sku.view', 'master.item.view',
             'master.sku_item_relation.view', 'finance.receipt.view', 'approval.todo', 'approval.task.view', 'approval.task.decide', 'approval.processed',
         ],
@@ -142,8 +165,8 @@ class RbacBootstrapService
                     ? $permissions->filter(fn ($p) => str_starts_with($p->code, substr($pattern, 0, -1)) || $p->code === substr($pattern, 0, -2))
                     : collect([$byCode[$pattern] ?? null])->filter();
                 foreach ($matched as $permission) {
-                    // 配置入口随基础档案授权，销售业务角色的 crm.* 不自动获得维护入口。
-                    if ($permission->code === 'crm.settings') continue;
+                    // 部门负责人等通用 CRM 岗位不自动取得配置权。销售负责人单独匹配配置菜单及其按钮。
+                    if ($pattern === 'crm.*' && ($permission->code === 'crm.settings' || str_starts_with($permission->code, 'crm.settings.'))) continue;
                     // 销售负责人仍使用 sales_order.*，但生产确认已移交生产端。
                     if ($roleCode === 'sales_manager' && $permission->code === 'sales_order.production_confirm') continue;
                     for ($node = $permission; $node && ! isset($ids[$node->id]); $node = $byId[$node->parent_id] ?? null) $ids[$node->id] = true;
@@ -340,7 +363,7 @@ class RbacBootstrapService
         }
     }
 
-    private function permissionDefinitions(): array
+    private function permissionDefinitions(bool $includeCrmSettings = true): array
     {
         return [
             // 一级模块 (7 大模块)
@@ -550,7 +573,7 @@ class RbacBootstrapService
             // 5. 销售管理 二级菜单
             ['crm.workbench', '销售工作台', 'menu', 'sales', '/sales/workbench', 'CrmWorkbench', 'el-icon-s-home', 501],
             ['crm.dashboard', '经营看板', 'menu', 'sales', '/sales/crm-dashboard', 'CrmDashboard', 'el-icon-data-analysis', 502],
-            self::CRM_SETTINGS,
+            ...($includeCrmSettings ? [self::CRM_SETTINGS, ...self::CRM_SETTINGS_BUTTONS] : []),
             ['crm.lead', '线索中心', 'menu', 'sales', '/sales/leads', 'CrmLeadList', 'el-icon-connection', 503],
             ['crm.opportunity', '商机中心', 'menu', 'sales', '/sales/opportunities', 'CrmOpportunityList', 'el-icon-trophy', 504],
             ['sales.customer', '客户管理', 'menu', 'sales', '/sales/customers', 'SalesCustomerList', 'el-icon-user', 505],
@@ -920,7 +943,7 @@ class RbacBootstrapService
     /** @return array<int, string> 本次新建（$force 时为全部）的权限码 */
     private function seedPermissions(bool $force = false): array
     {
-        $permissions = $this->permissionDefinitions();
+        $permissions = $this->permissionDefinitions(includeCrmSettings: false);
 
         // Normal page reads must never reseed every permission.  The old
         // implementation updateOrInsert-ed the full tree on every RBAC page
@@ -997,7 +1020,7 @@ class RbacBootstrapService
         return array_values(array_diff($codes, array_keys($existingCodes)));
     }
 
-    private function seedRoles(bool $force = false, array $newPermissionCodes = []): void
+    private function seedRoles(bool $force = false, array $newPermissionCodes = []): array
     {
         $roles = [
             ['admin', '系统管理员', 'all'],
@@ -1045,6 +1068,7 @@ class RbacBootstrapService
             $this->ensureSalesAttachmentPermissions($onlyCodes);
             if ($onlyCodes === null || in_array('warehouse_manager', $onlyCodes, true)) $this->ensureWarehouseRolePermissions(in_array('warehouse_manager', $missingCodes, true));
         }
+        return $missingCodes ? DB::table('erp_rbac_roles')->whereIn('code', $missingCodes)->pluck('id')->all() : [];
     }
 
     private function ensureSalesAttachmentPermissions(?array $onlyCodes = null): void

@@ -6,7 +6,7 @@ function escapeHtml(value) {
 
 export function stripAgentDraft(content, proposalWriter = false) {
   // SSE 的正文先于结构化卡片到达，围栏尚未闭合时也不能显示或复制其中的字段。
-  let text = String(content || '').replace(/```[ \t]*(?:agent_draft|sales_order_prefill|crm_followup_prefill|proposal_doc|proposal_svg)\b[\s\S]*?(?:```|$)/gi, '')
+  let text = String(content || '').replace(/```[ \t]*(?:agent_draft|sales_order_prefill|crm_followup_prefill|crm_lead_prefill|crm_lead_assign_prefill|proposal_doc|proposal_svg|intent_actions)\b[\s\S]*?(?:```|$)/gi, '')
   // 旧版方案助手会附带整份打印源码。仅拦截方案助手的源码，保留普通问答中的示例代码。
   if (proposalWriter) {
     text = text.replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, '')
@@ -28,21 +28,99 @@ export function hasOpenProposal(content) {
   return false
 }
 
-function inline(text, depth = 0) {
+function linkEnd(text, start, markdown) {
+  // 文件名中可以有成对括号，裸链接还常被放在中文括注里。
+  const pairs = { '(': ')', '（': '）', '[': ']', '【': '】' }
+  const closers = []
+  let end = start
+  for (; end < text.length; end++) {
+    const char = text[end]
+    // 流式输出或残缺语法中遇到下一个链接时，不能把它一并吞进当前地址。
+    if (markdown && char === ']' && text[end + 1] === '(' && !closers.length) break
+    if (char === closers[closers.length - 1]) closers.pop()
+    else if (char === '(' || (!markdown && pairs[char])) closers.push(pairs[char])
+    else if (char === ')' || (!markdown && /[\s`，。！？、；：）】\]》」』”’｜]/.test(char))) break
+  }
+  // 标点留给后续正文，避免吞掉签名中的 &amp; 等完整实体。
+  if (!markdown) {
+    while (end > start && /[.,!?:;}]/.test(text[end - 1])) {
+      if (text[end - 1] === ';' && /&(?:amp|quot|lt|gt|#39);$/.test(text.slice(end - 6, end))) break
+      end--
+    }
+    const marker = text.slice(Math.max(0, start - 2), start).match(/(\*{1,2}|_{1,2})$/)?.[0]
+    if (marker && text.endsWith(marker, end)) end -= marker.length
+  }
+  return end
+}
+
+function documentLabel(url) {
+  try {
+    const name = decodeURIComponent(url.pathname.slice(url.pathname.lastIndexOf('/') + 1)).trim()
+    if (name.length >= 2 && name.length <= 48 && /[a-z\d\u3400-\u9fff]/i.test(name)
+      && !/[\u0000-\u001f\u007f-\u009f/\\?#<>]/.test(name) && !/^[a-f\d-]{24,}(\.\w+)?$/i.test(name)) {
+      return escapeHtml(name)
+    }
+  } catch {
+    // 非 UTF-8 路径仍可访问，解码失败时不回显原始地址。
+  }
+  return '打开参考文档'
+}
+
+function linkHtml(target, label, depth) {
+  // 链接文字本身偶尔也是签名地址，不能直接展示或递归生成嵌套的 a 标签。
+  const labelHtml = label && !/https?:\/\//i.test(label) ? inline(label, depth + 1) : ''
+  const raw = target.replace(/&amp;/g, '&')
+  const invalid = labelHtml || '无效链接'
+  if (!/^https?:\/\/[^/?#]/i.test(raw) || /[\s\u0000-\u001f\u007f-\u009f"'<>\\`]|&(?:quot|#39|lt|gt);/i.test(raw)) return invalid
+  let url
+  try {
+    url = new URL(raw)
+  } catch {
+    return invalid
+  }
+  // URL 对象仅用于校验和取文件名，保留 OSS 原签名的编码、参数顺序及加号。
+  const safeHref = escapeHtml(raw)
+  return `<a class="ai-link" href="${safeHref}" target="_blank" rel="noopener noreferrer">${labelHtml || documentLabel(url)}<span class="ai-link-ext" aria-hidden="true">↗</span></a>`
+}
+
+function formatEmphasis(text, depth) {
   if (depth > 8) return text
-  // 输入已经转义；生成的标签不再进入匹配，代码片段不会被二次解释为 Markdown。
-  const pattern = /(`+)([^`]*?)\1|\*\*([^\n]+?)\*\*|__([^\n]+?)__|\*([^*\n]+?)\*|_([^_\n]+?)_/g
+  return text.replace(/\*\*([^\n]+?)\*\*|__([^\n]+?)__|\*([^*\n]+?)\*|_([^_\n]+?)_/g, (_, bold, strong, italic, emphasis) => {
+    const tag = bold || strong ? 'strong' : 'em'
+    return `<${tag}>${formatEmphasis(bold || strong || italic || emphasis, depth + 1)}</${tag}>`
+  })
+}
+
+function inline(text, depth = 0) {
+  // 原文中的尖括号已经转义，可用 <序号> 暂存代码和链接。先隔离完整地址，
+  // 避免外层强调被签名里的下划线截断，也不让生成的 HTML 再参与 Markdown 匹配。
+  const pattern = /(`+)([^`]*?)\1|\[([^\[\]\n]*)\]\(|https?:\/\//gi
+  const tokens = []
   let result = ''
   let offset = 0
   let match
   while ((match = pattern.exec(text))) {
-    result += text.slice(offset, match.index)
-    if (match[1]) result += `<code>${match[2]}</code>`
-    else if (match[3] || match[4]) result += `<strong>${inline(match[3] || match[4], depth + 1)}</strong>`
-    else result += `<em>${inline(match[5] || match[6], depth + 1)}</em>`
+    const [, fence, code, label] = match
+    let html
+    if (fence) {
+      html = `<code>${code}</code>`
+    } else {
+      const markdown = label !== undefined
+      const start = markdown ? pattern.lastIndex : match.index
+      const end = linkEnd(text, start, markdown)
+      if (markdown && text[end] !== ')') {
+        // 未闭合时仍检查文字中的裸网址，避免回显把签名地址当作标题的模型输出。
+        pattern.lastIndex = match.index + 1
+        continue
+      }
+      html = linkHtml(text.slice(start, end), label?.trim(), depth)
+      pattern.lastIndex = markdown ? end + 1 : end
+    }
+    result += text.slice(offset, match.index) + `<${tokens.length}>`
+    tokens.push(html)
     offset = pattern.lastIndex
   }
-  return result + text.slice(offset)
+  return formatEmphasis(result + text.slice(offset), depth).replace(/<(\d+)>/g, (_, index) => tokens[index])
 }
 
 function cells(line) {
@@ -75,12 +153,12 @@ function tableSeparator(line) {
 }
 
 function paragraphHtml(lines, listItem) {
-  let first = inline(lines[0])
+  let first
   const pair = listItem && lines[0].match(/^([^：:\n]{2,14})(?:：\s*|:\s+)(.+)$/)
   // 只在已转义的原文上识别键值，不重写生成的标签，也不把 URL 协议当作字段名。
-  if (pair && !/^[a-z][a-z\d+.-]*:\s*\/\//i.test(lines[0])) {
+  if (pair && !/[\[\](]/.test(pair[1]) && !/^[a-z][a-z\d+.-]*:\s*\/\//i.test(lines[0])) {
     first = `<span class="ai-kv-key">${inline(pair[1])}</span><span class="ai-kv-sep">：</span><span class="ai-kv-val">${inline(pair[2])}</span>`
-  }
+  } else first = inline(lines[0])
   const content = [first, ...lines.slice(1).map(line => inline(line))].join('<br>')
   const subhead = /^<strong>(?:(?!<\/?strong>).)+<\/strong>$/.test(content) && !content.includes('<br>')
   return `<p${subhead ? ' class="ai-subhead"' : ''}>${content}</p>`

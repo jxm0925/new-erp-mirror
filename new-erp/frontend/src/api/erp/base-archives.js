@@ -39,6 +39,7 @@ export const setArchiveStatus = (kind, row, enabled) => {
 export const deleteProductCategory = id => deleteEntity('categories', id)
 
 export const deleteArchive = (kind, row) => {
+  if (kind === 'business-lines') return api.delete(`/v1/erp/master/business-lines/${row.id}`, { data: { expected_version: row.business_version } })
   if (kind === 'customer-pools') return deleteCrmCustomerPool(row)
   if (kind === 'crm-source-channels') return api.delete(`${sourceChannels}/${row.id}`, { data: { expected_version: row.business_version } })
   if (kind === 'categories') return deleteProductCategory(row.id)

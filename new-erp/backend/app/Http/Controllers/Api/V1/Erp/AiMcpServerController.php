@@ -66,7 +66,7 @@ final class AiMcpServerController extends Controller
             } elseif (!$rpc && $toolCode === null) {
                 $response = $this->document($request, $this->catalog($token, $actor, $permissions));
             } else {
-                $body = $this->body($request);
+                $body = $this->body($request, $toolCode);
                 if ($rpc) {
                     $id = $body->id ?? null;
                     if (!is_int($id) && !is_string($id)) $id = null;
@@ -111,12 +111,22 @@ final class AiMcpServerController extends Controller
         return strcasecmp($origin, $origins[0]) === 0;
     }
 
-    private function body(Request $request): mixed
+    private function body(Request $request, ?string $toolCode): mixed
     {
         $raw = $request->getContent();
-        if (!$request->isJson() || strlen($raw) > 65536) throw new JsonException();
+        if (!$request->isJson() || strlen($raw) > 2 * 1024 * 1024) throw new JsonException();
         // 保留对象/数组的区别，尤其是空 arguments 对象；不能合并 query string 或取 Laravel 转换后的表单输入。
-        return json_decode($raw, false, 32, JSON_THROW_ON_ERROR);
+        $body = json_decode($raw, false, 32, JSON_THROW_ON_ERROR);
+        if (strlen($raw) > 65536) {
+            // 录入表单支持十万字沟通内容，计入 Unicode 转义后的体积。其他工具和提交令牌仍限 64 KiB。
+            $prepare = $toolCode !== null
+                ? $toolCode === AiToolRegistry::CRM_LEAD_WRITE && ($body->action ?? null) === 'prepare'
+                : ($body->method ?? null) === 'tools/call'
+                    && ($body->params->name ?? null) === str_replace('.', '_', AiToolRegistry::CRM_LEAD_WRITE)
+                    && ($body->params->arguments->action ?? null) === 'prepare';
+            if (!$prepare) throw new JsonException();
+        }
+        return $body;
     }
 
     private function catalog(AiAccessToken $token, object $actor, array $permissions): array
@@ -190,11 +200,27 @@ final class AiMcpServerController extends Controller
         if (!$tool) {
             return [$rpc ? $this->rpcError($id, -32602, '工具不可用。') : $this->error('工具不可用。', 403), 'tool_denied'];
         }
-        if (!$this->matchesSchema($arguments, $tool['parameters']['properties'])) {
-            return [$rpc ? $this->rpcError($id, -32602, '工具参数不符合定义。') : $this->error('工具参数不符合定义。', 422), 'invalid_params'];
+        if (!$this->matchesSchema($arguments, $tool['parameters'])) {
+            $message = '工具参数不符合定义。';
+            if (in_array($tool['code'], AiToolRegistry::CRM_LEAD_ACTION_TOOLS, true)) {
+                $message = match ($arguments->action ?? null) {
+                    'commit' => '提交时只能传 action 和有效的 confirmation_token，修改任何字段必须重新调用 prepare 校验并再次向用户确认。',
+                    'prepare' => '线索参数不符合定义，请核对字段名称、类型、长度和取值范围。',
+                    default => '必须指定 action 为 prepare 或 commit。',
+                };
+            }
+            return [$rpc ? $this->rpcError($id, -32602, $message) : $this->error($message, 422), 'invalid_params'];
         }
         $execution = $this->tools->execute($tool['code'], (array) $arguments, $actor, $permissions, $token->max_security_level, $token->allowed_tools_json);
         $trace = $execution['trace_summary'];
+        // 线索业务错误已由 Registry 脱敏，保留拒绝、版本冲突、字段错误的区别，审计仍只记分类。
+        if (isset($trace['business_status'])) {
+            $status = $trace['business_status'];
+            $error = match ($status) { 403 => 'tool_denied', 409 => 'lead_conflict', default => 'invalid_params' };
+            return [$rpc ? $this->rpcResult($id, [
+                'content' => [['type' => 'text', 'text' => $execution['payload_for_llm']]], 'isError' => true,
+            ]) : $this->error($trace['summary'], $status), $error];
+        }
         if ($trace['denied']) {
             return [$rpc ? $this->rpcError($id, -32602, '工具不可用。') : $this->error('工具不可用。', 403), 'tool_denied'];
         }
@@ -202,30 +228,23 @@ final class AiMcpServerController extends Controller
             return [$rpc ? $this->rpcError($id, -32602, '工具参数不合法。') : $this->error('工具参数不合法。', 422), 'invalid_params'];
         }
         $error = $trace['ok'] ? null : 'tool_failed';
-        // 只使用 Registry 已脱敏、截断的 JSON。工具业务失败走 MCP isError，保留与协议错误的区别。
+        // 只使用 Registry 已脱敏的 JSON。工具业务失败走 MCP isError，保留与协议错误的区别。
         if ($rpc) {
             return [$this->rpcResult($id, [
                 'content' => [['type' => 'text', 'text' => $execution['payload_for_llm']]], 'isError' => !$trace['ok'],
             ]), $error];
         }
-        if ($error) return [$this->error('读取工具失败。', 502), $error];
+        if ($error) {
+            $message = in_array($tool['code'], AiToolRegistry::CRM_LEAD_ACTION_TOOLS, true) ? $trace['summary'] : '读取工具失败。';
+            return [$this->error($message, 502), $error];
+        }
         return [$this->json(['data' => json_decode($execution['payload_for_llm'], false, 128, JSON_THROW_ON_ERROR)]), null];
     }
 
-    /** 外部入口只接受公开目录约定的 JSON 标量，不能把 true、数字字符串等按表单规则转换为数字。 */
-    private function matchesSchema(mixed $arguments, array $properties): bool
+    /** 原始 arguments 必须为 JSON 对象，嵌套数组保留 JSON 原生类型并按同一套工具定义逐项检查。 */
+    private function matchesSchema(mixed $arguments, array $schema): bool
     {
-        if (!is_object($arguments)) return false;
-        foreach ($arguments as $key => $value) {
-            $definition = $properties[$key] ?? [];
-            $valid = match ($definition['type'] ?? null) {
-                'integer' => is_int($value) && $value >= ($definition['minimum'] ?? PHP_INT_MIN) && $value <= ($definition['maximum'] ?? PHP_INT_MAX),
-                'string' => is_string($value) && (!isset($definition['enum']) || in_array($value, $definition['enum'], true)),
-                default => false,
-            };
-            if (!$valid) return false;
-        }
-        return true;
+        return is_object($arguments) && AiToolRegistry::matchesParameters((array) $arguments, $schema);
     }
 
     private function schema(array $tool): array
@@ -239,21 +258,26 @@ final class AiMcpServerController extends Controller
     {
         $paths = [];
         foreach ($catalog as $code => $tool) {
+            $leadAction = in_array($code, AiToolRegistry::CRM_LEAD_ACTION_TOOLS, true);
             $paths['/api/v1/erp/ai/tools/'.$code.'/invoke'] = ['post' => [
                 'operationId' => str_replace('.', '_', $code), 'summary' => $tool['name'], 'description' => $tool['description'],
                 'requestBody' => ['required' => true, 'content' => ['application/json' => ['schema' => $this->schema($tool)]]],
                 'responses' => [
-                    '200' => ['description' => '只读查询结果', 'content' => ['application/json' => ['schema' => [
+                    '200' => ['description' => $leadAction ? '校验清单或确认提交结果，ready_to_confirm 为 false 时禁止确认' : '只读查询结果',
+                        'content' => ['application/json' => ['schema' => [
                         'type' => 'object', 'properties' => ['data' => ['type' => 'object']],
                     ]]]],
                     '401' => ['description' => '接入密钥无效'], '403' => ['description' => '访问被拒绝'],
                     '422' => ['description' => '参数错误'], '429' => ['description' => '调用过于频繁'],
-                    '502' => ['description' => '工具查询失败'], '503' => ['description' => '服务暂不可用'],
-                ],
+                    '502' => ['description' => '工具执行失败'], '503' => ['description' => '服务暂不可用'],
+                ] + ($leadAction ? ['409' => ['description' => '线索状态变化或客户冲突，请重新校验']] : []),
             ]];
         }
         return $this->json([
-            'openapi' => '3.1.0', 'info' => ['title' => '简谈 ERP 只读工具', 'version' => '1.0.0'],
+            'openapi' => '3.1.0', 'info' => [
+                'title' => '简谈 ERP 只读查询与线索两步确认工具', 'version' => '1.1.0',
+                'description' => '已授权的线索录入、修改与分配须先查询清单和选项，再用 action=prepare 校验。只有 ready_to_confirm 为 true 时才可完整展示 confirmation_summary 请用户确认。用户明确确认后，5 分钟内仅传 action=commit 和一次性 confirmation_token。修改任何字段必须重新校验和确认。',
+            ],
             'servers' => [['url' => $this->tokens->publicOrigin($request)]],
             'components' => ['securitySchemes' => ['BearerAuth' => ['type' => 'http', 'scheme' => 'bearer']]],
             'security' => [['BearerAuth' => []]], 'paths' => (object) $paths,

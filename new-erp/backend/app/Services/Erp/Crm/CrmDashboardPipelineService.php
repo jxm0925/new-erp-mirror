@@ -20,6 +20,7 @@ final class CrmDashboardPipelineService
         'proposal' => '方案推进', 'negotiation' => '谈判确认', 'won' => '确认成交'];
     private ?array $funnelCatalog = null;
     private ?array $salesDepartments = null;
+    private array $businessTemplates = [];
     private const KINDS = ['pipeline_stage', 'pipeline_stalled', 'pipeline_overdue_followup', 'pipeline_overdue_close',
         'pipeline_active', 'pipeline_lost', 'pipeline_won', 'pipeline_unknown_stage_age', 'cohort_stage', 'cohort_conversion',
         'contact_due', 'contact_completed', 'contact_overdue', 'contact_due_soon', 'contact_pending_accept',
@@ -39,13 +40,13 @@ final class CrmDashboardPipelineService
     public function pipeline(object $actor, array $filters): array
     {
         $base = $this->scope->opportunities($actor, $filters);
-        [$stages, $dwell] = $this->currentStages($base, $filters);
+        [$stages, $dwell] = $this->currentStages($actor, $base, $filters);
         $summary = [];
         foreach (['active', 'stalled', 'overdue_followup', 'overdue_close', 'lost', 'won', 'unknown_stage_age'] as $key) {
             $kind = 'pipeline_'.$key;
-            $summary[$key] = $this->metric($base ? $this->opportunityQuery($base, $kind, $filters)->count() : null, $kind);
+            $summary[$key] = $this->metric($base ? $this->opportunityQuery($actor, $base, $kind, $filters)->count() : null, $kind);
         }
-        $lost = $base ? $this->opportunityQuery($base, 'pipeline_lost', $filters)->selectRaw("NULLIF(TRIM(lost_reason), '') AS reason, COUNT(*) AS total")
+        $lost = $base ? $this->opportunityQuery($actor, $base, 'pipeline_lost', $filters)->selectRaw("NULLIF(TRIM(lost_reason), '') AS reason, COUNT(*) AS total")
             ->groupByRaw("NULLIF(TRIM(lost_reason), '')")->orderByDesc('total')->get()->map(fn ($row) => [
                 'key' => $row->reason, 'name' => $row->reason ?? '未填写', 'count' => (int) $row->total,
                 'query' => ['kind' => 'pipeline_lost'] + ($row->reason === null ? ['dimension_empty' => true] : ['lost_reason' => $row->reason]),
@@ -57,12 +58,12 @@ final class CrmDashboardPipelineService
     }
 
     /** 阶段与币种一次分组，模板增多也不能逐阶段重新扫描商机。 */
-    private function currentStages(?Builder $base, array $filters): array
+    private function currentStages(object $actor, ?Builder $base, array $filters): array
     {
-        $display = $this->displayTemplate($filters);
-        $enabledCodes = array_column($this->templates->enabledTemplates(), 'code');
-        $definitions = $display ? $this->templateStages($display) : array_values(array_filter($this->catalog()['native_stages'],
-            fn ($stage) => in_array($stage['template_code'], $enabledCodes, true)));
+        $display = $this->displayTemplate($actor, $filters);
+        $templates = $display ? [$display['code'] => $display] : $this->actorTemplates($actor);
+        // 仅为适用模板补零。实际聚合到的停用模板或历史阶段由下方 keyFor 补回。
+        $definitions = array_filter($this->catalog()['native_stages'], fn ($stage) => isset($templates[$stage['template_code']]));
         $groups = [];
         foreach ($definitions as $stage) if ($stage['scope'] === 'opportunity') $groups[$stage['key']] = ['name' => $stage['label'], 'count' => 0,
             'amounts' => [], 'known' => 0, 'days' => 0, 'max' => null];
@@ -148,7 +149,7 @@ final class CrmDashboardPipelineService
         if (in_array($kind, ['cohort_stage', 'cohort_conversion'], true)) {
             abort_unless($this->scope->leads($actor, $filters), 403, '没有查看线索的权限。');
             $stage = (string) ($filters['stage'] ?? 'recorded');
-            $definition = $this->stageForQuery($stage, $filters);
+            $definition = $this->stageForQuery($actor, $stage, $filters);
             abort_unless($definition, 422, '请选择有效的推进阶段。');
             $facts = $kind === 'cohort_stage' ? $this->cohortFacts($actor, $filters)->where('reached_'.$definition['alias'], 1)
                 : $this->conversionQuery($actor, $filters, $filters['conversion_bucket'] ?? 'total');
@@ -158,7 +159,7 @@ final class CrmDashboardPipelineService
         if (str_starts_with($kind, 'pipeline_')) {
             $base = $this->scope->opportunities($actor, $filters);
             abort_unless($base, 403, '没有查看商机的权限。');
-            return $this->opportunityQuery($base, $kind, $filters)->orderBy('stage_entered_at')->orderBy('id')
+            return $this->opportunityQuery($actor, $base, $kind, $filters)->orderBy('stage_entered_at')->orderBy('id')
                 ->paginate($this->perPage($filters))->through(fn ($row) => $this->presentOpportunity($row, $actor));
         }
         abort_unless($this->canContact($actor, $filters), 403, '没有查看跟进对象的权限。');
@@ -222,7 +223,7 @@ final class CrmDashboardPipelineService
     private function funnel(object $actor, array $filters): array
     {
         $can = $this->scope->leads($actor, $filters) !== null;
-        $template = $this->displayTemplate($filters);
+        $template = $this->displayTemplate($actor, $filters);
         $row = $can ? $this->aggregateFunnel($this->cohortFacts($actor, $filters))->first() : null;
         return ['can' => $can, 'cohort_from' => $filters['cohort_from'] ?? $filters['date_from'] ?? null,
             'cohort_to' => $filters['cohort_to'] ?? $filters['date_to'] ?? null, 'observed_on' => $this->observedOn($filters)->toDateString(),
@@ -279,16 +280,26 @@ final class CrmDashboardPipelineService
         return array_values(array_filter($this->catalog()['native_stages'], fn ($stage) => $stage['template_code'] === $template['code']));
     }
 
-    private function displayTemplate(array $filters): ?array
+    private function displayTemplate(object $actor, array $filters): ?array
     {
         $department = $filters['department_legacy_id'] ?? $filters['group_legacy_id'] ?? null;
         if ($department) return $this->templates->resolveForDepartment((int) $department);
         if (!empty($filters['sales_user_legacy_id'])) return $this->templates->resolveForDepartment($this->salesDepartment($filters['sales_user_legacy_id']));
-        $default = $this->templates->defaultTemplate();
-        foreach ($this->templates->stageCatalogPayload()['stage_template_departments'] as $department) {
-            if ($this->templates->resolveForDepartment((int) $department['legacy_id'])['code'] !== $default['code']) return null;
+        $templates = $this->actorTemplates($actor);
+        return count($templates) === 1 ? reset($templates) : null;
+    }
+
+    private function actorTemplates(object $actor): array
+    {
+        $userId = (int) $actor->legacy_id;
+        if (isset($this->businessTemplates[$userId])) return $this->businessTemplates[$userId];
+        $ids = $this->scope->actorBusinessDepartmentIds($actor) ?? $this->scope->visibleDepartments($actor);
+        $templates = [];
+        foreach ($ids as $id) {
+            $template = $this->templates->resolveForDepartment($id);
+            $templates[$template['code']] = $template;
         }
-        return $default;
+        return $this->businessTemplates[$userId] = $templates;
     }
 
     private function salesDepartment(?int $userId): ?int
@@ -304,9 +315,9 @@ final class CrmDashboardPipelineService
         return empty($this->salesDepartments[$userId]) ? null : (int) $this->salesDepartments[$userId];
     }
 
-    private function stageForQuery(string $key, array $filters): ?array
+    private function stageForQuery(object $actor, string $key, array $filters): ?array
     {
-        $template = $this->displayTemplate($filters);
+        $template = $this->displayTemplate($actor, $filters);
         $definitions = $template ? $this->templateStages($template) : $this->catalog()['milestones'];
         foreach (array_merge($definitions, $this->catalog()['stages']) as $stage) {
             if ($stage['key'] === $key || in_array($key, $stage['values'] ?? [], true)) return $stage;
@@ -471,7 +482,7 @@ final class CrmDashboardPipelineService
         return $query;
     }
 
-    private function opportunityQuery(Builder $base, string $kind, array $filters): Builder
+    private function opportunityQuery(object $actor, Builder $base, string $kind, array $filters): Builder
     {
         $query = clone $base;
         if ($kind === 'pipeline_lost') {
@@ -484,7 +495,7 @@ final class CrmDashboardPipelineService
         $query->where('status', 'open');
         if ($kind === 'pipeline_stage') {
             $key = (string) ($filters['stage'] ?? 'step_4_solution');
-            $definition = $this->stageForQuery($key, $filters);
+            $definition = $this->stageForQuery($actor, $key, $filters);
             if ($definition && $definition['scope'] === 'opportunity') {
                 $codes = array_column(array_filter($this->catalog()['native_stages'], fn ($stage) => $stage['key'] === $definition['key']), 'code');
                 $source = (clone $base)->select(['id', 'stage', 'department_legacy_id'])->toBase();
@@ -629,7 +640,7 @@ final class CrmDashboardPipelineService
         return $opportunity->only(['opportunity_no', 'stage', 'status', 'stage_entered_at', 'expected_amount', 'currency', 'expected_close_date', 'last_contact_at', 'next_contact_at', 'next_plan', 'lost_reason', 'won_at']) + [
             'target_type' => 'opportunity', 'target_id' => (int) $opportunity->id, 'customer_id' => (int) $opportunity->customer_id,
             'customer_name' => $opportunity->customer_name, 'title' => $opportunity->name, 'owner_legacy_id' => (int) $opportunity->owner_legacy_id,
-            'owner_name' => $opportunity->owner_name, 'stage_label' => $this->stageForQuery($opportunity->stage, ['department_legacy_id' => $opportunity->department_legacy_id])['label'] ?? $opportunity->stage,
+            'owner_name' => $opportunity->owner_name, 'stage_label' => $this->stageForQuery($actor, $opportunity->stage, ['department_legacy_id' => $opportunity->department_legacy_id])['label'] ?? $opportunity->stage,
             'stage_days' => $opportunity->stage_entered_at && $opportunity->stage_entered_at->lte($stageEnd) ? (int) $opportunity->stage_entered_at->diffInDays($stageEnd) : null,
             'delegated' => $this->opportunities->delegated($opportunity, $actor),
             'delegated_owner' => $this->opportunities->delegated($opportunity, $actor) ? ['id' => (int) $opportunity->owner_legacy_id, 'name' => $opportunity->owner_name] : null,

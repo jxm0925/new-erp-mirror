@@ -1,41 +1,20 @@
 <template>
   <div class="archive-department-picker">
-    <el-input
-      v-model="keyword"
-      size="small"
-      prefix-icon="el-icon-search"
-      placeholder="搜索部门名称"
-      clearable
-      @input="$refs.tree.filter($event.trim())"
-    />
-    <el-tree
-      ref="tree"
-      node-key="id"
-      :data="tree"
-      :default-checked-keys="value"
-      :filter-node-method="matches"
-      :props="{ label: 'name', disabled: isDisabled }"
-      :expand-on-click-node="false"
-      default-expand-all
-      show-checkbox
-      check-strictly
-      check-on-click-node
-      empty-text="无匹配部门"
-      @check="changeSelection"
-    />
-    <div v-if="value.length" class="selected-departments">
-      <el-tag
-        v-for="id in value"
-        :key="id"
-        :closable="!disabled"
-        :type="isDisabled(byId.get(id)) ? 'info' : 'success'"
-        size="small"
-        @close="remove(id)"
-      >
-        {{ byId.get(id) ? byId.get(id).name : '部门 ' + id }}{{ byId.get(id) && byId.get(id).selectable ? '' : '（已失效）' }}
-      </el-tag>
-    </div>
-    <div class="scope-help">不选部门表示全公司通用。选择上级部门时，下级部门也可使用。</div>
+    <el-radio-group v-if="companyAdmin" :value="level" :disabled="disabled" @input="changeLevel">
+      <el-radio label="company">公司级（全公司通用）</el-radio>
+      <el-radio label="department">部门级（指定单个部门）</el-radio>
+    </el-radio-group>
+    <template v-if="level === 'department'">
+      <span v-if="!companyAdmin && departments.length === 1" class="department-name">{{ departments[0].name }}</span>
+      <el-select v-else :value="selectedId" size="small" filterable placeholder="请选择所属部门"
+        :disabled="disabled" @input="$emit('input', [$event])">
+        <el-option v-for="item in departments" :key="item.id" :value="item.id" :label="item.pathLabel">
+          <span :style="{ paddingLeft: item.depth * 12 + 'px' }">{{ item.branchPrefix }}{{ item.name }}</span>
+        </el-option>
+      </el-select>
+    </template>
+    <div v-if="!level" class="scope-help">历史配置绑定了多个部门，请改为公司级或指定一个部门。</div>
+    <div v-else-if="level === 'department'" class="scope-help">下级部门自动继承此配置。</div>
   </div>
 </template>
 
@@ -43,79 +22,67 @@
 export default {
   name: 'ArchiveDepartmentPicker',
   props: {
+    companyAdmin: Boolean,
     departments: { type: Array, required: true },
     value: { type: Array, required: true },
     disabled: Boolean
   },
-  data: () => ({ keyword: '' }),
+  data () {
+    const level = this.companyAdmin && !this.value.length ? 'company' : 'department'
+    return { level: this.value.length > 1 ? '' : level }
+  },
   computed: {
-    byId () { return new Map(this.departments.map(item => [item.id, item])) },
-    tree () {
-      // 复用已防环的部门遍历顺序，按深度挂接，避免脏父 ID 把环带入 el-tree。
-      const roots = []
-      const path = [roots]
-      this.departments.forEach(item => {
-        const node = { ...item, children: [] }
-        path[item.depth].push(node)
-        path[item.depth + 1] = node.children
-      })
-      return roots
+    selectedId () {
+      return this.departments.some(item => item.id === this.value[0]) ? this.value[0] : null
     }
   },
   methods: {
-    isDisabled (node) { return this.disabled || !node?.selectable },
-    matches (keyword, node) { return !keyword || node.name.toLowerCase().includes(keyword.toLowerCase()) },
-    changeSelection (_, { checkedKeys }) {
-      if (this.disabled) return
-      // 历史绑定可能已从部门树消失，只在明确点击对应标签的关闭按钮时解除。
-      const historical = this.value.filter(id => this.isDisabled(this.byId.get(id)))
-      const selected = checkedKeys.filter(id => !this.isDisabled(this.byId.get(id)))
-      this.$emit('input', [...historical, ...selected])
+    changeLevel (level) {
+      this.level = level
+      this.$emit('input', [])
     },
-    remove (id) {
-      if (this.disabled) return
-      this.$refs.tree.setChecked(id, false, false)
-      this.$emit('input', this.value.filter(value => value !== id))
+    validate () {
+      // 部门级尚未选择时同样是空数组，必须阻止保存，避免误建为公司级。
+      if (this.level === 'company' && this.companyAdmin && !this.value.length) return true
+      if (this.level === 'department' && this.value.length === 1 && this.selectedId) return true
+      this.$message.warning(this.level ? '请选择所属部门' : '请选择公司级或指定单个部门')
+      return false
     }
   }
 }
 </script>
 
 <style scoped>
-.archive-department-picker {
+.archive-department-picker,
+.archive-department-picker .el-radio-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   min-width: 0;
+  gap: 8px 16px;
   box-sizing: border-box;
 }
-.el-tree {
-  max-height: min(22vh, 180px);
-  margin-top: 6px;
-  padding: 4px;
-  overflow: auto;
-  border: 1px solid #e2e8f0;
-  border-radius: 4px;
+.archive-department-picker .el-radio-group {
+  width: 100%;
+  min-height: 32px;
 }
-.el-tree ::v-deep .el-tree-node__content {
-  height: auto;
-  min-height: 28px;
-  white-space: normal;
-  overflow-wrap: anywhere;
+.archive-department-picker .el-radio {
+  margin-right: 0;
 }
-.el-tree ::v-deep .el-tree-node__content:hover {
-  background-color: #f0fdf4;
+.archive-department-picker ::v-deep .el-radio:focus:not(.is-focus):not(:active):not(.is-disabled) .el-radio__inner {
+  box-shadow: 0 0 0 2px #008b4b;
 }
-.selected-departments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
+.archive-department-picker .el-select {
+  width: 100%;
+  max-width: 360px;
+  min-width: 0;
 }
-.selected-departments .el-tag {
-  height: auto;
-  white-space: normal;
+.department-name {
+  color: #334155;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
 .scope-help {
-  margin-top: 6px;
   font-size: 12px;
   line-height: 1.5;
   color: #64748b;

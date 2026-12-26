@@ -1,12 +1,15 @@
 <template>
-  <section class="proposal-card" :class="{ enlarged }" aria-label="方案书成品预览">
+  <section class="proposal-card" :class="{ enlarged }" :aria-label="previewTitle">
     <div v-if="card.valid !== true" class="proposal-warning" role="alert">
       <i class="el-icon-warning-outline" aria-hidden="true"></i>
       {{ card.message || '方案书结构不完整，请点击重新生成或继续生成。' }}
     </div>
     <template v-else>
       <header v-if="!enlarged" class="proposal-toolbar">
-        <strong><i class="el-icon-document" aria-hidden="true"></i> 方案书成品预览 · {{ card.template_code }}</strong>
+        <div class="proposal-heading">
+          <strong><i class="el-icon-document" aria-hidden="true"></i> {{ card.is_draft ? '方案书' : previewTitle }} · {{ card.template_code }}</strong>
+          <span v-if="card.is_draft" class="proposal-draft">草稿预览 · 发送前请核对型号与报价</span>
+        </div>
         <div class="proposal-actions">
           <button type="button" class="proposal-button" @click="preview = true">
             <i class="el-icon-zoom-in" aria-hidden="true"></i> 放大预览
@@ -207,7 +210,7 @@
       </article>
 
       <el-dialog v-if="!enlarged" class="proposal-dialog" top="0" append-to-body :close-on-click-modal="false"
-        :visible.sync="preview" title="方案书成品预览" width="1000px">
+        :visible.sync="preview" :title="previewTitle" width="1000px">
         <ai-proposal-card v-if="preview" :card="card" enlarged />
         <div slot="footer" class="proposal-actions">
           <button type="button" class="proposal-button" @click="preview = false">关闭</button>
@@ -521,6 +524,9 @@ export default {
   },
   data: () => ({ preview: false }),
   computed: {
+    previewTitle() {
+      return this.card.is_draft ? '方案书草稿预览' : '方案书成品预览'
+    },
     itemized() {
       return this.card.quote_mode === 'itemized'
     },
@@ -595,6 +601,7 @@ export default {
   border-radius: inherit;
 }
 .proposal-toolbar,
+.proposal-heading,
 .proposal-actions {
   display: flex;
   flex-wrap: wrap;
@@ -609,6 +616,15 @@ export default {
   color: #006334;
   font-size: 13px;
   justify-content: space-between;
+}
+.proposal-draft {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fde68a;
+  font-size: 12px;
+  line-height: 1.5;
 }
 .proposal-actions {
   margin-left: auto;

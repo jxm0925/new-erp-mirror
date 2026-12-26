@@ -21,13 +21,39 @@ final class CrmDepartmentScope
     /** 列表、候选和写入共用同一条件。没有所属部门的记录只能新选通用项。 */
     public static function constrain(Builder|QueryBuilder $query, ?int $departmentLegacyId): void
     {
-        $path = app(CrmStageTemplateService::class)->departmentPath($departmentLegacyId);
+        self::constrainMany($query, $departmentLegacyId === null ? [] : [$departmentLegacyId]);
+    }
+
+    public static function constrainMany(Builder|QueryBuilder $query, array $departmentLegacyIds): void
+    {
+        $templates = app(CrmStageTemplateService::class);
+        $path = [];
+        foreach (self::ids($departmentLegacyIds) as $departmentId) {
+            foreach ($templates->departmentPath($departmentId) as $id) $path[$id] = $id;
+        }
         $query->where(function ($scope) use ($path) {
             $scope->whereNull('department_legacy_ids')->orWhereJsonLength('department_legacy_ids', 0);
             foreach ($path as $id) {
                 $scope->orWhereJsonContains('department_legacy_ids', $id);
             }
         });
+    }
+
+    /** 工作台只取本人归属，看板还可合入已按各模块权限筛过的记录部门。 */
+    public static function activeForUser(int $userId, array $recordDepartmentIds = []): array
+    {
+        $memberships = DB::table('erp_department_users')->where('user_legacy_id', $userId)->select('department_legacy_id');
+        $today = today()->toDateString();
+        $sales = DB::table('erp_business_staff')->where('user_legacy_id', $userId)
+            ->where('staff_type', 'sales')->where('status', 'enabled')
+            ->where(fn ($q) => $q->whereNull('effective_from')->orWhere('effective_from', '<=', $today))
+            ->where(fn ($q) => $q->whereNull('effective_to')->orWhere('effective_to', '>=', $today))
+            ->select('department_legacy_id');
+
+        return DB::table('erp_departments')->whereNull('deleted_at')->where('status', 'normal')
+            ->where(fn ($q) => $q->whereIn('legacy_id', $memberships)->orWhereIn('legacy_id', $sales)
+                ->orWhereIn('legacy_id', $recordDepartmentIds))
+            ->orderBy('legacy_id')->pluck('legacy_id')->map(fn ($id) => (int) $id)->all();
     }
 
     public static function validateNewBindings(array $ids, array|string|null $current): void

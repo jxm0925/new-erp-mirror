@@ -1002,6 +1002,7 @@ Route::prefix('v1/erp/master')->group(function () {
     Route::post('crm-stage-templates', [\App\Http\Controllers\Api\V1\Erp\CrmStageTemplateController::class, 'store']);
     Route::put('crm-stage-templates/{id}', [\App\Http\Controllers\Api\V1\Erp\CrmStageTemplateController::class, 'update'])->whereNumber('id');
     Route::post('crm-stage-templates/{id}/toggle', [\App\Http\Controllers\Api\V1\Erp\CrmStageTemplateController::class, 'toggle'])->whereNumber('id');
+    Route::delete('crm-stage-templates/{id}', [\App\Http\Controllers\Api\V1\Erp\CrmStageTemplateController::class, 'destroy'])->whereNumber('id');
     Route::get('crm-source-channels', [\App\Http\Controllers\Api\V1\Erp\CrmSourceChannelController::class, 'index']);
     Route::post('crm-source-channels', [\App\Http\Controllers\Api\V1\Erp\CrmSourceChannelController::class, 'store']);
     Route::put('crm-source-channels/{id}', [\App\Http\Controllers\Api\V1\Erp\CrmSourceChannelController::class, 'update'])->whereNumber('id');
@@ -1017,6 +1018,7 @@ Route::prefix('v1/erp/master')->group(function () {
     Route::post('business-lines', [\App\Http\Controllers\Api\V1\Erp\BusinessLineController::class, 'store']);
     Route::put('business-lines/{id}', [\App\Http\Controllers\Api\V1\Erp\BusinessLineController::class, 'update'])->whereNumber('id');
     Route::post('business-lines/{id}/status', [\App\Http\Controllers\Api\V1\Erp\BusinessLineController::class, 'status'])->whereNumber('id');
+    Route::delete('business-lines/{id}', [\App\Http\Controllers\Api\V1\Erp\BusinessLineController::class, 'destroy'])->whereNumber('id');
     Route::get('carriers', [\App\Http\Controllers\Api\V1\Erp\CarrierController::class, 'index']);
     Route::post('carriers', [\App\Http\Controllers\Api\V1\Erp\CarrierController::class, 'store']);
     Route::put('carriers/{id}', [\App\Http\Controllers\Api\V1\Erp\CarrierController::class, 'update'])->whereNumber('id');

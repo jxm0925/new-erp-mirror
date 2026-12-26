@@ -109,29 +109,61 @@ class ErpRbacSeeder extends Seeder
         });
     }
 
-    /** 升级时只补基础档案角色。重跑安装 Seeder 时保留管理员之后手工撤销的授权。 */
+    /** 独立安装和首次登录共用同一入口。只给本次新建的按钮或新角色设置默认授权。 */
     public static function installCrmSettings(?array $newRoleIds = null): void
     {
-        [$code, $name, $type, $parent, $path, $component, $icon, $sort] = RbacBootstrapService::CRM_SETTINGS;
-        $parentId = DB::table('erp_rbac_permissions')->where('code', $parent)->lockForUpdate()->value('id');
-        // 空库迁移时权限目录尚未安装，正式安装会在 restore 完成后再走这里。
-        if (!$parentId) {
-            if (DB::table('erp_rbac_permissions')->exists()) throw new RuntimeException('未找到销售管理父菜单。');
-            return;
-        }
-        $created = SeedSafety::insertMissing('erp_rbac_permissions', compact('code'), [
-            'parent_id' => $parentId, 'enabled' => true, 'is_system' => true, 'remark' => RbacBootstrapService::CRM_SETTINGS_GROUP,
-        ] + compact('name', 'type', 'path', 'component', 'icon', 'sort'));
-        $permissionId = DB::table('erp_rbac_permissions')->where('code', $code)->value('id');
-        $roles = DB::table('erp_rbac_role_permissions as rp')
-            ->join('erp_rbac_permissions as p', 'p.id', '=', 'rp.permission_id')
-            ->whereIn('p.code', ['master.base_archive', 'master.base_archive.view'])
-            ->when(!$created && $newRoleIds !== null, fn ($q) => $q->whereIn('rp.role_id', $newRoleIds))
-            ->distinct()->pluck('rp.role_id');
-        foreach ($roles as $roleId) {
-            SeedSafety::restoreRows('erp_rbac_role_permissions', [['role_id' => $roleId, 'permission_id' => $permissionId]],
-                ['role_id', 'permission_id'], null);
-        }
+        DB::transaction(static function () use ($newRoleIds): void {
+            // 与角色维护保持一致的锁顺序，避免并发登录或角色保存与首次补授交错。
+            $roles = DB::table('erp_rbac_roles')->whereIn('code', ['admin', 'sales_manager'])
+                ->orderBy('code')->lockForUpdate()->pluck('id');
+            [$code, $name, $type, $parent, $path, $component, $icon, $sort] = RbacBootstrapService::CRM_SETTINGS;
+            $parentId = DB::table('erp_rbac_permissions')->where('code', $parent)->lockForUpdate()->value('id');
+            // 空库迁移时权限目录尚未安装，正式安装会在 restore 完成后再走这里。
+            if (!$parentId) {
+                if (DB::table('erp_rbac_permissions')->exists()) throw new RuntimeException('未找到销售管理父菜单。');
+                return;
+            }
+            $newMenu = SeedSafety::insertMissing('erp_rbac_permissions', compact('code'), [
+                'parent_id' => $parentId, 'enabled' => true, 'is_system' => true, 'remark' => RbacBootstrapService::CRM_SETTINGS_GROUP,
+            ] + compact('name', 'type', 'path', 'component', 'icon', 'sort'));
+            $menuId = DB::table('erp_rbac_permissions')->where('code', $code)->lockForUpdate()->value('id');
+            $newCodes = [];
+            foreach (RbacBootstrapService::CRM_SETTINGS_BUTTONS as [$code, $name, $type, , $path, $component, $icon, $sort]) {
+                if (SeedSafety::insertMissing('erp_rbac_permissions', compact('code'), [
+                    'parent_id' => $menuId, 'enabled' => true, 'is_system' => true,
+                ] + compact('name', 'type', 'path', 'component', 'icon', 'sort'))) {
+                    $newCodes[] = $code;
+                }
+            }
+            if (!$newMenu && !$newCodes && !$newRoleIds) return;
+
+            $buttons = DB::table('erp_rbac_permissions')->whereIn('code', array_column(RbacBootstrapService::CRM_SETTINGS_BUTTONS, 0))
+                ->lockForUpdate()->pluck('id', 'code');
+            $grants = [];
+            foreach ($roles as $roleId) {
+                $newRole = in_array($roleId, $newRoleIds ?? [], true);
+                $granted = $newRole ? $buttons : $buttons->only($newCodes);
+                if ($newMenu || $newRole || $granted->isNotEmpty()) {
+                    $grants[] = ['role_id' => $roleId, 'permission_id' => $menuId];
+                }
+                foreach ($granted as $permissionId) {
+                    $grants[] = ['role_id' => $roleId, 'permission_id' => $permissionId];
+                }
+            }
+            // 兼容旧基础档案入口只补菜单，不能由此推导出任何页签的写权限。
+            if ($newMenu || $newRoleIds) {
+                $legacy = DB::table('erp_rbac_role_permissions as rp')
+                    ->join('erp_rbac_permissions as p', 'p.id', '=', 'rp.permission_id')
+                    ->whereIn('p.code', ['master.base_archive', 'master.base_archive.view'])
+                    ->whereNotIn('rp.role_id', $roles)
+                    ->when(!$newMenu, fn ($q) => $q->whereIn('rp.role_id', $newRoleIds))
+                    ->distinct()->pluck('rp.role_id');
+                foreach ($legacy as $roleId) {
+                    $grants[] = ['role_id' => $roleId, 'permission_id' => $menuId];
+                }
+            }
+            SeedSafety::restoreRows('erp_rbac_role_permissions', $grants, ['role_id', 'permission_id'], null);
+        });
     }
 
     private function validatePackage(array $data): void

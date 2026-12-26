@@ -217,8 +217,12 @@
                     :card="row.message.structured_card_json"
                     :can-apply-order="canApplyOrder"
                     :can-apply-followup="canApplyFollowup(row.message.structured_card_json)"
+                    :can-apply-lead-create="canApplyLeadCreate"
+                    :can-apply-lead-assign="canApplyLeadAssign"
                     @apply-order="applyOrder"
                     @apply-followup="applyFollowup"
+                    @apply-lead-create="applyLeadCreate"
+                    @apply-lead-assign="applyLeadAssign"
                   />
                   <ai-paged-table-card
                     v-if="pagedCard(row.message.structured_card_json)"
@@ -227,6 +231,23 @@
                     :card="pagedCard(row.message.structured_card_json)"
                   />
                   <span v-if="row.message.streaming && !proposalProgress && !isConnecting(row.message)" class="stream-cursor" aria-label="正在生成"></span>
+                  <section v-if="!row.message.streaming && !isL3Mode && row.message.status === 'completed'
+                    && row.message.agent_code === selectedAgentCode && intentSuggestions(row.message.structured_card_json)"
+                    class="intent-suggestion-bar" aria-label="AI 意图识别 · 下一步协助">
+                    <div class="intent-heading">
+                      <strong><i class="el-icon-magic-stick" aria-hidden="true"></i>下一步协助建议</strong>
+                      <span v-if="intentSuggestions(row.message.structured_card_json).summary">{{ intentSuggestions(row.message.structured_card_json).summary }}</span>
+                    </div>
+                    <div class="intent-action-list">
+                      <button v-for="action in intentSuggestions(row.message.structured_card_json).actions"
+                        :key="action.type + ':' + (action.target_agent_code || '')" type="button" class="intent-action"
+                        :title="intentActionTitle(action)" :disabled="generating || loadingSession || !!pendingTurn || syncingTurn"
+                        @click="runIntentAction(row.message, action)">
+                        <i :class="intentActionIcon(action.type)" aria-hidden="true"></i>
+                        <span>{{ action.label }}</span>
+                      </button>
+                    </div>
+                  </section>
                   <div v-if="row.message.structured_card_json && row.message.structured_card_json.type === 'agent_draft'" class="agent-draft-card">
                     <template v-if="drafts[row.message._key]">
                       <div class="draft-heading"><strong>新智能体配置确认卡</strong><span class="level-badge">{{ drafts[row.message._key].security_level }}</span></div>
@@ -415,6 +436,8 @@
     <AiPersonalMemoryDialog :visible.sync="personalMemoryOpen" :extract-source="extractSource" :initial-summary="personalMemory"
       @updated="personalMemory = $event" @connect-mcp="openPersonalKb('memory-mcp')" />
     <crm-followup-dialog ref="aiFollowupDialog" @saved="onFollowupSaved" />
+    <crm-lead-form-dialog ref="aiLeadFormDialog" @saved="onLeadSaved" />
+    <crm-lead-action-dialog ref="aiLeadActionDialog" @changed="onLeadAssigned" />
     <el-dialog class="ai-dialog image-dialog" modal-class="ai-chat-mask" title="图片预览" :visible="!!previewImage"
       width="960px" append-to-body top="0" :close-on-click-modal="false" :close-on-press-escape="true" @close="previewImage = null">
       <template v-if="previewImage">
@@ -666,6 +689,8 @@ import { writeOrderPrefill, clearOrderPrefill } from '@/utils/aiPrefillBridge'
 import { listCrmOpportunities } from '@/api/erp/crm'
 import { listSalesCustomers } from '@/api/erp/sales'
 import CrmFollowupDialog from '@/components/crm/CrmFollowupDialog.vue'
+import CrmLeadFormDialog from '@/components/crm/CrmLeadFormDialog.vue'
+import CrmLeadActionDialog from '@/components/crm/CrmLeadActionDialog.vue'
 import AiMcpPager from './AiMcpPager.vue'
 import AiPrefillCard from './AiPrefillCard.vue'
 import AiProposalCard from './AiProposalCard.vue'
@@ -768,7 +793,10 @@ function syncCopyFeedback(el, { value, oldValue }) {
 
 export default {
   name: 'AiChat',
-  components: { AiPagedTableCard, AiPersonalKbDialog, AiMyTokensDialog, AiPersonalMemoryDialog, AiPrefillCard, AiProposalCard, AiMcpPager, CrmFollowupDialog },
+  components: {
+    AiPagedTableCard, AiPersonalKbDialog, AiMyTokensDialog, AiPersonalMemoryDialog, AiPrefillCard, AiProposalCard,
+    AiMcpPager, CrmFollowupDialog, CrmLeadFormDialog, CrmLeadActionDialog
+  },
   directives: {
     copyFeedback: { inserted: syncCopyFeedback, componentUpdated: syncCopyFeedback }
   },
@@ -895,6 +923,12 @@ export default {
     },
     canApplyOrder() {
       return !!this.permissions.sales_order_create && this.$can('sales_order.create')
+    },
+    canApplyLeadCreate() {
+      return !!this.permissions.crm_lead_create && this.$can('crm.lead.create')
+    },
+    canApplyLeadAssign() {
+      return !!this.permissions.crm_lead_assign && this.$can('crm.lead.assign')
     },
     targetTypes() {
       return ['opportunity', 'customer'].filter(this.canFollowType)
@@ -1306,10 +1340,25 @@ export default {
       return (this.runtime.models || []).some(model => model.service_code === code && model.model_name === name && model.supports_vision)
     },
     isPrefill(card) {
-      return card?.type === 'sales_order_prefill' || card?.type === 'crm_followup_prefill'
+      return ['sales_order_prefill', 'crm_followup_prefill', 'crm_lead_prefill', 'crm_lead_assign_prefill'].includes(card?.type)
     },
     proposalCard(card) {
       return card?.type === 'proposal_doc' ? card : null
+    },
+    intentSuggestions(card) {
+      if (this.isL3Mode || this.selectedAgentCode === 'agent_builder' || this.sessionAgentUnavailable) return null
+      const suggestions = card?.intent_suggestions
+      return Array.isArray(suggestions?.actions) && suggestions.actions.length ? suggestions : null
+    },
+    intentActionIcon(type) {
+      return {
+        create_lead: 'el-icon-plus', assign_lead: 'el-icon-user', create_followup: 'el-icon-edit-outline',
+        create_order: 'el-icon-document-add', handoff_agent: 'el-icon-position'
+      }[type]
+    },
+    intentActionTitle(action) {
+      const target = action.execution_mode === 'handoff' ? `带入「${action.target_agent_name || action.label}」核对后发送` : '在当前对话中发送'
+      return [action.reason, target].filter(Boolean).join(' · ')
     },
     pagedCard(card) {
       const page = this.isPrefill(card) || this.proposalCard(card) ? card.secondary_paged_tables : card
@@ -1360,6 +1409,53 @@ export default {
     },
     onFollowupSaved() {
       this.$nextTick(() => this.$refs.composer?.focus())
+    },
+    applyLeadCreate(card) {
+      if (!this.isCurrentLogin()) return
+      if (this.isL3Mode || card?.type !== 'crm_lead_prefill' || !card.fields || card.valid !== true
+        || card.ready_to_confirm !== true || card.can_apply !== true || !this.canApplyLeadCreate) {
+        return this.notify('当前无法带入新增线索，请核对录入权限和校验结果。', true)
+      }
+      return this.$refs.aiLeadFormDialog.open(null, card.fields)
+    },
+    applyLeadAssign(card) {
+      if (!this.isCurrentLogin()) return
+      if (this.isL3Mode || card?.type !== 'crm_lead_assign_prefill' || !card.lead?.id || !card.assignee?.id
+        || card.valid !== true || card.ready_to_confirm !== true || card.can_apply !== true || !this.canApplyLeadAssign) {
+        return this.notify('当前无法带入分配线索，请核对分配权限、线索和目标销售。', true)
+      }
+      return this.$refs.aiLeadActionDialog.open('assign', card.lead.id, {
+        to_user_legacy_id: card.assignee.id, to_user_name: card.assignee.name, reason: card.reason || ''
+      })
+    },
+    onLeadSaved(lead) {
+      // 关联老客户后，用户也可能选择继续跟进已有线索。
+      const text = !lead ? '跟进已保存' : lead.status === 'draft' ? '线索草稿已保存'
+        : lead.status === 'pending_review' ? '身份核实申请已提交' : '线索已保存'
+      this.finishLeadDialog(text)
+    },
+    onLeadAssigned(result) {
+      const assigned = result?.action === 'assign'
+      const id = result?.id || this.$refs.aiLeadActionDialog?.lead?.id
+      const text = assigned ? '线索已分配，等待目标销售接收。' : '线索状态已变化，请重新查询后再分配。'
+      // 提交和冲突刷新都会使当前对话内同一条线索的旧分配建议失效。
+      this.messages.forEach(message => {
+        const card = message.structured_card_json
+        if (id && card?.type === 'crm_lead_assign_prefill' && card.lead?.id === id) {
+          message.structured_card_json = {
+            ...card, stale: true, ready_to_confirm: false, can_apply: false, candidate_assignees: [],
+            validation_errors: [assigned ? '此线索已分配，原分配建议已失效。' : text]
+          }
+        }
+      })
+      this.finishLeadDialog(text, !assigned)
+    },
+    finishLeadDialog(text, error = false) {
+      if (!this.loginUnchanged() || !this.chatVisible) return
+      this.notify(text, error)
+      this.$nextTick(() => {
+        if (this.loginUnchanged() && this.chatVisible && !document.hidden) this.$refs.composer?.focus({ preventScroll: true })
+      })
     },
     closeTargetPicker() {
       this.requests.targets++
@@ -1585,6 +1681,7 @@ export default {
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
+        if (this.$refs.aiLeadFormDialog?.visible || this.$refs.aiLeadActionDialog?.visible) return
         if (this.creatingSession || this.loadingSession || this.previewImage || this.myTokensOpen || this.personalKbOpen || this.personalMemoryOpen || this.managerOpen || this.auditOpen || this.actionOpen || this.renameBusy) return
         this.newConversation()
         this.$nextTick(() => this.$refs.composer?.focus())
@@ -2091,6 +2188,51 @@ export default {
       if (this.isL3Mode || message.agent_code === 'cost_advisor') return []
       return this.tagAgents.filter(agent => agent.security_level !== 'L3' && agent.code !== this.selectedAgentCode && agent.code !== message.agent_code)
     },
+    async runIntentAction(message, action) {
+      const ready = () => !this.generating && !this.loadingSession && !this.pendingTurn && !this.syncingTurn
+        && !message.streaming && message.agent_code === this.selectedAgentCode && this.isCurrentLogin()
+        && this.conversation.some(row => row.message === message)
+        && this.intentSuggestions(message.structured_card_json)?.actions.includes(action)
+      if (!ready() || !action.prompt) return
+      // 发送会移交附件，接力会重置输入区。不能将员工另备的资料随建议发出或丢弃。
+      if (this.uploading || this.attachments.length || this.editingKey) return this.notify('请先处理待发附件或完成消息编辑，再使用建议。')
+      if (action.execution_mode === 'handoff' && action.target_agent_code) {
+        const code = action.target_agent_code
+        let target = this.handoffAgents(message).find(agent => agent.code === code)
+        if (!target && action.target_agent_name) {
+          // 新发布或尚未翻到的自建智能体按名称查找，只接受同一编码，不推进工作台分页。
+          try {
+            const data = unwrap(await listAiAgents({ keyword: action.target_agent_name, workspace_only: 1, per_page: 10 }))
+            if (!ready() || this.uploading || this.attachments.length || this.editingKey) return
+            const agent = data.data.find(item => item.code === code)
+            if (agent) this.mergeAgent(agent)
+            target = this.handoffAgents(message).find(item => item.code === code)
+          } catch (error) {
+            if (ready()) this.notify(this.errorText(error), true)
+            return
+          }
+        }
+        if (!target || code === 'cost_advisor' || code === 'agent_builder'
+          || (action.type !== 'handoff_agent' && (code !== 'general' || target.security_level !== 'L2'))) {
+          return this.notify('接力智能体已不可用，请刷新对话后重试。', true)
+        }
+        this.newConversation({ agentCode: code })
+        this.handoffDraft = true
+        this.input = action.prompt
+        this.notify(`已按识别意图带入至「${action.target_agent_name || action.label}」，核对后即可发送`)
+        this.resizeComposer()
+        this.$nextTick(() => this.$refs.composer?.focus())
+      } else if (action.execution_mode === 'send' && this.activeAgent.security_level === 'L2') {
+        if (!this.canStartTurn) return this.notify('当前暂时无法发送，请检查模型或等待当前操作完成。', true)
+        const draft = this.input
+        this.input = action.prompt
+        this.sendMessage()
+        if (draft.trim() && draft !== action.prompt) {
+          this.input = draft
+          this.resizeComposer()
+        }
+      }
+    },
     closeMessageMenu() {
       this.handoffKey = ''
       this.exportKey = ''
@@ -2128,7 +2270,7 @@ export default {
         .replace(/\*\*|__/g, '').replace(/^[ \t]+|[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim()
       if (!text) return
       const characters = Array.from(text)
-      const summary = characters.length > 600 ? characters.slice(0, 599).join('') + '…' : text
+      const summary = characters.length > 2500 ? characters.slice(0, 2499).join('') + '…' : text
       this.newConversation({ agentCode: agent.code })
       this.handoffDraft = true
       this.input = `参考以下前序结论，请继续处理：\n${summary.split('\n').map(line => `> ${line}`).join('\n')}`
@@ -2656,6 +2798,7 @@ export default {
             } else if (event === 'content_replace' && typeof payload.content === 'string') {
               // 修图返回整条消息，沿用 messageHtml 的正文缓存校验和方案块过滤，避免重复追加摘要。
               assistant.content = payload.content
+              if (typeof payload.reasoning_content === 'string') assistant.reasoning_content = payload.reasoning_content
             } else if (event === 'delta') {
               this.finishReasoning(assistant)
               run.phase = 'streaming'
@@ -2841,6 +2984,8 @@ export default {
       this.$delete(this.syncingTurns, sessionId)
     },
     resetPendingTurns() {
+      if (this.$refs.aiLeadFormDialog?.visible) this.$refs.aiLeadFormDialog.close()
+      if (this.$refs.aiLeadActionDialog?.visible) this.$refs.aiLeadActionDialog.close()
       Object.keys(this.pendingSyncTimers).forEach(this.clearPendingSyncTimer)
       this.pendingTurns = {}
       this.syncingTurns = {}
@@ -2961,7 +3106,7 @@ export default {
     wordDocument(message, title) {
       const content = document.createElement('div')
       content.innerHTML = this.messageHtml(message)
-      content.querySelectorAll('.ai-table-head, [data-copy-code], [data-copy-table]').forEach(node => node.remove())
+      content.querySelectorAll('.ai-table-head, [data-copy-code], [data-copy-table], .ai-link-ext').forEach(node => node.remove())
       // 正文已由 Markdown 渲染器转义。对话名和智能体名由用户维护，只能作为纯文本插入。
       const heading = document.createElement('h1')
       heading.textContent = title
@@ -2977,6 +3122,7 @@ export default {
           h2 { font-size: 15pt; }
           h3 { font-size: 13pt; }
           h4 { font-size: 12pt; }
+          a { color: #008b4b; text-decoration: underline; }
           .meta { color: #64748b; font-size: 10pt; border-bottom: 1pt solid #d5e1da; padding-bottom: 8pt; }
           table { border-collapse: collapse; width: 100%; }
           th, td { padding: 5pt; border: 1pt solid #bfd4c7; vertical-align: top; }
@@ -4900,6 +5046,66 @@ export default {
   vertical-align: -2px;
   animation: ai-blink 1s step-end infinite;
 }
+.intent-suggestion-bar,
+.intent-suggestion-bar * {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.intent-suggestion-bar {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--chat-green-border);
+  border-radius: 10px;
+  background: #f0fdf4;
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.intent-heading,
+.intent-action-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.intent-heading strong,
+.intent-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--chat-green);
+}
+.intent-heading strong {
+  font-size: 13px;
+}
+.intent-heading > span {
+  flex: 1 1 220px;
+}
+.intent-suggestion-bar i {
+  flex: none;
+  font-size: 14px;
+}
+.intent-action-list {
+  gap: 8px;
+  margin-top: 8px;
+}
+.intent-action {
+  padding: 5px 12px;
+  border: 1px solid var(--chat-green-border);
+  border-radius: 20px;
+  background: #fff;
+  font: inherit;
+  font-weight: 600;
+  white-space: normal;
+  cursor: pointer;
+}
+.intent-action:enabled:hover {
+  background: var(--chat-green);
+  border-color: var(--chat-green);
+  color: #fff;
+}
 .proposal-progress,
 .continuation-notice {
   display: flex;
@@ -5832,6 +6038,32 @@ export default {
   color: #0f172a;
   font-weight: 600;
 }
+.markdown-body ::v-deep a.ai-link {
+  color: var(--chat-green);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 3px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  border-radius: 3px;
+}
+.markdown-body ::v-deep a.ai-link strong {
+  color: inherit;
+}
+.markdown-body ::v-deep a.ai-link:hover,
+.markdown-body ::v-deep a.ai-link:focus-visible {
+  color: #006334;
+  background: var(--chat-soft);
+  text-decoration-color: currentColor;
+}
+.markdown-body ::v-deep a.ai-link .ai-link-ext {
+  display: inline-block;
+  margin-left: 2px;
+  font-size: 0.85em;
+  line-height: 1;
+  vertical-align: 0.1em;
+  text-decoration: none;
+}
 .markdown-body ::v-deep p.ai-subhead {
   position: relative;
   margin: 18px 0 10px;
@@ -6597,6 +6829,11 @@ export default {
   }
   .audit-table td.numeric {
     font-size: 11px;
+  }
+}
+@media (max-width: 960px) {
+  .intent-heading > span {
+    flex-basis: 100%;
   }
 }
 @media (max-width: 780px) {

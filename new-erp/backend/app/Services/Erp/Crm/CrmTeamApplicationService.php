@@ -321,7 +321,8 @@ final class CrmTeamApplicationService
     {
         return $query->orderBy('u.legacy_id')->paginate($this->perPage($filters), ['u.legacy_id as id', 'u.nickname', 'u.username', 'u.status as account_status',
             'effective_staff.id as effective_staff_id', 'bs.department_legacy_id', 'd.name as department_name',
-            'p.region', 'p.tags', 'p.tag_source', 'p.confirmed_by_legacy_id', 'p.confirmed_by_name', 'p.confirmed_at', 'p.accepting', 'p.remark', 'p.version'])
+            'p.region', 'p.tags', 'p.tag_source', 'p.confirmed_by_legacy_id', 'p.confirmed_by_name', 'p.confirmed_at', 'p.accepting', 'p.remark', 'p.version'],
+            'page', $filters['page'] ?? null)
             ->through(fn ($row) => $this->presentStaff($row, $actor, $includeSuggestions));
     }
 

@@ -3,7 +3,10 @@
     <header class="prefill-head">
       <div class="prefill-title">
         <strong>{{ title }}</strong>
-        <template v-if="card.valid !== false">
+        <span v-if="isLead" class="pill" :class="leadReady ? 'green' : 'red'">
+          {{ leadReady ? (canApply ? '校验已通过 · 可确认带入' : '校验已通过') : '校验未通过 · 禁止确认' }}
+        </span>
+        <template v-else-if="card.valid !== false">
           <span v-if="isOrder && lines.length" class="pill green">已核对真实 SKU</span>
           <span v-else-if="!isOrder" class="pill" :class="card.target_resolved ? 'green' : 'amber'">
             {{ card.target_resolved ? '已匹配对象' : '待选跟进对象' }}
@@ -13,7 +16,47 @@
       <span class="pill amber">{{ isOrder ? '仅预填表单' : '仅预填弹窗' }} · 不自动提交</span>
     </header>
 
-    <div v-if="card.valid === false" role="alert" class="prefill-error">
+    <div v-if="isLead" class="prefill-body lead-body">
+      <div v-if="!leadReady" role="alert" class="notice red">
+        <strong v-if="missing">缺少必填项 · {{ missing }}</strong>
+        <ul v-if="card.validation_errors && card.validation_errors.length">
+          <li v-for="(error, index) in card.validation_errors" :key="index">{{ error }}</li>
+        </ul>
+        <div v-else-if="card.message">{{ card.message }}</div>
+        <div v-if="candidateNames">可选销售 · {{ candidateNames }}</div>
+        <div v-if="card.valid && !card.stale">请在对话中补充或修正信息，重新校验后再带入。</div>
+      </div>
+      <div v-if="card.duplicates && card.duplicates.length" class="notice amber">
+        <strong>{{ leadReady ? '检测到疑似已有客户，请在弹窗中核对后再决定关联或新建' : '请先核对以下疑似已有客户' }}</strong>
+        <ul>
+          <li v-for="(match, index) in card.duplicates" :key="index">
+            {{ match.customer_name || '已有客户' }}<span v-if="match.reason_labels && match.reason_labels.length"> · {{ match.reason_labels.join('、') }}</span>
+          </li>
+        </ul>
+      </div>
+      <section v-for="group in leadGroups" :key="group.title" class="lead-group">
+        <h4>{{ group.title }}</h4>
+        <dl class="facts">
+          <div v-for="fact in group.facts" :key="fact.label" :class="{ wide: fact.value.length > 32 }">
+            <dt>{{ fact.label }}</dt>
+            <dd>{{ fact.value }}</dd>
+          </div>
+        </dl>
+      </section>
+      <footer v-if="leadReady || !leadPermission" class="safety-strip">
+        <div>
+          <span v-if="canApply">{{ card.safety_notice || '请在弹窗中核对信息并手动提交。' }}</span>
+          <span v-else class="permission-note">当前账号暂无{{ isLeadAssign ? '分配' : '新增' }}线索所需的权限。</span>
+        </div>
+        <div v-if="leadReady" class="prefill-actions">
+          <button v-if="leadCopyLines.length" type="button" @click="copySummary">复制摘要</button>
+          <button v-if="canApply" type="button" class="apply" @click="$emit(isLeadAssign ? 'apply-lead-assign' : 'apply-lead-create', card)">
+            {{ isLeadAssign ? '确认并带入分配线索弹窗' : '确认并带入新增线索弹窗' }}
+          </button>
+        </div>
+      </footer>
+    </div>
+    <div v-else-if="card.valid === false" role="alert" class="prefill-error">
       <i class="el-icon-warning-outline" aria-hidden="true"></i>
       {{ card.message || '预填建议不完整，请让助手重新整理。' }}
     </div>
@@ -85,22 +128,62 @@
 import { copyPlainText } from '@/utils/clipboard'
 
 const schedules = { scheduled: '已约好下次联系', nurture: '暂不排期·长期培育', completed: '本轮已办结' }
+// 仅复制已展示的业务摘要，不带出联系方式、地址、证件、自由文本或内部 ID。
+const leadCopyLabels = new Set([
+  '客户类型', '客户姓名', '企业名称', '所属部门', '来源渠道', '接待店铺', '客户池', '业务线',
+  '线索类型', '贸易类型', '线索编号', '客户名称', '当前状态', '目标销售', '销售部门', '在跟商机', '待接收线索'
+])
+
+function displayValue(value) {
+  if (typeof value === 'boolean') return value ? '是' : '否'
+  if (Array.isArray(value)) return value.join('、') || '—'
+  return value == null || value === '' ? '—' : String(value)
+}
 
 export default {
   name: 'AiPrefillCard',
   props: {
     card: { type: Object, required: true },
     canApplyOrder: Boolean,
-    canApplyFollowup: Boolean
+    canApplyFollowup: Boolean,
+    canApplyLeadCreate: Boolean,
+    canApplyLeadAssign: Boolean
   },
   computed: {
     isOrder() {
       return this.card.type === 'sales_order_prefill'
     },
+    isLeadAssign() {
+      return this.card.type === 'crm_lead_assign_prefill'
+    },
+    isLead() {
+      return this.isLeadAssign || this.card.type === 'crm_lead_prefill'
+    },
+    leadReady() {
+      return this.card.valid === true && this.card.ready_to_confirm === true
+    },
+    leadPermission() {
+      return this.isLeadAssign ? this.canApplyLeadAssign : this.canApplyLeadCreate
+    },
+    candidateNames() {
+      return (this.card.candidate_assignees || []).map(person => [person.name, person.department_name].filter(Boolean).join(' / ')).join('、')
+    },
+    leadGroups() {
+      return Object.entries(this.card.confirmation_summary || {}).map(([title, values]) => ({
+        title, facts: Object.entries(values || {}).map(([label, value]) => ({ label, value: displayValue(value) }))
+      }))
+    },
+    leadCopyLines() {
+      return this.leadGroups.flatMap(group => group.facts)
+        .filter(fact => leadCopyLabels.has(fact.label) && fact.value !== '—')
+        .map(fact => `${fact.label}：${fact.value}`)
+    },
     title() {
+      if (this.isLead) return this.isLeadAssign ? 'CRM 线索分配建议卡' : 'CRM 线索录入建议卡'
       return this.isOrder ? '销售订单预填建议卡' : 'CRM 跟进记录预填建议卡'
     },
     canApply() {
+      if (this.isLead) return this.leadReady && this.card.can_apply === true && this.leadPermission
       return this.card.valid !== false && this.card.can_apply && (this.isOrder ? this.canApplyOrder : this.canApplyFollowup)
     },
     applyLabel() {
@@ -168,12 +251,14 @@ export default {
     },
     async copySummary() {
       // 只复制卡片展示字段，避免对象中的内部 ID、电话和其他表格被一并复制。
-      const summary = this.facts.map(fact => `${fact.label}：${fact.value || '—'}`)
-      this.lines.forEach(item => summary.push(this.describeItem(item)))
-      this.unmatched.forEach(item => summary.push('未匹配，需手选 · ' + this.describeItem(item)))
-      if (this.missing) summary.push('待补充或确认：' + this.missing)
+      const summary = this.isLead ? this.leadCopyLines : this.facts.map(fact => `${fact.label}：${fact.value || '—'}`)
+      if (!this.isLead) {
+        this.lines.forEach(item => summary.push(this.describeItem(item)))
+        this.unmatched.forEach(item => summary.push('未匹配，需手选 · ' + this.describeItem(item)))
+        if (this.missing) summary.push('待补充或确认：' + this.missing)
+      }
       if (await copyPlainText(summary.join('\n'))) {
-        this.$message.success(this.isOrder ? '已复制订单明细' : '已复制跟进摘要')
+        this.$message.success(this.isLead ? '已复制线索摘要' : this.isOrder ? '已复制订单明细' : '已复制跟进摘要')
       } else {
         this.$message.warning('自动复制受限，请选中文本手动复制。')
       }
@@ -247,6 +332,30 @@ export default {
   background: #fffbeb;
   color: #b45309;
   border: 1px solid #fde68a;
+}
+
+.red,
+.notice.red {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.notice.red strong {
+  color: inherit;
+}
+
+.lead-group h4 {
+  padding-top: 10px;
+  border-top: 1px solid #e2e8f0;
+  margin: 0 0 8px;
+  color: #00763f;
+  font-size: 13px;
+}
+
+.lead-group:first-child h4 {
+  padding-top: 0;
+  border-top: 0;
 }
 
 .prefill-error,
@@ -413,6 +522,11 @@ button.apply:hover {
 
 /* 气泡宽度还取决于历史侧栏和菜单，按卡片实际可用宽度收起表头。 */
 @container (max-width: 520px) {
+  .lead-body .prefill-actions,
+  .lead-body .prefill-actions button {
+    width: 100%;
+    white-space: normal;
+  }
   .facts {
     grid-template-columns: minmax(0, 1fr);
   }

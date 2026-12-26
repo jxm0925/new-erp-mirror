@@ -105,6 +105,7 @@ import FinanceInvoiceMatch from './views/erp/finance/FinanceInvoiceMatch.vue'
 import FinanceInvoiceDetail from './views/erp/finance/FinanceInvoiceDetail.vue'
 
 import { canAccessRoute, hasPermission, sessionAccess } from './utils/routeAccess'
+import { crmSettingsReadPermissions } from './utils/crmSettings'
 Vue.use(ElementUI)
 Vue.use(VueRouter)
 Vue.config.productionTip = false
@@ -194,7 +195,7 @@ const router = new VueRouter({
     { path: '/sales/customers', component: SalesCustomerList, meta: { keepAlive: true, title: '客户管理', module: '销售管理', parentPath: '/sales/customers' } },
     { path: '/sales/workbench', component: CrmWorkbench, meta: { keepAlive: true, title: '业务管理', module: '销售管理', permission: 'crm.workbench.view' } },
     { path: '/sales/crm-dashboard', component: CrmDashboard, meta: { keepAlive: true, title: '业务管理', module: '销售管理', permission: 'crm.dashboard.view' } },
-    { path: '/sales/crm-settings', component: CrmSettings, meta: { keepAlive: true, title: 'CRM 业务配置', module: '销售管理', permission: ['crm.settings', 'master.base_archive', 'master.base_archive.view'] } },
+    { path: '/sales/crm-settings', component: CrmSettings, meta: { keepAlive: true, title: 'CRM 业务配置', module: '销售管理', permission: crmSettingsReadPermissions() } },
     { path: '/sales/leads', component: CrmLeadList, meta: { keepAlive: true, title: '业务管理', module: '销售管理', viewKey: 'path', permission: 'crm.lead.view' } },
     { path: '/sales/opportunities', component: CrmOpportunityList, meta: { keepAlive: true, title: '业务管理', module: '销售管理', permission: 'crm.opportunity.view' } },
     { path: '/sales/crm-team', component: CrmTeam, meta: { keepAlive: true, title: '业务管理', module: '销售管理', permission: 'crm.team.view' } },

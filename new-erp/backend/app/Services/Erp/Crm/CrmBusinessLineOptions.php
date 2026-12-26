@@ -32,8 +32,15 @@ final class CrmBusinessLineOptions
         return is_array($values) ? $names : ($names[0] ?? null);
     }
 
+    public static function enabledForDepartments(?array $departmentIds): Builder
+    {
+        $query = BusinessLine::query()->enabled();
+        if ($departmentIds !== null) CrmDepartmentScope::constrainMany($query, $departmentIds);
+        return $query;
+    }
+
     /** 调用者先限定可见范围；这里只读取必要列，不扩大客户、线索或商机权限。 */
-    public static function forVisibleRecords(?Builder $customers = null, ?Builder $leads = null, ?Builder $opportunities = null): array
+    public static function forVisibleRecords(?Builder $customers = null, ?Builder $leads = null, ?Builder $opportunities = null, ?array $departmentIds = null): array
     {
         $history = [];
         foreach ([[$customers, 'business_lines'], [$leads, 'customer_business_lines']] as [$query, $field]) {
@@ -54,7 +61,7 @@ final class CrmBusinessLineOptions
         }
         sort($history, SORT_STRING);
         $options = [];
-        self::append($options, BusinessLine::enabledNames()->all());
+        self::append($options, self::enabledForDepartments($departmentIds)->orderBy('sort_order')->orderBy('id')->pluck('name')->all());
         self::append($options, $history);
         return array_values($options);
     }

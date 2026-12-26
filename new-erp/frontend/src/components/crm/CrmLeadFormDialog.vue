@@ -74,7 +74,7 @@
                 </template>
                 <div class="profile-col-fields">
                   <el-form-item v-if="form.customer_kind === 'enterprise'" label="信用代码">
-                    <el-input v-model.trim="form.credit_code" :disabled="identityLocked" maxlength="32" placeholder="统一社会信用代码（选填）" />
+                    <el-input v-model.trim="form.credit_code" :disabled="identityLocked" :maxlength="fromPrefill ? 40 : 32" placeholder="统一社会信用代码（选填）" />
                   </el-form-item>
                   <el-form-item label="对接人身份">
                     <el-input v-model.trim="form.contact_role" maxlength="80" placeholder="如：老板 / 采购 / 项目经理" />
@@ -86,10 +86,10 @@
                     <el-input v-model.trim="form.email" maxlength="160" placeholder="客户邮箱（选填）" />
                   </el-form-item>
                   <el-form-item label="地区">
-                    <customer-region-select v-model="form.region_id" :columns="2" :legacy-label="[form.province, form.city, form.district].filter(Boolean).join(' / ')" />
+                    <customer-region-select v-model="form.region_id" :columns="2" :legacy-label="[form.province, form.city, form.district].filter(Boolean).join(' / ')" @input="clearPrefillAddress(true)" />
                   </el-form-item>
                   <el-form-item label="详细地址">
-                    <el-input v-model.trim="form.detail_address" maxlength="500" placeholder="街道、门牌或项目现场地址（选填）" />
+                    <el-input v-model.trim="form.detail_address" maxlength="500" placeholder="街道、门牌或项目现场地址（选填）" @input="clearPrefillAddress(false)" />
                   </el-form-item>
                   <el-form-item label="客户等级">
                     <el-select popper-class="crm-select-popper" v-model="form.customer_grade" filterable allow-create clearable placeholder="未填写" @change="$set(profileEdited, 'customer_grade', true)">
@@ -188,7 +188,7 @@
               <div class="online-title">
                 <i class="el-icon-shopping-bag-1" />
                 <b>线上平台客户身份</b>
-                <el-tag :type="platform.buyer_identity_scope === 'unset' || !platform.buyer_identity_scope ? 'warning' : 'success'" size="mini">
+                <el-tag v-if="hasBuyerId || !scopeUnset" :type="scopeUnset ? 'warning' : 'success'" size="mini">
                   {{ scopeLabel }}
                 </el-tag>
               </div>
@@ -200,22 +200,22 @@
               <el-form-item label="所属平台">
                 <el-input :value="platform.buyer_platform_group || '—'" disabled />
               </el-form-item>
-              <el-form-item label="平台买家ID" required>
-                <el-input v-model.trim="form.platform_buyer_id" :disabled="channelLocked" maxlength="160" placeholder="必填，用于唯一客户身份识别" />
-                <small class="crm-sub">请填写真实平台买家ID；昵称、订单号、店铺ID不能代替</small>
+              <el-form-item label="平台买家ID">
+                <el-input v-model.trim="form.platform_buyer_id" :disabled="channelLocked" maxlength="160" placeholder="选填，填写后用于唯一客户身份识别" />
+                <small class="crm-sub">选填；若填写请使用真实平台买家ID，昵称、订单号、店铺ID不能代替</small>
               </el-form-item>
-              <div v-if="!platform.buyer_identity_scope || platform.buyer_identity_scope === 'unset'" class="crm-note warning">
-                {{ isFormal ? '该平台未设置识别方式，请联系成交平台档案维护人员设置后保存修改。' : '该平台未设置识别方式，暂时只能保存草稿。请联系成交平台档案维护人员设置后正式录入。' }}
+              <div v-if="buyerIdentityBlocked" class="crm-note warning">
+                该店铺未设置买家ID识别方式。请清空买家ID后提交，或联系成交平台档案维护人员设置识别方式。
               </div>
             </div>
 
             <div class="stack-field">
               <div class="field-top-label">需求描述</div>
-              <el-input v-model.trim="form.demand_summary" type="textarea" :rows="3" maxlength="2000" placeholder="简要概括客户咨询的产品、场景或项目需求" />
+              <el-input v-model.trim="form.demand_summary" type="textarea" :rows="3" :maxlength="fromPrefill ? 5000 : 2000" placeholder="简要概括客户咨询的产品、场景或项目需求" />
             </div>
             <div class="stack-field">
               <div class="field-top-label">沟通内容</div>
-              <el-input v-model.trim="form.content" type="textarea" :rows="4" maxlength="20000" placeholder="详细记录客户咨询原话、技术参数、安装条件等沟通详情" />
+              <el-input v-model.trim="form.content" type="textarea" :rows="4" :maxlength="fromPrefill ? 100000 : 20000" placeholder="详细记录客户咨询原话、技术参数、安装条件等沟通详情" />
             </div>
             <div class="stack-field">
               <div class="field-top-label">图片附件</div>
@@ -228,7 +228,7 @@
             </div>
             <div class="stack-field">
               <div class="field-top-label">下次计划</div>
-              <el-input v-model.trim="form.next_plan" type="textarea" :rows="2" maxlength="2000" placeholder="下次联系的具体行动计划（如发送报价、回访确认）" />
+              <el-input v-model.trim="form.next_plan" type="textarea" :rows="2" :maxlength="fromPrefill ? 5000 : 2000" placeholder="下次联系的具体行动计划（如发送报价、回访确认）" />
             </div>
           </section>
         </div>
@@ -244,7 +244,7 @@
         type="success"
         size="small"
         :loading="saving"
-        :disabled="loading || uploading || !!loadError || (online && (!platform.buyer_identity_scope || platform.buyer_identity_scope === 'unset'))"
+        :disabled="loading || uploading || !!loadError || buyerIdentityBlocked"
         @click="save('submit')"
       >{{ isFormal ? '保存修改' : '查重并录入' }}</el-button>
     </div>
@@ -348,6 +348,16 @@ const customerProfileSourceFields = {
   customer_business_lines: 'business_lines'
 }
 
+// 只接收可编辑的业务字段。线索 ID、状态、查重确认和新增需求确认均由原弹窗管理。
+const prefillFields = [
+  'customer_kind', 'customer_name', 'customer_id', 'contact_id', 'contact_name', 'contact_role',
+  'mobile', 'wechat', 'contact_value2', 'email', 'credit_code', 'region_id', 'province', 'city',
+  'district', 'detail_address', 'full_address', 'customer_grade', 'industry', 'purchasing_power',
+  'customer_business_lines', 'source_channel', 'platform_legacy_id', 'platform_buyer_id',
+  'customer_tags', 'custom_tags', 'customer_pool', 'expected_amount', 'currency', 'lead_type',
+  'trade_type', 'is_new_inquiry', 'demand_summary', 'content', 'next_contact_at', 'next_plan'
+]
+
 const blank = () => ({
   id: null,
   version: null,
@@ -398,6 +408,7 @@ export default {
   components: { CustomerRegionSelect, CustomerPicker, CrmAttachments, CrmFollowupDialog },
   data: () => ({
     visible: false,
+    fromPrefill: false,
     loading: false,
     saving: false,
     uploading: false,
@@ -410,7 +421,6 @@ export default {
     savedSelection: {},
     poolEdited: false,
     initialDepartmentId: null,
-    profileOptions: customerProfileOptions,
     profileEdited: {},
     platforms: [],
     attachments: [],
@@ -423,14 +433,20 @@ export default {
     duplicates: { visible: false, rows: [], message: '', reviewRequired: false, requiresConfirmation: false, reviewMode: false, reason: '', note: '' }
   }),
   computed: {
+    prefillIdentity() {
+      if (!this.fromPrefill) return null
+      const { email, credit_code, region_id, full_address, platform_legacy_id, platform_buyer_id, contact_value2 } = this.form
+      return { email, credit_code, region_id, full_address, platform_legacy_id, platform_buyer_id, contact_value2 }
+    },
     duplicateIdentity() {
-      return JSON.stringify([this.form.customer_kind, this.form.customer_name, this.form.mobile, this.form.wechat, this.form.customer_id])
+      return JSON.stringify([this.form.customer_kind, this.form.customer_name, this.form.mobile, this.form.wechat, this.form.customer_id, this.prefillIdentity])
     },
     preservedSelection() {
       // 既有草稿和原部门编辑保留历史值，正式线索主动改归属时按新部门重新检查。
       return this.isFormal && this.form.department_legacy_id !== this.initialDepartmentId ? {} : this.savedSelection
     },
     pools() { return poolNames(this.metadata, 'lead', this.preservedSelection.customer_pool, this.form) },
+    profileOptions() { return this.metadata.customer_profile_options || customerProfileOptions },
     sourceChannelOptions() { return sourceChannelOptions(this.metadata, this.form, this.preservedSelection.source_channel) },
     customerProfileFilledCount() {
       const filled = value => value !== null && value !== undefined && String(value).trim() !== ''
@@ -443,7 +459,10 @@ export default {
     currentUser() { return this.metadata.current_user || {} },
     isSales() { return !!this.currentUser.is_sales && (!this.isFormal || !JSON.parse(localStorage.getItem('erp_me') || '{}').is_super_admin) },
     selfEntry() { return this.form.entry_method ? this.form.entry_method === 'self' : this.isSales },
-    online() { return isOnlineSourceChannel(this.metadata, this.form.source_channel) || !!this.form.platform_legacy_id || !!String(this.form.platform_buyer_id || '').trim() },
+    hasBuyerId() { return Boolean(String(this.form.platform_buyer_id || '').trim()) },
+    online() { return isOnlineSourceChannel(this.metadata, this.form.source_channel) || !!this.form.platform_legacy_id || this.hasBuyerId },
+    scopeUnset() { return !this.platform.buyer_identity_scope || this.platform.buyer_identity_scope === 'unset' },
+    buyerIdentityBlocked() { return this.hasBuyerId && !!this.form.platform_legacy_id && this.scopeUnset },
     platformOptions() {
       const options = this.platforms.filter(item => item.payment_mode === 'online')
       const id = this.form.platform_legacy_id
@@ -476,6 +495,7 @@ export default {
     canEditPersonalTags() { return !this.form.id || !!(this.form.abilities && this.form.abilities.edit_custom_tags) }
   },
   watch: {
+    prefillIdentity(value) { if (value) this.scheduleDuplicate() },
     'form.customer_kind'() { this.lastDuplicateIdentity = ''; this.scheduleDuplicate() },
     'form.customer_id'() { this.lastDuplicateIdentity = ''; this.scheduleDuplicate() },
     'form.customer_name'() { this.scheduleDuplicate() },
@@ -532,7 +552,12 @@ export default {
       this.pendingDuplicateIdentity = identity
       this.duplicateChecking = true
       try {
-        const { data } = await checkCustomerDuplicates({ customer_kind: this.form.customer_kind, customer_name: this.form.customer_name, phones: [this.form.mobile].filter(Boolean), wechat: this.form.wechat, customer_id: this.form.customer_id || undefined, exclude_lead_id: this.form.id || undefined, exclude_id: this.isFormal ? this.form.customer_id : undefined })
+        const { contact_value2, ...identityFields } = this.prefillIdentity || {}
+        const { data } = await checkCustomerDuplicates({
+          ...identityFields, customer_kind: this.form.customer_kind, customer_name: this.form.customer_name,
+          phones: [this.form.mobile, contact_value2].filter(Boolean), wechat: this.form.wechat, customer_id: this.form.customer_id || undefined,
+          exclude_lead_id: this.form.id || undefined, exclude_id: this.isFormal ? this.form.customer_id : undefined
+        })
         // 异步查重只回填本次身份和本次弹窗，避免切客户或重开后迟到响应串值。
         if (session !== this.session || sequence !== this.duplicateSequence || identity !== this.duplicateIdentity) return
         this.liveDuplicates = Array.isArray(data.data) ? data.data : (data.matches || data.duplicates || [])
@@ -550,8 +575,9 @@ export default {
         }
       }
     },
-    async open(id) {
+    async open(id, prefill = null) {
       const session = ++this.session
+      this.fromPrefill = !id && !!prefill && typeof prefill === 'object' && !Array.isArray(prefill)
       clearTimeout(this.duplicateTimer)
       this.duplicateSequence += 1
       this.duplicateChecking = false
@@ -598,16 +624,65 @@ export default {
           this.attachments = [...(this.form.attachments || [])]
         } else {
           this.form.department_legacy_id = this.currentUser.department_legacy_id
-          this.syncDepartmentOptions()
+          if (this.fromPrefill) {
+            const department = Number(prefill.department_legacy_id)
+            if (!this.metadata.abilities?.create || !this.canSelectDepartment(department)
+              || !this.metadata.departments.some(item => item.id === department)
+              || (this.departmentLocked && department !== Number(this.currentUser.department_legacy_id))) {
+              this.loadError = '录入权限或所属部门已变化，请返回对话重新核对。'
+              return
+            }
+            if (!this.departmentLocked) this.form.department_legacy_id = department
+          }
           this.inferTrade()
+          this.syncDepartmentOptions()
+          if (this.fromPrefill) this.applyPrefill(prefill)
         }
         this.form.department_legacy_id = this.form.department_legacy_id ? Number(this.form.department_legacy_id) : null
         this.initialDepartmentId = this.form.department_legacy_id
+        // 在 loading 期间处理完字段监听，避免再次推断贸易类型或重复发起查重。
+        if (this.fromPrefill) await this.$nextTick()
       } catch (error) {
         if (session === this.session) this.loadError = crmError(error, '线索资料加载失败')
       } finally {
         if (session === this.session) this.loading = false
       }
+      if (this.fromPrefill && session === this.session && !this.loadError && (this.form.customer_name || this.form.mobile || this.form.wechat)) {
+        await this.checkDuplicate()
+      }
+    },
+    applyPrefill(prefill) {
+      // 历史卡片打开前字典可能被停用。不能把失效项当作历史值保留，或悄悄改成其他默认值。
+      if ((prefill.source_channel && !this.sourceChannelOptions.includes(prefill.source_channel))
+        || (prefill.customer_pool && !this.pools.includes(prefill.customer_pool))
+        || prefill.customer_business_lines?.some(name => !this.businessLineOptions.includes(name))
+        || (prefill.platform_legacy_id && !this.platformOptions.some(item => item.id === prefill.platform_legacy_id && !item.disabled))) {
+        this.loadError = '可选渠道、店铺、客户池或业务线已变化，请返回对话重新选择。'
+        return
+      }
+      const files = Array.isArray(prefill.attachments) ? prefill.attachments : []
+      if (prefill.attachment_ids?.some(id => !files.some(file => file.id === id))) {
+        this.loadError = '附件信息不完整，请返回对话重新核对。'
+        return
+      }
+      this.attachments = files.map(file => ({ ...file }))
+      prefillFields.forEach(field => {
+        const value = prefill[field]
+        if (value == null || value === '') return
+        this.form[field] = Array.isArray(value) ? [...value] : value
+        if (customerProfileSourceFields[field] && (!Array.isArray(value) || value.length)) this.$set(this.profileEdited, field, true)
+      })
+      this.poolEdited = !!prefill.customer_pool
+      if (this.form.full_address && !this.form.region_id && !this.form.province && !this.form.city && !this.form.district && !this.form.detail_address) {
+        this.form.detail_address = this.form.full_address
+      }
+      if (this.customerProfileFilledCount || this.form.full_address || this.form.customer_business_lines.length) this.profileExpanded = ['profile']
+    },
+    clearPrefillAddress(regionChanged) {
+      if (!this.fromPrefill) return
+      // 用户修改地址后原整段地址不能再参与查重，交给保存服务按当前地区和详情重新拼接。
+      this.form.full_address = ''
+      if (regionChanged) Object.assign(this.form, { province: '', city: '', district: '' })
     },
     sourceChanged() {
       if (!isOnlineSourceChannel(this.metadata, this.form.source_channel)) {
@@ -647,6 +722,7 @@ export default {
         if (!this.profileEdited[field]) this.form[field] = field === 'customer_business_lines' ? [] : ''
       })
       this.form.customer_id = null
+      if (this.fromPrefill) this.form.contact_id = null
       this.scheduleDuplicate()
       this.resetLeadChoice()
     },
@@ -753,6 +829,7 @@ export default {
       this.scheduleDuplicate()
       this.resetLeadChoice()
       this.applyCustomerProfile(row)
+      if (this.fromPrefill && this.form.customer_id !== row.id) this.form.contact_id = null
       this.form.customer_id = row.id
       this.duplicates.visible = false
       await this.$nextTick()
@@ -780,8 +857,8 @@ export default {
       if (!this.departmentLocked && this.form.department_legacy_id && !this.canSelectDepartment(this.form.department_legacy_id)) {
         return this.$message.warning('请选择有录入权限的所属部门')
       }
-      if (mode === 'submit' && this.online && !String(this.form.platform_buyer_id || '').trim()) {
-        return this.$message.warning(this.isFormal ? '请填写平台买家ID' : '请填写平台买家ID，可先保存草稿')
+      if (mode === 'submit' && this.online && !this.form.platform_legacy_id) {
+        return this.$message.warning('请选择接待店铺')
       }
       if (mode === 'submit') {
         this.submissionExtra = { ...this.submissionExtra, ...extra }
@@ -802,7 +879,7 @@ export default {
         this.visible = false
         this.duplicates.visible = false
         this.resetLeadChoice()
-        this.$message.success(mode === 'draft' ? '草稿已保存' : mode === 'review' ? '核实申请已提交' : '线索已保存')
+        if (!this.fromPrefill) this.$message.success(mode === 'draft' ? '草稿已保存' : mode === 'review' ? '核实申请已提交' : '线索已保存')
         this.$emit('saved', data.data || data)
       } catch (error) {
         if (session !== this.session) return
@@ -1037,6 +1114,31 @@ export default {
 @media (max-width: 1180px) {
   .lead-columns {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 520px) {
+  .lead-columns .form-col-box,
+  .form-head-sub {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .online-title,
+  .name-field,
+  .customer-section-title,
+  .linked-cust-bar {
+    flex-wrap: wrap;
+    height: auto;
+  }
+  .name-field .el-input {
+    flex: 1 1 100%;
+  }
+  .lead-columns ::v-deep .el-form-item__label {
+    float: none;
+    width: auto !important;
+    text-align: left;
+  }
+  .lead-columns ::v-deep .el-form-item__content {
+    margin-left: 0 !important;
   }
 }
 </style>

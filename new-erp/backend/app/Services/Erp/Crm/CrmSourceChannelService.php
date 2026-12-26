@@ -9,6 +9,8 @@ use Illuminate\Validation\ValidationException;
 
 final class CrmSourceChannelService
 {
+    public function __construct(private readonly CrmSettingsAccessService $access) {}
+
     public function options(?int $departmentLegacyId = null, bool $includeDisabled = false): array
     {
         $query = CrmSourceChannel::query();
@@ -58,6 +60,9 @@ final class CrmSourceChannelService
     {
         return DB::transaction(function () use ($id, $data, $actor) {
             $channel = $id === null ? new CrmSourceChannel : CrmSourceChannel::query()->lockForUpdate()->findOrFail($id);
+            $original = $id === null ? null : $channel;
+            $context = $this->access->writeContext($actor, 'channel', $id === null ? 'create' : 'edit', $original);
+            $ids = $this->access->target($data, $original, $context);
             if ($id !== null) $this->checkVersion($channel, $data['expected_version'] ?? '');
             $before = $id === null ? null : $channel->attributesToArray();
 
@@ -68,8 +73,6 @@ final class CrmSourceChannelService
             $channel->requires_platform_identity = $data['requires_platform_identity'] ?? $channel->requires_platform_identity ?? false;
             if (array_key_exists('remark', $data)) $channel->remark = $data['remark'];
             if (array_key_exists('department_legacy_ids', $data)) {
-                $ids = CrmDepartmentScope::ids($data['department_legacy_ids']);
-                CrmDepartmentScope::validateNewBindings($ids, $channel->department_legacy_ids);
                 $channel->department_legacy_ids = $ids ?: null;
             }
             abort_if($channel->code === '' || $channel->name === '', 422, '请填写来源渠道编码与名称。');
@@ -81,7 +84,7 @@ final class CrmSourceChannelService
                 }
             }
 
-            if (! $channel->isDirty()) return $this->present($channel->fresh());
+            if (! $channel->isDirty()) return $this->access->row($this->present($channel->fresh()), $context);
             if ($id === null) $channel->created_by = $actor->legacy_id;
             $channel->updated_by = $actor->legacy_id;
             try {
@@ -93,7 +96,7 @@ final class CrmSourceChannelService
             $channel->refresh();
             $this->log($id === null ? 'create' : 'update', $channel, $before, $actor);
 
-            return $this->present($channel);
+            return $this->access->row($this->present($channel), $context);
         }, 3);
     }
 
@@ -106,6 +109,7 @@ final class CrmSourceChannelService
     {
         DB::transaction(function () use ($id, $version, $actor) {
             $channel = CrmSourceChannel::query()->lockForUpdate()->findOrFail($id);
+            $this->access->writeContext($actor, 'channel', 'delete', $channel);
             $this->checkVersion($channel, $version);
             abort_if(DB::table('erp_crm_leads')->where('source_channel', $channel->name)->exists(), 422, '来源渠道已有线索引用，请改为停用');
             $this->log('delete', $channel, $channel->attributesToArray(), $actor);

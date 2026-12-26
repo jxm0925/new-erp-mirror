@@ -146,7 +146,14 @@ final class CrmNineStepCatalog
         $channels = array_values(array_filter($registered, fn ($channel) => $channel['status'] === 'enabled'));
         $lines = CrmBusinessLineOptions::catalog();
 
-        return ['pools' => array_column($pools, 'pool_name'), 'customer_pools' => $pools, 'nine_step_stages' => self::stages($scope),
+        // 线索录入与 AI 预填共用原表单画像选项。客户等级、行业仍允许自定义。
+        $profile = $scope === 'lead' ? ['customer_profile_options' => [
+            'customer_grade' => ['A级', 'B级', 'C级', 'D级'],
+            'industry' => ['水质处理', '连锁洗衣', '外贸出口', '企业自用', '政府单位', '农牧养殖', '商贸公司', '建筑施工', '加工配套', '未知'],
+            'purchasing_power' => ['P0 未知', 'P1 0-5万', 'P2 5-20万', 'P3 20-50万', 'P4 50万以上'],
+        ]] : [];
+
+        return $profile + ['pools' => array_column($pools, 'pool_name'), 'customer_pools' => $pools, 'nine_step_stages' => self::stages($scope),
             'stage_catalog' => ['lead' => self::stages('lead'), 'opportunity' => self::stages('opportunity'), 'customer' => self::stages('customer')],
             'all_customer_pools' => $allPools, 'pool_catalog' => $poolCatalog,
             'source_channel_catalog' => $channels, 'source_channels' => array_column($channels, 'name'),
