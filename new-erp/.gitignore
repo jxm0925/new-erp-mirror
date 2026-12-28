@@ -12,6 +12,8 @@ backend/*.log
 backend/*.out.log
 backend/*.err.log
 backend/*.rar
+../outputs/
+../stp-viewer/
 
 # Frontend dependencies, build products and local runtime output
 frontend/node_modules/

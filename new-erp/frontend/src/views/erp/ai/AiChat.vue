@@ -710,16 +710,20 @@ function quotaAmount(period, unit) {
   return limit == null ? used : used + '/' + limit.toLocaleString('zh-CN')
 }
 
-const promptSuggestions = {
+const builtinQuickPrompts = {
   general: ['列出本周待交付的销售订单，标明交期与当前进度', '帮我查看近期商机的跟进记录和待确认事项', '查看双滤高配智能款的现有 SKU 与默认 BOM', '梳理当前生产工单中需要协调的缺件问题'],
-  water_config: ['整理一份选型前需向客户确认的水质、产水量和电源参数清单', '查询双滤高配智能款的现有配置，列出关键部件', '对比现有净水设备 SKU，说明用途与配置差异', '客户只提供了原水用途，下一步需要补充哪些选型资料？'],
-  proposal_writer: [
-    '根据这份水质配置单，按公司一页式报价单模板生成完整井水净化供水方案报价单',
-    '客户是农村/工厂井水（原水发黄有铁锰和异味，自备水泵和5吨水箱，整套含税报价6000元），生成标准方案报价单',
-    '列出当前已录入的所有方案书模板类型与各自适用场景，帮我选一套合适的',
-    '我要出正式方案报价单，先把必须确认的客户需求与报价口径清单发我'
+  crm_reply: [
+    '粘贴一段客户聊天记录或截图，帮我分析客户性格、提取行业地区和标签，并整理录线索',
+    '客户说设备比别家贵 2000 元，结合他的顾虑和性格帮我写两套高情商微信回复',
+    '帮我查近期重点商机的跟进记录，找出当前最大卡点并建议下一步推进话术',
+    '按刚聊完的客户沟通情况，帮我直接整理一条 CRM 跟进记录预填卡'
   ],
-  crm_reply: ['客户说双滤高配智能款报价偏高，帮我起草一段解释配置价值的微信回复', '客户催问交期，帮我写一段不擅自承诺日期的回复', '整理近期商机的客户顾虑，并建议下一次跟进怎么问', '客户还在比较不同配置，帮我准备三条需求确认问题'],
+  proposal_writer: [
+    '客户是农村/工厂井水（发黄有铁锰和异味，每天10吨、380V），帮我梳理水质配置建议单',
+    '结合这份配置需求，直接按公司一页式模板生成方案报价单草稿看渲染效果',
+    '上传水质化验单图片，帮我核对关键超标指标并给出预处理与主机选型思路',
+    '列出当前已录入的所有方案书模板类型与各自适用场景，帮我选一套合适的'
+  ],
   daily_report: ['汇总本周可见日报中的目标、实际进展和待办事项', '查看最近七天的客户跟进，哪些商机需要优先推进？', '整理本周日报里提出的求助，标明已有的处理记录', '根据本周日报和商机记录，整理明天的跟进建议'],
   mfg_insight: ['查看本周待完工工单，按交期列出当前工序与风险', '哪些工单有缺件提醒或子件尚未开工？', '汇总本周焊接、打磨和总装的返工及实际工时', '整理当前工单的主子件进展，列出需要协调的环节'],
   cost_advisor: [
@@ -743,7 +747,7 @@ const costCommands = [
   { name: '毛利测算', prompt: '按默认 BOM 测算预计成本与不同折扣档位的毛利，标出采购涨跌异常物料' },
   { name: '亏损排查', prompt: '排查近期低毛利或亏损订单的主要原因，区分已证实原因与待核实因素' }
 ]
-const builtinOrder = ['general', 'water_config', 'proposal_writer', 'crm_reply', 'daily_report', 'mfg_insight', 'cost_advisor']
+const builtinOrder = ['general', 'crm_reply', 'proposal_writer', 'daily_report', 'mfg_insight', 'cost_advisor']
 const ordinaryToolLevels = { L1: ['L1'], L2: ['L1', 'L2'] }
 const toolSources = { builtin: 'ERP 内置', dify_kb: '公司知识库', erp_view: '自定义视图', http_readonly: '外部接口', mcp_remote: '远端 MCP' }
 const imageExtensions = ['.jpg', '.jpeg', '.png', '.webp']
@@ -972,7 +976,8 @@ export default {
     quickPrompts() {
       if (this.selectedAgentCode === 'cost_advisor' && !this.authorizedCostAgent) return []
       const configured = this.activeAgent.published_version?.quick_prompts || []
-      const suggestions = Array.isArray(promptSuggestions[this.selectedAgentCode]) ? promptSuggestions[this.selectedAgentCode] : ['介绍一下你能帮我做什么']
+      const fallback = builtinQuickPrompts[this.selectedAgentCode]
+      const suggestions = Array.isArray(fallback) ? fallback : ['介绍一下你能帮我做什么']
       return [...new Set([...configured, ...suggestions])].slice(0, 4)
     },
     providers() { return this.runtime.providers || [] },
@@ -1563,7 +1568,11 @@ export default {
       this.$router.push({ path: '/system/third-party-services', query: { service: 'crm_ai' } })
     },
     agentIcon(code) {
-      return { general: 'el-icon-magic-stick', water_config: 'el-icon-water-cup', proposal_writer: 'el-icon-document-checked', crm_reply: 'el-icon-chat-dot-round', daily_report: 'el-icon-data-analysis', mfg_insight: 'el-icon-setting', cost_advisor: 'el-icon-lock', agent_builder: 'el-icon-circle-plus-outline' }[code] || 'el-icon-user'
+      return {
+        general: 'el-icon-magic-stick', crm_reply: 'el-icon-chat-dot-round', proposal_writer: 'el-icon-document-checked',
+        daily_report: 'el-icon-data-analysis', mfg_insight: 'el-icon-setting', cost_advisor: 'el-icon-lock',
+        agent_builder: 'el-icon-circle-plus-outline', water_config: 'el-icon-water-cup' // 旧会话快照
+      }[code] || 'el-icon-user'
     },
     modelDescription(model) {
       return { 'deepseek-chat': '对话与查数主力', 'deepseek-reasoner': '深度推理', 'deepseek-flash': '极速响应' }[model] || '已配置的可用型号'

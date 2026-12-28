@@ -69,6 +69,11 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
         Validator::make($this->manifest, [
             'schema_version' => 'required|integer|in:3',
             'source.file_name' => 'required|string', 'source.sha256' => 'required|regex:/^[a-f0-9]{64}$/D',
+            'source.size_bytes' => 'required|integer|min:1',
+            'source.sheets' => 'required|array|min:1',
+            'source.sheets.*.name' => 'required|string|distinct',
+            'source.sheets.*.is_importable' => 'required|boolean',
+            'source.sheets.*.named_rows' => 'required|integer|min:0',
             'warehouse.code' => 'required|regex:/^WH\d{5}$/D', 'warehouse.name' => 'required|string|max:120',
             'warehouse.warehouse_type' => 'required|in:general,raw_material', 'warehouse.management_scope' => 'required|in:factory', 'warehouse.status' => 'required|in:enabled',
             'locations' => 'required|array|min:1',
@@ -88,6 +93,8 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             'materials.*.category_code' => 'required|string',
             'materials.*.location_codes' => 'required|array|min:1', 'materials.*.location_codes.*' => 'required|string',
             'materials.*.source_rows' => 'required|array|min:1',
+            'materials.*.source_rows.*.source_sheet' => 'required|string',
+            'materials.*.source_rows.*.source_row' => 'required|integer|min:1',
             'materials.*.source_rows.*.merged_from_item_code' => 'sometimes|distinct|regex:/^ITEM\d{8}$/D',
             'materials.*.photos' => 'present|array|max:1',
             'materials.*.photos.*.url' => 'required|string|max:1024|url:https',
@@ -97,6 +104,7 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             'materials.*.previous_identity.item_name' => 'required_with:materials.*.previous_identity|string|max:160',
             'materials.*.previous_identity.spec' => 'nullable|string|max:255',
             'materials.*.previous_identity.brand' => 'nullable|string|max:100',
+            'materials.*.previous_source_name' => 'sometimes|required|string|max:160',
             'totals.materials' => 'required|integer|min:1', 'totals.placements' => 'required|integer|min:1',
             'totals.locations' => 'required|integer|min:1', 'totals.source_rows' => 'required|integer|min:1',
             'retired_placements' => 'present|array',
@@ -149,8 +157,17 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             || array_sum(array_map(fn ($row) => count($row['source_rows']), $this->rows)) !== $this->manifest['totals']['source_rows']) throw new RuntimeException('物料、库位、来源行或摆放关联数与清单汇总不符。');
         $materialRows = array_column($this->rows, null, 'item_code');
         $this->mergedItems = [];
+        $sheets = array_column($this->manifest['source']['sheets'], null, 'name');
+        $seen = [];
         foreach ($this->rows as $row) {
             foreach ($row['source_rows'] as $source) {
+                // 同一物料可有多个来源行，但一个来源行只能入表一次，不能把成品或重复模板当成原料。
+                $sheet = $source['source_sheet'];
+                $number = $source['source_row'];
+                if (empty($sheets[$sheet]['is_importable']) || isset($seen[$sheet][$number])) {
+                    throw new RuntimeException('来源行重复或工作表禁止导入：'.$sheet.' R'.$number);
+                }
+                $seen[$sheet][$number] = true;
                 $oldCode = $source['merged_from_item_code'] ?? null;
                 if ($oldCode === null) continue;
                 if (isset($materialRows[$oldCode]) || $source['source_sheet'] !== '过道拆封水泵'
@@ -159,6 +176,11 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
                     throw new RuntimeException('拆封水泵的型号、过道或合并编号不一致：'.$oldCode);
                 }
                 $this->mergedItems[$oldCode] = ['name' => $source['source_name'], 'target' => $row['item_code']];
+            }
+        }
+        foreach ($sheets as $sheet => $definition) {
+            if ($definition['is_importable'] && count($seen[$sheet] ?? []) !== $definition['named_rows']) {
+                throw new RuntimeException('可导入工作表来源行数与清单不符：'.$sheet);
             }
         }
         $retiredKeys = [];
@@ -185,6 +207,7 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             $merges = $this->mergeOpenedPumps($warehouse, false);
         }
         return ['materials' => count($this->rows), 'placements' => $placements, 'locations' => count($locationCodes), 'categories' => count($this->categoryRows), 'unique_photos' => count($photos),
+            'source_rows' => $this->manifest['totals']['source_rows'],
             'planned_item_merges' => $merges,
             'planned_retired_placement_count' => count($this->plannedRetirements),
             'retired_placements_with_nonzero_balance_count' => count(array_filter($this->plannedRetirements, fn ($placement) => $placement['has_nonzero_balance'])),
@@ -274,12 +297,23 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
 
     private function item(array $row, ?Warehouse $warehouse, ?ItemCategory $category, ?Unit $unit, bool $write): ?Item
     {
+        $correction = $row['previous_identity'] ?? null;
+        // 三种铜弹簧止回阀在旧表与旧档案的名称不同，只接受清单逐项列出的旧名。
+        $oldNames = $correction ? array_filter([$correction['item_name'], $row['previous_source_name'] ?? null]) : [];
         $query = Item::query()->where('item_code', $row['item_code'])->orWhere(function ($q) use ($row): void {
             $q->where('item_name', $row['item_name']);
             if (isset($row['previous_identity'])) return;
             if (($row['spec'] ?? '') === '') $q->where(fn ($spec) => $spec->whereNull('spec')->orWhere('spec', ''));
             else $q->where('spec', $row['spec']);
         });
+        if ($oldNames) {
+            // 旧身份若已绑定其他编号，先报冲突，不能按新名另建重复档案。
+            $query->orWhere(function ($q) use ($oldNames, $correction): void {
+                $q->whereIn('item_name', $oldNames);
+                if (($correction['spec'] ?? '') === '') $q->where(fn ($spec) => $spec->whereNull('spec')->orWhere('spec', ''));
+                else $q->where('spec', $correction['spec']);
+            });
+        }
         $matches = $write ? $query->lockForUpdate()->get() : $query->get();
         if ($matches->count() > 1) throw new RuntimeException('物料编码和名称指向不同档案，请先完成旧档案整理：'.$row['item_code']);
         $url = $row['photos'][0]['url'] ?? null;
@@ -288,14 +322,16 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             'category_id' => $category?->id, 'brand' => $row['brand'] ?? null, 'default_warehouse_id' => $warehouse?->id,
             'image_url' => $url, 'is_stock_item' => 1];
         if ($record = $matches->first()) {
-            $correction = $row['previous_identity'] ?? null;
             $needsCorrection = $record->item_name !== $expected['item_name'] || (string) $record->spec !== (string) $expected['spec']
                 || (string) $record->brand !== (string) $expected['brand'];
-            if ($needsCorrection && $correction && $record->item_name === $correction['item_name'] && (string) $record->spec === (string) $correction['spec']) {
+            if ($needsCorrection && in_array($record->item_name, $oldNames, true) && (string) $record->spec === (string) ($correction['spec'] ?? '')) {
                 $before = array_replace($expected, $correction);
+                $before['item_name'] = $record->item_name;
                 if ($record->brand === $expected['brand']) $before['brand'] = $expected['brand'];
                 $this->assertFields($record, $before, '物料 '.$row['item_code']);
-                if ($write) $record = app(MasterDataApplicationService::class)->update('items', $record, array_intersect_key($expected, $correction), null);
+                // 只传清单明示且确实变化的身份字段，不把空字符串重写成 null，也不改人工维护的其他属性。
+                $changes = array_diff_assoc($expected, $before);
+                if ($write) $record = app(MasterDataApplicationService::class)->update('items', $record, $changes, null);
             } else {
                 $this->assertFields($record, $expected, '物料 '.$row['item_code']);
             }
@@ -406,6 +442,11 @@ class ErpWarehouseWorkbookMaterialSeeder extends Seeder
             $query = DB::table('erp_document_number_rules')->where('document_type', $type);
             $rule = $write ? $query->lockForUpdate()->first() : $query->first();
             if (!$rule || !$rule->enabled || $rule->prefix !== $prefix || $rule->date_format !== '' || $rule->reset_cycle !== 'none' || (int) $rule->sequence_length !== $digits) throw new RuntimeException('正式编号规则与固定清单不兼容：'.$type);
+            $reserved = DB::table('erp_document_number_reservations')->where('document_type', $type)
+                ->whereIn('document_no', $codes)->where('status', 'reserved')
+                ->where(fn ($q) => $q->whereNull('expires_at')->orWhere('expires_at', '>', now()))
+                ->when($write, fn ($q) => $q->lockForUpdate())->value('document_no');
+            if ($reserved) throw new RuntimeException('仓库物料清单中的固定编码已被预占：'.$reserved);
             if (!$write) continue;
             $minimum = 0;
             foreach (array_merge($codes, DB::table($table)->pluck($field)->all()) as $code) {

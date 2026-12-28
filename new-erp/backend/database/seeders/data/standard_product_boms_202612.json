@@ -1,0 +1,1126 @@
+{
+  "schema_version": 1,
+  "source": {
+    "file_name": "26.12月标品BOM更新.xls",
+    "sha256": "3d4ee454aeaae8a95cb710a7363ecbcf589a1b449a2ba3e527dcca6992afdf24",
+    "size_bytes": 631808
+  },
+  "totals": {
+    "sheets": 10,
+    "source_rows": 467,
+    "boms": 19,
+    "base_lines": 867
+  },
+  "supplemental_materials": {
+    "rail_clip": {
+      "item_name": "导轨卡扣",
+      "spec": null,
+      "category_code": "IC000022"
+    },
+    "female_adapter": {
+      "item_name": "2分内丝变2分快接头",
+      "spec": null,
+      "category_code": "IC000070"
+    },
+    "male_adapter": {
+      "item_name": "4分外丝变2分快接头",
+      "spec": null,
+      "category_code": "IC000070"
+    },
+    "center_pipe": {
+      "item_name": "中心管（1.4m）",
+      "spec": "1.4m",
+      "category_code": "IC000070"
+    },
+    "valve_cable": {
+      "item_name": "阀头并联线",
+      "spec": null,
+      "category_code": "IC000022"
+    },
+    "steel_bottle": {
+      "item_name": "1252不锈钢滤瓶",
+      "spec": "1252",
+      "category_code": "IC000080"
+    }
+  },
+  "tanks": {
+    "260L": {
+      "1.5厚": "ITEM00000661",
+      "2.0厚": "ITEM00000662"
+    },
+    "300L": {
+      "1.5厚": "ITEM00000663",
+      "2.0厚": "ITEM00000664"
+    },
+    "450L": {
+      "1.5厚": "ITEM00000665",
+      "2.0厚": "ITEM00000666"
+    },
+    "550L": {
+      "1.5厚": "ITEM00000667",
+      "2.0厚": "ITEM00000668"
+    }
+  },
+  "option_definitions": [
+    {
+      "option_code": "has_antiscalant",
+      "option_name": "是否配阻垢剂",
+      "option_values": [
+        "不加阻垢剂",
+        "加阻垢剂"
+      ],
+      "default_value": "不加阻垢剂",
+      "sort_order": 10
+    },
+    {
+      "option_code": "has_pressure_tank",
+      "option_name": "是否配压力罐",
+      "option_values": [
+        "有罐",
+        "无罐"
+      ],
+      "default_value": "有罐",
+      "sort_order": 20
+    },
+    {
+      "option_code": "need_pump",
+      "option_name": "是否控原水泵",
+      "option_values": [
+        "不需要控制水泵",
+        "需要控制水泵"
+      ],
+      "default_value": "不需要控制水泵",
+      "sort_order": 30
+    },
+    {
+      "option_code": "tank_thickness",
+      "option_name": "压力罐厚度",
+      "option_values": [
+        "1.5厚",
+        "2.0厚"
+      ],
+      "default_value": "1.5厚",
+      "sort_order": 40
+    }
+  ],
+  "sheets": [
+    {
+      "sheet_index": 1,
+      "sheet_name": "450—550双滤低配物料清单",
+      "product_name": "单滤双滤增压一体机",
+      "outputs": [
+        {
+          "specification": "450L-机械-单滤-袋式过滤（标配）",
+          "tank_capacity": "450L"
+        },
+        {
+          "specification": "550L-机械-单滤-袋式过滤（标配）",
+          "tank_capacity": "550L"
+        }
+      ],
+      "option_codes": [
+        "tank_thickness"
+      ],
+      "rules": [
+        {
+          "rule_name": "选用 2.0 厚压力罐",
+          "conditions_json": [
+            {
+              "option_code": "tank_thickness",
+              "operator": "eq",
+              "value": "2.0厚"
+            }
+          ],
+          "actions": [
+            {
+              "type": "replace_item",
+              "target_row": 44,
+              "tank_thickness": "2.0厚"
+            }
+          ]
+        }
+      ],
+      "non_material_rows": [
+        {
+          "source_row": 24,
+          "cells": {
+            "A": "不锈钢"
+          }
+        }
+      ],
+      "rows": [
+        { "source_row": 3, "source_name": "弯头6分", "source_spec": "6分", "material": "ITEM00000281", "qty": 9 },
+        { "source_row": 4, "source_name": "弯头4分", "source_spec": "4分", "material": "ITEM00000282", "qty": 3 },
+        { "source_row": 5, "source_name": "手开6分", "source_spec": "6分", "material": "ITEM00000289", "qty": 3 },
+        { "source_row": 6, "source_name": "手开4分", "source_spec": "4分", "material": "ITEM00000290", "qty": 1 },
+        { "source_row": 7, "source_name": "外丝弯头6分", "source_spec": "6分", "material": "ITEM00000065", "qty": 1 },
+        { "source_row": 8, "source_name": "活接手开6分", "source_spec": "6分", "material": "ITEM00000292", "qty": 1 },
+        { "source_row": 9, "source_name": "活接手开4分", "source_spec": "4分", "material": "ITEM00000293", "qty": 1 },
+        { "source_row": 10, "source_name": "活接6分", "source_spec": "6分", "material": "ITEM00000272", "qty": 5 },
+        { "source_row": 11, "source_name": "活接4分", "source_spec": "4分", "material": "ITEM00000273", "qty": 1 },
+        { "source_row": 12, "source_name": "三通6分", "source_spec": "6分", "material": "ITEM00000284", "qty": 2 },
+        { "source_row": 13, "source_name": "三通4分", "source_spec": "4分", "material": "ITEM00000285", "qty": 3 },
+        { "source_row": 14, "source_name": "外丝1寸", "source_spec": "1寸", "material": "ITEM00000274", "qty": 4 },
+        { "source_row": 15, "source_name": "外丝6分", "source_spec": "6分", "material": "ITEM00000275", "qty": 6 },
+        { "source_row": 16, "source_name": "内丝1寸", "source_spec": "1寸", "material": "ITEM00000277", "qty": 1 },
+        { "source_row": 17, "source_name": "内丝4分", "source_spec": "4分", "material": "ITEM00000279", "qty": 2 },
+        { "source_row": 18, "source_name": "补芯1寸/6分", "material": "ITEM00000296", "qty": 5 },
+        { "source_row": 19, "source_name": "补芯6分/4分", "material": "ITEM00000297", "qty": 3 },
+        { "source_row": 20, "source_name": "补丝4分/2分", "material": "ITEM00000298", "qty": 1 },
+        { "source_row": 21, "source_name": "净水器负压阀", "source_spec": "1寸", "material": "ITEM00000028", "qty": 1 },
+        { "source_row": 22, "source_name": "卧式止回阀", "source_spec": "6分", "material": "ITEM00000005", "qty": 2 },
+        { "source_row": 23, "source_name": "铜内6分", "source_spec": "6分", "material": "ITEM00000060", "qty": 3 },
+        { "source_row": 25, "source_name": "波纹管（10CM）", "source_spec": "4分  10 cm", "material": "ITEM00000101", "qty": 1 },
+        { "source_row": 26, "source_name": "水龙头", "source_spec": "4分", "material": "ITEM00000252", "qty": 1 },
+        { "source_row": 27, "source_name": "安全阀", "source_spec": "2分", "material": "ITEM00000029", "qty": 1 },
+        { "source_row": 28, "source_name": "不锈钢三通", "material": "ITEM00000105", "qty": 1 },
+        { "source_row": 29, "source_name": "不锈钢对丝", "source_spec": "4分", "material": "ITEM00000110", "qty": 1 },
+        { "source_row": 30, "source_name": "力夫高压开关", "material": "ITEM00000177", "qty": 1 },
+        { "source_row": 31, "source_name": "细丝压力表", "material": "ITEM00000175", "qty": 2 },
+        { "source_row": 32, "source_name": "两项压力开关", "material": "ITEM00000001", "qty": 1 },
+        { "source_row": 33, "source_name": "红色指示灯", "material": "ITEM00000013", "qty": 1 },
+        { "source_row": 34, "source_name": "旋钮开关（三挡）", "material": "ITEM00000010", "qty": 1 },
+        { "source_row": 35, "source_name": "控制柜胶圈", "material": "ITEM00000002", "qty": 2 },
+        { "source_row": 36, "source_name": "漏保（2P C40A）", "source_spec": "40A", "material": "ITEM00000040", "qty": 1 },
+        { "source_row": 37, "source_name": "交流接触器（1811）", "material": "ITEM00000048", "qty": 1 },
+        { "source_row": 38, "source_name": "继电器（带灯220V）", "source_spec": "220V", "material": "ITEM00000037", "qty": 1 },
+        { "source_row": 39, "source_name": "小型继电器底座", "source_spec": "220V", "material": "ITEM00000036", "qty": 1 },
+        { "source_row": 40, "source_name": "接线柱（6线柱）", "source_spec": "    6  柱", "material": "ITEM00000015", "qty": 1 },
+        { "source_row": 41, "source_name": "17cm导轨", "material": "ITEM00000586", "qty": 1 },
+        { "source_row": 42, "source_name": "导轨卡扣", "material": "rail_clip", "qty": 2 },
+        { "source_row": 43, "source_name": "控制柜锁（2CM）", "material": "ITEM00000588", "qty": 1 },
+        { "source_row": 44, "source_name": "450-550压力罐", "material": "tank", "qty": 1 },
+        { "source_row": 45, "source_name": "袋式过滤器-1", "source_spec": "1号袋", "material": "ITEM00000140", "qty": 1 }
+      ],
+      "base_lines": 42
+    },
+    {
+      "sheet_index": 2,
+      "sheet_name": "450—550双滤中配物料清单",
+      "product_name": "单滤双滤增压一体机",
+      "outputs": [
+        {
+          "specification": "450L-机械-双滤-袋式过滤+超滤膜（中配）",
+          "tank_capacity": "450L"
+        },
+        {
+          "specification": "550L-机械-双滤-袋式过滤+超滤膜（中配）",
+          "tank_capacity": "550L"
+        }
+      ],
+      "option_codes": [
+        "tank_thickness"
+      ],
+      "rules": [
+        {
+          "rule_name": "选用 2.0 厚压力罐",
+          "conditions_json": [
+            {
+              "option_code": "tank_thickness",
+              "operator": "eq",
+              "value": "2.0厚"
+            }
+          ],
+          "actions": [
+            {
+              "type": "replace_item",
+              "target_row": 44,
+              "tank_thickness": "2.0厚"
+            }
+          ]
+        }
+      ],
+      "non_material_rows": [],
+      "rows": [
+        { "source_row": 3, "source_no": 1.1, "source_name": "弯头6分", "source_spec": "6分", "material": "ITEM00000281", "qty": 9 },
+        { "source_row": 4, "source_no": 1.2, "source_name": "弯头4分", "source_spec": "4分", "material": "ITEM00000282", "qty": 3 },
+        { "source_row": 5, "source_no": 1.4, "source_name": "手开6分", "source_spec": "6分", "material": "ITEM00000289", "qty": 3 },
+        { "source_row": 6, "source_no": 1.5, "source_name": "手开4分", "source_spec": "4分", "material": "ITEM00000290", "qty": 1 },
+        { "source_row": 7, "source_no": 1.7, "source_name": "外丝弯头6分", "source_spec": "6分", "material": "ITEM00000065", "qty": 1 },
+        { "source_row": 8, "source_no": 1.8, "source_name": "外丝弯头4分", "source_spec": "4分", "material": "ITEM00000066", "qty": 1 },
+        { "source_row": 9, "source_no": 1.13, "source_name": "活接手开6分", "source_spec": "6分", "material": "ITEM00000292", "qty": 1 },
+        { "source_row": 10, "source_no": 1.14, "source_name": "活接手开4分", "source_spec": "4分", "material": "ITEM00000293", "qty": 1 },
+        { "source_row": 11, "source_no": 1.16, "source_name": "活接6分", "source_spec": "6分", "material": "ITEM00000272", "qty": 5 },
+        { "source_row": 12, "source_no": 1.17, "source_name": "活接4分", "source_spec": "4分", "material": "ITEM00000273", "qty": 1 },
+        { "source_row": 13, "source_no": 1.2, "source_name": "三通6分", "source_spec": "6分", "material": "ITEM00000284", "qty": 2 },
+        { "source_row": 14, "source_no": 1.22, "source_name": "三通4分", "source_spec": "4分", "material": "ITEM00000285", "qty": 1 },
+        { "source_row": 15, "source_no": 1.23, "source_name": "外丝1寸", "source_spec": "1寸", "material": "ITEM00000274", "qty": 4 },
+        { "source_row": 16, "source_no": 1.24, "source_name": "外丝6分", "source_spec": "6分", "material": "ITEM00000275", "qty": 6 },
+        { "source_row": 17, "source_no": 1.26, "source_name": "内丝1寸", "source_spec": "1寸", "material": "ITEM00000277", "qty": 1 },
+        { "source_row": 18, "source_no": 1.28, "source_name": "内丝4分", "source_spec": "4分", "material": "ITEM00000279", "qty": 2 },
+        { "source_row": 19, "source_no": 1.29, "source_name": "补芯1寸/6分", "material": "ITEM00000296", "qty": 5 },
+        { "source_row": 20, "source_no": 1.3, "source_name": "补芯6分/4分", "material": "ITEM00000297", "qty": 3 },
+        { "source_row": 21, "source_no": 1.31, "source_name": "补丝4分/2分", "material": "ITEM00000298", "qty": 1 },
+        { "source_row": 22, "source_no": 1.32, "source_name": "净水器负压阀", "source_spec": "1寸", "material": "ITEM00000028", "qty": 1 },
+        { "source_row": 23, "source_no": 2, "source_name": "卧式止回阀", "source_spec": "6分", "material": "ITEM00000005", "qty": 2 },
+        { "source_row": 24, "source_no": 2.4, "source_name": "铜内6分", "source_spec": "6分", "material": "ITEM00000060", "qty": 3 },
+        { "source_row": 25, "source_no": 3, "source_name": "波纹管（10CM）", "source_spec": "4分  10 cm", "material": "ITEM00000101", "qty": 1 },
+        { "source_row": 26, "source_no": 3.1, "source_name": "水龙头", "source_spec": "4分", "material": "ITEM00000252", "qty": 1 },
+        { "source_row": 27, "source_no": 3.5, "source_name": "安全阀", "source_spec": "2分", "material": "ITEM00000029", "qty": 1 },
+        { "source_row": 28, "source_no": 3.7, "source_name": "不锈钢三通", "material": "ITEM00000105", "qty": 1 },
+        { "source_row": 29, "source_no": 3.9, "source_name": "不锈钢对丝", "source_spec": "4分", "material": "ITEM00000110", "qty": 1 },
+        { "source_row": 30, "source_no": 4, "source_name": "力夫高压开关", "material": "ITEM00000177", "qty": 1 },
+        { "source_row": 31, "source_no": 4.13, "source_name": "细丝压力表", "material": "ITEM00000175", "qty": 2 },
+        { "source_row": 32, "source_no": 4.14, "source_name": "两项压力开关", "material": "ITEM00000001", "qty": 1 },
+        { "source_row": 33, "source_no": 5.2, "source_name": "红色指示灯", "material": "ITEM00000013", "qty": 1 },
+        { "source_row": 34, "source_no": 5.4, "source_name": "旋钮开关（三挡）", "material": "ITEM00000010", "qty": 1 },
+        { "source_row": 35, "source_no": 5.7, "source_name": "控制柜胶圈", "material": "ITEM00000002", "qty": 2 },
+        { "source_row": 36, "source_no": 5.9, "source_name": "漏保（2P C40A）", "source_spec": "40A", "material": "ITEM00000040", "qty": 1 },
+        { "source_row": 37, "source_no": 5.1, "source_name": "交流接触器（1811）", "material": "ITEM00000048", "qty": 1 },
+        { "source_row": 38, "source_no": 5.12, "source_name": "继电器（带灯220V）", "source_spec": "220V", "material": "ITEM00000037", "qty": 1 },
+        { "source_row": 39, "source_no": 5.13, "source_name": "小型继电器底座", "source_spec": "220V", "material": "ITEM00000036", "qty": 1 },
+        { "source_row": 40, "source_no": 5.17, "source_name": "接线柱（6线柱）", "source_spec": "    6  柱", "material": "ITEM00000015", "qty": 1 },
+        { "source_row": 41, "source_no": 5.19, "source_name": "17cm导轨", "material": "ITEM00000586", "qty": 1 },
+        { "source_row": 42, "source_no": 5.2, "source_name": "导轨卡扣", "material": "rail_clip", "qty": 2 },
+        { "source_row": 43, "source_no": 5.22, "source_name": "控制柜锁（2CM）", "material": "ITEM00000588", "qty": 1 },
+        { "source_row": 44, "source_name": "450-550压力罐", "material": "tank", "qty": 1 },
+        { "source_row": 45, "source_name": "袋式过滤器-1", "source_spec": "1号袋", "material": "ITEM00000140", "qty": 1 },
+        { "source_row": 46, "source_name": "超滤过滤器（5方）", "source_spec": "5方超滤", "material": "ITEM00000148", "qty": 1 },
+        { "source_row": 47, "source_name": "不锈钢负压阀", "material": "ITEM00000106", "qty": 1 }
+      ],
+      "base_lines": 45
+    },
+    {
+      "sheet_index": 3,
+      "sheet_name": "450—550双滤高配物料清单",
+      "product_name": "单滤双滤增压一体机",
+      "outputs": [
+        {
+          "specification": "450L-电脑-双滤-袋式过滤+超滤膜+紫外线（高配）",
+          "tank_capacity": "450L"
+        },
+        {
+          "specification": "550L-电脑-双滤-袋式过滤+超滤膜+紫外线（高配）",
+          "tank_capacity": "550L"
+        }
+      ],
+      "option_codes": [
+        "tank_thickness"
+      ],
+      "rules": [
+        {
+          "rule_name": "选用 2.0 厚压力罐",
+          "conditions_json": [
+            {
+              "option_code": "tank_thickness",
+              "operator": "eq",
+              "value": "2.0厚"
+            }
+          ],
+          "actions": [
+            {
+              "type": "replace_item",
+              "target_row": 48,
+              "tank_thickness": "2.0厚"
+            }
+          ]
+        }
+      ],
+      "non_material_rows": [],
+      "rows": [
+        { "source_row": 3, "source_no": 1.1, "source_name": "弯头6分", "source_spec": "6分", "material": "ITEM00000281", "qty": 9 },
+        { "source_row": 4, "source_no": 1.2, "source_name": "弯头4分", "source_spec": "4分", "material": "ITEM00000282", "qty": 3 },
+        { "source_row": 5, "source_no": 1.4, "source_name": "手开6分", "source_spec": "6分", "material": "ITEM00000289", "qty": 3 },
+        { "source_row": 6, "source_no": 1.5, "source_name": "手开4分", "source_spec": "4分", "material": "ITEM00000290", "qty": 1 },
+        { "source_row": 7, "source_no": 1.7, "source_name": "外丝弯头6分", "source_spec": "6分", "material": "ITEM00000065", "qty": 1 },
+        { "source_row": 8, "source_no": 1.8, "source_name": "外丝弯头4分", "source_spec": "4分", "material": "ITEM00000066", "qty": 1 },
+        { "source_row": 9, "source_no": 1.13, "source_name": "活接手开6分", "source_spec": "6分", "material": "ITEM00000292", "qty": 1 },
+        { "source_row": 10, "source_no": 1.14, "source_name": "活接手开4分", "source_spec": "4分", "material": "ITEM00000293", "qty": 1 },
+        { "source_row": 11, "source_no": 1.16, "source_name": "活接6分", "source_spec": "6分", "material": "ITEM00000272", "qty": 6 },
+        { "source_row": 12, "source_no": 1.17, "source_name": "活接4分", "source_spec": "4分", "material": "ITEM00000273", "qty": 1 },
+        { "source_row": 13, "source_no": 1.2, "source_name": "三通6分", "source_spec": "6分", "material": "ITEM00000284", "qty": 2 },
+        { "source_row": 14, "source_no": 1.22, "source_name": "三通4分", "source_spec": "4分", "material": "ITEM00000285", "qty": 1 },
+        { "source_row": 15, "source_no": 1.23, "source_name": "外丝1寸", "source_spec": "1寸", "material": "ITEM00000274", "qty": 4 },
+        { "source_row": 16, "source_no": 1.24, "source_name": "外丝6分", "source_spec": "6分", "material": "ITEM00000275", "qty": 6 },
+        { "source_row": 17, "source_no": 1.26, "source_name": "内丝1寸", "source_spec": "1寸", "material": "ITEM00000277", "qty": 1 },
+        { "source_row": 18, "source_no": 1.27, "source_name": "内丝6分", "source_spec": "6分", "material": "ITEM00000278", "qty": 2 },
+        { "source_row": 19, "source_no": 1.28, "source_name": "内丝4分", "source_spec": "4分", "material": "ITEM00000279", "qty": 2 },
+        { "source_row": 20, "source_no": 1.29, "source_name": "补芯1寸/6分", "material": "ITEM00000296", "qty": 5 },
+        { "source_row": 21, "source_no": 1.3, "source_name": "补芯6分/4分", "material": "ITEM00000297", "qty": 3 },
+        { "source_row": 22, "source_no": 1.31, "source_name": "补丝4分/2分", "material": "ITEM00000298", "qty": 1 },
+        { "source_row": 23, "source_no": 1.32, "source_name": "净水器负压阀", "source_spec": "1寸", "material": "ITEM00000028", "qty": 1 },
+        { "source_row": 24, "source_no": 2, "source_name": "卧式止回阀", "source_spec": "6分", "material": "ITEM00000005", "qty": 2 },
+        { "source_row": 25, "source_no": 2.4, "source_name": "铜内6分", "source_spec": "6分", "material": "ITEM00000060", "qty": 3 },
+        { "source_row": 26, "source_no": 3, "source_name": "波纹管（10CM）", "source_spec": "4分  10 cm", "material": "ITEM00000101", "qty": 1 },
+        { "source_row": 27, "source_no": 3.1, "source_name": "水龙头", "source_spec": "4分", "material": "ITEM00000252", "qty": 1 },
+        { "source_row": 28, "source_no": 3.2, "source_name": "堵帽4分", "source_spec": "4分", "material": "ITEM00000113", "qty": 1 },
+        { "source_row": 29, "source_no": 3.3, "source_name": "杀菌灯（30W带电源）", "source_spec": "  30 W", "material": "ITEM00000132", "qty": 1 },
+        { "source_row": 30, "source_no": 3.4, "source_name": "杀菌灯卡箍", "material": "ITEM00000104", "qty": 2 },
+        { "source_row": 31, "source_no": 3.5, "source_name": "安全阀", "source_spec": "2分", "material": "ITEM00000029", "qty": 1 },
+        { "source_row": 32, "source_no": 3.9, "source_name": "不锈钢对丝", "source_spec": "4分", "material": "ITEM00000110", "qty": 1 },
+        { "source_row": 33, "source_no": 4, "source_name": "力夫高压开关", "material": "ITEM00000177", "qty": 1, "source_g": 50 },
+        { "source_row": 34, "source_no": 4.3, "source_name": "压力传感器（150CM）", "source_spec": "150CM", "material": "ITEM00000100", "qty": 1, "source_g": 62 },
+        { "source_row": 35, "source_no": 4.13, "source_name": "细丝压力表", "material": "ITEM00000175", "qty": 1, "source_g": 4.4 },
+        { "source_row": 36, "source_no": 5, "source_name": "智能控制面板", "material": "ITEM00000207", "qty": 1 },
+        { "source_row": 37, "source_no": 5.2, "source_name": "红色指示灯", "material": "ITEM00000013", "qty": 1, "source_g": 1.3 },
+        { "source_row": 38, "source_no": 5.4, "source_name": "旋钮开关（三挡）", "material": "ITEM00000010", "qty": 1, "source_g": 3.5 },
+        { "source_row": 39, "source_no": 5.7, "source_name": "控制柜胶圈", "material": "ITEM00000002", "qty": 2, "source_g": 1 },
+        { "source_row": 40, "source_no": 5.9, "source_name": "漏保（2P C40A）", "source_spec": "40A", "material": "ITEM00000040", "qty": 1, "source_g": 26.3 },
+        { "source_row": 41, "source_no": 5.1, "source_name": "交流接触器（1811）", "material": "ITEM00000048", "qty": 1, "source_g": 34.6 },
+        { "source_row": 42, "source_no": 5.12, "source_name": "继电器（带灯220V）", "source_spec": "220V", "material": "ITEM00000037", "qty": 1, "source_g": 9 },
+        { "source_row": 43, "source_no": 5.13, "source_name": "小型继电器底座", "source_spec": "220V", "material": "ITEM00000036", "qty": 1, "source_g": 2.4 },
+        { "source_row": 44, "source_no": 5.17, "source_name": "接线柱（6线柱）", "source_spec": "    6  柱", "material": "ITEM00000015", "qty": 1, "source_g": 1.1 },
+        { "source_row": 45, "source_no": 5.19, "source_name": "17cm导轨", "material": "ITEM00000586", "qty": 1, "source_g": 0.8 },
+        { "source_row": 46, "source_no": 5.2, "source_name": "导轨卡扣", "material": "rail_clip", "qty": 2, "source_g": 0.5 },
+        { "source_row": 47, "source_no": 5.22, "source_name": "控制柜锁（2CM）", "material": "ITEM00000588", "qty": 1, "source_g": 3.6 },
+        { "source_row": 48, "source_name": "450-550压力罐", "material": "tank", "qty": 1 },
+        { "source_row": 49, "source_name": "袋式过滤器-1", "source_spec": "1号袋", "material": "ITEM00000140", "qty": 1 },
+        { "source_row": 50, "source_name": "超滤过滤器（5方）", "source_spec": "5方超滤", "material": "ITEM00000148", "qty": 1 }
+      ],
+      "base_lines": 48
+    },
+    {
+      "sheet_index": 4,
+      "sheet_name": "260—300双滤中配物料清单",
+      "product_name": "单滤双滤增压一体机",
+      "outputs": [
+        {
+          "specification": "260L-机械-双滤-袋式过滤+超滤膜（中配）",
+          "tank_capacity": "260L"
+        },
+        {
+          "specification": "300L-机械-双滤-袋式过滤+超滤膜（中配）",
+          "tank_capacity": "300L"
+        }
+      ],
+      "option_codes": [
+        "tank_thickness"
+      ],
+      "rules": [
+        {
+          "rule_name": "选用 2.0 厚压力罐",
+          "conditions_json": [
+            {
+              "option_code": "tank_thickness",
+              "operator": "eq",
+              "value": "2.0厚"
+            }
+          ],
+          "actions": [
+            {
+              "type": "replace_item",
+              "target_row": 44,
+              "tank_thickness": "2.0厚"
+            }
+          ]
+        }
+      ],
+      "non_material_rows": [
+        {
+          "source_row": 29,
+          "cells": {
+            "A": "控制元件",
+            "B": "压力检测\n控制配件"
+          }
+        }
+      ],
+      "rows": [
+        { "source_row": 3, "source_no": 1.1, "source_name": "弯头6分", "source_spec": "6分", "material": "ITEM00000281", "qty": 9 },
+        { "source_row": 4, "source_no": 1.2, "source_name": "弯头4分", "source_spec": "4分", "material": "ITEM00000282", "qty": 3 },
+        { "source_row": 5, "source_no": 1.4, "source_name": "手开6分", "source_spec": "6分", "material": "ITEM00000289", "qty": 4 },
+        { "source_row": 6, "source_no": 1.5, "source_name": "手开4分", "source_spec": "4分", "material": "ITEM00000290", "qty": 1 },
+        { "source_row": 7, "source_no": 1.7, "source_name": "外丝弯头6分", "source_spec": "6分", "material": "ITEM00000065", "qty": 1 },
+        { "source_row": 8, "source_no": 1.8, "source_name": "外丝弯头4分", "source_spec": "4分", "material": "ITEM00000066", "qty": 1 },
+        { "source_row": 9, "source_no": 1.14, "source_name": "活接手开4分", "source_spec": "4分", "material": "ITEM00000293", "qty": 1 },
+        { "source_row": 10, "source_no": 1.16, "source_name": "活接6分", "source_spec": "6分", "material": "ITEM00000272", "qty": 6 },
+        { "source_row": 11, "source_no": 1.17, "source_name": "活接4分", "source_spec": "4分", "material": "ITEM00000273", "qty": 1 },
+        { "source_row": 12, "source_no": 1.2, "source_name": "三通6分", "source_spec": "6分", "material": "ITEM00000284", "qty": 2 },
+        { "source_row": 13, "source_no": 1.22, "source_name": "三通4分", "source_spec": "4分", "material": "ITEM00000285", "qty": 1 },
+        { "source_row": 14, "source_no": 1.23, "source_name": "外丝1寸", "source_spec": "1寸", "material": "ITEM00000274", "qty": 4 },
+        { "source_row": 15, "source_no": 1.24, "source_name": "外丝6分", "source_spec": "6分", "material": "ITEM00000275", "qty": 6 },
+        { "source_row": 16, "source_no": 1.26, "source_name": "内丝1寸", "source_spec": "1寸", "material": "ITEM00000277", "qty": 1 },
+        { "source_row": 17, "source_no": 1.28, "source_name": "内丝4分", "source_spec": "4分", "material": "ITEM00000279", "qty": 2 },
+        { "source_row": 18, "source_no": 1.29, "source_name": "补芯1寸/6分", "material": "ITEM00000296", "qty": 5 },
+        { "source_row": 19, "source_no": 1.3, "source_name": "补芯6分/4分", "material": "ITEM00000297", "qty": 3 },
+        { "source_row": 20, "source_no": 1.31, "source_name": "补丝4分/2分", "material": "ITEM00000298", "qty": 1 },
+        { "source_row": 21, "source_no": 1.32, "source_name": "净水器负压阀", "source_spec": "1寸", "material": "ITEM00000028", "qty": 1 },
+        { "source_row": 22, "source_no": 2, "source_name": "卧式铜止回阀", "source_spec": "6分", "material": "ITEM00000005", "qty": 2 },
+        { "source_row": 23, "source_no": 2.4, "source_name": "铜内6分", "source_spec": "6分", "material": "ITEM00000060", "qty": 3 },
+        { "source_row": 24, "source_no": 3, "source_name": "波纹管（10CM）", "source_spec": "4分 10cm", "material": "ITEM00000101", "qty": 1 },
+        { "source_row": 25, "source_no": 3.1, "source_name": "水龙头", "source_spec": "4分", "material": "ITEM00000252", "qty": 1 },
+        { "source_row": 26, "source_no": 3.5, "source_name": "安全阀", "source_spec": "2分", "material": "ITEM00000029", "qty": 1 },
+        { "source_row": 27, "source_no": 3.7, "source_name": "不锈钢三通", "material": "ITEM00000105", "qty": 1 },
+        { "source_row": 28, "source_no": 3.9, "source_name": "不锈钢对丝", "source_spec": "4分", "material": "ITEM00000110", "qty": 1 },
+        { "source_row": 30, "source_no": 4, "source_name": "力夫高压开关", "material": "ITEM00000177", "qty": 1 },
+        { "source_row": 31, "source_no": 4.13, "source_name": "细丝压力表", "material": "ITEM00000175", "qty": 2 },
+        { "source_row": 32, "source_no": 4.14, "source_name": "两项压力开关", "material": "ITEM00000001", "qty": 1 },
+        { "source_row": 33, "source_no": 5.2, "source_name": "红色指示灯", "material": "ITEM00000013", "qty": 1 },
+        { "source_row": 34, "source_no": 5.4, "source_name": "旋钮开关（三挡）", "material": "ITEM00000010", "qty": 1 },
+        { "source_row": 35, "source_no": 5.7, "source_name": "控制柜胶圈", "material": "ITEM00000002", "qty": 2 },
+        { "source_row": 36, "source_no": 5.9, "source_name": "漏保（2P C40A）", "source_spec": "40A", "material": "ITEM00000040", "qty": 1 },
+        { "source_row": 37, "source_no": 5.1, "source_name": "交流接触器（1811）", "material": "ITEM00000048", "qty": 1 },
+        { "source_row": 38, "source_no": 5.12, "source_name": "继电器（带灯220V）", "source_spec": "220V", "material": "ITEM00000037", "qty": 1 },
+        { "source_row": 39, "source_no": 5.13, "source_name": "小型继电器底座", "source_spec": "220V", "material": "ITEM00000036", "qty": 1 },
+        { "source_row": 40, "source_no": 5.17, "source_name": "接线柱（6线柱）", "source_spec": "    6  柱", "material": "ITEM00000015", "qty": 1 },
+        { "source_row": 41, "source_no": 5.19, "source_name": "17cm导轨", "material": "ITEM00000586", "qty": 1 },
+        { "source_row": 42, "source_no": 5.2, "source_name": "导轨卡扣", "material": "rail_clip", "qty": 2 },
+        { "source_row": 43, "source_no": 5.22, "source_name": "控制柜锁（2CM）", "material": "ITEM00000588", "qty": 1 },
+        { "source_row": 44, "source_name": "260-300压力罐", "material": "tank", "qty": 1 },
+        { "source_row": 45, "source_name": "袋式过滤器", "source_spec": "1号袋", "material": "ITEM00000140", "qty": 1 },
+        { "source_row": 46, "source_name": "超滤过滤器（3方）", "source_spec": "3方超滤", "material": "ITEM00000147", "qty": 1 }
+      ],
+      "base_lines": 43
+    },
+    {
+      "sheet_index": 5,
+      "sheet_name": "260—300双滤低配物料清单",
+      "product_name": "单滤双滤增压一体机",
+      "outputs": [
+        {
+          "specification": "260L-机械-单滤-袋式过滤（标配）",
+          "tank_capacity": "260L"
+        },
+        {
+          "specification": "300L-机械-单滤-袋式过滤（标配）",
+          "tank_capacity": "300L"
+        }
+      ],
+      "option_codes": [
+        "tank_thickness"
+      ],
+      "rules": [
+        {
+          "rule_name": "选用 2.0 厚压力罐",
+          "conditions_json": [
+            {
+              "option_code": "tank_thickness",
+              "operator": "eq",
+              "value": "2.0厚"
+            }
+          ],
+          "actions": [
+            {
+              "type": "replace_item",
+              "target_row": 38,
+              "tank_thickness": "2.0厚"
+            }
+          ]
+        }
+      ],
+      "non_material_rows": [],
+      "rows": [
+        { "source_row": 3, "source_no": 1.1, "source_name": "弯头6分", "source_spec": "6分", "material": "ITEM00000281", "qty": 6 },
+        { "source_row": 4, "source_no": 1.4, "source_name": "手开6分", "source_spec": "6分", "material": "ITEM00000289", "qty": 3 },
+        { "source_row": 5, "source_no": 1.7, "source_name": "外丝弯头6分", "source_spec": "6分", "material": "ITEM00000065", "qty": 1 },
+        { "source_row": 6, "source_no": 1.16, "source_name": "活接6分", "source_spec": "6分", "material": "ITEM00000272", "qty": 5 },
+        { "source_row": 7, "source_no": 1.2, "source_name": "三通6分", "source_spec": "6分", "material": "ITEM00000284", "qty": 2 },
+        { "source_row": 8, "source_no": 1.23, "source_name": "外丝1寸", "source_spec": "1寸", "material": "ITEM00000274", "qty": 2 },
+        { "source_row": 9, "source_no": 1.24, "source_name": "外丝6分", "source_spec": "6分", "material": "ITEM00000275", "qty": 6 },
+        { "source_row": 10, "source_no": 1.26, "source_name": "内丝1寸", "source_spec": "1寸", "material": "ITEM00000277", "qty": 1 },
+        { "source_row": 11, "source_no": 1.28, "source_name": "内丝4分", "source_spec": "4分", "material": "ITEM00000279", "qty": 1 },
+        { "source_row": 12, "source_no": 1.29, "source_name": "补芯1寸/6分", "material": "ITEM00000296", "qty": 3 },
+        { "source_row": 13, "source_no": 1.3, "source_name": "补芯6分/4分", "material": "ITEM00000297", "qty": 2 },
+        { "source_row": 14, "source_no": 1.31, "source_name": "补丝4分/2分", "material": "ITEM00000298", "qty": 1 },
+        { "source_row": 15, "source_no": 1.32, "source_name": "净水器负压阀", "source_spec": "1寸", "material": "ITEM00000028", "qty": 1 },
+        { "source_row": 16, "source_no": 2, "source_name": "卧式止回阀", "source_spec": "6分", "material": "ITEM00000005", "qty": 2 },
+        { "source_row": 17, "source_no": 2.4, "source_name": "铜内6分", "source_spec": "6分", "material": "ITEM00000060", "qty": 2 },
+        { "source_row": 18, "source_no": 2.9, "source_name": "波纹管（20CM）", "source_spec": "4分20cm", "material": "ITEM00000102", "qty": 1 },
+        { "source_row": 19, "source_no": 3, "source_name": "波纹管（10CM）", "source_spec": "4分  10 cm", "material": "ITEM00000101", "qty": 1 },
+        { "source_row": 20, "source_no": 3.1, "source_name": "水龙头", "source_spec": "4分", "material": "ITEM00000252", "qty": 2 },
+        { "source_row": 21, "source_no": 3.5, "source_name": "安全阀", "source_spec": "2分", "material": "ITEM00000029", "qty": 1 },
+        { "source_row": 22, "source_no": 3.7, "source_name": "不锈钢三通", "material": "ITEM00000105", "qty": 1 },
+        { "source_row": 23, "source_no": 3.9, "source_name": "不锈钢对丝", "source_spec": "4分", "material": "ITEM00000110", "qty": 2 },
+        { "source_row": 24, "source_no": 4, "source_name": "力夫高压开关", "material": "ITEM00000177", "qty": 1 },
+        { "source_row": 25, "source_no": 4.13, "source_name": "细丝压力表", "material": "ITEM00000175", "qty": 2 },
+        { "source_row": 26, "source_no": 4.14, "source_name": "两项压力开关", "material": "ITEM00000001", "qty": 1 },
+        { "source_row": 27, "source_no": 5.2, "source_name": "红色指示灯", "material": "ITEM00000013", "qty": 1 },
+        { "source_row": 28, "source_no": 5.4, "source_name": "旋钮开关（三挡）", "material": "ITEM00000010", "qty": 1 },
+        { "source_row": 29, "source_no": 5.7, "source_name": "控制柜胶圈", "material": "ITEM00000002", "qty": 2 },
+        { "source_row": 30, "source_no": 5.9, "source_name": "漏保（2P C40A）", "source_spec": "40A", "material": "ITEM00000040", "qty": 1 },
+        { "source_row": 31, "source_no": 5.1, "source_name": "交流接触器（1811）", "material": "ITEM00000048", "qty": 1 },
+        { "source_row": 32, "source_no": 5.12, "source_name": "继电器（带灯220V）", "source_spec": "220V", "material": "ITEM00000037", "qty": 1 },
+        { "source_row": 33, "source_no": 5.13, "source_name": "小型继电器底座", "source_spec": "220V", "material": "ITEM00000036", "qty": 1 },
+        { "source_row": 34, "source_no": 5.17, "source_name": "接线柱（6线柱）", "source_spec": "    6  柱", "material": "ITEM00000015", "qty": 1 },
+        { "source_row": 35, "source_no": 5.19, "source_name": "17cm导轨", "material": "ITEM00000586", "qty": 1 },
+        { "source_row": 36, "source_no": 5.2, "source_name": "导轨卡扣", "material": "rail_clip", "qty": 2 },
+        { "source_row": 37, "source_no": 5.22, "source_name": "控制柜锁（2CM）", "material": "ITEM00000588", "qty": 1 },
+        { "source_row": 38, "source_name": "260-300压力罐", "material": "tank", "qty": 1 },
+        { "source_row": 39, "source_name": "袋式过滤器", "source_spec": "1号袋", "material": "ITEM00000140", "qty": 1 }
+      ],
+      "base_lines": 37
+    },
+    {
+      "sheet_index": 6,
+      "sheet_name": "260—300双滤高配物料清单",
+      "product_name": "单滤双滤增压一体机",
+      "outputs": [
+        {
+          "specification": "260L-电脑-双滤-袋式过滤+超滤膜+紫外线（高配）",
+          "tank_capacity": "260L"
+        },
+        {
+          "specification": "300L-电脑-双滤-袋式过滤+超滤膜+紫外线（高配）",
+          "tank_capacity": "300L"
+        }
+      ],
+      "option_codes": [
+        "tank_thickness"
+      ],
+      "rules": [
+        {
+          "rule_name": "选用 2.0 厚压力罐",
+          "conditions_json": [
+            {
+              "option_code": "tank_thickness",
+              "operator": "eq",
+              "value": "2.0厚"
+            }
+          ],
+          "actions": [
+            {
+              "type": "replace_item",
+              "target_row": 47,
+              "tank_thickness": "2.0厚"
+            }
+          ]
+        }
+      ],
+      "non_material_rows": [],
+      "rows": [
+        { "source_row": 3, "source_no": 1.1, "source_name": "弯头6分", "source_spec": "6分", "material": "ITEM00000281", "qty": 10 },
+        { "source_row": 4, "source_no": 1.2, "source_name": "弯头4分", "source_spec": "4分", "material": "ITEM00000282", "qty": 2 },
+        { "source_row": 5, "source_no": 1.4, "source_name": "手开6分", "source_spec": "6分", "material": "ITEM00000289", "qty": 4 },
+        { "source_row": 6, "source_no": 1.5, "source_name": "手开4分", "source_spec": "4分", "material": "ITEM00000290", "qty": 1 },
+        { "source_row": 7, "source_no": 1.7, "source_name": "外丝弯头6分", "source_spec": "6分", "material": "ITEM00000065", "qty": 1 },
+        { "source_row": 8, "source_no": 1.8, "source_name": "外丝弯头4分", "source_spec": "4分", "material": "ITEM00000066", "qty": 1 },
+        { "source_row": 9, "source_no": 1.14, "source_name": "活接手开4分", "source_spec": "4分", "material": "ITEM00000293", "qty": 1 },
+        { "source_row": 10, "source_no": 1.16, "source_name": "活接6分", "source_spec": "6分", "material": "ITEM00000272", "qty": 7 },
+        { "source_row": 11, "source_no": 1.17, "source_name": "活接4分", "source_spec": "4分", "material": "ITEM00000273", "qty": 1 },
+        { "source_row": 12, "source_no": 1.2, "source_name": "三通6分", "source_spec": "6分", "material": "ITEM00000284", "qty": 2 },
+        { "source_row": 13, "source_no": 1.22, "source_name": "三通4分", "source_spec": "4分", "material": "ITEM00000285", "qty": 1 },
+        { "source_row": 14, "source_no": 1.23, "source_name": "外丝1寸", "source_spec": "1寸", "material": "ITEM00000274", "qty": 4 },
+        { "source_row": 15, "source_no": 1.24, "source_name": "外丝6分", "source_spec": "6分", "material": "ITEM00000275", "qty": 6 },
+        { "source_row": 16, "source_no": 1.26, "source_name": "内丝1寸", "source_spec": "1寸", "material": "ITEM00000277", "qty": 1 },
+        { "source_row": 17, "source_no": 1.27, "source_name": "内丝6分", "source_spec": "6分", "material": "ITEM00000278", "qty": 2 },
+        { "source_row": 18, "source_no": 1.28, "source_name": "内丝4分", "source_spec": "4分", "material": "ITEM00000279", "qty": 2 },
+        { "source_row": 19, "source_no": 1.29, "source_name": "补芯1寸/6分", "material": "ITEM00000296", "qty": 5 },
+        { "source_row": 20, "source_no": 1.3, "source_name": "补芯6分/4分", "material": "ITEM00000297", "qty": 3 },
+        { "source_row": 21, "source_no": 1.31, "source_name": "补丝4分/2分", "material": "ITEM00000298", "qty": 1 },
+        { "source_row": 22, "source_no": 1.32, "source_name": "净水器负压阀", "source_spec": "1寸", "material": "ITEM00000028", "qty": 1 },
+        { "source_row": 23, "source_no": 2, "source_name": "卧式止回阀", "source_spec": "6分", "material": "ITEM00000005", "qty": 2 },
+        { "source_row": 24, "source_no": 2.4, "source_name": "铜内6分", "source_spec": "6分", "material": "ITEM00000060", "qty": 3 },
+        { "source_row": 25, "source_no": 3, "source_name": "波纹管（10CM）", "source_spec": "4分  10 cm", "material": "ITEM00000101", "qty": 1 },
+        { "source_row": 26, "source_no": 3.1, "source_name": "水龙头", "source_spec": "4分", "material": "ITEM00000252", "qty": 1 },
+        { "source_row": 27, "source_no": 3.2, "source_name": "堵帽4分", "source_spec": "4分", "material": "ITEM00000113", "qty": 1 },
+        { "source_row": 28, "source_no": 3.3, "source_name": "紫外线杀菌灯", "source_spec": "  25 W", "material": "ITEM00000134", "qty": 1 },
+        { "source_row": 29, "source_no": 3.4, "source_name": "杀菌灯卡箍", "material": "ITEM00000104", "qty": 2 },
+        { "source_row": 30, "source_no": 3.5, "source_name": "安全阀", "source_spec": "2分", "material": "ITEM00000029", "qty": 1 },
+        { "source_row": 31, "source_no": 3.9, "source_name": "不锈钢对丝", "source_spec": "4分", "material": "ITEM00000110", "qty": 1 },
+        { "source_row": 32, "source_no": 4, "source_name": "力夫高压开关", "material": "ITEM00000177", "qty": 1 },
+        { "source_row": 33, "source_no": 4.3, "source_name": "压力传感器（150CM）", "source_spec": "150CM", "material": "ITEM00000100", "qty": 1 },
+        { "source_row": 34, "source_no": 4.13, "source_name": "细丝压力表", "material": "ITEM00000175", "qty": 1 },
+        { "source_row": 35, "source_no": 5, "source_name": "智能控制面板", "material": "ITEM00000207", "qty": 1 },
+        { "source_row": 36, "source_no": 5.2, "source_name": "红色指示灯", "material": "ITEM00000013", "qty": 1 },
+        { "source_row": 37, "source_no": 5.4, "source_name": "旋钮开关（三挡）", "material": "ITEM00000010", "qty": 1 },
+        { "source_row": 38, "source_no": 5.7, "source_name": "控制柜胶圈", "material": "ITEM00000002", "qty": 2 },
+        { "source_row": 39, "source_no": 5.9, "source_name": "漏保（2P C40A）", "source_spec": "40A", "material": "ITEM00000040", "qty": 1 },
+        { "source_row": 40, "source_no": 5.1, "source_name": "交流接触器（1811）", "material": "ITEM00000048", "qty": 1 },
+        { "source_row": 41, "source_no": 5.12, "source_name": "继电器（带灯220V）", "source_spec": "220V", "material": "ITEM00000037", "qty": 1 },
+        { "source_row": 42, "source_no": 5.13, "source_name": "小型继电器底座", "source_spec": "220V", "material": "ITEM00000036", "qty": 1 },
+        { "source_row": 43, "source_no": 5.17, "source_name": "接线柱（6线柱）", "source_spec": "    6  柱", "material": "ITEM00000015", "qty": 1 },
+        { "source_row": 44, "source_no": 5.19, "source_name": "17cm导轨", "material": "ITEM00000586", "qty": 1 },
+        { "source_row": 45, "source_no": 5.2, "source_name": "导轨卡扣", "material": "rail_clip", "qty": 2 },
+        { "source_row": 46, "source_no": 5.22, "source_name": "控制柜锁（2CM）", "material": "ITEM00000588", "qty": 1 },
+        { "source_row": 47, "source_name": "260-300压力罐", "material": "tank", "qty": 1 },
+        { "source_row": 48, "source_name": "袋式过滤器", "source_spec": "1号袋", "material": "ITEM00000140", "qty": 1 },
+        { "source_row": 49, "source_name": "超滤过滤器（3方）", "source_spec": "3方超滤", "material": "ITEM00000147", "qty": 1 }
+      ],
+      "base_lines": 47
+    },
+    {
+      "sheet_index": 7,
+      "sheet_name": "260—300双滤正反洗物料清单",
+      "product_name": "单滤双滤增压一体机",
+      "outputs": [
+        {
+          "specification": "260L-电脑-双滤-袋式过滤-正反自冲洗超滤膜+紫外线（顶配）",
+          "tank_capacity": "260L"
+        },
+        {
+          "specification": "300L-电脑-双滤-袋式过滤-正反自冲洗超滤膜+紫外线（顶配）",
+          "tank_capacity": "300L"
+        }
+      ],
+      "option_codes": [
+        "tank_thickness"
+      ],
+      "rules": [
+        {
+          "rule_name": "选用 2.0 厚压力罐",
+          "conditions_json": [
+            {
+              "option_code": "tank_thickness",
+              "operator": "eq",
+              "value": "2.0厚"
+            }
+          ],
+          "actions": [
+            {
+              "type": "replace_item",
+              "target_row": 48,
+              "tank_thickness": "2.0厚"
+            }
+          ]
+        }
+      ],
+      "non_material_rows": [],
+      "rows": [
+        { "source_row": 3, "source_no": 1.1, "source_name": "弯头6分", "source_spec": "6分", "material": "ITEM00000281", "qty": 11 },
+        { "source_row": 4, "source_no": 1.4, "source_name": "手开6分", "source_spec": "6分", "material": "ITEM00000289", "qty": 3 },
+        { "source_row": 5, "source_no": 1.7, "source_name": "外丝弯头6分", "source_spec": "6分", "material": "ITEM00000065", "qty": 1 },
+        { "source_row": 6, "source_no": 1.13, "source_name": "活接手开6分", "source_spec": "6分", "material": "ITEM00000292", "qty": 1 },
+        { "source_row": 7, "source_no": 1.16, "source_name": "活接6分", "source_spec": "6分", "material": "ITEM00000272", "qty": 13 },
+        { "source_row": 8, "source_no": 1.2, "source_name": "三通6分", "source_spec": "6分", "material": "ITEM00000284", "qty": 4 },
+        { "source_row": 9, "source_no": 1.23, "source_name": "外丝1寸", "source_spec": "1寸", "material": "ITEM00000274", "qty": 2 },
+        { "source_row": 10, "source_no": 1.24, "source_name": "外丝6分", "source_spec": "6分", "material": "ITEM00000275", "qty": 14 },
+        { "source_row": 11, "source_no": 1.26, "source_name": "内丝1寸", "source_spec": "1寸", "material": "ITEM00000277", "qty": 1 },
+        { "source_row": 12, "source_no": 1.27, "source_name": "内丝6分", "source_spec": "6分", "material": "ITEM00000278", "qty": 5 },
+        { "source_row": 13, "source_no": 1.28, "source_name": "内丝4分", "source_spec": "4分", "material": "ITEM00000279", "qty": 1 },
+        { "source_row": 14, "source_no": 1.29, "source_name": "补芯1寸/6分", "material": "ITEM00000296", "qty": 3 },
+        { "source_row": 15, "source_no": 1.3, "source_name": "补芯6分/4分", "material": "ITEM00000297", "qty": 2 },
+        { "source_row": 16, "source_no": 1.31, "source_name": "补丝4分/2分", "material": "ITEM00000298", "qty": 1 },
+        { "source_row": 17, "source_no": 1.32, "source_name": "净水器负压阀", "source_spec": "1寸", "material": "ITEM00000028", "qty": 1 },
+        { "source_row": 18, "source_no": 2, "source_name": "卧式止回阀", "source_spec": "6分", "material": "ITEM00000005", "qty": 2 },
+        { "source_row": 19, "source_no": 2.4, "source_name": "铜内6分", "source_spec": "6分", "material": "ITEM00000060", "qty": 2 },
+        { "source_row": 20, "source_no": 2.7, "source_name": "铜弯6分", "source_spec": "6分", "material": "ITEM00000063", "qty": 1 },
+        { "source_row": 21, "source_no": 2.9, "source_name": "波纹管（20CM）", "source_spec": "4分20cm", "material": "ITEM00000102", "qty": 1 },
+        { "source_row": 22, "source_no": 3, "source_name": "波纹管（10CM）", "source_spec": "4分  10 cm", "material": "ITEM00000101", "qty": 1 },
+        { "source_row": 23, "source_no": 3.1, "source_name": "水龙头", "source_spec": "4分", "material": "ITEM00000252", "qty": 2 },
+        { "source_row": 24, "source_no": 3.2, "source_name": "不锈钢堵帽4分", "source_spec": "4分", "material": "ITEM00000113", "qty": 1 },
+        { "source_row": 25, "source_no": 3.3, "source_name": "杀菌灯（25W）", "source_spec": "  25 W", "material": "ITEM00000134", "qty": 1 },
+        { "source_row": 26, "source_no": 3.4, "source_name": "杀菌灯卡箍", "material": "ITEM00000104", "qty": 2 },
+        { "source_row": 27, "source_no": 3.5, "source_name": "安全阀", "source_spec": "2分", "material": "ITEM00000029", "qty": 1 },
+        { "source_row": 28, "source_no": 3.9, "source_name": "不锈钢对丝", "source_spec": "4分", "material": "ITEM00000110", "qty": 2 },
+        { "source_row": 29, "source_no": 4, "source_name": "力夫高压开关", "material": "ITEM00000177", "qty": 1 },
+        { "source_row": 30, "source_no": 4.3, "source_name": "压力传感器（150CM）", "source_spec": "150CM", "material": "ITEM00000100", "qty": 1 },
+        { "source_row": 31, "source_no": 4.6, "source_name": "电动球阀（常闭）", "source_spec": "6分", "material": "ITEM00000052", "qty": 2 },
+        { "source_row": 32, "source_no": 4.7, "source_name": "电动球阀（常开）", "source_spec": "6分", "material": "ITEM00000053", "qty": 2 },
+        { "source_row": 33, "source_no": 4.8, "source_name": "电动球阀（铜6分）", "source_spec": "6分", "material": "ITEM00000054", "qty": 4 },
+        { "source_row": 34, "source_no": 4.13, "source_name": "细丝压力表", "material": "ITEM00000175", "qty": 1 },
+        { "source_row": 35, "source_no": 5, "source_name": "智能控制面板", "material": "ITEM00000207", "qty": 1 },
+        { "source_row": 36, "source_no": 5.6, "source_name": "时间继电器（ZN5135S）", "source_spec": "ZN5135S", "material": "ITEM00000025", "qty": 2 },
+        { "source_row": 37, "source_no": 5.7, "source_name": "控制柜胶圈", "material": "ITEM00000002", "qty": 2 },
+        { "source_row": 38, "source_no": 5.9, "source_name": "漏保（2P C40A）", "source_spec": "40A", "material": "ITEM00000040", "qty": 1 },
+        { "source_row": 39, "source_no": 5.1, "source_name": "交流接触器（1811）", "material": "ITEM00000048", "qty": 1 },
+        { "source_row": 40, "source_no": 5.12, "source_name": "继电器（带灯220V）", "source_spec": "220V", "material": "ITEM00000037", "qty": 1 },
+        { "source_row": 41, "source_no": 5.13, "source_name": "小型继电器底座", "source_spec": "220V", "material": "ITEM00000036", "qty": 1 },
+        { "source_row": 42, "source_no": 5.17, "source_name": "接线柱（6线柱）", "source_spec": "    6  柱", "material": "ITEM00000015", "qty": 1 },
+        { "source_row": 43, "source_no": 5.19, "source_name": "17cm导轨", "material": "ITEM00000586", "qty": 1 },
+        { "source_row": 44, "source_no": 5.2, "source_name": "导轨卡扣", "material": "rail_clip", "qty": 2 },
+        { "source_row": 45, "source_no": 5.22, "source_name": "按钮开关（常开）", "material": "ITEM00000011", "qty": 1 },
+        { "source_row": 46, "source_no": 5.23, "source_name": "按钮开关（常闭）", "material": "ITEM00000012", "qty": 1 },
+        { "source_row": 47, "source_no": 5.24, "source_name": "控制柜锁（2CM）", "material": "ITEM00000588", "qty": 1 },
+        { "source_row": 48, "source_name": "260-300压力罐", "material": "tank", "qty": 1 },
+        { "source_row": 49, "source_name": "袋式过滤器-1", "source_spec": "1号袋", "material": "ITEM00000140", "qty": 1 },
+        { "source_row": 50, "source_name": "正反洗超滤（3方）", "source_spec": "3方正反洗超滤", "material": "ITEM00000129", "qty": 1 }
+      ],
+      "base_lines": 48
+    },
+    {
+      "sheet_index": 8,
+      "sheet_name": "450—550双滤正反洗物料清单",
+      "product_name": "单滤双滤增压一体机",
+      "outputs": [
+        {
+          "specification": "450L-电脑-双滤-袋式过滤-正反自冲洗超滤膜+紫外线（顶配）",
+          "tank_capacity": "450L"
+        },
+        {
+          "specification": "550L-电脑-双滤-袋式过滤-正反自冲洗超滤膜+紫外线（顶配）",
+          "tank_capacity": "550L"
+        }
+      ],
+      "option_codes": [
+        "tank_thickness"
+      ],
+      "rules": [
+        {
+          "rule_name": "选用 2.0 厚压力罐",
+          "conditions_json": [
+            {
+              "option_code": "tank_thickness",
+              "operator": "eq",
+              "value": "2.0厚"
+            }
+          ],
+          "actions": [
+            {
+              "type": "replace_item",
+              "target_row": 48,
+              "tank_thickness": "2.0厚"
+            }
+          ]
+        }
+      ],
+      "non_material_rows": [],
+      "rows": [
+        { "source_row": 3, "source_no": 1.1, "source_name": "弯头6分", "source_spec": "6分", "material": "ITEM00000281", "qty": 11 },
+        { "source_row": 4, "source_no": 1.4, "source_name": "手开6分", "source_spec": "6分", "material": "ITEM00000289", "qty": 3 },
+        { "source_row": 5, "source_no": 1.7, "source_name": "外丝弯头6分", "source_spec": "6分", "material": "ITEM00000065", "qty": 1 },
+        { "source_row": 6, "source_no": 1.13, "source_name": "活接手开6分", "source_spec": "6分", "material": "ITEM00000292", "qty": 1 },
+        { "source_row": 7, "source_no": 1.16, "source_name": "活接6分", "source_spec": "6分", "material": "ITEM00000272", "qty": 13 },
+        { "source_row": 8, "source_no": 1.2, "source_name": "三通6分", "source_spec": "6分", "material": "ITEM00000284", "qty": 4 },
+        { "source_row": 9, "source_no": 1.23, "source_name": "外丝1寸", "source_spec": "1寸", "material": "ITEM00000274", "qty": 2 },
+        { "source_row": 10, "source_no": 1.24, "source_name": "外丝6分", "source_spec": "6分", "material": "ITEM00000275", "qty": 14 },
+        { "source_row": 11, "source_no": 1.26, "source_name": "内丝1寸", "source_spec": "1寸", "material": "ITEM00000277", "qty": 1 },
+        { "source_row": 12, "source_no": 1.27, "source_name": "内丝6分", "source_spec": "6分", "material": "ITEM00000278", "qty": 5 },
+        { "source_row": 13, "source_no": 1.28, "source_name": "内丝4分", "source_spec": "4分", "material": "ITEM00000279", "qty": 1 },
+        { "source_row": 14, "source_no": 1.29, "source_name": "补芯1寸/6分", "material": "ITEM00000296", "qty": 3 },
+        { "source_row": 15, "source_no": 1.3, "source_name": "补芯6分/4分", "material": "ITEM00000297", "qty": 2 },
+        { "source_row": 16, "source_no": 1.31, "source_name": "补丝4分/2分", "material": "ITEM00000298", "qty": 1 },
+        { "source_row": 17, "source_no": 1.32, "source_name": "净水器负压阀", "source_spec": "1寸", "material": "ITEM00000028", "qty": 1 },
+        { "source_row": 18, "source_no": 2, "source_name": "卧式止回阀", "source_spec": "6分", "material": "ITEM00000005", "qty": 2 },
+        { "source_row": 19, "source_no": 2.4, "source_name": "铜内6分", "source_spec": "6分", "material": "ITEM00000060", "qty": 2 },
+        { "source_row": 20, "source_no": 2.7, "source_name": "铜弯6分", "source_spec": "6分", "material": "ITEM00000063", "qty": 1 },
+        { "source_row": 21, "source_no": 2.9, "source_name": "波纹管（20CM）", "source_spec": "4分20cm", "material": "ITEM00000102", "qty": 1 },
+        { "source_row": 22, "source_no": 3, "source_name": "波纹管（10CM）", "source_spec": "4分  10 cm", "material": "ITEM00000101", "qty": 1 },
+        { "source_row": 23, "source_no": 3.1, "source_name": "水龙头", "source_spec": "4分", "material": "ITEM00000252", "qty": 2 },
+        { "source_row": 24, "source_no": 3.2, "source_name": "不锈钢堵帽4分", "source_spec": "4分", "material": "ITEM00000113", "qty": 1 },
+        { "source_row": 25, "source_no": 3.3, "source_name": "杀菌灯（30W）", "source_spec": "  30W", "material": "ITEM00000132", "qty": 1 },
+        { "source_row": 26, "source_no": 3.4, "source_name": "杀菌灯卡箍", "material": "ITEM00000104", "qty": 2 },
+        { "source_row": 27, "source_no": 3.5, "source_name": "安全阀", "source_spec": "2分", "material": "ITEM00000029", "qty": 1 },
+        { "source_row": 28, "source_no": 3.9, "source_name": "不锈钢对丝", "source_spec": "4分", "material": "ITEM00000110", "qty": 2 },
+        { "source_row": 29, "source_no": 4, "source_name": "力夫高压开关", "material": "ITEM00000177", "qty": 1 },
+        { "source_row": 30, "source_no": 4.3, "source_name": "压力传感器（80CM）", "source_spec": "80CM", "material": "ITEM00000099", "qty": 1 },
+        { "source_row": 31, "source_no": 4.6, "source_name": "电动球阀（常闭）", "source_spec": "6分", "material": "ITEM00000052", "qty": 2 },
+        { "source_row": 32, "source_no": 4.7, "source_name": "电动球阀（常开）", "source_spec": "6分", "material": "ITEM00000053", "qty": 2 },
+        { "source_row": 33, "source_no": 4.8, "source_name": "电动球阀（铜6分）", "source_spec": "6分", "material": "ITEM00000054", "qty": 4 },
+        { "source_row": 34, "source_no": 4.13, "source_name": "细丝压力表", "material": "ITEM00000175", "qty": 1 },
+        { "source_row": 35, "source_no": 5, "source_name": "智能控制面板", "material": "ITEM00000207", "qty": 1 },
+        { "source_row": 36, "source_no": 5.6, "source_name": "时间继电器（ZN5135S）", "source_spec": "ZN5135S", "material": "ITEM00000025", "qty": 2 },
+        { "source_row": 37, "source_no": 5.7, "source_name": "控制柜胶圈", "material": "ITEM00000002", "qty": 2 },
+        { "source_row": 38, "source_no": 5.9, "source_name": "漏保（2P C40A）", "source_spec": "40A", "material": "ITEM00000040", "qty": 1 },
+        { "source_row": 39, "source_no": 5.1, "source_name": "交流接触器（1811）", "material": "ITEM00000048", "qty": 1 },
+        { "source_row": 40, "source_no": 5.12, "source_name": "继电器（带灯220V）", "source_spec": "220V", "material": "ITEM00000037", "qty": 1 },
+        { "source_row": 41, "source_no": 5.13, "source_name": "小型继电器底座", "source_spec": "220V", "material": "ITEM00000036", "qty": 1 },
+        { "source_row": 42, "source_no": 5.17, "source_name": "接线柱（6线柱）", "source_spec": "    6  柱", "material": "ITEM00000015", "qty": 1 },
+        { "source_row": 43, "source_no": 5.19, "source_name": "17cm导轨", "material": "ITEM00000586", "qty": 1 },
+        { "source_row": 44, "source_no": 5.2, "source_name": "导轨卡扣", "material": "rail_clip", "qty": 2 },
+        { "source_row": 45, "source_no": 5.22, "source_name": "按钮开关（常开）", "material": "ITEM00000011", "qty": 1 },
+        { "source_row": 46, "source_no": 5.23, "source_name": "按钮开关（常闭）", "material": "ITEM00000012", "qty": 1 },
+        { "source_row": 47, "source_no": 5.24, "source_name": "控制柜锁（2CM）", "material": "ITEM00000588", "qty": 1 },
+        { "source_row": 48, "source_name": "450-550压力罐", "material": "tank", "qty": 1 },
+        { "source_row": 49, "source_name": "袋式过滤器-1", "source_spec": "1号袋", "material": "ITEM00000140", "qty": 1 },
+        { "source_row": 50, "source_name": "正反洗超滤（5方）", "source_spec": "5方正反洗超滤", "material": "ITEM00000130", "qty": 1 }
+      ],
+      "base_lines": 48
+    },
+    {
+      "sheet_index": 9,
+      "sheet_name": "全自动正反洗物料清单",
+      "product_name": "单滤双滤增压一体机",
+      "outputs": [
+        {
+          "specification": "450L-全自动正反洗双滤一体机",
+          "tank_capacity": "450L",
+          "create_finished_goods": true
+        },
+        {
+          "specification": "550L-全自动正反洗双滤一体机",
+          "tank_capacity": "550L",
+          "create_finished_goods": true
+        }
+      ],
+      "option_codes": [
+        "tank_thickness"
+      ],
+      "rules": [
+        {
+          "rule_name": "选用 2.0 厚压力罐",
+          "conditions_json": [
+            {
+              "option_code": "tank_thickness",
+              "operator": "eq",
+              "value": "2.0厚"
+            }
+          ],
+          "actions": [
+            {
+              "type": "replace_item",
+              "target_row": 38,
+              "tank_thickness": "2.0厚"
+            }
+          ]
+        }
+      ],
+      "non_material_rows": [],
+      "rows": [
+        { "source_row": 3, "source_no": 1.1, "source_name": "弯头6分", "source_spec": "6分", "material": "ITEM00000281", "qty": 19 },
+        { "source_row": 4, "source_no": 1.4, "source_name": "手开6分", "source_spec": "6分", "material": "ITEM00000289", "qty": 4 },
+        { "source_row": 5, "source_no": 1.16, "source_name": "活接6分", "source_spec": "6分", "material": "ITEM00000272", "qty": 13 },
+        { "source_row": 6, "source_no": 1.2, "source_name": "三通6分", "source_spec": "6分", "material": "ITEM00000284", "qty": 4 },
+        { "source_row": 7, "source_no": 1.23, "source_name": "外丝1寸", "source_spec": "1寸", "material": "ITEM00000274", "qty": 3 },
+        { "source_row": 8, "source_no": 1.24, "source_name": "外丝6分", "source_spec": "6分", "material": "ITEM00000275", "qty": 8 },
+        { "source_row": 9, "source_no": 1.26, "source_name": "内丝1寸", "source_spec": "1寸", "material": "ITEM00000277", "qty": 1 },
+        { "source_row": 10, "source_no": 1.27, "source_name": "内丝6分", "source_spec": "6分", "material": "ITEM00000278", "qty": 3 },
+        { "source_row": 11, "source_no": 1.29, "source_name": "补芯1寸/6分", "material": "ITEM00000296", "qty": 7 },
+        { "source_row": 12, "source_no": 1.3, "source_name": "补芯6分/4分", "material": "ITEM00000297", "qty": 2 },
+        { "source_row": 13, "source_no": 1.31, "source_name": "补丝4分/2分", "material": "ITEM00000298", "qty": 1 },
+        { "source_row": 14, "source_no": 2, "source_name": "卧式止回阀", "source_spec": "6分", "material": "ITEM00000005", "qty": 1 },
+        { "source_row": 15, "source_no": 2.2, "source_name": "立式铜止回（弹簧）", "source_spec": "    6分", "material": "ITEM00000095", "qty": 1 },
+        { "source_row": 16, "source_no": 2.4, "source_name": "铜内6分", "source_spec": "6分", "material": "ITEM00000060", "qty": 3 },
+        { "source_row": 17, "source_no": 3, "source_name": "波纹管", "source_spec": "4分  10 cm", "material": "ITEM00000101", "qty": 1 },
+        { "source_row": 18, "source_no": 3.3, "source_name": "杀菌灯（30W带电源）", "source_spec": " 30 W", "material": "ITEM00000132", "qty": 1 },
+        { "source_row": 19, "source_no": 3.4, "source_name": "杀菌灯卡箍", "material": "ITEM00000104", "qty": 2 },
+        { "source_row": 20, "source_no": 3.5, "source_name": "安全阀", "source_spec": "2分", "material": "ITEM00000029", "qty": 1 },
+        { "source_row": 21, "source_no": 4, "source_name": "力夫高压开关", "material": "ITEM00000177", "qty": 1 },
+        { "source_row": 22, "source_no": 4.3, "source_name": "压力传感器（150CM）", "source_spec": "150CM", "material": "ITEM00000100", "qty": 1 },
+        { "source_row": 23, "source_no": 4.4, "source_name": "电子定时器（AHC 10A)", "material": "ITEM00000045", "qty": 1 },
+        { "source_row": 24, "source_no": 4.6, "source_name": "电动球阀（常闭）6分", "source_spec": "6分", "material": "ITEM00000052", "qty": 1 },
+        { "source_row": 25, "source_no": 4.13, "source_name": "细丝压力表", "material": "ITEM00000175", "qty": 1 },
+        { "source_row": 26, "source_no": 5, "source_name": "智能控制面板", "material": "ITEM00000207", "qty": 1 },
+        { "source_row": 27, "source_no": 5.2, "source_name": "红色指示灯", "material": "ITEM00000013", "qty": 1 },
+        { "source_row": 28, "source_no": 5.4, "source_name": "旋钮开关（三挡）", "material": "ITEM00000010", "qty": 1 },
+        { "source_row": 29, "source_no": 5.9, "source_name": "漏保（2P C40A）", "source_spec": "40A", "material": "ITEM00000040", "qty": 1 },
+        { "source_row": 30, "source_no": 5.1, "source_name": "1811交流接触器", "material": "ITEM00000048", "qty": 1 },
+        { "source_row": 31, "source_no": 5.12, "source_name": "继电器（带灯220V）", "source_spec": "220V", "material": "ITEM00000037", "qty": 2 },
+        { "source_row": 32, "source_no": 5.13, "source_name": "小型继电器底座", "source_spec": "220V", "material": "ITEM00000036", "qty": 2 },
+        { "source_row": 33, "source_no": 5.16, "source_name": "插座（15孔）", "source_spec": "15 孔", "material": "ITEM00000008", "qty": 1 },
+        { "source_row": 34, "source_no": 5.17, "source_name": "接线柱（6线柱）", "source_spec": "    6  柱", "material": "ITEM00000015", "qty": 1 },
+        { "source_row": 35, "source_no": 5.19, "source_name": "17cm导轨", "material": "ITEM00000586", "qty": 1 },
+        { "source_row": 36, "source_no": 5.2, "source_name": "导轨卡扣", "material": "rail_clip", "qty": 2 },
+        { "source_row": 37, "source_no": 5.24, "source_name": "控制柜锁（2CM）", "material": "ITEM00000588", "qty": 1 },
+        { "source_row": 38, "source_name": "450/550压力罐", "material": "tank", "qty": 1 },
+        { "source_row": 39, "source_name": "反冲洗袋式过滤袋", "material": "ITEM00000240", "qty": 1 },
+        { "source_row": 40, "source_name": "带阀头超滤 (5方)", "material": "ITEM00000139", "qty": 1 },
+        { "source_row": 41, "source_name": "1.5寸外丝", "material": "ITEM00000660", "qty": 3 },
+        { "source_row": 42, "source_name": "补芯1.5/1", "material": "ITEM00000294", "qty": 3 },
+        { "source_row": 43, "source_name": "外丝弯头（6分/DN20)", "material": "ITEM00000065", "qty": 1 },
+        { "source_row": 44, "source_name": "净水器负压阀", "material": "ITEM00000028", "qty": 1 },
+        { "source_row": 45, "source_name": "不锈钢对丝", "source_spec": "4分", "material": "ITEM00000110", "qty": 1 },
+        { "source_row": 46, "source_name": "不锈钢堵帽", "source_spec": "4分", "material": "ITEM00000113", "qty": 1 },
+        { "source_row": 47, "source_name": "水龙头", "material": "ITEM00000252", "qty": 1 }
+      ],
+      "base_lines": 45
+    },
+    {
+      "sheet_index": 10,
+      "sheet_name": "1吨反渗透物料",
+      "product_name": "反渗透直饮净水设备",
+      "outputs": [
+        {
+          "specification": "1.0m³/h-RO纯水【标准配置】",
+          "tank_capacity": "300L"
+        }
+      ],
+      "option_codes": [
+        "has_antiscalant",
+        "has_pressure_tank",
+        "need_pump",
+        "tank_thickness"
+      ],
+      "rules": [
+        {
+          "rule_name": "加阻垢剂",
+          "conditions_json": [
+            {
+              "option_code": "has_antiscalant",
+              "operator": "eq",
+              "value": "加阻垢剂"
+            }
+          ],
+          "actions": [
+            {
+              "type": "set_qty",
+              "target_row": 5,
+              "qty": 14
+            },
+            {
+              "type": "set_qty",
+              "target_row": 14,
+              "qty": 7
+            },
+            {
+              "type": "set_qty",
+              "target_row": 19,
+              "qty": 11
+            },
+            {
+              "type": "add_item",
+              "component_row": 61
+            },
+            {
+              "type": "add_item",
+              "component_row": 62
+            }
+          ]
+        },
+        {
+          "rule_name": "无压力罐",
+          "conditions_json": [
+            {
+              "option_code": "has_pressure_tank",
+              "operator": "eq",
+              "value": "无罐"
+            }
+          ],
+          "actions": [
+            {
+              "type": "set_qty",
+              "target_row": 31,
+              "qty": 1
+            },
+            {
+              "type": "set_qty",
+              "target_row": 33,
+              "qty": 1
+            },
+            {
+              "type": "set_qty",
+              "target_row": 39,
+              "qty": 1
+            },
+            {
+              "type": "remove_item",
+              "target_row": 40
+            },
+            {
+              "type": "remove_item",
+              "target_row": 68
+            }
+          ]
+        },
+        {
+          "rule_name": "控制原水泵",
+          "conditions_json": [
+            {
+              "option_code": "need_pump",
+              "operator": "eq",
+              "value": "需要控制水泵"
+            }
+          ],
+          "actions": [
+            {
+              "type": "set_qty",
+              "target_row": 48,
+              "qty": 2
+            },
+            {
+              "type": "remove_item",
+              "target_row": 50
+            },
+            {
+              "type": "remove_item",
+              "target_row": 51
+            },
+            {
+              "type": "replace_item",
+              "target_row": 53,
+              "component_row": 54
+            }
+          ]
+        },
+        {
+          "rule_name": "选用 2.0 厚压力罐",
+          "conditions_json": [
+            {
+              "option_code": "has_pressure_tank",
+              "operator": "eq",
+              "value": "有罐"
+            },
+            {
+              "option_code": "tank_thickness",
+              "operator": "eq",
+              "value": "2.0厚"
+            }
+          ],
+          "actions": [
+            {
+              "type": "replace_item",
+              "target_row": 68,
+              "tank_thickness": "2.0厚"
+            }
+          ]
+        }
+      ],
+      "non_material_rows": [
+        {
+          "source_row": 32,
+          "cells": {
+            "C": 3
+          }
+        },
+        {
+          "source_row": 46,
+          "cells": {
+            "C": 5.8
+          }
+        },
+        {
+          "source_row": 49,
+          "cells": {
+            "C": 5.11,
+            "G": "不控原水泵1个"
+          }
+        }
+      ],
+      "rows": [
+        { "source_row": 3, "source_no": 1, "source_name": "弯头1寸", "source_spec": "1寸", "material": "ITEM00000280", "qty": 11 },
+        { "source_row": 4, "source_no": 1.1, "source_name": "弯头6分", "source_spec": "6分", "material": "ITEM00000281", "qty": 10 },
+        { "source_row": 5, "source_no": 1.2, "source_name": "弯头4分", "source_spec": "4分", "material": "ITEM00000282", "qty": 15, "source_g": "有阻垢剂的情况下14个" },
+        { "source_row": 6, "source_no": 1.3, "source_name": "手开1寸", "source_spec": "1寸", "material": "ITEM00000288", "qty": 3 },
+        { "source_row": 7, "source_no": 1.5, "source_name": "手开4分", "source_spec": "4分", "material": "ITEM00000290", "qty": 2 },
+        { "source_row": 8, "source_no": 1.15, "source_name": "活接1寸", "source_spec": "1寸", "material": "ITEM00000271", "qty": 11 },
+        { "source_row": 9, "source_no": 1.16, "source_name": "活接6分", "source_spec": "6分", "material": "ITEM00000272", "qty": 13 },
+        { "source_row": 10, "source_no": 1.17, "source_name": "活接4分", "source_spec": "4分", "material": "ITEM00000273", "qty": 13 },
+        { "source_row": 11, "source_no": 1.18, "source_name": "三通1寸", "source_spec": "1寸", "material": "ITEM00000283", "qty": 3 },
+        { "source_row": 12, "source_no": 1.19, "source_name": "三通1/4", "source_spec": "1寸/4分", "material": "ITEM00000287", "qty": 4 },
+        { "source_row": 13, "source_no": 1.2, "source_name": "三通6分", "source_spec": "6分", "material": "ITEM00000284", "qty": 6 },
+        { "source_row": 14, "source_no": 1.22, "source_name": "三通4分", "source_spec": "4分", "material": "ITEM00000285", "qty": 6, "source_g": "有阻垢剂的情况下7个" },
+        { "source_row": 15, "source_no": 1.23, "source_name": "外丝1寸", "source_spec": "1寸", "material": "ITEM00000274", "qty": 12 },
+        { "source_row": 16, "source_no": 1.24, "source_name": "外丝6分", "source_spec": "6分", "material": "ITEM00000275", "qty": 12 },
+        { "source_row": 17, "source_no": 1.25, "source_name": "外丝4分", "source_spec": "4分", "material": "ITEM00000276", "qty": 4 },
+        { "source_row": 18, "source_no": 1.26, "source_name": "内丝1寸", "source_spec": "1寸", "material": "ITEM00000277", "qty": 1 },
+        { "source_row": 19, "source_no": 1.28, "source_name": "内丝4分", "source_spec": "4分", "material": "ITEM00000279", "qty": 10, "source_g": "有阻垢剂的情况下11个" },
+        { "source_row": 20, "source_no": 1.29, "source_name": "补芯1寸/6分", "material": "ITEM00000296", "qty": 2 },
+        { "source_row": 21, "source_no": 1.3, "source_name": "补芯6分/4分", "material": "ITEM00000297", "qty": 2 },
+        { "source_row": 22, "source_no": 1.31, "source_name": "补丝4分/2分", "material": "ITEM00000298", "qty": 2 },
+        { "source_row": 23, "source_no": 1.32, "source_name": "净水器负压阀", "source_spec": "1寸", "material": "ITEM00000028", "qty": 1 },
+        { "source_row": 24, "source_no": 1.33, "source_name": "球形塑料止回阀（1寸/DN25）", "source_spec": "1寸", "material": "ITEM00000258", "qty": 1 },
+        { "source_row": 25, "source_no": 1.34, "source_name": "塑料堵头", "source_spec": "4分", "material": "ITEM00000107", "qty": 4 },
+        { "source_row": 26, "source_no": 1.35, "source_name": "2分内丝变2分快接头", "material": "female_adapter", "qty": 2 },
+        { "source_row": 27, "source_no": 1.36, "source_name": "4分外丝变2分快接头", "material": "male_adapter", "qty": 2 },
+        { "source_row": 28, "source_no": 2, "source_name": "铜卧式止回阀（DN15）", "source_spec": "   4 分", "material": "ITEM00000084", "qty": 2 },
+        { "source_row": 29, "source_no": 2.3, "source_name": "铜内1寸", "source_spec": "1寸", "material": "ITEM00000059", "qty": 2 },
+        { "source_row": 30, "source_no": 2.5, "source_name": "铜内4分", "source_spec": "4分", "material": "ITEM00000061", "qty": 1 },
+        { "source_row": 31, "source_no": 2.9, "source_name": "波纹管", "source_spec": "4分20cm", "material": "ITEM00000102", "qty": 2, "source_qty": 1, "source_g": "无罐1个  有罐2个" },
+        { "source_row": 33, "source_no": 3.1, "source_name": "水龙头", "source_spec": "4分", "material": "ITEM00000252", "qty": 2, "source_g": "无罐1个  有罐2个" },
+        { "source_row": 34, "source_no": 4.1, "source_name": "高压开关", "material": "ITEM00000026", "qty": 1 },
+        { "source_row": 35, "source_no": 4.2, "source_name": "低压开关", "material": "ITEM00000027", "qty": 1 },
+        { "source_row": 36, "source_no": 4.4, "source_name": "卧式油压表", "source_spec": "1.6Mpa", "material": "ITEM00000070", "qty": 2 },
+        { "source_row": 37, "source_no": 4.9, "source_name": "不锈钢电磁阀", "source_spec": "1寸", "material": "ITEM00000091", "qty": 1 },
+        { "source_row": 38, "source_no": 4.12, "source_name": "铜电磁阀", "source_spec": "6分", "material": "ITEM00000088", "qty": 1 },
+        { "source_row": 39, "source_no": 4.13, "source_name": "细丝压力表", "material": "ITEM00000175", "qty": 2, "source_qty": 1, "source_g": "无罐1个  有罐2个" },
+        { "source_row": 40, "source_no": 4.14, "source_name": "两项压力开关", "material": "ITEM00000001", "qty": 1, "source_g": "有罐1个" },
+        { "source_row": 41, "source_no": 4.15, "source_name": "流量计", "source_spec": "5加仑", "material": "ITEM00000076", "qty": 2 },
+        { "source_row": 42, "source_no": 5.1, "source_name": "4.3寸反渗透屏幕", "material": "ITEM00000208", "qty": 1, "source_g": "带电源适配器" },
+        { "source_row": 43, "source_no": 5.2, "source_name": "红色指示灯", "material": "ITEM00000013", "qty": 1 },
+        { "source_row": 44, "source_no": 5.3, "source_name": "绿色指示灯", "material": "ITEM00000014", "qty": 1 },
+        { "source_row": 45, "source_no": 5.5, "source_name": "按钮开关（常开）", "material": "ITEM00000011", "qty": 1 },
+        { "source_row": 47, "source_no": 5.9, "source_name": "漏保（2P C40A）", "source_spec": "40A", "material": "ITEM00000040", "qty": 1 },
+        { "source_row": 48, "source_no": 5.1, "source_name": "1811交流接触器", "material": "ITEM00000048", "qty": 1, "source_g": "控原水泵2个" },
+        { "source_row": 50, "source_no": 5.12, "source_name": "继电器（带灯220V）", "source_spec": "220V", "material": "ITEM00000037", "qty": 1, "source_g": "控原水泵0个" },
+        { "source_row": 51, "source_no": 5.13, "source_name": "小型继电器底座", "source_spec": "220V", "material": "ITEM00000036", "qty": 1, "source_g": "控原水泵0个" },
+        { "source_row": 52, "source_no": 5.16, "source_name": "插座（10孔）", "source_spec": "    10孔", "material": "ITEM00000006", "qty": 1, "source_qty": null },
+        { "source_row": 53, "source_no": 5.17, "source_name": "接线柱（8线柱）", "source_spec": "      8柱", "material": "ITEM00000016", "qty": 1, "source_qty": null, "source_g": "不控水泵" },
+        { "source_row": 54, "source_no": 5.18, "source_name": "接线柱（10线柱", "source_spec": "      10柱", "material": "ITEM00000021", "qty": 1, "source_qty": null, "conditional_only": true, "source_g": "控水泵" },
+        { "source_row": 55, "source_no": 5.19, "source_name": "20cm导轨", "material": "ITEM00000585", "qty": 1, "source_g": "需要手动裁剪" },
+        { "source_row": 56, "source_no": 5.2, "source_name": "导轨卡扣", "material": "rail_clip", "qty": 2 },
+        { "source_row": 57, "source_no": 5.21, "source_name": "阀头并联线", "material": "valve_cable", "qty": 1 },
+        { "source_row": 58, "source_no": 5.22, "source_name": "锁", "source_spec": "20cm", "material": "ITEM00000588", "qty": 1 },
+        { "source_row": 59, "source_name": "新界(PLD2-11 220V）", "source_spec": "PLD2—11", "material": "ITEM00000180", "qty": 1 },
+        { "source_row": 60, "source_name": "精密过滤器（5*20）", "source_spec": "5芯20寸", "material": "ITEM00000138", "qty": 1 },
+        { "source_row": 61, "source_name": "药泵", "material": "ITEM00000589", "qty": 1, "source_qty": null, "conditional_only": true, "source_g": "有阻垢剂的情况下1个" },
+        { "source_row": 62, "source_name": "药箱", "material": "ITEM00000256", "qty": 1, "source_qty": null, "conditional_only": true, "source_g": "有阻垢剂的情况下1个" },
+        { "source_row": 63, "source_name": "不锈钢滤瓶", "source_spec": 1252, "material": "steel_bottle", "qty": 2 },
+        { "source_row": 64, "source_name": "阀头（67Q1中文）", "source_spec": "67Q1", "material": "ITEM00000168", "qty": 2 },
+        { "source_row": 65, "source_name": "上补水器", "source_spec": "6分", "material": "ITEM00000160", "qty": 2 },
+        { "source_row": 66, "source_name": "下补水器", "source_spec": "6分", "material": "ITEM00000159", "qty": 2 },
+        { "source_row": 67, "source_name": "中心管", "source_spec": "1.4m", "material": "center_pipe", "qty": 2 },
+        { "source_row": 68, "source_name": "压力罐", "source_spec": "300L", "material": "tank", "qty": 1 },
+        { "source_row": 69, "source_name": "反渗透膜元件（ULP31-4040）", "source_spec": "4040膜壳", "material": "ITEM00000153", "qty": 4 }
+      ],
+      "base_lines": 61
+    }
+  ]
+}

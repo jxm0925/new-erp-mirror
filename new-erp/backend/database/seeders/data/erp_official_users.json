@@ -4,13 +4,15 @@
     "captured_at": "2026-11-09T08:46:18+00:00",
     "cleanup_batch_id": 7,
     "table_counts": {
-        "accounts": 82,
+        "accounts": 83,
         "departments": 10,
-        "memberships": 81,
+        "memberships": 82,
         "business_staff": 34,
-        "role_groups": 82,
-        "role_assignments": 86,
-        "role_sources": 89
+        "role_groups": 83,
+        "role_assignments": 90,
+        "role_sources": 93,
+        "legacy_sso_identities": 82,
+        "crm_assign_grants": 3
     },
     "tombstones": {
         "user_legacy_ids": [
@@ -384,17 +386,17 @@
             "nickname": "梅琬莹",
             "mobile": "17865998971",
             "email": "jxm121lzxc@163.com",
-            "status": "normal",
+            "status": "hidden",
             "sort": 0,
-            "is_sales": 1,
+            "is_sales": 0,
             "department_ids": "[35]",
             "department_names": "[\"外贸部\"]",
             "auth_group_ids": "[]",
             "auth_group_names": "[]",
             "local_managed": 1,
-            "business_version": 3,
+            "business_version": 4,
             "created_at": "2026-08-25 07:45:13",
-            "updated_at": "2026-11-14 03:33:42",
+            "updated_at": "2026-12-28 00:00:00",
             "deleted_at": null,
             "deleted_by": null
         },
@@ -650,15 +652,15 @@
             "email": "121123@163.com",
             "status": "normal",
             "sort": 0,
-            "is_sales": 1,
+            "is_sales": 0,
             "department_ids": "[28]",
             "department_names": "[\"文政部\"]",
             "auth_group_ids": "[]",
             "auth_group_names": "[]",
             "local_managed": 1,
-            "business_version": 2,
+            "business_version": 3,
             "created_at": "2024-07-16 02:41:06",
-            "updated_at": "2026-11-08 09:58:24",
+            "updated_at": "2026-12-28 00:00:00",
             "deleted_at": null,
             "deleted_by": null
         },
@@ -1022,7 +1024,7 @@
             "nickname": "周庆",
             "mobile": "18396736646",
             "email": "18396736646@163.com",
-            "status": "normal",
+            "status": "hidden",
             "sort": 0,
             "is_sales": 0,
             "department_ids": "[29]",
@@ -1030,9 +1032,9 @@
             "auth_group_ids": "[]",
             "auth_group_names": "[]",
             "local_managed": 1,
-            "business_version": 1,
+            "business_version": 2,
             "created_at": "2024-12-05 01:24:26",
-            "updated_at": "2026-11-08 09:58:24",
+            "updated_at": "2026-12-28 00:00:00",
             "deleted_at": null,
             "deleted_by": null
         },
@@ -1220,17 +1222,17 @@
             "nickname": "王慧",
             "mobile": "17865914111",
             "email": "jxmlz3111xc@163.com",
-            "status": "normal",
+            "status": "hidden",
             "sort": 0,
-            "is_sales": 1,
+            "is_sales": 0,
             "department_ids": "[35]",
             "department_names": "[\"外贸部\"]",
             "auth_group_ids": "[]",
             "auth_group_names": "[]",
             "local_managed": 1,
-            "business_version": 2,
+            "business_version": 3,
             "created_at": "2025-09-09 00:53:08",
-            "updated_at": "2026-11-14 03:33:42",
+            "updated_at": "2026-12-28 00:00:00",
             "deleted_at": null,
             "deleted_by": null
         },
@@ -1770,17 +1772,17 @@
             "nickname": "王坤鑫",
             "mobile": "17657159254",
             "email": "jxmlzx12311@gmail.com",
-            "status": "normal",
+            "status": "hidden",
             "sort": 0,
-            "is_sales": 1,
+            "is_sales": 0,
             "department_ids": "[39]",
             "department_names": "[\"内贸销售B端\"]",
             "auth_group_ids": "[]",
             "auth_group_names": "[]",
             "local_managed": 1,
-            "business_version": 1,
+            "business_version": 2,
             "created_at": "2026-10-07 00:46:41",
-            "updated_at": "2026-11-08 09:58:24",
+            "updated_at": "2026-12-28 00:00:00",
             "deleted_at": null,
             "deleted_by": null
         },
@@ -1847,6 +1849,28 @@
             "business_version": 2,
             "created_at": "2026-11-07 00:44:57",
             "updated_at": "2026-11-14 03:33:52",
+            "deleted_at": null,
+            "deleted_by": null
+        },
+        {
+            "id": 111,
+            "legacy_id": 182,
+            "username": "JT_xiaoshouLLJ",
+            "password_hash": "$2y$12$NQF.NPi684TCH3CP4It3I.aR3wYNikU2HYofeRH1UhgmuYT9gJGXK",
+            "nickname": "李岚骏",
+            "mobile": "18745451212",
+            "email": "12346546546@qq.com",
+            "status": "normal",
+            "sort": 0,
+            "is_sales": 1,
+            "department_ids": "[31]",
+            "department_names": "[\"内贸销售C端\"]",
+            "auth_group_ids": "[]",
+            "auth_group_names": "[]",
+            "local_managed": 1,
+            "business_version": 1,
+            "created_at": "2026-12-10 00:31:38",
+            "updated_at": "2026-12-28 00:00:00",
             "deleted_at": null,
             "deleted_by": null
         }
@@ -2813,6 +2837,16 @@
             "created_at": "2026-11-14 03:35:26",
             "updated_at": "2026-11-14 03:36:16",
             "legacy_payload": null
+        },
+        {
+            "id": 113,
+            "department_legacy_id": 31,
+            "user_legacy_id": 182,
+            "is_principal": 0,
+            "is_owner": 0,
+            "created_at": "2026-12-10 00:31:38",
+            "updated_at": "2026-12-28 00:00:00",
+            "legacy_payload": "{\"official_users_version\": 1}"
         }
     ],
     "business_staff": [
@@ -2929,22 +2963,6 @@
             "updated_at": "2026-11-08 09:58:55"
         },
         {
-            "id": 15,
-            "user_legacy_id": 98,
-            "staff_type": "sales",
-            "department_legacy_id": 28,
-            "status": "enabled",
-            "effective_from": null,
-            "effective_to": null,
-            "source": "manual",
-            "remark": "旧ERP岗位资料迁入",
-            "business_version": 1,
-            "created_by_legacy_id": 1,
-            "updated_by_legacy_id": 1,
-            "created_at": "2026-11-08 09:58:55",
-            "updated_at": "2026-11-08 09:58:55"
-        },
-        {
             "id": 20,
             "user_legacy_id": 135,
             "staff_type": "sales",
@@ -2981,16 +2999,16 @@
             "user_legacy_id": 141,
             "staff_type": "sales",
             "department_legacy_id": 35,
-            "status": "enabled",
+            "status": "disabled",
             "effective_from": null,
             "effective_to": null,
             "source": "manual",
             "remark": "旧ERP岗位资料迁入",
-            "business_version": 1,
+            "business_version": 2,
             "created_by_legacy_id": 1,
             "updated_by_legacy_id": 1,
             "created_at": "2026-11-08 09:58:55",
-            "updated_at": "2026-11-08 09:58:55"
+            "updated_at": "2026-12-28 00:00:00"
         },
         {
             "id": 33,
@@ -3013,16 +3031,16 @@
             "user_legacy_id": 169,
             "staff_type": "sales",
             "department_legacy_id": 35,
-            "status": "enabled",
+            "status": "disabled",
             "effective_from": null,
             "effective_to": null,
             "source": "manual",
             "remark": "旧ERP岗位资料迁入",
-            "business_version": 1,
+            "business_version": 2,
             "created_by_legacy_id": 1,
             "updated_by_legacy_id": 1,
             "created_at": "2026-11-08 09:58:55",
-            "updated_at": "2026-11-08 09:58:55"
+            "updated_at": "2026-12-28 00:00:00"
         },
         {
             "id": 37,
@@ -3061,16 +3079,16 @@
             "user_legacy_id": 176,
             "staff_type": "sales",
             "department_legacy_id": 39,
-            "status": "enabled",
+            "status": "disabled",
             "effective_from": null,
             "effective_to": null,
             "source": "manual",
             "remark": "旧ERP岗位资料迁入",
-            "business_version": 1,
+            "business_version": 2,
             "created_by_legacy_id": 1,
             "updated_by_legacy_id": 1,
             "created_at": "2026-11-08 09:58:55",
-            "updated_at": "2026-11-08 09:58:55"
+            "updated_at": "2026-12-28 00:00:00"
         },
         {
             "id": 40,
@@ -3205,16 +3223,16 @@
             "user_legacy_id": 120,
             "staff_type": "production_worker",
             "department_legacy_id": 29,
-            "status": "enabled",
+            "status": "disabled",
             "effective_from": null,
             "effective_to": null,
             "source": "manual",
             "remark": "旧ERP岗位资料迁入",
-            "business_version": 1,
+            "business_version": 2,
             "created_by_legacy_id": 1,
             "updated_by_legacy_id": 1,
             "created_at": "2026-11-08 09:58:55",
-            "updated_at": "2026-11-08 09:58:55"
+            "updated_at": "2026-12-28 00:00:00"
         },
         {
             "id": 65,
@@ -3359,6 +3377,22 @@
             "updated_by_legacy_id": 1,
             "created_at": "2026-11-08 09:58:55",
             "updated_at": "2026-11-08 09:58:55"
+        },
+        {
+            "id": 82,
+            "user_legacy_id": 182,
+            "staff_type": "sales",
+            "department_legacy_id": 31,
+            "status": "enabled",
+            "effective_from": null,
+            "effective_to": null,
+            "source": "manual",
+            "remark": "旧ERP岗位资料迁入",
+            "business_version": 1,
+            "created_by_legacy_id": 1,
+            "updated_by_legacy_id": 1,
+            "created_at": "2026-12-10 00:31:38",
+            "updated_at": "2026-12-28 00:00:00"
         }
     ],
     "role_groups": [
@@ -3620,7 +3654,14 @@
         },
         {
             "user_legacy_id": 18,
-            "roles": []
+            "roles": [
+                {
+                    "role_code": "crm_operator",
+                    "sources": [
+                        "manual"
+                    ]
+                }
+            ]
         },
         {
             "user_legacy_id": 23,
@@ -3728,7 +3769,7 @@
             "user_legacy_id": 98,
             "roles": [
                 {
-                    "role_code": "sales_user",
+                    "role_code": "wenzheng",
                     "sources": [
                         "manual"
                     ]
@@ -4199,7 +4240,14 @@
         },
         {
             "user_legacy_id": 171,
-            "roles": []
+            "roles": [
+                {
+                    "role_code": "crm_operator",
+                    "sources": [
+                        "manual"
+                    ]
+                }
+            ]
         },
         {
             "user_legacy_id": 172,
@@ -4246,7 +4294,14 @@
         },
         {
             "user_legacy_id": 177,
-            "roles": []
+            "roles": [
+                {
+                    "role_code": "crm_operator",
+                    "sources": [
+                        "manual"
+                    ]
+                }
+            ]
         },
         {
             "user_legacy_id": 179,
@@ -4261,6 +4316,17 @@
         },
         {
             "user_legacy_id": 180,
+            "roles": [
+                {
+                    "role_code": "sales_user",
+                    "sources": [
+                        "manual"
+                    ]
+                }
+            ]
+        },
+        {
+            "user_legacy_id": 182,
             "roles": [
                 {
                     "role_code": "sales_user",
@@ -4676,6 +4742,11 @@
             "issuer": "fastadmin",
             "admin_id": 180,
             "username": "JT_xiaoshouWCC"
+        },
+        {
+            "issuer": "fastadmin",
+            "admin_id": 182,
+            "username": "JT_xiaoshouLLJ"
         }
     ],
     "refresh_reason": "同步王辉账号、仓管档案仅保留王辉，保留廉晓雨采购员角色及现有人员资料。",
@@ -4941,8 +5012,8 @@
             "user_legacy_id": 98,
             "assignment_source": "manual",
             "created_at": "2026-11-14 02:34:25",
-            "updated_at": "2026-11-14 02:34:25",
-            "role_code": "sales_user"
+            "updated_at": "2026-12-28 00:00:00",
+            "role_code": "wenzheng"
         },
         {
             "id": 2,
@@ -5391,6 +5462,38 @@
             "created_at": "2026-11-14 02:34:25",
             "updated_at": "2026-11-14 02:34:25",
             "role_code": "sales_user"
+        },
+        {
+            "id": 108,
+            "user_legacy_id": 18,
+            "assignment_source": "manual",
+            "created_at": "2026-12-28 00:00:00",
+            "updated_at": "2026-12-28 00:00:00",
+            "role_code": "crm_operator"
+        },
+        {
+            "id": 109,
+            "user_legacy_id": 171,
+            "assignment_source": "manual",
+            "created_at": "2026-12-28 00:00:00",
+            "updated_at": "2026-12-28 00:00:00",
+            "role_code": "crm_operator"
+        },
+        {
+            "id": 110,
+            "user_legacy_id": 177,
+            "assignment_source": "manual",
+            "created_at": "2026-12-28 00:00:00",
+            "updated_at": "2026-12-28 00:00:00",
+            "role_code": "crm_operator"
+        },
+        {
+            "id": 111,
+            "user_legacy_id": 182,
+            "assignment_source": "manual",
+            "created_at": "2026-12-28 00:00:00",
+            "updated_at": "2026-12-28 00:00:00",
+            "role_code": "sales_user"
         }
     ],
     "business_staff_backfill_markers": [
@@ -5429,6 +5532,61 @@
             "new_snapshot": "{\"user_ids\": [], \"staff_type\": \"warehouse\"}",
             "operator_name": "system",
             "created_at": "2026-11-14 03:05:20"
+        }
+    ],
+    "crm_assign_grants": [
+        {
+            "user_legacy_id": 18,
+            "department_ids": [
+                31,
+                35,
+                39
+            ],
+            "channels": [],
+            "actions": [
+                "assign",
+                "recycle",
+                "verify"
+            ],
+            "assignee_mode": "all",
+            "assignee_ids": [],
+            "effective_from": "2026-01-01",
+            "effective_to": null,
+            "status": "active"
+        },
+        {
+            "user_legacy_id": 171,
+            "department_ids": [
+                35
+            ],
+            "channels": [],
+            "actions": [
+                "assign",
+                "recycle",
+                "verify"
+            ],
+            "assignee_mode": "all",
+            "assignee_ids": [],
+            "effective_from": "2026-01-01",
+            "effective_to": null,
+            "status": "active"
+        },
+        {
+            "user_legacy_id": 177,
+            "department_ids": [
+                31
+            ],
+            "channels": [],
+            "actions": [
+                "assign",
+                "recycle",
+                "verify"
+            ],
+            "assignee_mode": "all",
+            "assignee_ids": [],
+            "effective_from": "2026-01-01",
+            "effective_to": null,
+            "status": "active"
         }
     ]
 }

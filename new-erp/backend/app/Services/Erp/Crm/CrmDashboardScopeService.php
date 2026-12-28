@@ -27,6 +27,7 @@ final class CrmDashboardScopeService
         private readonly SalesOrderVisibilityService $orderAccess,
         private readonly CrmOrderAmountService $amounts,
         private readonly AuthContextService $auth,
+        private readonly CrmAssignmentAccessService $assignments,
     ) {}
 
     public function abilities(object $actor): array
@@ -229,6 +230,15 @@ final class CrmDashboardScopeService
                 ->pluck('legacy_id')
                 ->map(fn ($id) => (int) $id)
                 ->all();
+        }
+        // 跨部门运营在首条线索录入前也要能筛选授权部门。只补部门选项，不改变业务线、
+        // 默认漏斗模板和各模块的数据范围。渠道受限时仍仅按可见记录补充部门。
+        if ($this->abilities($actor)['leads'] && $this->access->can($actor, 'crm.lead.assign')) {
+            $grant = $this->assignments->activeGrant($actor);
+            if ($grant && !$grant->channels && in_array('assign', $grant->actions, true)
+                && $this->assignments->activeAccount((int) $actor->legacy_id)) {
+                $ids = array_values(array_unique([...$ids, ...$this->assignments->expandDepartments($grant->department_ids)]));
+            }
         }
         $rows = DB::table('erp_departments')
             ->whereNull('deleted_at')

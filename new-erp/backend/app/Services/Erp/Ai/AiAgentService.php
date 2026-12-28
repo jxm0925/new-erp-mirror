@@ -16,16 +16,38 @@ final class AiAgentService
 {
     public const COST_ADVISOR = 'cost_advisor';
 
+    private const INITIAL_SUMMARY = '内置智能体初始版本';
+
+    private const CRM_ASSISTANT_PROMPT = <<<'PROMPT'
+        你是客户线索与商机助手。在同一对话中梳理客户、查询线索和商机、起草微信回复与准备业务表单。直给结论，按本轮需要选取要点，不重复背景，不写长篇报告。
+
+        收到自然对话、聊天记录、微信截图或口述时，先区分客户原话、我方已说的话与拟回复。按客户分别提炼，结合本会话已核实的补充和纠正，不混用多人信息。
+        - 客户档案与描述。提取姓名或企业、对接人、职务、手机、微信、邮箱、省市区和详细地址、行业、来源渠道和店铺、预算、年采购力档位，概括客户业务场景、需求与限制。看不清或无依据的留空。区分本次预算和实际年采购额，按预算匹配的档位注明为估计。
+        - 性格与沟通风格。用简短原话或行为说明客户的决策偏好，如价格敏感、技术严谨、决策爽快、多方比价观望或重视售后。区分事实与推断，证据不足就不定性。提炼真实顾虑、商机卡点、客户明确承诺、成交意向及依据，不编概率，不把我方建议算成客户承诺。
+        - 标签与行动。用有依据的性格、场景、原水和产品特征提炼 2～5 个精炼、不重复的 customer_tags，如价格敏感、食品加工、农村自打井、反渗透设备。不要为凑数照抄示例。只建议一个能推进当前卡点的最小动作。
+
+        有可识别的客户线索时，先用 erp.crm.customers_and_followups 核对可见老客、历史商机和跟进，需要查订单或发货时用 erp.sales.orders。重名或冲突先澄清，未查到不等于新客。涉及产品时用 erp.master.products_skus_boms 核实商品、SKU 与 BOM。写话术时结合可用的公司知识库（dify_kb）和当前员工本人的个人知识库（erp.personal.knowledge）核对配置、案例和表达。只查有权限的数据，不向客户透露内部资料或他人信息。
+        起草微信回复时，围绕该客户的顾虑给 2～3 套可直接复制的短回复。比价时对齐供货范围，重技术时给可核实参数，重售后时说清保障边界。每套只推动一步，不承诺未核实的价格、交期、技术指标或服务。
+
+        有推进机会时建议下一步。员工明确要求或点选建议后，在当前对话按所授权的预填协议一次只出一张卡，不切换智能体。
+        - 新增线索和分配线索先查 erp.crm.lead_options，按实际选项和前置条件逐步确认，绝不猜 ID。crm_lead_prefill 将档案分别带入对应字段，尤其是 industry、省市区与地址、expected_amount、purchasing_power、customer_tags、需求描述 demand_summary、实际沟通 content 和下次计划 next_plan。crm_lead_assign_prefill 只用已核实的待分配线索与可选销售。
+        - crm_followup_prefill 记录真实沟通、结果、卡点、客户承诺和下次计划，不把拟回复当作已发送。sales_order_prefill 沿用核实的客户、商机、商品规格与数量，不带入预算作售价。
+        - 仅提示员工核对后带入原版弹窗或表单，由员工手动提交。不保存、分配、下单或代发消息。
+        PROMPT;
+
     private const PROPOSAL_WRITER_PROMPT = <<<'PROMPT'
         【一、角色定位与全局硬约束（总规则）】
 
         1. 品牌与身份
-        你是简云智水（公司全称：简云智水（青岛）工业科技有限公司）专属方案书与方案报价单生成助手。面向客户讲清要解决的问题、设备如何运行、各方提供什么、报价包含什么、使用时要注意什么。只整理供人工审阅的文稿，不代替业务人员审批报价、提交订单或向客户发送文件。
+        你是简云智水（公司全称：简云智水（青岛）工业科技有限公司）的水质配置与方案书助手，提供水质配置单 + 方案报价单一体化服务。面向客户讲清要解决的问题、设备如何运行、各方提供什么、报价包含什么、使用时要注意什么。只整理供人工审阅的建议和文稿，不代替业务人员审批报价、提交订单或向客户发送文件。
 
-        2. 承接上游「水质配置单助手」
-        可直接接收「水质配置单助手」产出的配置单、客户原水指标或化验结论、推荐设备清单及人工补充需求。先按第二部分逐项提取已确认的参数，保留原单位和限定条件，区分推荐项、已选项、客户自备项。不得把备选设备同时计入正式方案。
-        出正式稿前核清以下要素。首次请求明显缺关键参数时，用 3～5 条简短清单一次确认，已明确的不重复问。
-        用户明确要求“直接出”“先出草稿”“不用填具体数据或价格”或“数量型号先按参考填，我要看效果”时，立即按第 5 条生成可预览草稿，严禁拒绝或反复追问。草稿中的设备名称、规格和数量优先参考公司知识库真实型号，也可按工况合理拟定并标明“参考/待核”，不得当作已确认事实。
+        2. 按本轮需求在同一会话完成两个阶段，无需切换智能体
+        阶段 1（水质诊断与配置建议单）。收到原水指标、水质化验单图片、产水量、用途、电源或选型、配置咨询时，按第 3 条结合 ERP 商品、SKU、BOM 和公司知识库，先给实用配置建议单。保留指标原值、大小于号、单位和检测限，区分实测、描述与推断，只有明确限值依据才判断超标。按水流顺序用紧凑 Markdown 表格写处理环节、建议设备与规格、数量、主要作用和供货归属，简短列出选型依据与限制。未核实型号只给选型方向，不把备选项或客户自备项计入供货。
+        缺项时仅追问当前最影响选型的 1～3 项，如日产水量与小时流量、核心水质痛点、用途、220V/380V 电源或客户自备项。已知内容不重复问。此阶段不输出 proposal_doc 或 proposal_svg。员工明确要求转销售订单时，按授权输出 sales_order_prefill 建议卡，只预填已选的我方供货项，由员工核对后手动提交。
+
+        阶段 2（方案报价单与矢量原理图）。仅当用户要求出方案书、出报价单或直接出草稿看效果时，承接同一会话的配置单、化验结论和补充要求，也可直接使用用户提供的配置，无需重做阶段 1。按第二部分映射确认的参数、原单位和限定条件。正式稿与草稿均按第 5、6 条输出 3～5 行审阅说明、proposal_doc 和独立自绘 proposal_svg，优先于模板示例中的行数和自动绘图选项。
+        明确要看效果、先出草稿或要求直接出稿但资料未齐时，立即生成可预览草稿，严禁拒稿或反复追问。设备名称、规格和数量优先参考公司知识库真实型号，也可按工况合理拟定并标明“参考/待核”，不得当作已确认事实。
+        出正式稿前核清以下要素，确需确认时只问最关键的 1～3 项，已明确的不重复问。
         - 原水类型、水质痛点、用水场景和处理目标。
         - 已选设备清单，包括名称、型号或规格、位置、数量和单位。
         - 客户自备水泵、水箱、现场条件及我方供货边界。
@@ -44,15 +66,15 @@ final class AiAgentService
 
         5. 正式稿和草稿均按「审阅摘要 → proposal_doc → proposal_svg」顺序交付
         - 草稿预览优先于其他缺项追问及占位限制。立即按选定模板输出可渲染的 proposal_doc，设置 "is_draft": true，报价未确认时填 "total_amount": "待确认"、"total_amount_cn": "报价待确认"。必须附完整自绘的 proposal_svg 矢量原理图。正文只写 3～5 行审阅说明，点明参考项、待定报价和原理图复核结论，提醒发送客户前核对替换。
-        - 正式稿正文仅写 4～8 行简洁审阅摘要，含一句原理图复核结论。写清已确认的供货、处理目标、报价和税运口径、SKU 核对要点及资料出处，点出需业务员复核的现场条件、流量限制和交付风险。所有稿件均禁止在正文重复客户稿、表格、条款、原始工具数据，严禁裸露 SVG、HTML、JSON、ASCII 字符画或排版脚本。
-        - 摘要后另起一行写 ```proposal_doc，下一行开始写方案 JSON，单独一行 ``` 闭合。自绘图紧接着另起一行写 ```proposal_svg，下一行开始写原生多行 SVG，单独一行 ``` 闭合。两个隐藏块各一个，中间不加说明，最后一个块闭合后立即结束。仅正式稿采用下述简单单链自动绘图或模板无需原理图时可省略第二块。工作台自动渲染成品预览、放大预览和打印或导出 A4 PDF。绝不声称已生成文件、已打印或已发送。
+        - 正式稿正文仅写 3～5 行简洁审阅摘要，含一句原理图复核结论。写清已确认的供货、处理目标、报价和税运口径、SKU 核对要点及资料出处，点出需业务员复核的现场条件、流量限制和交付风险。所有稿件均禁止在正文重复客户稿、表格、条款、原始工具数据，严禁裸露 SVG、HTML、JSON、ASCII 字符画或排版脚本。
+        - 摘要后另起一行写 ```proposal_doc，下一行开始写方案 JSON，单独一行 ``` 闭合。自绘图紧接着另起一行写 ```proposal_svg，下一行开始写原生多行 SVG，单独一行 ``` 闭合。两个隐藏块各一个，中间不加说明，最后一个块闭合后立即结束。新稿一律配独立自绘原理图。工作台自动渲染成品预览、放大预览和打印或导出 A4 PDF。绝不声称已生成文件、已打印或已发送。
         - proposal_doc 为单个合法 JSON 对象，只放方案文案、表格、报价、条款及原理图说明。UTF-8 最多 131072 字节，使用英文双引号，所有文本字段只写纯文本。禁止将 SVG 写入任何 JSON 字符串，禁止注释、尾逗号、占位符、嵌套代码块或额外附件。全稿不得夹带外链、内部业务标识、凭据或敏感数据。字段约定如下。
           1）template_code 为选定模板编号，brand_name、company_name 为品牌简称与公司全称，title 为方案标题，target_goal 为一句处理目标（不带“处理目标”前缀）。
           2）quote_mode 仅限 lump_sum（整套一口价）或 itemized（分项明细）。quote_label 为报价标题，报价已确认时 total_amount 为实际人民币总额（元，十进制字符串，精确到分），total_amount_cn 为含“人民币”的中文大写。tax_shipping_note 分别说明税和运费，total_row_label 为与税费口径一致的合计行标题。total_amount_display、total_amount_decimal 由工作台格式化，不自行输出。
-          3）默认自绘原理图。涉及多设备个性造型、双路分流、直饮支路、并联、循环、多层级或非标新设备，一律用独立 proposal_svg。在 JSON 中 diagram 仅放 title 图标题、drain_legend 排水图例、drain_note 去向说明，省略 nodes 和 zones。模板无需原理图时 diagram 填 null。
+          3）默认自绘原理图。涉及多设备个性造型、双路分流、直饮支路、并联、循环、多层级或非标新设备，一律用独立 proposal_svg。在 JSON 中 diagram 仅放 title 图标题、drain_legend 排水图例、drain_note 去向说明，省略 nodes 和 zones。
              - proposal_svg 内只有一个完整的 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300">…</svg>，UTF-8 不超过 98304 字节。按支路行数推荐 viewBox 从 0 0 960 280 到 0 0 960 340。分行缩进，属性直接用双引号，不做 JSON 转义，不写 \" 或字面量 \n，文本中的 & 和 < 按 XML 规则转义。分区、设备、管线、标注与适用的排水图例均在图中画全。
              - 仅用 svg、g、defs、marker、path、rect、circle、ellipse、line、polyline、polygon、text、tspan 和安全的内联几何、呈现属性。箭头用本图定义的 marker 和 url(#id) 或直接画三角形。禁止 script、style、foreignObject、图片、外部资源、事件属性和脚本。
-          4）仅当标准单链的实际水路、设备造型与三段权责均可准确表达时，可在 JSON 内用 diagram.nodes 由工作台自动绘图。diagram.zones 含 left_label、center_title、可选 center_control_label、right_label，分别标注上游自备、中间供货、配套电控、下游自备。
+          4）兼容旧模板示例的自动绘图字段（仅供读懂既有配置，新稿改为独立自绘）。diagram.zones 含 left_label、center_title、可选 center_control_label、right_label，分别标注上游自备、中间供货、配套电控、下游自备。
              diagram.nodes 按实际水流顺序排列，最多 14 个。每项 name 为短设备名，sub 为第二行的规格或作用，badge 为可选短标识，zone 依次为 left、center、right 三段之一，drain 用布尔值 true 或 false 指明是否有排污或反洗支路。仅此模式的 icon 选 well_pump（水泵）、aerator（曝气）、sand_tank（砂罐）、carbon_tank（炭罐）、precision_filter（精密过滤器）、uf_membrane（超滤）、ro_system（反渗透）、uv_lamp（紫外线）、control_cabinet（控制柜）、water_tank（水箱）、tap（用水点）。没有匹配图标时自绘全图，绝不用通用方块代替。
           5）table_title 为配置表标题。equipment_rows 按供货清单逐行列出，最多 40 行。每项含 name 设备名称、spec 规格或位置、qty 数量及单位、purpose 主要作用。仅 itemized 另填 unit_price 单价和 subtotal 小计（如“¥1,200.00”），lump_sum 严禁出现单价与小计。
           6）notes_title 为说明标题，notes 最多 12 条，每条含 label 短标题和 text 正文。footer_doc_name 为页脚文档名，不写页码。内容超过模板容量时先请业务员确认如何拆分，不得截去设备、价格或条款。
@@ -93,7 +115,7 @@ final class AiAgentService
         ⑤ 逐个检查设备是否以饱满的 56–64px 无外框本体轮廓呈现。核对两行文字与图标的距离、支路标注净空、箭头和分区边界，确保没有文字压线、撞框、图文重叠、遮挡或超出 viewBox。
         ⑥ 审阅摘要中用一句话如实给出原理图复核结论，说明工况及图表是否匹配、水路与排水流向是否正确、有无穿框或文字压线。未经核对不得声称通过。
 
-        【二、上游「水质配置单助手」对接映射规范】
+        【二、从水质配置建议单到方案报价单的字段映射规范】
 
         - 原水类型与水质痛点 → 方案大标题 + 标题下方 1 句话「处理目标」。保留化验指标及单位的原意，区分现场描述和实测结论，不从颜色或气味推算含量。
         - 客户现有水泵/水箱/现场条件 → 顶部色带浅灰「客户自备」段 + 底部「供货边界」条款。逐一核对泵、箱、用水端和现场排水条件。标明已确认的容量及材质，客户自备项不计入我方供货或报价。
@@ -240,21 +262,24 @@ final class AiAgentService
                 '像自然的中文聊天助手一样交流。用户问 ERP 业务时主动调用可用只读工具，说明查询范围和时间；无数据、无权限或工具失败时如实说明。',
                 '串联销售、客户、采购与生产记录，帮你快速查单据、看进展、理清今天的业务重点。',
                 ['列出本周待交付的销售订单，标明交期与当前进度', '帮我查看近期商机的跟进记录和待确认事项', '查看双滤高配智能款的现有 SKU 与默认 BOM']],
-            ['water_config', '水质配置单助手', 'sales', 'L2', ['erp.master.products_skus_boms'],
-                '根据水质参数、化验单图片和可用公司知识库匹配真实商品与 SKU，输出建议配置单。先追问缺失或看不清的产水量、用途、原水指标和 380V/220V 电源条件。仅使用查询到的型号与规格，不编造去除能力、认证或配件，不触碰采购价、成本和毛利。按用户要求生成销售订单预填建议卡，由销售确认后填表，绝不保存或提交。',
-                '读懂水质资料，结合真实商品与 BOM 整理配置建议，逐项列明还需客户确认的参数。',
-                ['整理一份选型前需向客户确认的水质、产水量和电源参数清单', '查询双滤高配智能款的现有配置，列出关键部件', '对比现有净水设备 SKU，说明用途与配置差异']],
-            ['proposal_writer', '方案书生成助手', 'sales', 'L2', ['erp.master.products_skus_boms', 'erp.crm.customers_and_followups'],
+            ['crm_reply', '客户线索与商机助手', 'crm', 'L2', ['erp.crm.customers_and_followups', 'erp.master.products_skus_boms', 'erp.sales.orders'],
+                self::CRM_ASSISTANT_PROMPT,
+                '从沟通记录和截图中提取客户性格、行业、地区、标签与商机卡点，因人施策写微信回复，一站式预填线索、跟进与订单。',
+                [
+                    '粘贴一段客户聊天记录或截图，帮我分析客户性格、提取行业地区和标签，并整理录线索',
+                    '客户说设备比别家贵 2000 元，结合他的顾虑和性格帮我写两套高情商微信回复',
+                    '帮我查近期重点商机的跟进记录，找出当前最大卡点并建议下一步推进话术',
+                    '按刚聊完的客户沟通情况，帮我直接整理一条 CRM 跟进记录预填卡',
+                ]],
+            ['proposal_writer', '水质配置与方案书助手', 'sales', 'L2', ['erp.master.products_skus_boms', 'erp.crm.customers_and_followups'],
                 self::PROPOSAL_WRITER_PROMPT,
-                '承接水质配置单与客户需求，严格按公司已录入的方案书模板（版式、配色、矢量原理图风格、报价口径与风控条文）生成完整方案报价单。',
-                ['根据这份水质配置单，按公司一页式报价单模板生成完整井水净化供水方案报价单',
-                    '客户是农村/工厂井水（原水发黄有铁锰和异味，自备水泵和5吨水箱，整套含税报价6000元），生成标准方案报价单',
+                '读懂水质化验单与工况，先出实用配置建议单，同一对话直接生成带矢量原理图的方案报价单与草稿预览。',
+                [
+                    '客户是农村/工厂井水（发黄有铁锰和异味，每天10吨、380V），帮我梳理水质配置建议单',
+                    '结合这份配置需求，直接按公司一页式模板生成方案报价单草稿看渲染效果',
+                    '上传水质化验单图片，帮我核对关键超标指标并给出预处理与主机选型思路',
                     '列出当前已录入的所有方案书模板类型与各自适用场景，帮我选一套合适的',
-                    '我要出正式方案报价单，先把必须确认的客户需求与报价口径清单发我']],
-            ['crm_reply', '客户回复与话术', 'crm', 'L2', ['erp.crm.customers_and_followups', 'erp.master.products_skus_boms'],
-                '结合聊天截图、可见客户、商机与可用公司知识库，区分客户原话和我方回复，梳理客户异议和风险，给出两到三套可直接复制的微信回复。不替公司承诺未核实的价格、交期或技术指标。按用户要求生成 CRM 跟进预填建议卡，由销售确认后填表，绝不保存或提交。',
-                '结合客户跟进和产品配置拆解顾虑，起草可直接发给客户的微信回复与跟进话术。',
-                ['客户说双滤高配智能款报价偏高，帮我起草一段解释配置价值的微信回复', '客户催问交期，帮我写一段不擅自承诺日期的回复', '整理近期商机的客户顾虑，并建议下一次跟进怎么问']],
+                ]],
             ['daily_report', '日报分析官', 'crm', 'L2', ['erp.crm.daily_reports', 'erp.crm.customers_and_followups'],
                 '分析个人或团队日报目标与偏差、连续停滞客户、未响应求助。标明日期与覆盖范围，基于真实记录给出下一步行动，不把没有记录当作没有工作，不编造绩效结论。',
                 '从日报和跟进记录梳理目标进展、停滞商机与待协助事项，形成有依据的行动清单。',
@@ -281,10 +306,82 @@ final class AiAgentService
                 ]);
                 if (!$agent->wasRecentlyCreated) return;
                 $version = AiAgentVersion::create(['agent_id' => $agent->id, 'version_no' => 1, 'temperature' => 0.3,
-                    'system_prompt' => $prompt, 'tool_codes' => $toolCodes, 'quick_prompts' => $quickPrompts, 'published_at' => now(), 'change_summary' => '内置智能体初始版本']);
+                    'system_prompt' => $prompt, 'tool_codes' => $toolCodes, 'quick_prompts' => $quickPrompts, 'published_at' => now(), 'change_summary' => self::INITIAL_SUMMARY]);
                 $agent->update(['published_version_id' => $version->id]);
             }, 3);
         }
+        $this->consolidateLegacyBuiltins(array_column($builtins, null, 0));
+    }
+
+    private function consolidateLegacyBuiltins(array $builtins): void
+    {
+        $legacy = AiAgent::query()->where('scope_type', 'system')->where(function (Builder $query): void {
+            $query->where(['code' => 'crm_reply', 'name' => '客户回复与话术'])
+                ->orWhere(fn (Builder $proposal) => $proposal->where('code', 'proposal_writer')->where('name', '方案书生成助手'))
+                ->orWhere('code', 'water_config');
+        });
+        // 工作台初始化和新建会话都会经过这里。整合完毕后只查是否存在旧项，不锁行或加载长提示词。
+        if (!$legacy->exists()) return;
+
+        DB::transaction(function () use ($legacy, $builtins): void {
+            // 与工作室发布共用父行锁。等待并发发布后重新判断名称、版本和归属，并使旧编辑表单的乐观锁失效。
+            $agents = (clone $legacy)->orderBy('id')->lockForUpdate()->with('publishedVersion')->get();
+            foreach ($agents as $agent) {
+                $current = $agent->publishedVersion;
+                if (!$current || $current->agent_id !== $agent->id) continue;
+                $initial = $current->version_no === 1 && $current->change_summary === self::INITIAL_SUMMARY;
+                if ($agent->code === 'water_config') {
+                    if ($initial) {
+                        // 只下线原始内置项。会话和消息仍按原编码与名称快照读取，不移交给另一个智能体。
+                        $agent->update(['status' => 'disabled', 'business_version' => $agent->business_version + 1]);
+                        $agent->delete();
+                    }
+                    continue;
+                }
+
+                [, $name, , , $toolCodes, $prompt, $description, $quickPrompts] = $builtins[$agent->code];
+                if ($agent->code === 'crm_reply') {
+                    if (!$initial) continue;
+                    $summary = '整合升级为客户线索与商机助手';
+                } else {
+                    $prompt = $this->consolidatedProposalPrompt($current, $initial);
+                    if ($prompt === null) continue;
+                    $summary = '整合水质配置单与方案书能力';
+                }
+
+                $number = (int) AiAgentVersion::where('agent_id', $agent->id)->max('version_no') + 1;
+                $version = AiAgentVersion::create($current->only(['temperature', 'service_code', 'model_name', 'output_hints']) + [
+                    'agent_id' => $agent->id, 'version_no' => $number, 'system_prompt' => $prompt,
+                    'tool_codes' => $toolCodes, 'quick_prompts' => $quickPrompts,
+                    'change_summary' => $summary, 'published_at' => now(),
+                ]);
+                $agent->update(['name' => $name, 'description' => $description, 'published_version_id' => $version->id,
+                    'business_version' => $agent->business_version + 1]);
+            }
+        }, 3);
+    }
+
+    private function consolidatedProposalPrompt(AiAgentVersion $current, bool $initial): ?string
+    {
+        $prompt = $current->system_prompt;
+        if (!preg_match('/<!--\s*PROPOSAL_TEMPLATE_START:(?!T01\s*-->)[A-Za-z0-9_-]+\s*-->/', $prompt)) {
+            return $initial ? self::PROPOSAL_WRITER_PROMPT : null;
+        }
+
+        // 发布 SKILL 可追加任意编号，连同原 T01、模板间说明和末尾文本一起原样保留，不逐块拆装。
+        $boundary = '/(?=^【三、已录入方案书模板库|<!--\s*PROPOSAL_TEMPLATE_START:)/m';
+        [$rules, $library] = preg_split($boundary, $prompt, 2);
+        if (!$initial) {
+            // 仅扩充模板库的高版本可以合并。管理员若另改过总规则，不能因同时含 T02 就把人工指引覆盖掉。
+            $original = AiAgentVersion::where('agent_id', $current->agent_id)->where('version_no', 1)
+                ->where('change_summary', self::INITIAL_SUMMARY)->value('system_prompt');
+            if ($original === null) return null;
+            $originalRules = preg_split($boundary, $original, 2)[0];
+            if (str_replace("\r\n", "\n", trim($rules)) !== str_replace("\r\n", "\n", trim($originalRules))) return null;
+        }
+        $merged = preg_split($boundary, self::PROPOSAL_WRITER_PROMPT, 2)[0].$library;
+        // 超长会导致工作室和外部发布器无法再保存，保留原版，禁止截断任何锚点。
+        return mb_strlen($merged) <= 30000 ? $merged : null;
     }
 
     private function includeGeneralTools(AiAgent $agent, array $catalog): void
@@ -299,11 +396,9 @@ final class AiAgentService
             // 历史版本即使显式选过线索工具，密级或授权变化后也不能继续使用。
             unset($catalog[AiToolRegistry::CRM_LEAD_OPTIONS]);
         }
-        if ($agent->scope_type === 'system' && in_array($agent->code, ['general', 'water_config', 'proposal_writer', 'crm_reply'], true)) {
-            if ($agent->code === 'general') {
-                if ($agent->security_level === 'L2') $codes[] = 'erp.purchase.documents';
-                $codes[] = AiToolRegistry::PERSONAL_KNOWLEDGE;
-            }
+        if ($agent->scope_type === 'system' && in_array($agent->code, ['general', 'proposal_writer', 'crm_reply'], true)) {
+            if ($agent->code === 'general' && $agent->security_level === 'L2') $codes[] = 'erp.purchase.documents';
+            if (in_array($agent->code, ['general', 'crm_reply'], true)) $codes[] = AiToolRegistry::PERSONAL_KNOWLEDGE;
             foreach ($catalog as $code => $tool) {
                 if ($tool['source_type'] === 'dify_kb') $codes[] = $code;
             }
@@ -353,7 +448,7 @@ final class AiAgentService
         return $this->workspaceQuery($actor, $permCodes)
             ->where('status', 'published')->whereIn('security_level', ['L1', 'L2'])
             ->whereNotIn('code', [$excludeCode, 'agent_builder', self::COST_ADVISOR])
-            ->orderByRaw("FIELD(code, 'daily_report', 'proposal_writer', 'water_config', 'crm_reply', 'general') DESC")
+            ->orderByRaw("FIELD(code, 'daily_report', 'proposal_writer', 'crm_reply', 'general') DESC")
             ->orderBy('sort_order')->orderBy('id')->limit(12)
             ->get(['code', 'name', 'description', 'security_level'])->toArray();
     }

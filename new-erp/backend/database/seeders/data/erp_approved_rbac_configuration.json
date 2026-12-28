@@ -133,6 +133,30 @@
             "created_at": "2026-11-16 06:46:20",
             "updated_at": "2026-11-16 07:55:18",
             "business_version": 2
+        },
+        {
+            "id": 12,
+            "code": "crm_operator",
+            "name": "运营",
+            "data_scope": "department",
+            "enabled": 1,
+            "is_system": 1,
+            "remark": null,
+            "created_at": "2026-12-28 00:00:00",
+            "updated_at": "2026-12-28 00:00:00",
+            "business_version": 1
+        },
+        {
+            "id": 13,
+            "code": "wenzheng",
+            "name": "文政",
+            "data_scope": "all",
+            "enabled": 1,
+            "is_system": 1,
+            "remark": null,
+            "created_at": "2026-12-28 00:00:00",
+            "updated_at": "2026-12-28 00:00:00",
+            "business_version": 1
         }
     ],
     "permissions": [
@@ -9765,11 +9789,439 @@
         {
             "role_code": "technology_user",
             "permission_code": "production.routing.delete"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "sales"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "crm.workbench"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "crm.dashboard"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "crm.lead"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "sales.customer"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "crm.workbench.view"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "crm.dashboard.view"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "sales.customer.view"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "sales.customer.create"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "sales.customer.verify"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "crm.lead.view"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "crm.lead.create"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "crm.lead.edit"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "crm.lead.assign"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "crm.lead.recycle"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "crm.lead.invalidate"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "master"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "inventory"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "approval"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "master.product"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "master.sku"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "master.item"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "master.supplier"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "master.product.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "master.sku.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "master.item.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "master.supplier.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "master.supplier.create"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "master.supplier.edit"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "supplier_capability.edit"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "supplier_quotation.edit"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "master.supplier.delete"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.request"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.plan"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.order"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.receipt"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.return"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.production_shortage"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.request.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.request.create"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.request.edit"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.request.delete"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.request.submit"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.request.audit"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.production_shortage.convert"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.plan.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.plan.create"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.plan.edit"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.plan.delete"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.plan.approve"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.plan.generate_order"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.supplier_recommendation.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.order.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.order.create"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.order.edit"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.order.delete"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.order.approve"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.order.cancel"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.order.generate"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.receipt.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.receipt.create"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.receipt.edit"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.receipt.confirm"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.receipt.delete"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.quality.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.quality.handle"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.exchange.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase.exchange.manage"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase_return.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase_return.create"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase_return.submit"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase_return.approve"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase_return.post"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase_return.cancel"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "purchase_return.delete"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "inventory.posting"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "inventory.balance"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "inventory.inbound.confirm"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "inventory.post.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "inventory.post.execute"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "inventory.balance.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "crm.dashboard"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales.customer"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales.order"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales.shipment"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "crm.dashboard.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales.customer.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales.customer.view_all"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales_order.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales_order.amount.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales_order.view_attachment"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales_order.shipment.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales_order.shipment.create"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales_order.shipment.confirm"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales_order.shipment.post"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales_order.shipment.dispatch"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales_order.shipment.cancel"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales_order.shipment.delete_draft"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales_order.shipment.packing.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales_order.shipment.packing.configure"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales_order.shipment.packing.execute"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "sales_order.shipment.packing.quality"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "approval.todo"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "approval.task.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "approval.processed"
         }
     ],
     "table_counts": {
-        "roles": 11,
+        "roles": 13,
         "permissions": 374,
-        "role_permissions": 911
+        "role_permissions": 1018
     }
 }

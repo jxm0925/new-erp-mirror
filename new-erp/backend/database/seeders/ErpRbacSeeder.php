@@ -47,7 +47,15 @@ class ErpRbacSeeder extends Seeder
             }
             if (!$progress) throw new RuntimeException('确定权限目录的父子关系存在循环。');
         }
-        SeedSafety::restoreRows('erp_rbac_roles', $data['roles'], ['code']);
+        foreach ($data['roles'] as $role) {
+            // 新增岗位只按编码关联。老库可能已将快照中的 12、13 分配给自建角色。
+            if (in_array($role['code'], ['crm_operator', 'wenzheng'], true)) {
+                unset($role['id']);
+                SeedSafety::insertMissing('erp_rbac_roles', ['code' => $role['code']], $role);
+            } else {
+                SeedSafety::restoreRows('erp_rbac_roles', [$role], ['code']);
+            }
+        }
         $roleIds = DB::table('erp_rbac_roles')->pluck('id', 'code')->all();
         $permissionIds = DB::table('erp_rbac_permissions')->pluck('id', 'code')->all();
         foreach ($data['role_permissions'] as $row) {
@@ -55,19 +63,22 @@ class ErpRbacSeeder extends Seeder
             if (!in_array($row['role_code'], $newRoleCodes, true)) continue;
             SeedSafety::restoreRows('erp_rbac_role_permissions', [['role_id' => $roleIds[$row['role_code']], 'permission_id' => $permissionIds[$row['permission_code']]]], ['role_id', 'permission_id'], null);
         }
-        self::installCrmSettings(array_values(array_intersect_key($roleIds, array_flip($newRoleCodes))));
-        self::installProductionOrderConfirm();
+        // 附加菜单的旧升级入口也必须遵守本次安装范围，不能恢复人工撤权或移除手工授权。
+        $newRoleIds = array_values(array_intersect_key($roleIds, array_flip($newRoleCodes)));
+        self::installCrmSettings($newRoleIds, newRolesOnly: true);
+        self::installProductionOrderConfirm($newRoleIds);
     }
 
     /** 原数据包仍把确认权分给销售。仅迁移指定岗位的两个权限，不能在登录时反复改写角色。 */
-    public static function installProductionOrderConfirm(): void
+    public static function installProductionOrderConfirm(?array $onlyRoleIds = null): void
     {
-        DB::transaction(function (): void {
+        DB::transaction(function () use ($onlyRoleIds): void {
             [$code, $name, $type, $parent, $path, $component, $icon, $sort] = RbacBootstrapService::PRODUCTION_ORDER_CONFIRM;
             $salesRoles = ['sales_user', 'sales_manager'];
             $productionRoles = ['production_manager', 'technology_user'];
             $roles = DB::table('erp_rbac_roles')
                 ->whereIn('code', [...$salesRoles, ...$productionRoles, 'fulfillment_manager'])
+                ->when($onlyRoleIds !== null, fn ($q) => $q->whereIn('id', $onlyRoleIds))
                 ->lockForUpdate()->pluck('id', 'code');
             $permissions = DB::table('erp_rbac_permissions')
                 ->whereIn('code', [$parent, 'sales_order.production_confirm'])
@@ -87,14 +98,16 @@ class ErpRbacSeeder extends Seeder
                 ]);
             } else {
                 $menuId = $menu->id;
-                if (array_diff_assoc($values, (array) $menu)) {
+                if ($onlyRoleIds === null && array_diff_assoc($values, (array) $menu)) {
                     DB::table('erp_rbac_permissions')->where('id', $menuId)->update($values + ['updated_at' => now()]);
                 }
             }
 
             $actionId = $permissions['sales_order.production_confirm'];
-            DB::table('erp_rbac_role_permissions')->whereIn('role_id', $roles->only($salesRoles))
-                ->whereIn('permission_id', [$menuId, $actionId])->delete();
+            if ($roles->only($salesRoles)->isNotEmpty()) {
+                DB::table('erp_rbac_role_permissions')->whereIn('role_id', $roles->only($salesRoles))
+                    ->whereIn('permission_id', [$menuId, $actionId])->delete();
+            }
             // 履约负责人仅沿用已授予的操作权，不能因安装菜单恢复已被撤销的授权。
             if (isset($roles['fulfillment_manager']) && DB::table('erp_rbac_role_permissions')
                 ->where('role_id', $roles['fulfillment_manager'])->where('permission_id', $actionId)->lockForUpdate()->exists()) {
@@ -110,11 +123,12 @@ class ErpRbacSeeder extends Seeder
     }
 
     /** 独立安装和首次登录共用同一入口。只给本次新建的按钮或新角色设置默认授权。 */
-    public static function installCrmSettings(?array $newRoleIds = null): void
+    public static function installCrmSettings(?array $newRoleIds = null, bool $newRolesOnly = false): void
     {
-        DB::transaction(static function () use ($newRoleIds): void {
+        DB::transaction(static function () use ($newRoleIds, $newRolesOnly): void {
             // 与角色维护保持一致的锁顺序，避免并发登录或角色保存与首次补授交错。
             $roles = DB::table('erp_rbac_roles')->whereIn('code', ['admin', 'sales_manager'])
+                ->when($newRolesOnly, fn ($q) => $q->whereIn('id', $newRoleIds))
                 ->orderBy('code')->lockForUpdate()->pluck('id');
             [$code, $name, $type, $parent, $path, $component, $icon, $sort] = RbacBootstrapService::CRM_SETTINGS;
             $parentId = DB::table('erp_rbac_permissions')->where('code', $parent)->lockForUpdate()->value('id');
@@ -156,7 +170,7 @@ class ErpRbacSeeder extends Seeder
                     ->join('erp_rbac_permissions as p', 'p.id', '=', 'rp.permission_id')
                     ->whereIn('p.code', ['master.base_archive', 'master.base_archive.view'])
                     ->whereNotIn('rp.role_id', $roles)
-                    ->when(!$newMenu, fn ($q) => $q->whereIn('rp.role_id', $newRoleIds))
+                    ->when($newRolesOnly || !$newMenu, fn ($q) => $q->whereIn('rp.role_id', $newRoleIds))
                     ->distinct()->pluck('rp.role_id');
                 foreach ($legacy as $roleId) {
                     $grants[] = ['role_id' => $roleId, 'permission_id' => $menuId];

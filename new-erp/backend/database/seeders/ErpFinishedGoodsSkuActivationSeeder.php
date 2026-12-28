@@ -137,6 +137,19 @@ class ErpFinishedGoodsSkuActivationSeeder extends Seeder
                     if (! $item || $candidate->sku_name === $item->item_name) $matches[$candidate->id] = $candidate;
                 }
             }
+            // 老库可能已同步仓库改名、尚未重跑历史销售导入。只认可原始来源标记和同一有效默认关系，
+            // 不按同名或同规格猜测，也不在成品激活时改写销售档案。
+            $priorMaterialSku = null;
+            if ($item && isset($row['previous_sales_name'])) {
+                $oldName = $row['previous_sales_name'];
+                $oldSpec = filled($row['matched_item_spec']) ? $row['matched_item_spec'] : $oldName;
+                $candidate = $seededSkus[hash('sha256', $oldName."\0".$oldSpec)] ?? null;
+                if ($candidate && $candidate->sku_name === $oldName && $candidate->spec_text === $oldSpec
+                    && $products[$candidate->product_id]->product_name === $family
+                    && (int) $primary->get($candidate->id)?->first()?->item_id === (int) $item->id) {
+                    $priorMaterialSku = $matches[$candidate->id] = $candidate;
+                }
+            }
             if ($code === null) {
                 foreach ($row['prior_spec_hashes'] ?? [] as $hash) {
                     $candidate = $seededSkus[$hash] ?? null;
@@ -146,7 +159,7 @@ class ErpFinishedGoodsSkuActivationSeeder extends Seeder
             if (count($matches) !== 1) throw new RuntimeException('销售 SKU 缺失或有歧义，请先核对历史成交销售 Seeder：'.$family.' '.$spec.' '.$code);
             $sku = reset($matches);
             $skuName = $sku->sku_name;
-            $namingPending = (string) $sku->spec_text !== $spec;
+            $namingPending = $sku !== $priorMaterialSku && (string) $sku->spec_text !== $spec;
             if ($namingPending) {
                 $oldHash = hash('sha256', $family."\0".$sku->spec_text);
                 if ($code !== null || ! in_array($oldHash, $row['prior_spec_hashes'] ?? [], true) || ($seededSkus[$oldHash] ?? null) !== $sku) {
@@ -183,7 +196,7 @@ class ErpFinishedGoodsSkuActivationSeeder extends Seeder
                     throw new RuntimeException('现有默认物料与成品分类或目标规格冲突：'.$sku->sku_code);
                 }
                 if (! $item && ! empty($byNameSpec[$skuName][$spec])) throw new RuntimeException('同名同规格的物料已存在于其他分类：'.$skuName);
-                $policy = $this->policy($assembled);
+                $policy = self::inventoryPolicy($assembled);
                 $itemMarker = '['.self::BATCH.':item:'.$row['source_row'].']';
                 $nameChanges = [];
                 if ($item) {
@@ -205,7 +218,7 @@ class ErpFinishedGoodsSkuActivationSeeder extends Seeder
                 } else {
                     $report['finished_items_create']++;
                     // 同一商品的组装规格共用字母开头，来源表行号逐位映射为 A～J，确保型号前缀稳定且不重复。
-                    $prefix = $assembled ? self::ASSEMBLED[$family].strtr((string) $row['source_row'], '0123456789', 'ABCDEFGHIJ') : null;
+                    $prefix = $assembled ? self::assembledPrefix($family, $row['source_row']) : null;
                     if ($prefix !== null && isset($usedPrefixes[$prefix])) throw new RuntimeException('成品序列号前缀已占用：'.$prefix);
                     if ($prefix !== null) $usedPrefixes[$prefix] = $sku->sku_code;
                     if ($write) $item = $master->create('items', Item::class, [
@@ -290,7 +303,12 @@ class ErpFinishedGoodsSkuActivationSeeder extends Seeder
         return false;
     }
 
-    private function policy(bool $assembled): array
+    public static function assembledPrefix(string $family, int $source): string
+    {
+        return self::ASSEMBLED[$family].strtr((string) $source, '0123456789', 'ABCDEFGHIJ');
+    }
+
+    public static function inventoryPolicy(bool $assembled): array
     {
         return ['template_code' => 'inventory_material', 'is_stock_managed' => true, 'inventory_management_mode' => 'standard',
             'requires_custodian' => false, 'is_returnable' => false, 'requires_capitalization' => false,

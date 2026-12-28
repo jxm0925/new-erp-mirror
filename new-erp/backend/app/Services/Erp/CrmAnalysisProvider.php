@@ -453,6 +453,21 @@ final class CrmAnalysisProvider
         return $id;
     }
 
+    // 命名空间只用于识别参数能力，出站型号及权限匹配仍沿用厂商原 ID。
+    public static function usesMaxCompletionTokens(string $model): bool
+    {
+        $name = preg_replace('~^(?:openai|models)/~', '', strtolower(trim($model)));
+
+        return preg_match('/^(?:gpt-[5-9](?:[.\-_]|$)|o[134](?:[.\-_]|$))/', $name) === 1;
+    }
+
+    public static function supportsCustomTemperature(string $model): bool
+    {
+        $name = preg_replace('~^(?:openai|models)/~', '', strtolower(trim($model)));
+
+        return $name !== 'deepseek-reasoner' && ! self::usesMaxCompletionTokens($model);
+    }
+
     public function models(array $input): array
     {
         $config = $this->probeConfig($input, false);
@@ -698,7 +713,8 @@ final class CrmAnalysisProvider
         $payload = [
             'model' => self::normalizeGeminiModelId($config['base_url'], $config['model']),
             'stream' => false,
-            'max_tokens' => 3500,
+            ...(self::usesMaxCompletionTokens((string) $config['model'])
+                ? ['max_completion_tokens' => 4096] : ['max_tokens' => 3500]),
             'messages' => [
                 ['role' => 'system', 'content' => $instructions],
                 ['role' => 'user', 'content' => json_encode($facts, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)],
@@ -709,8 +725,14 @@ final class CrmAnalysisProvider
             $payload['thinking'] = ['type' => 'disabled'];
         }
         try {
-            $response = $this->client($key)->timeout(65)
-                ->post(rtrim((string) $config['base_url'], '/').'/chat/completions', $payload);
+            $url = rtrim((string) $config['base_url'], '/').'/chat/completions';
+            $response = $this->client($key)->timeout(65)->post($url, $payload);
+            // 兼容端点可能使用自定义型号。只在旧参数被 400/422 拒绝时改发一次，超时不重放，避免重复计费。
+            if (isset($payload['max_tokens']) && in_array($response->status(), [400, 422], true)) {
+                unset($payload['max_tokens']);
+                $payload['max_completion_tokens'] = 4096;
+                $response = $this->client($key)->timeout(65)->post($url, $payload);
+            }
         } catch (ConnectionException) {
             abort(502, '模型服务连接超时或不可达，可稍后重试。');
         }

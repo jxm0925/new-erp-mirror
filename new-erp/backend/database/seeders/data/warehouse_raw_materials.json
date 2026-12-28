@@ -2,8 +2,8 @@
   "schema_version": 3,
   "source": {
     "file_name": "仓库物料位置摆放及库存清点表.xlsx",
-    "sha256": "a3bfc21cc58e31f917da91fb82fecdd5dee5cda1168ec281cc9ee8f23549e88b",
-    "size_bytes": 137949482,
+    "sha256": "1107bee6a7b6bcd607f433d3396eda86477ac224463e2e000dfd93330dc62a64",
+    "size_bytes": 137996518,
     "sheets": [
       {
         "name": "4号1层",
@@ -241,8 +241,8 @@
         "name": "PVC管件2",
         "source_sheet_index": 30,
         "archive_path": "xl/worksheets/sheet30.xml",
-        "named_rows": 11,
-        "excluded_unnamed_rows": 3,
+        "named_rows": 13,
+        "excluded_unnamed_rows": 1,
         "is_importable": true
       },
       {
@@ -281,36 +281,67 @@
         "name": "现有库存设备",
         "source_sheet_index": 35,
         "archive_path": "xl/worksheets/sheet35.xml",
-        "named_rows": 27,
-        "excluded_unnamed_rows": 3,
+        "named_rows": 28,
+        "excluded_unnamed_rows": 2,
         "is_importable": false
+      },
+      {
+        "name": "净水设备(罐类）",
+        "source_sheet_index": 36,
+        "archive_path": "xl/worksheets/sheet36.xml",
+        "named_rows": 8,
+        "excluded_unnamed_rows": 13,
+        "is_importable": true
+      },
+      {
+        "name": "供水设备（罐类）",
+        "source_sheet_index": 37,
+        "archive_path": "xl/worksheets/sheet37.xml",
+        "named_rows": 35,
+        "excluded_unnamed_rows": 0,
+        "is_importable": false,
+        "reason": "重复的压力罐模板，未填写实际规格，不导入。"
+      },
+      {
+        "name": "供水设备2（罐类）",
+        "source_sheet_index": 38,
+        "archive_path": "xl/worksheets/sheet38.xml",
+        "named_rows": 25,
+        "excluded_unnamed_rows": 0,
+        "is_importable": false,
+        "reason": "重复的压力罐模板，未填写实际规格，不导入。"
       }
     ],
     "previous_source": {
-      "file_name": "仓库物料位置摆放及库存清点表(1).xlsx",
-      "sha256": "b3a7a8dbae816c75207c0edd65e021020ea822707a875663459ff13ccb2374a7",
-      "size_bytes": 133331193,
-      "legacy_decisions": {
-        "merged_materials": [
-          {
-            "original_item_codes": [
-              "ITEM00000193",
-              "ITEM00000212"
-            ],
-            "item_code": "ITEM00000211",
-            "item_name": "1054不锈钢滤瓶",
-            "selected_photo_archive_path": "xl/media/image202.jpeg",
-            "reason": "user_confirmed_same_material_in_two_locations_remove_original_disabled_193"
-          }
-        ],
-        "confirmed_name_corrections": [
-          {
-            "original_item_code": "ITEM00000184",
-            "source_name": "1655玻璃钢滤瓶",
-            "item_name": "1665玻璃钢滤瓶",
-            "reason": "user_confirmed_source_box_1665_and_legacy_ERP_SKU1256"
-          }
-        ]
+      "file_name": "仓库物料位置摆放及库存清点表.xlsx",
+      "sha256": "a3bfc21cc58e31f917da91fb82fecdd5dee5cda1168ec281cc9ee8f23549e88b",
+      "size_bytes": 137949482,
+      "previous_source": {
+        "file_name": "仓库物料位置摆放及库存清点表(1).xlsx",
+        "sha256": "b3a7a8dbae816c75207c0edd65e021020ea822707a875663459ff13ccb2374a7",
+        "size_bytes": 133331193,
+        "legacy_decisions": {
+          "merged_materials": [
+            {
+              "original_item_codes": [
+                "ITEM00000193",
+                "ITEM00000212"
+              ],
+              "item_code": "ITEM00000211",
+              "item_name": "1054不锈钢滤瓶",
+              "selected_photo_archive_path": "xl/media/image202.jpeg",
+              "reason": "user_confirmed_same_material_in_two_locations_remove_original_disabled_193"
+            }
+          ],
+          "confirmed_name_corrections": [
+            {
+              "original_item_code": "ITEM00000184",
+              "source_name": "1655玻璃钢滤瓶",
+              "item_name": "1665玻璃钢滤瓶",
+              "reason": "user_confirmed_source_box_1665_and_legacy_ERP_SKU1256"
+            }
+          ]
+        }
       }
     },
     "ignored_system_sheets": [
@@ -330,18 +361,20 @@
     "unit_code": "EA",
     "category_code": null,
     "category_name": null,
-    "duplicate_sheets": "拆封可用水泵与同名同规格水泵共用物料编号，按物料编号和库位合计清点数量，原始行仅供追溯。不同库位分别保留摆放关联。",
+    "duplicate_sheets": "拆封可用水泵与同名同规格水泵共用物料编号，按物料编号和库位合计清点数量，原始行仅供追溯。不同库位分别保留摆放关联。 PVC管件2 第 52 行与第 28 行为同一补芯，共用 ITEM00000294 和同一过道摆放。",
     "inventory_quantity_basis": "source_reference_only_no_inventory_posting",
-    "item_name_basis": "物料保留原编号和既有品牌。按新版更正 4 分不锈钢外丝弯头和微电脑水泵压力控制器。两台日井自吸泵按原图标牌保留 A 后缀，记录清点表的 SA 写法。",
+    "item_name_basis": "物料保留原编号和既有品牌。按新版更正 4 分不锈钢外丝弯头和微电脑水泵压力控制器。两台日井自吸泵按原图标牌保留 A 后缀，记录清点表的 SA 写法。 此次按 34 张原有货架表同步 18 处名称，保留原规格、品牌与分类。铜弹簧止回阀的旧表名称与旧档案名称分别留存。",
     "spec_basis": "preserve_existing_specs_except_confirmed_model_corrections_new_specs_only_from_source_text",
     "excluded_sheets": [
       "现有库存设备",
-      "WpsReserved_CellImgList"
+      "WpsReserved_CellImgList",
+      "供水设备（罐类）",
+      "供水设备2（罐类）"
     ],
     "write_inventory": false,
     "unit_basis": "user_confirmed_all_importable_materials_as_个",
-    "category_basis": "新增易耗品、保温罩分类，药泵复用计量泵类目。",
-    "item_code_basis": "沿用已有编号，新物料从 ITEM00000569 排列，避开已占用及预留的编号。",
+    "category_basis": "新增易耗品、保温罩分类，药泵复用计量泵类目。 净水设备的八种罐使用独立的压力罐分类。",
+    "item_code_basis": "沿用已有编号，跳过包装木料及焊接材料 ITEM00000590 至 ITEM00000659。PVC 管件新增 ITEM00000660，净水设备压力罐新增 ITEM00000661 至 ITEM00000668。",
     "quantity_basis": "source_rows_reference_only_no_inventory_posting",
     "photo_basis": "物料主图使用已发布并逐张核验 SHA256 的 OSS 完整网址，缺图项留空。",
     "retained_source_name": [
@@ -352,7 +385,7 @@
         "reason": "user_explicitly_retained_original_name_and_filter_material_category"
       }
     ],
-    "location_basis": "sheets_without_numbered_rack_use_existing_aisle_LOC000026",
+    "location_basis": "无货架编号的物料沿用过道 LOC000026，净水设备压力罐单独归入 LOC000029。",
     "binding_basis": "updated_source_placements_remove_only_listed_previous_default_bindings_preserve_other_bindings_inventory_records_documents_and_location_entities",
     "identity_basis": "explicit_name_spec_location_and_label_review_no_merge_by_photo_hash_alone",
     "confirmed_model_corrections": [
@@ -642,6 +675,16 @@
       "allow_mixed": true,
       "status": "enabled",
       "source_sheet_index": 34
+    },
+    {
+      "location_code": "LOC000029",
+      "location_name": "净水设备(罐类)",
+      "warehouse_code": "WH00001",
+      "parent_code": null,
+      "location_purpose": "general",
+      "allow_mixed": true,
+      "status": "enabled",
+      "source_sheet_index": 36
     }
   ],
   "materials": [
@@ -680,7 +723,7 @@
           "source_sheet": "4号1层",
           "source_row": 4,
           "source_name": "二项压力开关",
-          "quantity": 782,
+          "quantity": 728,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 55,
           "source_photo_archive_path": "xl/media/image218.jpeg",
@@ -744,7 +787,7 @@
           "source_sheet": "4号1层",
           "source_row": 8,
           "source_name": "控制柜胶圈",
-          "quantity": 750,
+          "quantity": 728,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 873,
           "source_photo_archive_path": "xl/media/image267.jpeg",
@@ -776,8 +819,8 @@
     {
       "source_sheet": "4号1层",
       "source_row": 12,
-      "source_name": "浮位水球控制器",
-      "item_name": "浮位水球控制器",
+      "source_name": "浮位水球控制器（电子浮球）",
+      "item_name": "浮位水球控制器（电子浮球）",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000060",
@@ -807,8 +850,8 @@
         {
           "source_sheet": "4号1层",
           "source_row": 12,
-          "source_name": "浮位水球控制器",
-          "quantity": 16,
+          "source_name": "浮位水球控制器（电子浮球）",
+          "quantity": 15,
           "quantity_formula": "=AL12+AM12-AM13-AM14+AM15",
           "previous_quantity": 21,
           "source_photo_archive_path": "xl/media/image224.jpeg",
@@ -835,13 +878,18 @@
           "source_photo_archive_path": "xl/media/image163.jpeg",
           "source_photo_sha256": "6ad97714155ec79846599e6810734d69a0355751f25b40b7a2fa837119b3d470"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "浮位水球控制器",
+        "spec": null,
+        "brand": null
+      }
     },
     {
       "source_sheet": "4号1层",
       "source_row": 16,
-      "source_name": "不锈钢止回阀（1寸）",
-      "item_name": "不锈钢止回阀（1寸）",
+      "source_name": "卧式止回阀（1寸）",
+      "item_name": "卧式止回阀（1寸）",
       "spec": "1寸",
       "unit_code": "EA",
       "category_code": "IC000046",
@@ -871,8 +919,8 @@
         {
           "source_sheet": "4号1层",
           "source_row": 16,
-          "source_name": "不锈钢止回阀（1寸）",
-          "quantity": 245,
+          "source_name": "卧式止回阀（1寸）",
+          "quantity": 165,
           "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
           "previous_quantity": 338,
           "source_photo_archive_path": "xl/media/image261.jpeg",
@@ -899,13 +947,18 @@
           "source_photo_archive_path": "xl/media/image231.jpeg",
           "source_photo_sha256": "fcde5eb627e47b0fe1bcc69c9b5e888decb7fb929603160260235918b5cc74c6"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "不锈钢止回阀（1寸）",
+        "spec": "1寸",
+        "brand": null
+      }
     },
     {
       "source_sheet": "4号1层",
       "source_row": 20,
-      "source_name": "不锈钢止回阀（6分）",
-      "item_name": "不锈钢止回阀（6分）",
+      "source_name": "卧式止回阀（6分）",
+      "item_name": "卧式止回阀（6分）",
       "spec": "6分",
       "unit_code": "EA",
       "category_code": "IC000046",
@@ -935,8 +988,8 @@
         {
           "source_sheet": "4号1层",
           "source_row": 20,
-          "source_name": "不锈钢止回阀（6分）",
-          "quantity": 150,
+          "source_name": "卧式止回阀（6分）",
+          "quantity": 128,
           "quantity_formula": "=AL20+AM20-AM21-AM22+AM23",
           "previous_quantity": 104,
           "source_photo_archive_path": "xl/media/image266.jpeg",
@@ -963,7 +1016,12 @@
           "source_photo_archive_path": "xl/media/image232.jpeg",
           "source_photo_sha256": "9f010d23ce630d1cdf77eff4216aa3f103f37f0e5719210f1c3b073951242232"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "不锈钢止回阀（6分）",
+        "spec": "6分",
+        "brand": null
+      }
     },
     {
       "source_sheet": "4号2层",
@@ -1000,7 +1058,7 @@
           "source_sheet": "4号2层",
           "source_row": 4,
           "source_name": "插座（10孔）",
-          "quantity": 36,
+          "quantity": 33,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 35,
           "source_photo_archive_path": "xl/media/image233.jpeg",
@@ -1128,7 +1186,7 @@
           "source_sheet": "4号2层",
           "source_row": 12,
           "source_name": "插座（15孔）",
-          "quantity": 29,
+          "quantity": 27,
           "quantity_formula": "=AL12+AM12-AM13-AM14+AM15",
           "previous_quantity": 11,
           "source_photo_archive_path": "xl/media/image7.jpeg",
@@ -1192,7 +1250,7 @@
           "source_sheet": "4号2层",
           "source_row": 16,
           "source_name": "反渗透按钮开关",
-          "quantity": 42,
+          "quantity": 38,
           "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
           "previous_quantity": 44,
           "source_photo_archive_path": "xl/media/image8.jpeg",
@@ -1256,7 +1314,7 @@
           "source_sheet": "4号2层",
           "source_row": 20,
           "source_name": "旋钮开关（三挡）",
-          "quantity": 129,
+          "quantity": 119,
           "quantity_formula": "=AL20+AM20-AM21-AM22+AM23",
           "previous_quantity": 75,
           "source_photo_archive_path": "xl/media/image9.jpeg",
@@ -1320,7 +1378,7 @@
           "source_sheet": "4号2层",
           "source_row": 24,
           "source_name": "按钮开关（常开）",
-          "quantity": 26,
+          "quantity": 23,
           "quantity_formula": "=AL24+AM24-AM25-AM26+AM27",
           "previous_quantity": 37,
           "source_photo_archive_path": "xl/media/image10.jpeg",
@@ -1384,7 +1442,7 @@
           "source_sheet": "4号2层",
           "source_row": 28,
           "source_name": "按钮开关（常闭）",
-          "quantity": 49,
+          "quantity": 41,
           "quantity_formula": "=AL28+AM28-AM29-AM30+AM31",
           "previous_quantity": 52,
           "source_photo_archive_path": "xl/media/image11.jpeg",
@@ -1448,7 +1506,7 @@
           "source_sheet": "4号2层",
           "source_row": 32,
           "source_name": "红色指示灯（220V）",
-          "quantity": 81,
+          "quantity": 60,
           "quantity_formula": "=AL32+AM32-AM33-AM34+AM35",
           "previous_quantity": 109,
           "source_photo_archive_path": "xl/media/image12.jpeg",
@@ -1512,7 +1570,7 @@
           "source_sheet": "4号2层",
           "source_row": 36,
           "source_name": "绿色指示灯（220V）",
-          "quantity": 80,
+          "quantity": 79,
           "quantity_formula": "=AL36+AM36-AM37-AM38+AM39",
           "previous_quantity": 73,
           "source_photo_archive_path": "xl/media/image13.jpeg",
@@ -1576,7 +1634,7 @@
           "source_sheet": "4号2层",
           "source_row": 40,
           "source_name": "接线柱（6线柱）",
-          "quantity": 75,
+          "quantity": 59,
           "quantity_formula": "=AL40+AM40-AM41-AM42+AM43",
           "previous_quantity": 78,
           "source_photo_archive_path": "xl/media/image14.jpeg",
@@ -1640,7 +1698,7 @@
           "source_sheet": "4号2层",
           "source_row": 44,
           "source_name": "接线柱（8线柱）",
-          "quantity": 49,
+          "quantity": 45,
           "quantity_formula": "=AL44+AM44-AM45-AM46+AM47",
           "previous_quantity": 30,
           "source_photo_archive_path": "xl/media/image15.jpeg",
@@ -1832,7 +1890,7 @@
           "source_sheet": "4号2层",
           "source_row": 56,
           "source_name": "接线柱（4线柱）",
-          "quantity": 34,
+          "quantity": 32,
           "quantity_formula": "=AL56+AM56-AM57-AM58+AM59",
           "previous_quantity": 44,
           "source_photo_archive_path": "xl/media/image18.jpeg",
@@ -1960,7 +2018,7 @@
           "source_sheet": "4号2层",
           "source_row": 64,
           "source_name": "接线柱（10线柱）",
-          "quantity": 52,
+          "quantity": 50,
           "quantity_formula": "=AL64+AM64-AM65-AM66+AM67",
           "previous_quantity": 39,
           "source_photo_archive_path": "xl/media/image20.jpeg",
@@ -2184,8 +2242,8 @@
     {
       "source_sheet": "4号2层",
       "source_row": 80,
-      "source_name": "时间继电器",
-      "item_name": "时间继电器",
+      "source_name": "时间继电器（ZN5135S）",
+      "item_name": "时间继电器（ZN5135S）",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000022",
@@ -2215,8 +2273,8 @@
         {
           "source_sheet": "4号2层",
           "source_row": 80,
-          "source_name": "时间继电器",
-          "quantity": 11,
+          "source_name": "时间继电器（ZN5135S）",
+          "quantity": 7,
           "quantity_formula": "=AL80+AM80-AM81-AM82+AM83",
           "previous_quantity": 15,
           "source_photo_archive_path": "xl/media/image105.jpeg",
@@ -2243,7 +2301,12 @@
           "source_photo_archive_path": "xl/media/image115.jpeg",
           "source_photo_sha256": "fcd971c0bcdab66627e5af3d9cab94efe404d7aeaa8a389e044243c3fe197b87"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "时间继电器",
+        "spec": null,
+        "brand": null
+      }
     },
     {
       "source_sheet": "4号2层",
@@ -2280,7 +2343,7 @@
           "source_sheet": "4号2层",
           "source_row": 84,
           "source_name": "BD-A30高压开关",
-          "quantity": 48,
+          "quantity": 47,
           "quantity_formula": "=AL84+AM84-AM85-AM86+AM87",
           "previous_quantity": 63,
           "source_photo_archive_path": "xl/media/image106.jpeg",
@@ -2348,7 +2411,7 @@
           "source_sheet": "4号2层",
           "source_row": 88,
           "source_name": "BD-A3低压开关",
-          "quantity": 46,
+          "quantity": 45,
           "quantity_formula": "=AL88+AM88-AM89-AM90+AM91",
           "previous_quantity": 41,
           "source_photo_archive_path": "xl/media/image107.jpeg",
@@ -2416,7 +2479,7 @@
           "source_sheet": "4号2层",
           "source_row": 92,
           "source_name": "净水器负压阀",
-          "quantity": 92,
+          "quantity": 79,
           "quantity_formula": "=AL92+AM92-AM93-AM94+AM95",
           "previous_quantity": 61,
           "source_photo_archive_path": "xl/media/image108.jpeg",
@@ -2480,7 +2543,7 @@
           "source_sheet": "4号2层",
           "source_row": 96,
           "source_name": "安全阀",
-          "quantity": 219,
+          "quantity": 110,
           "quantity_formula": "=AL96+AM96-AM97-AM98+AM99",
           "previous_quantity": 220,
           "source_photo_archive_path": "xl/media/image277.jpeg",
@@ -2544,7 +2607,7 @@
           "source_sheet": "4号2层",
           "source_row": 100,
           "source_name": "检修阀",
-          "quantity": 420,
+          "quantity": 320,
           "quantity_formula": "=AL100+AM100-AM101-AM102+AM103",
           "previous_quantity": 153,
           "source_photo_archive_path": "xl/media/image109.jpeg",
@@ -2608,7 +2671,7 @@
           "source_sheet": "4号2层",
           "source_row": 104,
           "source_name": "25-28卡箍",
-          "quantity": 43,
+          "quantity": 42,
           "quantity_formula": "=AL104+AM104-AM105-AM106+AM107",
           "previous_quantity": 67,
           "source_photo_archive_path": "xl/media/image110.jpeg",
@@ -2672,7 +2735,7 @@
           "source_sheet": "4号2层",
           "source_row": 108,
           "source_name": "19-22卡箍",
-          "quantity": 27,
+          "quantity": 24,
           "quantity_formula": "=AL108+AM108-AM109-AM110+AM111",
           "previous_quantity": 63,
           "source_photo_archive_path": "xl/media/image111.jpeg",
@@ -2800,7 +2863,7 @@
           "source_sheet": "4号2层",
           "source_row": 116,
           "source_name": "32-34卡箍",
-          "quantity": 71,
+          "quantity": 69,
           "quantity_formula": "=AL116+AM116-AM117-AM118+AM119",
           "previous_quantity": 83,
           "source_photo_archive_path": "xl/media/image113.jpeg",
@@ -2928,7 +2991,7 @@
           "source_sheet": "4号3层",
           "source_row": 4,
           "source_name": "小型继电器底座",
-          "quantity": 130,
+          "quantity": 113,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 175,
           "source_photo_archive_path": "xl/media/image81.jpeg",
@@ -2992,7 +3055,7 @@
           "source_sheet": "4号3层",
           "source_row": 8,
           "source_name": "继电器（带灯220V）",
-          "quantity": 152,
+          "quantity": 136,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 196,
           "source_photo_archive_path": "xl/media/image82.jpeg",
@@ -3120,7 +3183,7 @@
           "source_sheet": "4号3层",
           "source_row": 16,
           "source_name": "断路器（1P+N C6A)",
-          "quantity": 12,
+          "quantity": 8,
           "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
           "previous_quantity": 18,
           "source_photo_archive_path": "xl/media/image84.jpeg",
@@ -3152,8 +3215,8 @@
     {
       "source_sheet": "4号3层",
       "source_row": 20,
-      "source_name": "断路器（2P C40A）",
-      "item_name": "断路器（2P C40A）",
+      "source_name": "漏保（2P C40A）",
+      "item_name": "漏保（2P C40A）",
       "spec": "2P C40A",
       "unit_code": "EA",
       "category_code": "IC000022",
@@ -3183,8 +3246,8 @@
         {
           "source_sheet": "4号3层",
           "source_row": 20,
-          "source_name": "断路器（2P C40A）",
-          "quantity": 23,
+          "source_name": "漏保（2P C40A）",
+          "quantity": 5,
           "quantity_formula": "=AL20+AM20-AM21-AM22+AM23",
           "previous_quantity": 11,
           "source_photo_archive_path": "xl/media/image85.jpeg",
@@ -3211,7 +3274,12 @@
           "source_photo_archive_path": "xl/media/image35.jpeg",
           "source_photo_sha256": "ab03de96d587fa24b6b3e47eab0114375c26ad186f84ba02d6bc252c6dafc78a"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "断路器（2P C40A）",
+        "spec": "2P C40A",
+        "brand": null
+      }
     },
     {
       "source_sheet": "4号3层",
@@ -3408,8 +3476,8 @@
     {
       "source_sheet": "4号3层",
       "source_row": 36,
-      "source_name": "断路器（上进线2P C32A ）",
-      "item_name": "断路器（上进线2P C32A ）",
+      "source_name": "断路器（上进线2P C型32A ）",
+      "item_name": "断路器（上进线2P C型32A ）",
       "spec": "上进线2P C32A",
       "unit_code": "EA",
       "category_code": "IC000022",
@@ -3439,7 +3507,7 @@
         {
           "source_sheet": "4号3层",
           "source_row": 36,
-          "source_name": "断路器（上进线2P C32A ）",
+          "source_name": "断路器（上进线2P C型32A ）",
           "quantity": 3,
           "quantity_formula": "=AL36+AM36-AM37-AM38+AM39",
           "previous_quantity": 5,
@@ -3467,7 +3535,12 @@
           "source_photo_archive_path": "xl/media/image39.jpeg",
           "source_photo_sha256": "e8af8b443bdedc4b82cfe9699e4275d12c927fd66c7228ce14e2bc6d8a9b6177"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "断路器（上进线2P C32A ）",
+        "spec": "上进线2P C32A",
+        "brand": null
+      }
     },
     {
       "source_sheet": "4号3层",
@@ -3504,7 +3577,7 @@
           "source_sheet": "4号3层",
           "source_row": 40,
           "source_name": "电子定时器（AHC 10A)",
-          "quantity": 15,
+          "quantity": 14,
           "quantity_formula": "=AL40+AM40-AM41-AM42+AM43",
           "previous_quantity": 13,
           "source_photo_archive_path": "xl/media/image90.jpeg",
@@ -3632,7 +3705,7 @@
           "source_sheet": "4号3层",
           "source_row": 48,
           "source_name": "断路器（3P+N C40A)",
-          "quantity": 14,
+          "quantity": 13,
           "quantity_formula": "=AL48+AM48-AM49-AM50+AM51",
           "previous_quantity": 17,
           "source_photo_archive_path": "xl/media/image91.jpeg",
@@ -3696,7 +3769,7 @@
           "source_sheet": "4号3层",
           "source_row": 52,
           "source_name": "交流接触器（1811）",
-          "quantity": 32,
+          "quantity": 14,
           "quantity_formula": "=AL52+AM52-AM53-AM54+AM55",
           "previous_quantity": 48,
           "source_photo_archive_path": "xl/media/image92.jpeg",
@@ -3952,7 +4025,7 @@
           "source_sheet": "4号3层",
           "source_row": 68,
           "source_name": "电动球阀(常闭）",
-          "quantity": 9,
+          "quantity": 3,
           "quantity_formula": "=AL68+AM68-AM69-AM70+AM71",
           "previous_quantity": 13,
           "source_photo_archive_path": "xl/media/image96.jpeg",
@@ -4016,7 +4089,7 @@
           "source_sheet": "4号3层",
           "source_row": 72,
           "source_name": "电动球阀（常开）",
-          "quantity": 16,
+          "quantity": 12,
           "quantity_formula": "=AL72+AM72-AM73-AM74+AM75",
           "previous_quantity": 11,
           "source_photo_archive_path": "xl/media/image97.jpeg",
@@ -4048,8 +4121,8 @@
     {
       "source_sheet": "4号3层",
       "source_row": 76,
-      "source_name": "电动阀（铜 6分）",
-      "item_name": "电动阀（铜 6分）",
+      "source_name": "电动球阀（铜 6分）",
+      "item_name": "电动球阀（铜 6分）",
       "spec": "铜 6分",
       "unit_code": "EA",
       "category_code": "IC000069",
@@ -4079,8 +4152,8 @@
         {
           "source_sheet": "4号3层",
           "source_row": 76,
-          "source_name": "电动阀（铜 6分）",
-          "quantity": 41,
+          "source_name": "电动球阀（铜 6分）",
+          "quantity": 32,
           "quantity_formula": "=AL76+AM76-AM77-AM78+AM79",
           "previous_quantity": 31,
           "source_photo_archive_path": "xl/media/image98.jpeg",
@@ -4107,7 +4180,12 @@
           "source_photo_archive_path": "xl/media/image48.jpeg",
           "source_photo_sha256": "72188d678a96d1aadb67ef6cbba0cc16608102681a20e84a8e47212c4f66e72a"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "电动阀（铜 6分）",
+        "spec": "铜 6分",
+        "brand": null
+      }
     },
     {
       "source_sheet": "4号3层",
@@ -4368,8 +4446,8 @@
     {
       "source_sheet": "4号3层",
       "source_row": 96,
-      "source_name": "铜直（1寸/DN25）",
-      "item_name": "铜直（1寸/DN25）",
+      "source_name": "铜内（1寸/DN25）",
+      "item_name": "铜内（1寸/DN25）",
       "spec": "1寸/DN25",
       "unit_code": "EA",
       "category_code": "IC000070",
@@ -4399,7 +4477,7 @@
         {
           "source_sheet": "4号3层",
           "source_row": 96,
-          "source_name": "铜直（1寸/DN25）",
+          "source_name": "铜内（1寸/DN25）",
           "quantity": 176,
           "quantity_formula": "=AL96+AM96-AM97-AM98+AM99",
           "previous_quantity": 107,
@@ -4427,13 +4505,18 @@
           "source_photo_archive_path": "xl/media/image53.jpeg",
           "source_photo_sha256": "3be9a772ef0d13ee7f03cd5a34c9a194dec4081f436f798c6165632c0623068d"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "铜直（1寸/DN25）",
+        "spec": "1寸/DN25",
+        "brand": null
+      }
     },
     {
       "source_sheet": "4号3层",
       "source_row": 100,
-      "source_name": "铜直（6分/DN20)",
-      "item_name": "铜直（6分/DN20)",
+      "source_name": "铜内（6分/DN20)",
+      "item_name": "铜内（6分/DN20)",
       "spec": "6分/DN20",
       "unit_code": "EA",
       "category_code": "IC000070",
@@ -4463,8 +4546,8 @@
         {
           "source_sheet": "4号3层",
           "source_row": 100,
-          "source_name": "铜直（6分/DN20)",
-          "quantity": 198,
+          "source_name": "铜内（6分/DN20)",
+          "quantity": 156,
           "quantity_formula": "=AL100+AM100-AM101-AM102+AM103",
           "previous_quantity": 43,
           "source_photo_archive_path": "xl/media/image104.jpeg",
@@ -4491,13 +4574,18 @@
           "source_photo_archive_path": "xl/media/image54.jpeg",
           "source_photo_sha256": "cc503f9d8badf841dc9b7bf76da934b93154ca6a34fed2fb26ca15468762377f"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "铜直（6分/DN20)",
+        "spec": "6分/DN20",
+        "brand": null
+      }
     },
     {
       "source_sheet": "4号3层",
       "source_row": 104,
-      "source_name": "铜直（4分/DN15)",
-      "item_name": "铜直（4分/DN15)",
+      "source_name": "铜内（4分/DN15)",
+      "item_name": "铜内（4分/DN15)",
       "spec": "4分/DN15",
       "unit_code": "EA",
       "category_code": "IC000070",
@@ -4527,8 +4615,8 @@
         {
           "source_sheet": "4号3层",
           "source_row": 104,
-          "source_name": "铜直（4分/DN15)",
-          "quantity": 225,
+          "source_name": "铜内（4分/DN15)",
+          "quantity": 222,
           "quantity_formula": "=AL104+AM104-AM105-AM106+AM107",
           "previous_quantity": 138,
           "source_photo_archive_path": "xl/media/image217.jpeg",
@@ -4555,7 +4643,12 @@
           "source_photo_archive_path": "xl/media/image55.jpeg",
           "source_photo_sha256": "c107f5f6c1cec056f18e4ec0cabef223b848dac43dc2b02313c50b1e82508339"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "铜直（4分/DN15)",
+        "spec": "4分/DN15",
+        "brand": null
+      }
     },
     {
       "source_sheet": "4号3层",
@@ -4592,7 +4685,7 @@
           "source_sheet": "4号3层",
           "source_row": 108,
           "source_name": "铜弯头（1寸/DN25)",
-          "quantity": 98,
+          "quantity": 88,
           "quantity_formula": "=AL108+AM108-AM109-AM110+AM111",
           "previous_quantity": 4,
           "source_photo_archive_path": "xl/media/image115.jpeg",
@@ -4656,7 +4749,7 @@
           "source_sheet": "4号3层",
           "source_row": 112,
           "source_name": "铜弯头（6分/DN20)",
-          "quantity": 88,
+          "quantity": 83,
           "quantity_formula": "=AL112+AM112-AM113-AM114+AM115",
           "previous_quantity": 100,
           "source_photo_archive_path": "xl/media/image116.jpeg",
@@ -4720,7 +4813,7 @@
           "source_sheet": "4号3层",
           "source_row": 116,
           "source_name": "铜弯头（4分/DN15）",
-          "quantity": 117,
+          "quantity": 116,
           "quantity_formula": "=AL116+AM116-AM117-AM118+AM119",
           "previous_quantity": 117,
           "source_photo_archive_path": "xl/media/image117.jpeg",
@@ -4784,7 +4877,7 @@
           "source_sheet": "4号3层",
           "source_row": 120,
           "source_name": "外丝弯头（6分/DN20)",
-          "quantity": 627,
+          "quantity": 548,
           "quantity_formula": "=AL120+AM120-AM121-AM122+AM123",
           "previous_quantity": 645,
           "source_photo_archive_path": "xl/media/image118.jpeg",
@@ -4848,7 +4941,7 @@
           "source_sheet": "4号3层",
           "source_row": 124,
           "source_name": "外丝弯头（4分/DN15）",
-          "quantity": 153,
+          "quantity": 147,
           "quantity_formula": "=AL124+AM124-AM125-AM126+AM127",
           "previous_quantity": 175,
           "source_photo_archive_path": "xl/media/image119.jpeg",
@@ -4912,7 +5005,7 @@
           "source_sheet": "3号3层",
           "source_row": 4,
           "source_name": "卧式油压表（0-1MPA）",
-          "quantity": 12,
+          "quantity": 9,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 38,
           "source_photo_archive_path": "xl/media/image140.jpeg",
@@ -4976,7 +5069,7 @@
           "source_sheet": "3号3层",
           "source_row": 8,
           "source_name": "立式油压表（0-0.6MPA）",
-          "quantity": 65,
+          "quantity": 63,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 65,
           "source_photo_archive_path": "xl/media/image141.jpeg",
@@ -5104,7 +5197,7 @@
           "source_sheet": "3号3层",
           "source_row": 16,
           "source_name": "卧式油压表（0-1.6MPA)",
-          "quantity": 6,
+          "quantity": 4,
           "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
           "previous_quantity": 18,
           "source_photo_archive_path": "xl/media/image229.jpeg",
@@ -5488,7 +5581,7 @@
           "source_sheet": "3号3层",
           "source_row": 40,
           "source_name": "面板流量计（5加仑）",
-          "quantity": 14,
+          "quantity": 12,
           "quantity_formula": "=AL40+AM40-AM41-AM42+AM43",
           "previous_quantity": 18,
           "source_photo_archive_path": "xl/media/image147.jpeg",
@@ -6000,7 +6093,7 @@
           "source_sheet": "3号3层",
           "source_row": 72,
           "source_name": "铜卧式止回阀（DN15）",
-          "quantity": 73,
+          "quantity": 69,
           "quantity_formula": "=AL72+AM72-AM73-AM74+AM75",
           "previous_quantity": 65,
           "source_photo_archive_path": "xl/media/image231.jpeg",
@@ -6320,7 +6413,7 @@
           "source_sheet": "3号3层",
           "source_row": 92,
           "source_name": "铜电磁阀（4分）",
-          "quantity": 8,
+          "quantity": 7,
           "quantity_formula": "=AL92+AM92-AM93-AM94+AM95",
           "previous_quantity": 1,
           "source_photo_archive_path": "xl/media/image157.jpeg",
@@ -6448,7 +6541,7 @@
           "source_sheet": "3号3层",
           "source_row": 100,
           "source_name": "不锈钢电磁阀（1寸)",
-          "quantity": 7,
+          "quantity": 12,
           "quantity_formula": "=AL100+AM100-AM101-AM102+AM103",
           "previous_quantity": 4,
           "source_photo_archive_path": "xl/media/image159.jpeg",
@@ -6512,7 +6605,7 @@
           "source_sheet": "3号3层",
           "source_row": 104,
           "source_name": "不锈钢电磁阀（6分）",
-          "quantity": 2,
+          "quantity": 4,
           "quantity_formula": "=AL104+AM104-AM105-AM106+AM107",
           "previous_quantity": 4,
           "source_photo_archive_path": "xl/media/image160.jpeg",
@@ -6576,7 +6669,7 @@
           "source_sheet": "3号3层",
           "source_row": 108,
           "source_name": "不锈钢电磁阀（4分）",
-          "quantity": 8,
+          "quantity": 14,
           "quantity_formula": "=AL108+AM108-AM109-AM110+AM111",
           "previous_quantity": 6,
           "source_photo_archive_path": "xl/media/image161.jpeg",
@@ -6608,8 +6701,8 @@
     {
       "source_sheet": "3号3层",
       "source_row": 112,
-      "source_name": "铜弹簧止回阀（1寸）",
-      "item_name": "铜卧式弹簧止回阀（1寸）",
+      "source_name": "立式铜弹簧止回阀（1寸）",
+      "item_name": "立式铜弹簧止回阀（1寸）",
       "spec": "1寸",
       "unit_code": "EA",
       "category_code": "IC000047",
@@ -6639,8 +6732,8 @@
         {
           "source_sheet": "3号3层",
           "source_row": 112,
-          "source_name": "铜弹簧止回阀（1寸）",
-          "quantity": 35,
+          "source_name": "立式铜弹簧止回阀（1寸）",
+          "quantity": 32,
           "quantity_formula": "=AL112+AM112-AM113-AM114+AM115",
           "previous_quantity": 38,
           "source_photo_archive_path": "xl/media/image162.jpeg",
@@ -6667,13 +6760,19 @@
           "source_photo_archive_path": "xl/media/image110.jpeg",
           "source_photo_sha256": "35d87f58adb03fe1e245cd5d76430a2319b0b1e39440d8adf6976e5984e49eff"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "铜卧式弹簧止回阀（1寸）",
+        "spec": "1寸",
+        "brand": null
+      },
+      "previous_source_name": "铜弹簧止回阀（1寸）"
     },
     {
       "source_sheet": "3号3层",
       "source_row": 116,
-      "source_name": "铜弹簧止回阀（6分）",
-      "item_name": "铜卧式弹簧止回阀（6分）",
+      "source_name": "立式铜弹簧止回阀（6分）",
+      "item_name": "立式铜弹簧止回阀（6分）",
       "spec": "6分",
       "unit_code": "EA",
       "category_code": "IC000047",
@@ -6703,8 +6802,8 @@
         {
           "source_sheet": "3号3层",
           "source_row": 116,
-          "source_name": "铜弹簧止回阀（6分）",
-          "quantity": 74,
+          "source_name": "立式铜弹簧止回阀（6分）",
+          "quantity": 71,
           "quantity_formula": "=AL116+AM116-AM117-AM118+AM119",
           "previous_quantity": 89,
           "source_photo_archive_path": "xl/media/image269.jpeg",
@@ -6731,13 +6830,19 @@
           "source_photo_archive_path": "xl/media/image111.jpeg",
           "source_photo_sha256": "5f96e892310d8c09202861f8cec163d7b1a4935dc3baba918fd736a830c6a6ca"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "铜卧式弹簧止回阀（6分）",
+        "spec": "6分",
+        "brand": null
+      },
+      "previous_source_name": "铜弹簧止回阀（6分）"
     },
     {
       "source_sheet": "3号3层",
       "source_row": 120,
-      "source_name": "铜弹簧止回阀（4分）",
-      "item_name": "铜卧式弹簧止回阀（4分）",
+      "source_name": "立式铜弹簧止回阀（4分）",
+      "item_name": "立式铜弹簧止回阀（4分）",
       "spec": "4分",
       "unit_code": "EA",
       "category_code": "IC000047",
@@ -6767,7 +6872,7 @@
         {
           "source_sheet": "3号3层",
           "source_row": 120,
-          "source_name": "铜弹簧止回阀（4分）",
+          "source_name": "立式铜弹簧止回阀（4分）",
           "quantity": 32,
           "quantity_formula": "=AL120+AM120-AM121-AM122+AM123",
           "previous_quantity": 32,
@@ -6795,7 +6900,13 @@
           "source_photo_archive_path": "xl/media/image112.jpeg",
           "source_photo_sha256": "5e9285e133f6c85318f31b7bb7aa47263914ccdaaeb3ba1bcc38d14e107afd6b"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "铜卧式弹簧止回阀（4分）",
+        "spec": "4分",
+        "brand": null
+      },
+      "previous_source_name": "铜弹簧止回阀（4分）"
     },
     {
       "source_sheet": "3号3层",
@@ -6832,7 +6943,7 @@
           "source_sheet": "3号3层",
           "source_row": 124,
           "source_name": "内六角",
-          "quantity": 145,
+          "quantity": 135,
           "quantity_formula": "=AL124+AM124-AM125-AM126+AM127",
           "previous_quantity": 198,
           "source_photo_archive_path": "xl/media/image164.jpeg",
@@ -6896,7 +7007,7 @@
           "source_sheet": "3号3层",
           "source_row": 128,
           "source_name": "吸盐阀",
-          "quantity": 6,
+          "quantity": 1,
           "quantity_formula": "=AL128+AM128-AM129-AM130+AM131",
           "previous_quantity": 16,
           "source_photo_archive_path": "xl/media/image165.jpeg",
@@ -6960,7 +7071,7 @@
           "source_sheet": "3号2层",
           "source_row": 4,
           "source_name": "压力传感器（80CM）",
-          "quantity": 377,
+          "quantity": 371,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 392,
           "source_photo_archive_path": "xl/media/image120.jpeg",
@@ -7024,7 +7135,7 @@
           "source_sheet": "3号2层",
           "source_row": 8,
           "source_name": "压力传感器（150CM）",
-          "quantity": 141,
+          "quantity": 134,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 171,
           "source_photo_archive_path": "xl/media/image121.jpeg",
@@ -7088,7 +7199,7 @@
           "source_sheet": "3号2层",
           "source_row": 12,
           "source_name": "波纹管（10CM）",
-          "quantity": 74,
+          "quantity": 59,
           "quantity_formula": "=AL12+AM12-AM13-AM14+AM15",
           "previous_quantity": 137,
           "source_photo_archive_path": "xl/media/image122.jpeg",
@@ -7152,7 +7263,7 @@
           "source_sheet": "3号2层",
           "source_row": 16,
           "source_name": "波纹管（20CM）",
-          "quantity": 59,
+          "quantity": 48,
           "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
           "previous_quantity": 36,
           "source_photo_archive_path": "xl/media/image123.jpeg",
@@ -7216,7 +7327,7 @@
           "source_sheet": "3号2层",
           "source_row": 20,
           "source_name": "三圈生料带",
-          "quantity": 169,
+          "quantity": 160,
           "quantity_formula": "=AL20+AM20-AM21-AM22+AM23",
           "previous_quantity": 202,
           "source_photo_archive_path": "xl/media/image124.jpeg",
@@ -7280,7 +7391,7 @@
           "source_sheet": "3号2层",
           "source_row": 24,
           "source_name": "杀菌灯卡箍",
-          "quantity": 379,
+          "quantity": 357,
           "quantity_formula": "=AL24+AM24-AM25-AM26+AM27",
           "previous_quantity": 436,
           "source_photo_archive_path": "xl/media/image301.jpeg",
@@ -7344,7 +7455,7 @@
           "source_sheet": "3号2层",
           "source_row": 28,
           "source_name": "不锈钢三通",
-          "quantity": 729,
+          "quantity": 606,
           "quantity_formula": "=AL28+AM28-AM29-AM30+AM31",
           "previous_quantity": 976,
           "source_photo_archive_path": "xl/media/image125.jpeg",
@@ -7408,7 +7519,7 @@
           "source_sheet": "3号2层",
           "source_row": 32,
           "source_name": "不锈钢负压阀",
-          "quantity": 326,
+          "quantity": 224,
           "quantity_formula": "=AL32+AM32-AM33-AM34+AM35",
           "previous_quantity": 538,
           "source_photo_archive_path": "xl/media/image302.jpeg",
@@ -7472,7 +7583,7 @@
           "source_sheet": "3号2层",
           "source_row": 36,
           "source_name": "塑料堵帽（4分）",
-          "quantity": 44,
+          "quantity": 42,
           "quantity_formula": "=AL36+AM36-AM37-AM38+AM39",
           "previous_quantity": 70,
           "source_photo_archive_path": "xl/media/image126.jpeg",
@@ -7664,7 +7775,7 @@
           "source_sheet": "3号2层",
           "source_row": 48,
           "source_name": "不锈钢对丝（4分/DN15)",
-          "quantity": 224,
+          "quantity": 209,
           "quantity_formula": "=AL48+AM48-AM49-AM50+AM51",
           "previous_quantity": 270,
           "source_photo_archive_path": "xl/media/image128.jpeg",
@@ -7728,7 +7839,7 @@
           "source_sheet": "3号2层",
           "source_row": 52,
           "source_name": "不锈钢外丝弯头（4分)",
-          "quantity": 187,
+          "quantity": 182,
           "quantity_formula": "=AL52+AM52-AM53-AM54+AM55",
           "previous_quantity": 111,
           "source_photo_archive_path": "xl/media/image129.jpeg",
@@ -7796,7 +7907,7 @@
           "source_sheet": "3号2层",
           "source_row": 56,
           "source_name": "不锈钢堵帽（1寸）",
-          "quantity": 111,
+          "quantity": 98,
           "quantity_formula": "=AL56+AM56-AM57-AM58+AM59",
           "previous_quantity": 58,
           "source_photo_archive_path": "xl/media/image130.jpeg",
@@ -7860,7 +7971,7 @@
           "source_sheet": "3号2层",
           "source_row": 60,
           "source_name": "不锈钢堵帽（4分）",
-          "quantity": 227,
+          "quantity": 209,
           "quantity_formula": "=AL60+AM60-AM61-AM62+AM63",
           "previous_quantity": 162,
           "source_photo_archive_path": "xl/media/image131.jpeg",
@@ -8116,7 +8227,7 @@
           "source_sheet": "3号2层",
           "source_row": 76,
           "source_name": "铜闸阀（4分/DN15)",
-          "quantity": 32,
+          "quantity": 31,
           "quantity_formula": "=AL76+AM76-AM77-AM78+AM79",
           "previous_quantity": 20,
           "source_photo_archive_path": "xl/media/image135.jpeg",
@@ -8180,7 +8291,7 @@
           "source_sheet": "3号2层",
           "source_row": 80,
           "source_name": "弹簧式安全阀（4寸6个压）",
-          "quantity": 48,
+          "quantity": 43,
           "quantity_formula": "=AL80+AM80-AM81-AM82+AM83",
           "previous_quantity": 67,
           "source_photo_archive_path": "xl/media/image136.jpeg",
@@ -8244,7 +8355,7 @@
           "source_sheet": "3号2层",
           "source_row": 84,
           "source_name": "弹簧式安全阀（4寸4个压）",
-          "quantity": 54,
+          "quantity": 51,
           "quantity_formula": "=AL84+AM84-AM85-AM86+AM87",
           "previous_quantity": 65,
           "source_photo_archive_path": "xl/media/image137.jpeg",
@@ -8436,7 +8547,7 @@
           "source_sheet": "7号1层",
           "source_row": 4,
           "source_name": "杀菌灯套管（30W）",
-          "quantity": 19,
+          "quantity": 18,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 21,
           "source_photo_archive_path": "xl/media/image166.jpeg",
@@ -8884,7 +8995,7 @@
           "source_sheet": "7号1层",
           "source_row": 32,
           "source_name": "正反洗超滤（3方）",
-          "quantity": 4,
+          "quantity": 3,
           "quantity_formula": "=AL32+AM32-AM33-AM34+AM35",
           "previous_quantity": 5,
           "source_photo_archive_path": "xl/media/image270.jpeg",
@@ -8948,7 +9059,7 @@
           "source_sheet": "7号1层",
           "source_row": 36,
           "source_name": "正反洗超滤（5方）",
-          "quantity": 3,
+          "quantity": 2,
           "quantity_formula": "=AL36+AM36-AM37-AM38+AM39",
           "previous_quantity": 4,
           "source_photo_archive_path": "xl/media/image169.jpeg",
@@ -9012,7 +9123,7 @@
           "source_sheet": "7号1层",
           "source_row": 40,
           "source_name": "精密过滤器（3*20）",
-          "quantity": 12,
+          "quantity": 10,
           "quantity_formula": "=AL40+AM40-AM41-AM42+AM43",
           "previous_quantity": 11,
           "source_photo_archive_path": "xl/media/image170.jpeg",
@@ -9076,7 +9187,7 @@
           "source_sheet": "7号2层",
           "source_row": 4,
           "source_name": "杀菌灯（30W带电源）",
-          "quantity": 15,
+          "quantity": 11,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 38,
           "source_photo_archive_path": "xl/media/image171.jpeg",
@@ -9204,7 +9315,7 @@
           "source_sheet": "7号2层",
           "source_row": 12,
           "source_name": "杀菌灯（25W）",
-          "quantity": 18,
+          "quantity": 13,
           "quantity_formula": "=AL12+AM12-AM13-AM14+AM15",
           "previous_quantity": 23,
           "source_photo_archive_path": "xl/media/image172.jpeg",
@@ -9472,7 +9583,7 @@
           "source_sheet": "7号2层",
           "source_row": 28,
           "source_name": "精密过滤器（5*20）",
-          "quantity": 10,
+          "quantity": 13,
           "quantity_formula": "=AL28+AM28-AM29-AM30+AM31",
           "previous_quantity": 7,
           "source_photo_archive_path": "xl/media/image272.jpeg",
@@ -9536,7 +9647,7 @@
           "source_sheet": "7号3层",
           "source_row": 4,
           "source_name": "带阀头超滤（5方）",
-          "quantity": 5,
+          "quantity": 3,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 4,
           "source_photo_archive_path": "xl/media/image175.jpeg",
@@ -9600,7 +9711,7 @@
           "source_sheet": "8号1层",
           "source_row": 4,
           "source_name": "袋式过滤器-1",
-          "quantity": 23,
+          "quantity": 7,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 50,
           "source_photo_archive_path": "xl/media/image176.jpeg",
@@ -9664,7 +9775,7 @@
           "source_sheet": "8号1层",
           "source_row": 8,
           "source_name": "1号过滤袋（25微米）",
-          "quantity": 180,
+          "quantity": 157,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 138,
           "source_photo_archive_path": "xl/media/image177.jpeg",
@@ -9792,7 +9903,7 @@
           "source_sheet": "8号1层",
           "source_row": 16,
           "source_name": "1号过滤袋（100微米）",
-          "quantity": 9,
+          "quantity": 7,
           "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
           "previous_quantity": 9,
           "source_photo_archive_path": "xl/media/image2.jpeg",
@@ -9984,7 +10095,7 @@
           "source_sheet": "8号1层",
           "source_row": 28,
           "source_name": "1号过滤袋（200微米）",
-          "quantity": 8,
+          "quantity": 6,
           "quantity_formula": "=AL28+AM28-AM29-AM30+AM31",
           "previous_quantity": 8,
           "source_photo_archive_path": "xl/media/image2.jpeg",
@@ -10048,7 +10159,7 @@
           "source_sheet": "8号2层",
           "source_row": 4,
           "source_name": "超滤过滤器（3方）",
-          "quantity": 14,
+          "quantity": 8,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 4,
           "source_photo_archive_path": "xl/media/image3.jpeg",
@@ -10112,7 +10223,7 @@
           "source_sheet": "8号2层",
           "source_row": 8,
           "source_name": "超滤过滤器（5方）",
-          "quantity": 5,
+          "quantity": 0,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 9,
           "source_photo_archive_path": "xl/media/image178.jpeg",
@@ -10240,7 +10351,7 @@
           "source_sheet": "9号1层",
           "source_row": 4,
           "source_name": "PP棉（20寸5微米）",
-          "quantity": 392,
+          "quantity": 289,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 494,
           "source_photo_archive_path": "xl/media/image4.jpeg",
@@ -10304,7 +10415,7 @@
           "source_sheet": "9号1层",
           "source_row": 8,
           "source_name": "超滤膜（5方）",
-          "quantity": 23,
+          "quantity": 22,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 25,
           "source_photo_archive_path": "xl/media/image180.jpeg",
@@ -10432,7 +10543,7 @@
           "source_sheet": "9号1层",
           "source_row": 16,
           "source_name": "反渗透膜元件（ULP31-4040）",
-          "quantity": 23,
+          "quantity": 22,
           "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
           "previous_quantity": 18,
           "source_photo_archive_path": "xl/media/image181.jpeg",
@@ -10624,7 +10735,7 @@
           "source_sheet": "9号2层",
           "source_row": 4,
           "source_name": "不锈钢膜壳",
-          "quantity": 23,
+          "quantity": 21,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 29,
           "source_photo_archive_path": "xl/media/image183.jpeg",
@@ -10816,7 +10927,7 @@
           "source_sheet": "9号2层",
           "source_row": 16,
           "source_name": "下布水器",
-          "quantity": 42,
+          "quantity": 32,
           "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
           "previous_quantity": 45,
           "source_photo_archive_path": "xl/media/image186.jpeg",
@@ -10880,7 +10991,7 @@
           "source_sheet": "9号2层",
           "source_row": 20,
           "source_name": "上布水器",
-          "quantity": 39,
+          "quantity": 29,
           "quantity_formula": "=AL20+AM20-AM21-AM22+AM23",
           "previous_quantity": 47,
           "source_photo_archive_path": "xl/media/image187.jpeg",
@@ -11072,7 +11183,7 @@
           "source_sheet": "10号架子",
           "source_row": 4,
           "source_name": "阀头（117Q1中文）",
-          "quantity": 6,
+          "quantity": 8,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 17,
           "source_photo_archive_path": "xl/media/image189.jpeg",
@@ -11136,7 +11247,7 @@
           "source_sheet": "10号架子",
           "source_row": 8,
           "source_name": "阀头（117Q1英文）",
-          "quantity": 6,
+          "quantity": 5,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 1,
           "source_photo_archive_path": "xl/media/image190.jpeg",
@@ -11264,7 +11375,7 @@
           "source_sheet": "10号架子",
           "source_row": 16,
           "source_name": "阀头（71Q1中文）",
-          "quantity": 3,
+          "quantity": 6,
           "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
           "previous_quantity": 10,
           "source_photo_archive_path": "xl/media/image192.jpeg",
@@ -11328,7 +11439,7 @@
           "source_sheet": "10号架子",
           "source_row": 20,
           "source_name": "阀头（71Q1英文）",
-          "quantity": 9,
+          "quantity": 6,
           "quantity_formula": "=AL20+AM20-AM21-AM22+AM23",
           "previous_quantity": 5,
           "source_photo_archive_path": "xl/media/image193.jpeg",
@@ -11584,7 +11695,7 @@
           "source_sheet": "10号架子",
           "source_row": 36,
           "source_name": "阀头（116Q1英文）",
-          "quantity": 2,
+          "quantity": 8,
           "quantity_formula": "=AL36+AM36-AM37-AM38+AM39",
           "previous_quantity": 2,
           "source_photo_archive_path": "xl/media/image197.jpeg",
@@ -11840,7 +11951,7 @@
           "source_sheet": "10号架子",
           "source_row": 52,
           "source_name": "细丝压力表",
-          "quantity": 177,
+          "quantity": 151,
           "quantity_formula": "=AL52+AM52-AM53-AM54+AM55",
           "previous_quantity": 262,
           "source_photo_archive_path": "xl/media/image201.jpeg",
@@ -11968,7 +12079,7 @@
           "source_sheet": "10号架子",
           "source_row": 60,
           "source_name": "力夫高压开关",
-          "quantity": 46,
+          "quantity": 35,
           "quantity_formula": "=AL60+AM60-AM61-AM62+AM63",
           "previous_quantity": 25,
           "source_photo_archive_path": "xl/media/image203.jpeg",
@@ -12100,7 +12211,7 @@
           "source_sheet": "10号架子",
           "source_row": 68,
           "source_name": "电接点压力表",
-          "quantity": 47,
+          "quantity": 44,
           "quantity_formula": "=AL68+AM68-AM69-AM70+AM71",
           "previous_quantity": 58,
           "source_photo_archive_path": "xl/media/image205.jpeg",
@@ -12241,7 +12352,7 @@
           "source_sheet": "11号1层",
           "source_row": 8,
           "source_name": "新界（BWI4-4 380V)",
-          "quantity": 1,
+          "quantity": 3,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 1,
           "source_photo_archive_path": "xl/media/image207.jpeg",
@@ -12369,7 +12480,7 @@
           "source_sheet": "11号1层",
           "source_row": 16,
           "source_name": "新界（PLD2-9 220V)",
-          "quantity": 6,
+          "quantity": 5,
           "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
           "previous_quantity": 5,
           "source_photo_archive_path": "xl/media/image209.jpeg",
@@ -12701,7 +12812,7 @@
           "source_sheet": "11号2层",
           "source_row": 16,
           "source_name": "井用潜水泵（90QJ2-45/11S-0.55DY单相不锈钢）",
-          "quantity": 5,
+          "quantity": 4,
           "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
           "previous_quantity": 4,
           "source_photo_archive_path": "xl/media/image24.jpeg",
@@ -13105,7 +13216,7 @@
           "source_sheet": "11号3层",
           "source_row": 8,
           "source_name": "0844玻璃钢滤罐",
-          "quantity": 4,
+          "quantity": 3,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 5,
           "source_photo_archive_path": "xl/media/image25.jpeg",
@@ -13578,7 +13689,7 @@
           "source_sheet": "12号1+2层",
           "source_row": 20,
           "source_name": "新界水泵（BWI4-5  380V）",
-          "quantity": 3,
+          "quantity": 2,
           "quantity_formula": "=AL20+AM20-AM21-AM22+AM23",
           "previous_quantity": 2,
           "source_photo_archive_path": "xl/media/image33.jpeg",
@@ -13966,7 +14077,7 @@
           "source_sheet": "13号1层",
           "source_row": 20,
           "source_name": "智能控制面板",
-          "quantity": 11,
+          "quantity": 35,
           "quantity_formula": "=AL20+AM20-AM21-AM22+AM23",
           "previous_quantity": 54,
           "source_photo_archive_path": "xl/media/image39.jpeg",
@@ -14030,7 +14141,7 @@
           "source_sheet": "13号1层",
           "source_row": 24,
           "source_name": "4.3寸反渗透面板",
-          "quantity": 25,
+          "quantity": 24,
           "quantity_formula": "=AL24+AM24-AM25-AM26+AM27",
           "previous_quantity": 35,
           "source_photo_archive_path": "xl/media/image40.jpeg",
@@ -14571,7 +14682,7 @@
           "source_sheet": "过道水泵",
           "source_row": 12,
           "source_name": "日井800W全自动自吸泵",
-          "quantity": 2,
+          "quantity": 7,
           "quantity_formula": "=AL12+AM12-AM13-AM14+AM15",
           "previous_quantity": 6,
           "source_photo_archive_path": "xl/media/image48.jpeg",
@@ -14646,7 +14757,7 @@
           "source_sheet": "过道水泵",
           "source_row": 16,
           "source_name": "日井600W全自动自吸泵",
-          "quantity": 7,
+          "quantity": 8,
           "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
           "previous_quantity": 5,
           "source_photo_archive_path": "xl/media/image49.jpeg",
@@ -14774,7 +14885,7 @@
           "source_sheet": "过道水泵",
           "source_row": 24,
           "source_name": "日井1500W全自动自吸泵",
-          "quantity": 1,
+          "quantity": 0,
           "quantity_formula": "=AL24+AM24-AM25-AM26+AM27",
           "previous_quantity": 2,
           "source_photo_archive_path": "xl/media/image51.jpeg",
@@ -14838,7 +14949,7 @@
           "source_sheet": "过道水泵",
           "source_row": 28,
           "source_name": "日井400W全自动自吸泵",
-          "quantity": 4,
+          "quantity": 3,
           "quantity_formula": "=AL28+AM28-AM29-AM30+AM31",
           "previous_quantity": 4,
           "source_photo_archive_path": "xl/media/image52.jpeg",
@@ -15109,9 +15220,9 @@
           "source_sheet": "过道水泵",
           "source_row": 44,
           "source_name": "RJM800SA冷热水不锈钢自吸泵",
-          "quantity": 1,
+          "quantity": 5,
           "quantity_formula": "=AL44+AM44-AM45-AM46+AM47",
-          "previous_quantity": 1,
+          "previous_quantity": 5,
           "source_photo_archive_path": "xl/media/image56.jpeg",
           "source_photo_sha256": "a6e8d41e377cae07ad63a67b406eee580b520b1f5720e6a8349767797f3442e2",
           "location_code": "LOC000026"
@@ -15315,7 +15426,7 @@
           "source_sheet": "过道水泵2",
           "source_row": 4,
           "source_name": "RSA70-600SA不锈钢自动自吸泵",
-          "quantity": 2,
+          "quantity": 1,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 1,
           "source_photo_archive_path": "xl/media/image59.jpeg",
@@ -15385,7 +15496,7 @@
           "source_sheet": "过道水泵2",
           "source_row": 8,
           "source_name": "RSA80-800SA不锈钢自动自吸泵",
-          "quantity": 5,
+          "quantity": 1,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 1,
           "source_photo_archive_path": "xl/media/image60.jpeg",
@@ -15589,7 +15700,7 @@
           "source_sheet": "过道水泵2",
           "source_row": 20,
           "source_name": "1WZB45-802I恒压变频泵",
-          "quantity": 4,
+          "quantity": 3,
           "quantity_formula": "=AL20+AM20-AM21-AM22+AM23",
           "previous_quantity": 5,
           "source_photo_archive_path": "xl/media/image62.jpeg",
@@ -15657,7 +15768,7 @@
           "source_sheet": "过道水泵2",
           "source_row": 24,
           "source_name": "1WZB40-602I恒压变频泵",
-          "quantity": 4,
+          "quantity": 2,
           "quantity_formula": "=AL24+AM24-AM25-AM26+AM27",
           "previous_quantity": 6,
           "source_photo_archive_path": "xl/media/image63.jpeg",
@@ -15861,7 +15972,7 @@
           "source_sheet": "过道水泵2",
           "source_row": 36,
           "source_name": "日井1000W标准自吸泵",
-          "quantity": 8,
+          "quantity": 7,
           "quantity_formula": "=AL36+AM36-AM37-AM38+AM39",
           "previous_quantity": 8,
           "source_photo_archive_path": "xl/media/image66.jpeg",
@@ -16193,7 +16304,7 @@
           "source_sheet": "过道水泵2",
           "source_row": 56,
           "source_name": "反冲洗袋式过滤袋",
-          "quantity": 1,
+          "quantity": 2,
           "quantity_formula": "=AL56+AM56-AM57-AM58+AM59",
           "previous_quantity": 6,
           "source_photo_archive_path": "xl/media/image71.jpeg",
@@ -16492,7 +16603,7 @@
           "source_sheet": "4号1层",
           "source_row": 40,
           "source_name": "6分浮球",
-          "quantity": 13,
+          "quantity": 12,
           "quantity_formula": "=AL40+AM40-AM41-AM42+AM43",
           "previous_quantity": 11,
           "source_photo_archive_path": "xl/media/image222.jpeg",
@@ -16578,7 +16689,7 @@
           "source_sheet": "4号1层",
           "source_row": 48,
           "source_name": "C8呼吸器",
-          "quantity": 16,
+          "quantity": 10,
           "quantity_formula": "=AL48+AM48-AM49-AM50+AM51",
           "previous_quantity": 25,
           "source_photo_archive_path": "xl/media/image232.jpeg",
@@ -16621,7 +16732,7 @@
           "source_sheet": "8号3层",
           "source_row": 8,
           "source_name": "白色漏斗",
-          "quantity": 14,
+          "quantity": 13,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 14,
           "source_photo_archive_path": "xl/media/image263.jpeg",
@@ -16707,7 +16818,7 @@
           "source_sheet": "10号架子",
           "source_row": 72,
           "source_name": "水龙头",
-          "quantity": 136,
+          "quantity": 102,
           "quantity_formula": "=AL72+AM72-AM73-AM74+AM75",
           "previous_quantity": 230,
           "source_photo_archive_path": "xl/media/image206.jpeg",
@@ -16750,7 +16861,7 @@
           "source_sheet": "11号2层",
           "source_row": 36,
           "source_name": "1054玻璃钢滤罐",
-          "quantity": 12,
+          "quantity": 7,
           "quantity_formula": "=AL36+AM36-AM37-AM38+AM39",
           "previous_quantity": 8,
           "source_photo_archive_path": "xl/media/image216.jpeg",
@@ -16793,7 +16904,7 @@
           "source_sheet": "过道水泵2",
           "source_row": 64,
           "source_name": "气泡柱",
-          "quantity": 28,
+          "quantity": 26,
           "quantity_formula": "=AL64+AM64-AM65-AM66+AM67",
           "previous_quantity": 12,
           "source_photo_archive_path": "xl/media/image73.jpeg",
@@ -16836,7 +16947,7 @@
           "source_sheet": "过道水泵2",
           "source_row": 68,
           "source_name": "70L盐箱",
-          "quantity": 13,
+          "quantity": 7,
           "quantity_formula": "=AL68+AM68-AM69-AM70+AM71",
           "previous_quantity": 7,
           "source_photo_archive_path": "xl/media/image74.jpeg",
@@ -16879,7 +16990,7 @@
           "source_sheet": "过道水泵2",
           "source_row": 72,
           "source_name": "药箱",
-          "quantity": 5,
+          "quantity": 6,
           "quantity_formula": "=AL72+AM72-AM73-AM74+AM75",
           "previous_quantity": 4,
           "source_photo_archive_path": "xl/media/image75.jpeg",
@@ -16891,8 +17002,8 @@
     {
       "source_sheet": "过道水泵2",
       "source_row": 76,
-      "source_name": "袋式过滤器  2号袋",
-      "item_name": "袋式过滤器  2号袋",
+      "source_name": "自动反冲洗袋式过滤器  2号袋",
+      "item_name": "自动反冲洗袋式过滤器  2号袋",
       "spec": null,
       "unit_code": "EA",
       "category_code": "IC000011",
@@ -16921,15 +17032,20 @@
         {
           "source_sheet": "过道水泵2",
           "source_row": 76,
-          "source_name": "袋式过滤器  2号袋",
-          "quantity": 2,
+          "source_name": "自动反冲洗袋式过滤器  2号袋",
+          "quantity": 4,
           "quantity_formula": "=AL76+AM76-AM77-AM78+AM79",
           "previous_quantity": 1,
           "source_photo_archive_path": "xl/media/image264.jpeg",
           "source_photo_sha256": "07ffe57e085e201e7446dde0d8d0cf1d1bdc878cf096e2395a8d7aed4387e0c2",
           "location_code": "LOC000026"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "袋式过滤器  2号袋",
+        "spec": null,
+        "brand": null
+      }
     },
     {
       "source_sheet": "塑料球形止回阀",
@@ -17008,7 +17124,7 @@
           "source_sheet": "塑料球形止回阀",
           "source_row": 8,
           "source_name": "球形塑料止回阀（6分/DN20）",
-          "quantity": 56,
+          "quantity": 51,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 99,
           "source_photo_archive_path": "xl/media/image77.jpeg",
@@ -17051,7 +17167,7 @@
           "source_sheet": "RO反渗透净水设备",
           "source_row": 4,
           "source_name": "RO反渗透净水机（100加仑）",
-          "quantity": 4,
+          "quantity": 3,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 4,
           "source_photo_archive_path": "xl/media/image78.jpeg",
@@ -17180,7 +17296,7 @@
           "source_sheet": "保鲜膜",
           "source_row": 4,
           "source_name": "保鲜膜",
-          "quantity": 10,
+          "quantity": 9,
           "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
           "previous_quantity": 9,
           "source_photo_archive_path": "xl/media/image80.jpeg",
@@ -17344,7 +17460,7 @@
           "source_sheet": "库外架子（管）",
           "source_row": 8,
           "source_name": "6分管",
-          "quantity": 56,
+          "quantity": 33,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 13,
           "source_photo_archive_path": "xl/media/image226.jpeg",
@@ -17387,7 +17503,7 @@
           "source_sheet": "库外架子（管）",
           "source_row": 12,
           "source_name": "4分管",
-          "quantity": 92,
+          "quantity": 90,
           "quantity_formula": "=AL12+AM12-AM13-AM14+AM15",
           "previous_quantity": 53,
           "source_photo_archive_path": "xl/media/image227.jpeg",
@@ -17473,7 +17589,7 @@
           "source_sheet": "PVC管件",
           "source_row": 8,
           "source_name": "活接（6分/DN20）",
-          "quantity": 281,
+          "quantity": 152,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 432,
           "source_photo_archive_path": "xl/media/image236.jpeg",
@@ -17516,7 +17632,7 @@
           "source_sheet": "PVC管件",
           "source_row": 12,
           "source_name": "活接（4分/DN15）",
-          "quantity": 518,
+          "quantity": 427,
           "quantity_formula": "=AL12+AM12-AM13-AM14+AM15",
           "previous_quantity": 764,
           "source_photo_archive_path": "xl/media/image237.jpeg",
@@ -17559,7 +17675,7 @@
           "source_sheet": "PVC管件",
           "source_row": 16,
           "source_name": "外丝（1寸/DN25)",
-          "quantity": 693,
+          "quantity": 627,
           "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
           "previous_quantity": 314,
           "source_photo_archive_path": "xl/media/image281.jpeg",
@@ -17602,7 +17718,7 @@
           "source_sheet": "PVC管件",
           "source_row": 20,
           "source_name": "外丝（6分/DN20)",
-          "quantity": 1097,
+          "quantity": 985,
           "quantity_formula": "=AL20+AM20-AM21-AM22+AM23",
           "previous_quantity": 1040,
           "source_photo_archive_path": "xl/media/image238.jpeg",
@@ -17645,7 +17761,7 @@
           "source_sheet": "PVC管件",
           "source_row": 24,
           "source_name": "外丝（4分/DN15)",
-          "quantity": 2142,
+          "quantity": 2119,
           "quantity_formula": "=AL24+AM24-AM25-AM26+AM27",
           "previous_quantity": 790,
           "source_photo_archive_path": "xl/media/image282.jpeg",
@@ -17688,7 +17804,7 @@
           "source_sheet": "PVC管件",
           "source_row": 28,
           "source_name": "内丝（1寸/DN25)",
-          "quantity": 657,
+          "quantity": 636,
           "quantity_formula": "=AL28+AM28-AM29-AM30+AM31",
           "previous_quantity": 690,
           "source_photo_archive_path": "xl/media/image239.jpeg",
@@ -17731,7 +17847,7 @@
           "source_sheet": "PVC管件",
           "source_row": 32,
           "source_name": "内丝（6分/DN20)",
-          "quantity": 1482,
+          "quantity": 1432,
           "quantity_formula": "=AL32+AM32-AM33-AM34+AM35",
           "previous_quantity": 1550,
           "source_photo_archive_path": "xl/media/image240.jpeg",
@@ -17774,7 +17890,7 @@
           "source_sheet": "PVC管件",
           "source_row": 36,
           "source_name": "内丝（4分/DN15)",
-          "quantity": 989,
+          "quantity": 959,
           "quantity_formula": "=AL36+AM36-AM37-AM38+AM39",
           "previous_quantity": 911,
           "source_photo_archive_path": "xl/media/image241.jpeg",
@@ -17860,7 +17976,7 @@
           "source_sheet": "PVC管件",
           "source_row": 44,
           "source_name": "弯头（6分/DN20）",
-          "quantity": 864,
+          "quantity": 681,
           "quantity_formula": "=AL44+AM44-AM45-AM46+AM47",
           "previous_quantity": 900,
           "source_photo_archive_path": "xl/media/image243.jpeg",
@@ -17903,7 +18019,7 @@
           "source_sheet": "PVC管件",
           "source_row": 48,
           "source_name": "弯头（4分/DN15)",
-          "quantity": 1629,
+          "quantity": 1574,
           "quantity_formula": "=AL48+AM48-AM49-AM50+AM51",
           "previous_quantity": 1640,
           "source_photo_archive_path": "xl/media/image244.jpeg",
@@ -17989,7 +18105,7 @@
           "source_sheet": "PVC管件",
           "source_row": 56,
           "source_name": "正三通（6分/DN20）",
-          "quantity": 543,
+          "quantity": 510,
           "quantity_formula": "=AL56+AM56-AM57-AM58+AM59",
           "previous_quantity": 630,
           "source_photo_archive_path": "xl/media/image246.jpeg",
@@ -18032,7 +18148,7 @@
           "source_sheet": "PVC管件",
           "source_row": 60,
           "source_name": "正三通（4分/DN15）",
-          "quantity": 503,
+          "quantity": 491,
           "quantity_formula": "=AL60+AM60-AM61-AM62+AM63",
           "previous_quantity": 590,
           "source_photo_archive_path": "xl/media/image247.jpeg",
@@ -18075,7 +18191,7 @@
           "source_sheet": "PVC管件",
           "source_row": 64,
           "source_name": "异形三通（6分变4分 ）",
-          "quantity": 288,
+          "quantity": 279,
           "quantity_formula": "=AL64+AM64-AM65-AM66+AM67",
           "previous_quantity": 333,
           "source_photo_archive_path": "xl/media/image283.jpeg",
@@ -18204,7 +18320,7 @@
           "source_sheet": "PVC管件2",
           "source_row": 8,
           "source_name": "手开（6分/DN20）",
-          "quantity": 228,
+          "quantity": 227,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 235,
           "source_photo_archive_path": "xl/media/image249.jpeg",
@@ -18333,7 +18449,7 @@
           "source_sheet": "PVC管件2",
           "source_row": 20,
           "source_name": "活接手开(6分/DN20）",
-          "quantity": 235,
+          "quantity": 234,
           "quantity_formula": "=AL20+AM20-AM21-AM22+AM23",
           "previous_quantity": 235,
           "source_photo_archive_path": "xl/media/image252.jpeg",
@@ -18424,6 +18540,17 @@
           "previous_quantity": 235,
           "source_photo_archive_path": "xl/media/image255.jpeg",
           "source_photo_sha256": "bcf0857fa15431b6d6597b68165676df7e724440d36c99a06b550699d064e0a4",
+          "location_code": "LOC000026"
+        },
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 52,
+          "source_name": "补芯（1.5变1）",
+          "quantity": 235,
+          "quantity_formula": "=AL52+AM52-AM53-AM54+AM55",
+          "previous_quantity": 235,
+          "source_photo_archive_path": null,
+          "source_photo_sha256": null,
           "location_code": "LOC000026"
         }
       ]
@@ -19409,8 +19536,8 @@
     {
       "source_sheet": "5号3层",
       "source_row": 8,
-      "source_name": "20CM导轨",
-      "item_name": "20CM导轨",
+      "source_name": "20cm导轨",
+      "item_name": "20cm导轨",
       "spec": "20CM",
       "unit_code": "EA",
       "category_code": "IC000022",
@@ -19439,21 +19566,26 @@
         {
           "source_sheet": "5号3层",
           "source_row": 8,
-          "source_name": "20CM导轨",
-          "quantity": 42,
+          "source_name": "20cm导轨",
+          "quantity": 38,
           "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
           "previous_quantity": 54,
           "source_photo_archive_path": "xl/media/image295.jpeg",
           "source_photo_sha256": "67b528a0cc803f85b74c5e0b5322b54ad74733855cb6fa7ebde479d3235ef303",
           "location_code": "LOC000028"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "20CM导轨",
+        "spec": "20CM",
+        "brand": null
+      }
     },
     {
       "source_sheet": "5号3层",
       "source_row": 12,
-      "source_name": "17CM导轨",
-      "item_name": "17CM导轨",
+      "source_name": "17cm导轨",
+      "item_name": "17cm导轨",
       "spec": "17CM",
       "unit_code": "EA",
       "category_code": "IC000022",
@@ -19482,21 +19614,26 @@
         {
           "source_sheet": "5号3层",
           "source_row": 12,
-          "source_name": "17CM导轨",
-          "quantity": 75,
+          "source_name": "17cm导轨",
+          "quantity": 65,
           "quantity_formula": "=AL12+AM12-AM13-AM14+AM15",
           "previous_quantity": 90,
           "source_photo_archive_path": "xl/media/image296.jpeg",
           "source_photo_sha256": "23d85e6757761e1516eb94197dc5ca49d838231bb8e78e0aa08d967213283a60",
           "location_code": "LOC000028"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "17CM导轨",
+        "spec": "17CM",
+        "brand": null
+      }
     },
     {
       "source_sheet": "5号3层",
       "source_row": 16,
-      "source_name": "15CM导轨",
-      "item_name": "15CM导轨",
+      "source_name": "15cm导轨",
+      "item_name": "15cm导轨",
       "spec": "15CM",
       "unit_code": "EA",
       "category_code": "IC000022",
@@ -19525,21 +19662,26 @@
         {
           "source_sheet": "5号3层",
           "source_row": 16,
-          "source_name": "15CM导轨",
-          "quantity": 67,
+          "source_name": "15cm导轨",
+          "quantity": 63,
           "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
           "previous_quantity": 79,
           "source_photo_archive_path": "xl/media/image297.jpeg",
           "source_photo_sha256": "7f4feaf88b8eae68a8a86a585610231799d92c2b080a1847b822b0687ffe4bd7",
           "location_code": "LOC000028"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "15CM导轨",
+        "spec": "15CM",
+        "brand": null
+      }
     },
     {
       "source_sheet": "5号3层",
       "source_row": 20,
-      "source_name": "2CM钥匙",
-      "item_name": "2CM钥匙",
+      "source_name": "控制柜锁（2CM）",
+      "item_name": "控制柜锁（2CM）",
       "spec": "2CM",
       "unit_code": "EA",
       "category_code": "IC000071",
@@ -19568,15 +19710,20 @@
         {
           "source_sheet": "5号3层",
           "source_row": 20,
-          "source_name": "2CM钥匙",
-          "quantity": 111,
+          "source_name": "控制柜锁（2CM）",
+          "quantity": 93,
           "quantity_formula": "=AL20+AM20-AM21-AM22+AM23",
           "previous_quantity": 146,
           "source_photo_archive_path": "xl/media/image298.jpeg",
           "source_photo_sha256": "4c19575c767423d85a65edba3022e2b39dfa189c2d141de63c4cfc9859e623bf",
           "location_code": "LOC000028"
         }
-      ]
+      ],
+      "previous_identity": {
+        "item_name": "2CM钥匙",
+        "spec": "2CM",
+        "brand": null
+      }
     },
     {
       "source_sheet": "5号3层",
@@ -19612,12 +19759,318 @@
           "source_sheet": "5号3层",
           "source_row": 24,
           "source_name": "701计量泵（药泵）",
-          "quantity": 4,
+          "quantity": 5,
           "quantity_formula": "=AL24+AM24-AM25-AM26+AM27",
           "previous_quantity": 6,
           "source_photo_archive_path": "xl/media/image299.jpeg",
           "source_photo_sha256": "2b3d86861613a3432361e197724c6eb0917993e5d90659671766d09737177a3f",
           "location_code": "LOC000028"
+        }
+      ]
+    },
+    {
+      "source_sheet": "PVC管件2",
+      "source_row": 48,
+      "source_name": "1.5寸外丝（DN40）",
+      "item_name": "1.5寸外丝（DN40）",
+      "spec": "1.5寸/DN40",
+      "unit_code": "EA",
+      "category_code": "IC000070",
+      "category_name": "通用管件",
+      "photos": [],
+      "is_importable": true,
+      "issues": [
+        "source_has_no_photo"
+      ],
+      "item_code": "ITEM00000660",
+      "brand": null,
+      "status": "enabled",
+      "location_codes": [
+        "LOC000026"
+      ],
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 48,
+          "source_name": "1.5寸外丝（DN40）",
+          "quantity": 235,
+          "quantity_formula": "=AL48+AM48-AM49-AM50+AM51",
+          "previous_quantity": 235,
+          "source_photo_archive_path": null,
+          "source_photo_sha256": null,
+          "location_code": "LOC000026"
+        }
+      ]
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 4,
+      "source_name": "260L压力罐（1.5厚）",
+      "item_name": "260L压力罐（1.5厚）",
+      "spec": "260L 1.5厚",
+      "unit_code": "EA",
+      "category_code": "IC000120",
+      "category_name": "压力罐",
+      "photos": [],
+      "is_importable": true,
+      "issues": [
+        "source_has_no_photo"
+      ],
+      "item_code": "ITEM00000661",
+      "brand": null,
+      "status": "enabled",
+      "location_codes": [
+        "LOC000029"
+      ],
+      "source_rows": [
+        {
+          "source_sheet": "净水设备(罐类）",
+          "source_row": 4,
+          "source_name": "260L压力罐（1.5厚）",
+          "quantity": 10,
+          "quantity_formula": "=AL4+AM4-AM5-AM6+AM7",
+          "previous_quantity": 10,
+          "source_photo_archive_path": null,
+          "source_photo_sha256": null,
+          "location_code": "LOC000029"
+        }
+      ]
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 8,
+      "source_name": "260L压力罐（2.0厚）",
+      "item_name": "260L压力罐（2.0厚）",
+      "spec": "260L 2.0厚",
+      "unit_code": "EA",
+      "category_code": "IC000120",
+      "category_name": "压力罐",
+      "photos": [],
+      "is_importable": true,
+      "issues": [
+        "source_has_no_photo"
+      ],
+      "item_code": "ITEM00000662",
+      "brand": null,
+      "status": "enabled",
+      "location_codes": [
+        "LOC000029"
+      ],
+      "source_rows": [
+        {
+          "source_sheet": "净水设备(罐类）",
+          "source_row": 8,
+          "source_name": "260L压力罐（2.0厚）",
+          "quantity": 235,
+          "quantity_formula": "=AL8+AM8-AM9-AM10+AM11",
+          "previous_quantity": 235,
+          "source_photo_archive_path": null,
+          "source_photo_sha256": null,
+          "location_code": "LOC000029"
+        }
+      ]
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 12,
+      "source_name": "300L压力罐（1.5厚）",
+      "item_name": "300L压力罐（1.5厚）",
+      "spec": "300L 1.5厚",
+      "unit_code": "EA",
+      "category_code": "IC000120",
+      "category_name": "压力罐",
+      "photos": [],
+      "is_importable": true,
+      "issues": [
+        "source_has_no_photo"
+      ],
+      "item_code": "ITEM00000663",
+      "brand": null,
+      "status": "enabled",
+      "location_codes": [
+        "LOC000029"
+      ],
+      "source_rows": [
+        {
+          "source_sheet": "净水设备(罐类）",
+          "source_row": 12,
+          "source_name": "300L压力罐（1.5厚）",
+          "quantity": 235,
+          "quantity_formula": "=AL12+AM12-AM13-AM14+AM15",
+          "previous_quantity": 235,
+          "source_photo_archive_path": null,
+          "source_photo_sha256": null,
+          "location_code": "LOC000029"
+        }
+      ]
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 16,
+      "source_name": "300L压力罐（2.0厚）",
+      "item_name": "300L压力罐（2.0厚）",
+      "spec": "300L 2.0厚",
+      "unit_code": "EA",
+      "category_code": "IC000120",
+      "category_name": "压力罐",
+      "photos": [],
+      "is_importable": true,
+      "issues": [
+        "source_has_no_photo"
+      ],
+      "item_code": "ITEM00000664",
+      "brand": null,
+      "status": "enabled",
+      "location_codes": [
+        "LOC000029"
+      ],
+      "source_rows": [
+        {
+          "source_sheet": "净水设备(罐类）",
+          "source_row": 16,
+          "source_name": "300L压力罐（2.0厚）",
+          "quantity": 235,
+          "quantity_formula": "=AL16+AM16-AM17-AM18+AM19",
+          "previous_quantity": 235,
+          "source_photo_archive_path": null,
+          "source_photo_sha256": null,
+          "location_code": "LOC000029"
+        }
+      ]
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 20,
+      "source_name": "450L压力罐（1.5厚）",
+      "item_name": "450L压力罐（1.5厚）",
+      "spec": "450L 1.5厚",
+      "unit_code": "EA",
+      "category_code": "IC000120",
+      "category_name": "压力罐",
+      "photos": [],
+      "is_importable": true,
+      "issues": [
+        "source_has_no_photo"
+      ],
+      "item_code": "ITEM00000665",
+      "brand": null,
+      "status": "enabled",
+      "location_codes": [
+        "LOC000029"
+      ],
+      "source_rows": [
+        {
+          "source_sheet": "净水设备(罐类）",
+          "source_row": 20,
+          "source_name": "450L压力罐（1.5厚）",
+          "quantity": 235,
+          "quantity_formula": "=AL20+AM20-AM21-AM22+AM23",
+          "previous_quantity": 235,
+          "source_photo_archive_path": null,
+          "source_photo_sha256": null,
+          "location_code": "LOC000029"
+        }
+      ]
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 24,
+      "source_name": "450L压力罐（2.0厚）",
+      "item_name": "450L压力罐（2.0厚）",
+      "spec": "450L 2.0厚",
+      "unit_code": "EA",
+      "category_code": "IC000120",
+      "category_name": "压力罐",
+      "photos": [],
+      "is_importable": true,
+      "issues": [
+        "source_has_no_photo"
+      ],
+      "item_code": "ITEM00000666",
+      "brand": null,
+      "status": "enabled",
+      "location_codes": [
+        "LOC000029"
+      ],
+      "source_rows": [
+        {
+          "source_sheet": "净水设备(罐类）",
+          "source_row": 24,
+          "source_name": "450L压力罐（2.0厚）",
+          "quantity": 235,
+          "quantity_formula": "=AL24+AM24-AM25-AM26+AM27",
+          "previous_quantity": 235,
+          "source_photo_archive_path": null,
+          "source_photo_sha256": null,
+          "location_code": "LOC000029"
+        }
+      ]
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 28,
+      "source_name": "550L压力罐（1.5厚）",
+      "item_name": "550L压力罐（1.5厚）",
+      "spec": "550L 1.5厚",
+      "unit_code": "EA",
+      "category_code": "IC000120",
+      "category_name": "压力罐",
+      "photos": [],
+      "is_importable": true,
+      "issues": [
+        "source_has_no_photo"
+      ],
+      "item_code": "ITEM00000667",
+      "brand": null,
+      "status": "enabled",
+      "location_codes": [
+        "LOC000029"
+      ],
+      "source_rows": [
+        {
+          "source_sheet": "净水设备(罐类）",
+          "source_row": 28,
+          "source_name": "550L压力罐（1.5厚）",
+          "quantity": 235,
+          "quantity_formula": "=AL28+AM28-AM29-AM30+AM31",
+          "previous_quantity": 235,
+          "source_photo_archive_path": null,
+          "source_photo_sha256": null,
+          "location_code": "LOC000029"
+        }
+      ]
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 32,
+      "source_name": "550L压力罐（2.0厚）",
+      "item_name": "550L压力罐（2.0厚）",
+      "spec": "550L 2.0厚",
+      "unit_code": "EA",
+      "category_code": "IC000120",
+      "category_name": "压力罐",
+      "photos": [],
+      "is_importable": true,
+      "issues": [
+        "source_has_no_photo"
+      ],
+      "item_code": "ITEM00000668",
+      "brand": null,
+      "status": "enabled",
+      "location_codes": [
+        "LOC000029"
+      ],
+      "source_rows": [
+        {
+          "source_sheet": "净水设备(罐类）",
+          "source_row": 32,
+          "source_name": "550L压力罐（2.0厚）",
+          "quantity": 235,
+          "quantity_formula": "=AL32+AM32-AM33-AM34+AM35",
+          "previous_quantity": 235,
+          "source_photo_archive_path": null,
+          "source_photo_sha256": null,
+          "location_code": "LOC000029"
         }
       ]
     }
@@ -20318,20 +20771,6 @@
     },
     {
       "source_sheet": "PVC管件2",
-      "source_row": 48,
-      "reason": "missing_material_name",
-      "quantity": 235,
-      "previous_quantity": 235
-    },
-    {
-      "source_sheet": "PVC管件2",
-      "source_row": 52,
-      "reason": "missing_material_name",
-      "quantity": 235,
-      "previous_quantity": 235
-    },
-    {
-      "source_sheet": "PVC管件2",
       "source_row": 56,
       "reason": "missing_material_name",
       "quantity": 235,
@@ -20500,13 +20939,6 @@
     },
     {
       "source_sheet": "现有库存设备",
-      "source_row": 112,
-      "reason": "missing_material_name",
-      "quantity": 235,
-      "previous_quantity": 235
-    },
-    {
-      "source_sheet": "现有库存设备",
       "source_row": 116,
       "reason": "missing_material_name",
       "quantity": 235,
@@ -20518,6 +20950,97 @@
       "reason": "missing_material_name",
       "quantity": 235,
       "previous_quantity": 235
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 36,
+      "reason": "missing_material_name",
+      "quantity": 235,
+      "previous_quantity": 235
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 40,
+      "reason": "missing_material_name",
+      "quantity": null,
+      "previous_quantity": 0
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 44,
+      "reason": "missing_material_name",
+      "quantity": null,
+      "previous_quantity": 0
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 48,
+      "reason": "missing_material_name",
+      "quantity": null,
+      "previous_quantity": 0
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 52,
+      "reason": "missing_material_name",
+      "quantity": null,
+      "previous_quantity": 0
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 56,
+      "reason": "missing_material_name",
+      "quantity": null,
+      "previous_quantity": 0
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 60,
+      "reason": "missing_material_name",
+      "quantity": null,
+      "previous_quantity": 0
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 64,
+      "reason": "missing_material_name",
+      "quantity": null,
+      "previous_quantity": 0
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 68,
+      "reason": "missing_material_name",
+      "quantity": null,
+      "previous_quantity": 0
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 72,
+      "reason": "missing_material_name",
+      "quantity": null,
+      "previous_quantity": 0
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 76,
+      "reason": "missing_material_name",
+      "quantity": null,
+      "previous_quantity": 0
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 80,
+      "reason": "missing_material_name",
+      "quantity": null,
+      "previous_quantity": 0
+    },
+    {
+      "source_sheet": "净水设备(罐类）",
+      "source_row": 84,
+      "reason": "missing_material_name",
+      "quantity": null,
+      "previous_quantity": 0
     }
   ],
   "shared_photos": [
@@ -20682,31 +21205,41 @@
     }
   ],
   "summary": {
-    "source_sheet_count": 35,
-    "source_named_rows": 352,
-    "importable_named_rows": 325,
+    "source_sheet_count": 38,
+    "source_named_rows": 423,
+    "importable_named_rows": 335,
     "source_photo_references": 317,
     "unique_media_files": 306,
     "unique_media_sha256": 306,
-    "unnamed_excluded_rows": 128,
+    "unnamed_excluded_rows": 138,
     "inventory_cache_mismatches": [],
-    "source_quantity_checksum": "36718",
-    "importable_quantity_checksum": "36690",
-    "source_importable_rows": 325,
-    "material_count": 319,
-    "placement_count": 322,
-    "storage_location_count": 23,
+    "source_quantity_checksum": "37193",
+    "importable_quantity_checksum": "36566",
+    "source_importable_rows": 335,
+    "material_count": 328,
+    "placement_count": 331,
+    "storage_location_count": 24,
     "selected_photo_references": 316,
     "selected_unique_photos": 304,
-    "category_definition_count": 63,
-    "source_row_quantity_checksum": "36690",
+    "category_definition_count": 64,
+    "source_row_quantity_checksum": "36566",
     "materials_without_photos": [
       "ITEM00000264",
       "ITEM00000265",
-      "ITEM00000583"
+      "ITEM00000583",
+      "ITEM00000660",
+      "ITEM00000661",
+      "ITEM00000662",
+      "ITEM00000663",
+      "ITEM00000664",
+      "ITEM00000665",
+      "ITEM00000666",
+      "ITEM00000667",
+      "ITEM00000668"
     ],
-    "equipment_reference_rows": 27,
-    "equipment_reference_quantity": 28
+    "equipment_reference_rows": 28,
+    "equipment_reference_quantity": 27,
+    "tank_template_rows": 60
   },
   "categories": [
     {
@@ -21329,6 +21862,15 @@
       "management_scope": "factory",
       "status": "enabled",
       "sort_order": 380
+    },
+    {
+      "category_code": "IC000120",
+      "category_name": "压力罐",
+      "parent_code": null,
+      "category_type": "item",
+      "management_scope": "factory",
+      "status": "enabled",
+      "sort_order": 420
     }
   ],
   "excluded_materials": [
@@ -21350,7 +21892,7 @@
       "source_sheet": "现有库存设备",
       "source_row": 12,
       "source_name": "450L砂炭低配",
-      "quantity": 1,
+      "quantity": 0,
       "reason": "finished_equipment_reference"
     },
     {
@@ -21520,6 +22062,13 @@
       "source_name": "1吨反渗透/简版",
       "quantity": 1,
       "reason": "finished_equipment_reference"
+    },
+    {
+      "source_sheet": "现有库存设备",
+      "source_row": 112,
+      "source_name": "550L双滤高配（4236）孙超",
+      "quantity": 0,
+      "reason": "finished_equipment_reference"
     }
   ],
   "retired_placements": [
@@ -21621,10 +22170,10 @@
     }
   ],
   "totals": {
-    "materials": 319,
-    "placements": 322,
-    "locations": 23,
-    "source_rows": 325,
-    "new_materials": 21
+    "materials": 328,
+    "placements": 331,
+    "locations": 24,
+    "source_rows": 335,
+    "new_materials": 9
   }
 }

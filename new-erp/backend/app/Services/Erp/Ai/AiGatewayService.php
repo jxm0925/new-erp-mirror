@@ -39,7 +39,8 @@ final class AiGatewayService
         }
 
         return match (true) {
-            str_starts_with($name, 'gemini-'), str_starts_with($name, 'gpt-4.1'), str_starts_with($name, 'qwen-long') => 1000000,
+            str_starts_with($name, 'gemini-'), str_starts_with($name, 'gpt-4.1'), str_starts_with($name, 'qwen-long'),
+            str_starts_with($name, 'gpt-6'), str_starts_with($name, 'openai/gpt-6') => 1000000,
             str_starts_with($name, 'gpt-5') => 400000,
             str_starts_with($name, 'claude-'), (bool) preg_match('/^o[134](?:-|$)/', $name) => 200000,
             // DeepSeek、GPT-4o / 4-turbo、Qwen、GLM-4/5、豆包、Kimi / Moonshot 与未知型号共用 128K。
@@ -336,18 +337,33 @@ final class AiGatewayService
             $result['service_code'] = $service['service_code'];
             $result['model_name'] = $model;
             // 与 streamChat 的 tools = [] 一致，兼容不接受空 tools 数组的接口，完全不发送工具字段。
-            $payload = ['model' => $model, 'messages' => [], 'stream' => false,
-                'max_tokens' => max(1, min(8192, (int) ($options['max_tokens'] ?? 2048)))];
+            $payload = ['model' => $model, 'messages' => [], 'stream' => false];
+            $maxTokens = (int) ($options['max_tokens'] ?? 2048);
+            // 推理与可见正文共用上限，摘要和记忆草稿需要留出生成完整结果的空间。
+            $completionTokens = min(8192, max(4096, $maxTokens));
+            if (CrmAnalysisProvider::usesMaxCompletionTokens($model)) {
+                $payload['max_completion_tokens'] = $completionTokens;
+            } else {
+                $payload['max_tokens'] = max(1, min(8192, $maxTokens));
+            }
             foreach ($messages as $message) {
                 if (!in_array($message['role'] ?? null, ['system', 'user', 'assistant'], true)
                     || !is_string($message['content'] ?? null)) return $result;
                 $payload['messages'][] = ['role' => $message['role'], 'content' => $message['content']];
             }
-            if ($model !== 'deepseek-reasoner') $payload['temperature'] = max(0, min(2, (float) ($options['temperature'] ?? 0.2)));
+            if (CrmAnalysisProvider::supportsCustomTemperature($model)) {
+                $payload['temperature'] = max(0, min(2, (float) ($options['temperature'] ?? 0.2)));
+            }
             if ($service['provider'] === 'deepseek') $payload['thinking'] = ['type' => 'disabled'];
 
             $started = microtime(true);
-            [, $frame] = $this->requestCompletion($service, $payload, 45, $options['on_ping'] ?? null);
+            [$http, $frame] = $this->requestCompletion($service, $payload, 45, $options['on_ping'] ?? null);
+            if ($frame === null && in_array($http, [400, 422], true)
+                && (isset($payload['max_tokens']) || isset($payload['temperature']))) {
+                unset($payload['max_tokens'], $payload['temperature']);
+                $payload['max_completion_tokens'] = $completionTokens;
+                [, $frame] = $this->requestCompletion($service, $payload, 45, $options['on_ping'] ?? null);
+            }
             if (!$frame || isset($frame['error'])) return $result;
             foreach (['prompt_tokens', 'completion_tokens'] as $field) {
                 $result[$field] = min(1000000000, max(0, (int) ($frame['usage'][$field] ?? 0)));
@@ -390,8 +406,17 @@ final class AiGatewayService
             }
         }
         $payload = ['model' => $model, 'messages' => $messages, 'stream' => true];
-        if (isset($options['max_tokens'])) $payload['max_tokens'] = $options['max_tokens'];
-        if ($model !== 'deepseek-reasoner') $payload['temperature'] = max(0, min(2, (float) ($options['temperature'] ?? 0.3)));
+        $usesCompletionTokens = CrmAnalysisProvider::usesMaxCompletionTokens($model);
+        if (isset($options['max_tokens'])) {
+            if ($usesCompletionTokens) {
+                $payload['max_completion_tokens'] = min(8192, max(2048, (int) $options['max_tokens']));
+            } else {
+                $payload['max_tokens'] = $options['max_tokens'];
+            }
+        }
+        if (CrmAnalysisProvider::supportsCustomTemperature($model)) {
+            $payload['temperature'] = max(0, min(2, (float) ($options['temperature'] ?? 0.3)));
+        }
         if ($tools) {
             $payload['tools'] = $tools;
             $payload['tool_choice'] = 'auto';
@@ -410,8 +435,18 @@ final class AiGatewayService
             unset($payload['stream_options']);
             $result = $this->request($service, $payload, $onEvent);
         }
-        // 个别旧接口强制指定上限。先排除 stream_options 不兼容，不能因此限制正常接口的输出。
-        if (!isset($payload['max_tokens']) && $this->canRetryParameters($result)) {
+        if (isset($payload['temperature']) && $this->canRetryParameters($result)) {
+            unset($payload['temperature']);
+            $result = $this->request($service, $payload, $onEvent);
+        }
+        if (isset($payload['max_tokens']) && $this->canRetryParameters($result)) {
+            $payload['max_completion_tokens'] = min(8192, max(2048, (int) $payload['max_tokens']));
+            unset($payload['max_tokens']);
+            $result = $this->request($service, $payload, $onEvent);
+        }
+        // 个别旧接口强制指定上限。不能给推理模型补回旧参数，也不能同时发送两种上限。
+        if (!$usesCompletionTokens && !isset($payload['max_tokens']) && !isset($payload['max_completion_tokens'])
+            && $this->canRetryParameters($result)) {
             $payload['max_tokens'] = 8192;
             $result = $this->request($service, $payload, $onEvent);
         }
@@ -465,10 +500,16 @@ final class AiGatewayService
                 .'密钥、口令、采购价、成本和毛利等敏感项一律用[已隐藏]代替，不能保留其值。'
                 .'按图逐一提取全部可读文字、表格行列、数值和单位。水质化验单保留原水类型、TDS、硬度、铁、锰、浊度、pH、产水量、电源等实测或标注参数。'
                 .'微信聊天按顺序注明发送方，区分销售与客户原话，不确定时标为身份不明。无法辨认处明确标注，绝不编造数字、身份、结论或承诺。';
-            $payload = ['model' => $target['model_name'], 'stream' => false, 'max_tokens' => 8192,
+            $limitKey = CrmAnalysisProvider::usesMaxCompletionTokens($target['model_name']) ? 'max_completion_tokens' : 'max_tokens';
+            $payload = ['model' => $target['model_name'], 'stream' => false, $limitKey => 8192,
                 'messages' => [['role' => 'system', 'content' => $instructions], ['role' => 'user', 'content' => $parts]]];
             // 接力只取完整结果，避免把半截表格或识别中的内容当作最终回复推送。
             [$http, $frame] = $this->requestCompletion($service, $payload, 90, $options['on_ping'] ?? null);
+            if ($frame === null && in_array($http, [400, 422], true) && isset($payload['max_tokens'])) {
+                unset($payload['max_tokens']);
+                $payload['max_completion_tokens'] = 8192;
+                [$http, $frame] = $this->requestCompletion($service, $payload, 90, $options['on_ping'] ?? null);
+            }
             if ($frame === null) {
                 $result['error_code'] = $http >= 300 ? 'vision_http_'.$http : 'vision_connection_error';
             } else {

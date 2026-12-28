@@ -848,8 +848,8 @@ class SalesOrderController extends Controller
         $order->setAttribute('payment_method_name', $paymentMethodName);
         app(\App\Services\Erp\SalesTradePlatformService::class)->decorate([$order]);
         $protectedLineQuantities = SalesOrderFulfillmentPolicy::protectedLineQuantities($order);
-        $order->lines->each(function ($line) use ($protectedLineQuantities): void {
-            $line->setAttribute('system_item', $this->orderLineItemProjection($line));
+        $order->lines->each(function ($line) use ($protectedLineQuantities, $order): void {
+            $line->setAttribute('system_item', $this->orderLineItemProjection($line, $order->isLegacyHistory()));
             $line->setAttribute('is_purchase_fulfilled', SalesOrderFulfillmentPolicy::isPurchaseLine($line));
             $line->setAttribute('edit_protected_qty', ($protectedLineQuantities[$line->id] ?? 0) + (float) $line->cancelled_qty);
         });
@@ -882,7 +882,17 @@ class SalesOrderController extends Controller
         $superAdmin = $user ? $auth->isSuperAdmin($user) : false;
         $order->setAttribute('funding_status', app(SalesOrderFundingGateService::class)
             ->statusForPermissions($order, $permissions, $superAdmin));
-        $order->setAttribute('fulfillment_quantities', app(SalesOrderInventoryLockService::class)->projection($order, true));
+        $quantities = app(SalesOrderInventoryLockService::class)->projection($order, true);
+        if ($order->isLegacyHistory()) {
+            // 历史实发数来自旧订单行，不通过新库锁库、发货单或生产记录推算。
+            $quantities['lines'] = $order->lines->map(fn ($line) => [
+                'sales_order_line_id' => $line->id,
+                'requires_delivery' => $line->line_type === 'physical',
+                'shipped_qty' => $line->shipped_qty,
+                'pending_fulfillment_qty' => 0,
+            ])->values();
+        }
+        $order->setAttribute('fulfillment_quantities', $quantities);
         if ($superAdmin || in_array('aftersales.view', $permissions, true)) {
             $order->setAttribute('aftersales_open_count', (int) \App\Models\Erp\AftersalesCase::query()
                 ->where('sales_order_id', $order->id)->whereIn('status', ['pending', 'processing', 'ready_to_close'])->count());
@@ -1646,14 +1656,14 @@ class SalesOrderController extends Controller
     }
 
     /** 订单详情只读展示下单时的 Item 快照，不允许借详情页改写历史关联。 */
-    private function orderLineItemProjection($line): array
+    private function orderLineItemProjection($line, bool $history): array
     {
         $lineType = $line->line_type
             ?: data_get($line->sku_snapshot, 'order_line_type')
             ?: data_get($line->sku_snapshot, 'fulfillment_type')
             ?: 'physical';
 
-        if (in_array($lineType, ['service', 'no_delivery', 'fee', 'auxiliary', 'deduction'], true)) {
+        if ($history || in_array($lineType, ['service', 'no_delivery', 'fee', 'auxiliary', 'deduction'], true)) {
             return [
                 'status' => 'not_required',
                 'item_code' => null,

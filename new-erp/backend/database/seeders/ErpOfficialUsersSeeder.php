@@ -2,6 +2,7 @@
 
 namespace Database\Seeders;
 
+use App\Models\Erp\CrmAssignGrant;
 use Database\Seeders\Support\RunsSafeSeed;
 use Database\Seeders\Support\SeedSafety;
 use Illuminate\Database\QueryException;
@@ -9,10 +10,13 @@ use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
-/** 用户确认的正式人员基线：已有账号及其全部关联组保持，只为本次新账号补缺。 */
+/** 正式人员按快照补缺。存量变更只允许处理已核实身份的指定岗位及离职名单。 */
 class ErpOfficialUsersSeeder extends Seeder
 {
     use RunsSafeSeed;
+
+    private const DEPARTED = [120, 141, 169, 176];
+    private const ROLE_CHANGES = [18 => 'crm_operator', 98 => 'wenzheng', 171 => 'crm_operator', 177 => 'crm_operator', 182 => 'sales_user'];
 
     public const ACCOUNT_FIELDS = ['id', 'legacy_id', 'username', 'password_hash', 'nickname', 'mobile', 'email', 'status', 'sort',
         'is_sales', 'department_ids', 'department_names', 'auth_group_ids', 'auth_group_names', 'local_managed', 'business_version', 'created_at', 'updated_at', 'deleted_at', 'deleted_by'];
@@ -41,11 +45,24 @@ class ErpOfficialUsersSeeder extends Seeder
             DB::statement("SET SESSION time_zone = '+00:00'");
             date_default_timezone_set('UTC');
             $this->departments($data['departments']);
+            if (DB::table('erp_legacy_admin_users')->where('legacy_id', '<>', 182)
+                ->where('legacy_payload->legacy_sso_identity->issuer', 'fastadmin')
+                ->where('legacy_payload->legacy_sso_identity->admin_id', 182)->lockForUpdate()->exists()) {
+                throw new RuntimeException('在职销售的旧系统身份已绑定其他账号：182');
+            }
             foreach ($data['accounts'] as $row) {
                 $legacyId = (int) $row['legacy_id'];
-                // legacy_id是已建立的员工身份；正常人工改名、停用、删除和密码调整都必须保留整行。
-                if (DB::table('erp_legacy_admin_users')->where('legacy_id', $legacyId)->lockForUpdate()->exists()) continue;
-                if (DB::table('erp_legacy_admin_users')->where('id', $row['id'])->orWhere('username', $row['username'])->lockForUpdate()->exists()) {
+                $target = isset(self::ROLE_CHANGES[$legacyId]) || in_array($legacyId, self::DEPARTED, true);
+                $user = DB::table('erp_legacy_admin_users')->where('legacy_id', $legacyId)->lockForUpdate()
+                    ->first($target ? ['*'] : ['legacy_id']);
+                if ($user) {
+                    if ($target) $this->alignAccount($user, $row, $ssoIdentities[$legacyId]);
+                    continue;
+                }
+                // 旧订单同步或人工建档可能已使用新员工的快照主键，业务关联始终使用 legacy_id。
+                if ($legacyId === 182) unset($row['id']);
+                if (DB::table('erp_legacy_admin_users')->where('username', $row['username'])
+                    ->when(isset($row['id']), fn ($q) => $q->orWhere('id', $row['id']))->lockForUpdate()->exists()) {
                     throw new RuntimeException('正式人员缺失身份的主键或登录名已被占用：'.$legacyId);
                 }
                 $row['auth_group_ids'] = '[]';
@@ -60,7 +77,7 @@ class ErpOfficialUsersSeeder extends Seeder
             $this->memberships($data['memberships']);
             $this->staff($data['business_staff']);
             $this->roles($data['role_groups'], $data['role_sources']);
-            // 账号部门与销售投影也来自已确定快照；不在初始化时重算、改写人工配置。
+            $this->assignmentGrants($data['crm_assign_grants']);
             // 复用已完成的四类升级标记；不能按旧角色重新补回用户删去的业务员档案。
             foreach ($data['business_staff_backfill_markers'] as $marker) {
                 $identity = array_intersect_key($marker, array_flip(['module', 'action', 'target_type']));
@@ -72,6 +89,51 @@ class ErpOfficialUsersSeeder extends Seeder
         } finally {
             date_default_timezone_set($phpTimezone);
             DB::statement('SET SESSION time_zone = ?', [$timezone]);
+        }
+    }
+
+    private function alignAccount(#[\SensitiveParameter] object $user, #[\SensitiveParameter] array $row, array $identity): void
+    {
+        $id = $row['legacy_id'];
+        $payload = json_decode($user->legacy_payload ?: '{}', true, flags: JSON_THROW_ON_ERROR);
+        $binding = $payload['legacy_sso_identity'] ?? null;
+        $migration = $payload['users_migration'] ?? [];
+        // 同号异人不能沿用旧系统授权，尤其不能把全公司权限授给另一个本地账号。
+        if ($user->username !== $row['username'] || ($binding !== null && $binding != $identity)
+            || ($binding === null && ($migration['source'] ?? null) === 'jiantan_erp'
+                && !in_array($migration['identity']['id'] ?? null, [$id, (string) $id], true))) {
+            throw new RuntimeException('正式人员身份与现有登录名或旧系统绑定冲突：'.$id);
+        }
+
+        $changes = [];
+        if (in_array($id, self::DEPARTED, true)) {
+            $changes = ['status' => 'hidden', 'is_sales' => 0];
+        } elseif ($id === 98) {
+            $changes = ['is_sales' => 0];
+        } elseif ($id === 182) {
+            // 旧订单导入可能仅创建了历史归属。补齐登录绑定与缺失字段，保留已有密码、联系方式及其他来源资料。
+            if ($user->deleted_at !== null) throw new RuntimeException('在职销售账号已被删除，停止同步：'.$id);
+            $changes = ['status' => 'normal', 'is_sales' => 1, 'local_managed' => 1];
+            foreach (['password_hash', 'mobile', 'email'] as $field) {
+                if ($user->$field === null || $user->$field === '') $changes[$field] = $row[$field];
+            }
+            if (!$binding || ($payload['auth_source'] ?? null) !== 'local_management') {
+                $payload['auth_source'] = 'local_management';
+                $payload['legacy_sso_identity'] = $identity;
+                $changes['legacy_payload'] = $this->json($payload);
+            }
+            $ids = json_decode($user->department_ids ?: '[]', true, flags: JSON_THROW_ON_ERROR);
+            if (!in_array(31, $ids)) {
+                $names = json_decode($user->department_names ?: '[]', true, flags: JSON_THROW_ON_ERROR);
+                $changes['department_ids'] = $this->json([...$ids, 31]);
+                $departmentName = json_decode($row['department_names'], true, flags: JSON_THROW_ON_ERROR)[0];
+                $changes['department_names'] = $this->json([...$names, $departmentName]);
+            }
+        }
+        $changes = array_diff_assoc($changes, (array) $user);
+        if ($changes) {
+            DB::table('erp_legacy_admin_users')->where('legacy_id', $id)
+                ->increment('business_version', 1, $changes + ['updated_at' => now()]);
         }
     }
 
@@ -112,6 +174,7 @@ class ErpOfficialUsersSeeder extends Seeder
     {
         $groups = $this->group($rows, 'user_legacy_id');
         foreach (array_keys($this->newUsers) as $userId) {
+            if ($userId === 182) continue;
             if (DB::table('erp_department_users')->where('user_legacy_id', $userId)->lockForUpdate()->exists()) continue;
             foreach ($groups[$userId] ?? [] as $row) {
                 if (!$this->activeDepartment($row['department_legacy_id'])) continue;
@@ -119,13 +182,18 @@ class ErpOfficialUsersSeeder extends Seeder
                 DB::table('erp_department_users')->insert($row);
             }
         }
+        if (!$this->activeDepartment(31)) throw new RuntimeException('在职销售所属部门不存在或已停用：31');
+        $member = $groups[182][0];
+        unset($member['id']);
+        SeedSafety::insertMissing('erp_department_users', ['user_legacy_id' => 182, 'department_legacy_id' => 31], $member);
     }
 
     private function staff(array $rows): void
     {
         $groups = $this->group($rows, 'user_legacy_id');
         foreach (array_keys($this->newUsers) as $userId) {
-            // 包括人工清空的关联组：已有账号根本不会进入newUsers，已有残留档案组也不补齐。
+            if ($userId === 182) continue;
+            // 对其余新账号保留原有的整组补缺规则。
             if (DB::table('erp_business_staff')->where('user_legacy_id', $userId)->lockForUpdate()->exists()) continue;
             foreach ($groups[$userId] ?? [] as $row) {
                 if (DB::table('erp_business_staff')->where('id', $row['id'])->lockForUpdate()->exists()) throw new RuntimeException('正式业务档案主键被其他身份占用。');
@@ -133,27 +201,81 @@ class ErpOfficialUsersSeeder extends Seeder
                 DB::table('erp_business_staff')->insert($row);
             }
         }
+
+        // 离职停用全部岗位，文政只停用销售档案。orWhere 传数组会把两个条件也用 OR 连接，误停其他销售。
+        $disabled = DB::table('erp_business_staff')->where('status', 'enabled')
+            ->where(fn ($q) => $q->whereIn('user_legacy_id', self::DEPARTED)
+                ->orWhere(fn ($sales) => $sales->where('user_legacy_id', 98)->where('staff_type', 'sales')))
+            ->lockForUpdate()->pluck('id');
+        if ($disabled->isNotEmpty()) {
+            DB::table('erp_business_staff')->whereIn('id', $disabled)->increment('business_version', 1, [
+                'status' => 'disabled', 'updated_by_legacy_id' => 1, 'updated_at' => now(),
+            ]);
+        }
+        $sales = $groups[182][0];
+        unset($sales['id']);
+        $key = ['user_legacy_id' => 182, 'staff_type' => 'sales'];
+        $staff = DB::table('erp_business_staff')->where($key)->lockForUpdate()->first();
+        if (!$staff) {
+            DB::table('erp_business_staff')->insert($sales);
+        } else {
+            $changes = array_diff_assoc(array_intersect_key($sales, array_flip(['status', 'department_legacy_id'])), (array) $staff);
+            $today = now(config('app.timezone'))->toDateString();
+            if ($staff->effective_from > $today) $changes['effective_from'] = null;
+            if ($staff->effective_to !== null && $staff->effective_to < $today) $changes['effective_to'] = null;
+            if ($changes) DB::table('erp_business_staff')->where($key)->increment('business_version', 1,
+                $changes + ['updated_by_legacy_id' => 1, 'updated_at' => now()]);
+        }
     }
 
     private function roles(array $groups, array $sources): void
     {
+        $salesRoleId = DB::table('erp_rbac_roles')->where('code', 'sales_user')->lockForUpdate()->value('id');
+        if (!$salesRoleId) throw new RuntimeException('正式销售角色未初始化。');
+        foreach (['erp_rbac_user_role_sources', 'erp_rbac_user_roles'] as $table) {
+            $old = DB::table($table)->where(['user_legacy_id' => 98, 'role_id' => $salesRoleId]);
+            if ($old->lockForUpdate()->exists()) $old->delete();
+        }
         $byUser = $this->group($sources, 'user_legacy_id');
-        foreach ($groups as $group) {
+        // 先恢复其他新账号的固定来源主键，最后再让数据库分配本次岗位变更所需的主键。
+        foreach (collect($groups)->sortBy(fn ($group) => isset(self::ROLE_CHANGES[$group['user_legacy_id']])) as $group) {
             $userId = (int) $group['user_legacy_id'];
-            if (!isset($this->newUsers[$userId])) continue;
-            if (DB::table('erp_rbac_user_roles')->where('user_legacy_id', $userId)->lockForUpdate()->exists()
-                || DB::table('erp_rbac_user_role_sources')->where('user_legacy_id', $userId)->lockForUpdate()->exists()) continue;
+            $target = self::ROLE_CHANGES[$userId] ?? null;
+            if (!$target && !isset($this->newUsers[$userId])) continue;
+            if (!$target && (DB::table('erp_rbac_user_roles')->where('user_legacy_id', $userId)->lockForUpdate()->exists()
+                || DB::table('erp_rbac_user_role_sources')->where('user_legacy_id', $userId)->lockForUpdate()->exists())) continue;
             foreach ($group['roles'] as $assignment) {
+                if ($target && $assignment['role_code'] !== $target) continue;
                 $role = DB::table('erp_rbac_roles')->where('code', $assignment['role_code'])->lockForUpdate()->first();
                 if (!$role) throw new RuntimeException('正式人员角色编码未初始化：'.$assignment['role_code']);
+                if ($target && !$role->is_system) throw new RuntimeException('正式岗位编码已被自建角色占用：'.$target);
                 SeedSafety::restoreRows('erp_rbac_user_roles', [['user_legacy_id' => $userId, 'role_id' => (int) $role->id]], ['user_legacy_id', 'role_id'], null);
                 foreach ($byUser[$userId] ?? [] as $source) {
                     if ($source['role_code'] !== $assignment['role_code']) continue;
                     unset($source['role_code']);
                     $source['role_id'] = (int) $role->id;
-                    SeedSafety::restoreRows('erp_rbac_user_role_sources', [$source], ['user_legacy_id', 'role_id', 'assignment_source']);
+                    // 升级只认员工、角色和授权来源，不能占用其他授权已使用的快照主键。
+                    if ($target) unset($source['id']);
+                    SeedSafety::restoreRows('erp_rbac_user_role_sources', [$source], ['user_legacy_id', 'role_id', 'assignment_source'], $target ? null : 'id');
                 }
             }
+        }
+    }
+
+    private function assignmentGrants(array $rows): void
+    {
+        foreach ($rows as $row) {
+            foreach ($row['department_ids'] as $id) {
+                if (!$this->activeDepartment($id)) throw new RuntimeException('运营授权部门不存在或已停用：'.$id);
+            }
+            $grant = CrmAssignGrant::query()->where('user_legacy_id', $row['user_legacy_id'])->lockForUpdate()->first() ?? new CrmAssignGrant();
+            $grant->fill($row);
+            // 用模型转换后的数组和日期判断差异，避免 MySQL 的 JSON 空格触发无效版本递增。
+            if (!$grant->isDirty()) continue;
+            if (!$grant->exists) $grant->created_by_legacy_id = 1;
+            $grant->updated_by_legacy_id = 1;
+            $grant->version = (int) $grant->version + 1;
+            $grant->save();
         }
     }
 
@@ -190,7 +312,8 @@ class ErpOfficialUsersSeeder extends Seeder
             }
         }
         if (($accounts[1]['username'] ?? null) !== 'admin') throw new RuntimeException('正式用户包缺少确定的默认管理员身份。');
-        if (!is_array($data['legacy_sso_identities'] ?? null) || !array_is_list($data['legacy_sso_identities'])) {
+        if (!is_array($data['legacy_sso_identities'] ?? null) || !array_is_list($data['legacy_sso_identities'])
+            || count($data['legacy_sso_identities']) !== ($data['table_counts']['legacy_sso_identities'] ?? null)) {
             throw new RuntimeException('正式人员包缺少旧系统身份绑定列表。');
         }
         $boundIds = [];
@@ -201,7 +324,7 @@ class ErpOfficialUsersSeeder extends Seeder
                 || !is_string($identity['username'] ?? null) || trim($identity['username']) === '') {
                 throw new RuntimeException('正式人员旧系统身份绑定无效。');
             }
-            $boundIds[$id] = true;
+            $boundIds[$id] = $identity['username'];
         }
         foreach ($departments as $row) if ($row['parent_legacy_id'] && !isset($departments[$row['parent_legacy_id']])) throw new RuntimeException('正式部门父身份缺失。');
         foreach (['memberships', 'business_staff'] as $key) foreach ($data[$key] as $row) {
@@ -235,10 +358,51 @@ class ErpOfficialUsersSeeder extends Seeder
             $sourceIds[$source['id']] = $sourceKeys[$key] = true;
         }
         if (count($expected) !== count($sourceKeys)) throw new RuntimeException('正式角色关联与来源不一致。');
+        foreach ([...array_keys(self::ROLE_CHANGES), ...self::DEPARTED] as $id) {
+            if (!isset($boundIds[$id]) || $boundIds[$id] !== $accounts[$id]['username']) {
+                throw new RuntimeException('指定岗位或离职人员缺少一致的旧系统身份：'.$id);
+            }
+        }
+        foreach (self::ROLE_CHANGES as $id => $code) {
+            if (!isset($sourceKeys[$id.'|'.$code.'|manual'])) throw new RuntimeException('正式岗位缺少指定的授权来源：'.$id);
+        }
+        $members = $this->group($data['memberships'], 'user_legacy_id')[182] ?? [];
+        $staff = $this->group($data['business_staff'], 'user_legacy_id')[182] ?? [];
+        if (count($members) !== 1 || $members[0]['department_legacy_id'] !== 31
+            || count($staff) !== 1 || $staff[0]['staff_type'] !== 'sales' || $staff[0]['department_legacy_id'] !== 31
+            || $staff[0]['status'] !== 'enabled' || $accounts[182]['status'] !== 'normal' || $accounts[182]['is_sales'] !== 1) {
+            throw new RuntimeException('在职销售账号、部门与业务档案不一致。');
+        }
+        $this->validateGrants($data['crm_assign_grants'] ?? null, $data['table_counts']['crm_assign_grants'] ?? null, $departments);
         $markers = $data['business_staff_backfill_markers'] ?? null;
         if (!is_array($markers) || count($markers) !== 4 || array_diff(['backfill:sales', 'backfill:production_manager', 'backfill:production_worker', 'backfill:warehouse'], array_column($markers, 'action'))) throw new RuntimeException('正式业务员基线缺少既有升级完成标记。');
         foreach ($markers as $marker) if (array_diff(array_keys($marker), ['module', 'action', 'target_type', 'target_id', 'new_snapshot', 'operator_name', 'created_at'])
             || ($marker['module'] ?? null) !== 'system_management' || ($marker['target_type'] ?? null) !== 'business_staff_backfill') throw new RuntimeException('正式业务员升级标记字段无效。');
+    }
+
+    private function validateGrants(mixed $rows, mixed $count, array $departments): void
+    {
+        $operators = array_keys(self::ROLE_CHANGES, 'crm_operator', true);
+        if (!is_array($rows) || !array_is_list($rows) || count($rows) !== $count || $count !== count($operators)) {
+            throw new RuntimeException('正式运营授权数量无效。');
+        }
+        $seen = [];
+        foreach ($rows as $row) {
+            $id = $row['user_legacy_id'] ?? null;
+            $ids = $row['department_ids'] ?? null;
+            if (!in_array($id, $operators, true) || isset($seen[$id]) || !is_array($ids) || !array_is_list($ids) || !$ids
+                || count(array_unique($ids)) !== count($ids) || count($row) !== 9
+                || ($row['channels'] ?? null) !== [] || ($row['actions'] ?? null) !== ['assign', 'recycle', 'verify']
+                || ($row['assignee_mode'] ?? null) !== 'all' || ($row['assignee_ids'] ?? null) !== []
+                || ($row['effective_from'] ?? null) !== '2026-01-01' || !array_key_exists('effective_to', $row)
+                || $row['effective_to'] !== null || ($row['status'] ?? null) !== 'active') {
+                throw new RuntimeException('正式运营授权身份或范围无效。');
+            }
+            foreach ($ids as $departmentId) {
+                if (!is_int($departmentId) || !isset($departments[$departmentId])) throw new RuntimeException('正式运营授权引用缺失部门。');
+            }
+            $seen[$id] = true;
+        }
     }
 
     private function activeDepartment(int $id): bool { return DB::table('erp_departments')->where('legacy_id', $id)->whereNull('deleted_at')->where('status', 'normal')->exists(); }
